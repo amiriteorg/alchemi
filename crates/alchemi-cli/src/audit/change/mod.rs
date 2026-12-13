@@ -23,9 +23,15 @@ use std::{
 pub struct Args {
     #[arg(default_value = ".")]
     path: PathBuf,
-    /// Compare the working tree with this local commit.
+    /// Local commit to compare against.
     #[arg(long, default_value = "HEAD")]
     base: String,
+    /// Read the candidate from this local commit instead of the working tree.
+    #[arg(long)]
+    head: Option<String>,
+    /// Compare from the unique common ancestor of --base and --head.
+    #[arg(long, requires = "head")]
+    merge_base: bool,
     /// Also run both snapshots against this independent JSON contract.
     #[arg(long,requires_all=["sandbox_image","docker_socket"])]
     spec: Option<PathBuf>,
@@ -251,6 +257,8 @@ fn compare(base_commit: String, before: &Files, after: &Files, budgets: &Budgets
     Report {
         version: 1,
         base_commit,
+        head_commit: None,
+        target_commit: None,
         baseline_id: identity(before),
         snapshot_id: identity(after),
         behavior: Status::Unverified,
@@ -276,6 +284,12 @@ fn print(r: &Report, format: Format) -> Result<()> {
                 r.verdict,
                 &r.base_commit[..12]
             )?;
+            if let Some(head) = &r.head_commit {
+                writeln!(out, "Head  {head}")?;
+            }
+            if let Some(target) = &r.target_commit {
+                writeln!(out, "Target  {target}")?;
+            }
             writeln!(
                 out,
                 "{} changed inputs · {} new findings · {} existing · {} no longer seen",
@@ -353,10 +367,28 @@ pub fn run(args: Args) -> Result<ExitCode> {
         .path
         .canonicalize()
         .context("cannot open review root")?;
-    let id = base::resolve(&root, &args.base)?;
+    let target = base::resolve(&root, &args.base)?;
+    let resolve_head = || {
+        args.head
+            .as_deref()
+            .map(|rev| base::resolve(&root, rev))
+            .transpose()
+    };
+    let head = resolve_head()?;
+    let id = if args.merge_base {
+        base::merge_base(&root, &target, head.as_deref().context("missing head")?)?
+    } else {
+        target.clone()
+    };
     let defaults = Budgets::default();
     let mut project = None;
     if let Some(path) = args.spec {
+        if head.is_some() {
+            ensure!(
+                !path.canonicalize()?.starts_with(&root),
+                "committed review requires a contract outside the checkout"
+            );
+        }
         validate_spec_path(&root, Some(&path))?;
         let documents = spec::Documents::default();
         let loaded = spec::load(&root, Some(&path), None, None, &documents, false)?;
@@ -368,7 +400,11 @@ pub fn run(args: Args) -> Result<ExitCode> {
             root: root.clone(),
             spec: loaded.spec,
             contract: loaded.contract,
-            config: sources::config(&root)?,
+            config: if head.is_some() {
+                Config::default()
+            } else {
+                sources::config(&root)?
+            },
             runner: Some(runner),
             spec_path: Some(path),
             brief_path: None,
@@ -381,17 +417,37 @@ pub fn run(args: Args) -> Result<ExitCode> {
     }
     let assets = project.as_ref().is_some_and(Project::has_journeys);
     let before = base::load(&root, &id, assets)?;
-    let after = base::working_tree(&root, &before, assets)?;
+    let after = match &head {
+        Some(sha) => base::load(&root, sha, assets)?,
+        None => base::working_tree(&root, &before, assets)?,
+    };
     ensure!(
         !before.is_empty() || !after.is_empty(),
         "no supported review inputs"
     );
     let budgets = project.as_ref().map_or(&defaults, |p| &p.spec.budgets);
     let mut report = compare(id, &before, &after, budgets);
+    report.head_commit = head;
+    report.target_commit = args.merge_base.then(|| target.clone());
     if let Some(p) = project {
         let evaluate = |files: &Files| -> Result<Run> {
             let audit = p.evaluate(files, None, vec![], vec![])?;
-            p.check_fresh(&after)?;
+            if report.head_commit.is_some() {
+                let loaded = spec::load(
+                    &root,
+                    p.spec_path.as_deref(),
+                    None,
+                    None,
+                    &p.documents,
+                    false,
+                )?;
+                ensure!(
+                    serde_json::to_string(&loaded.spec)? == serde_json::to_string(&p.spec)?,
+                    "contract changed during review"
+                );
+            } else {
+                p.check_fresh(&after)?;
+            }
             Ok(Run::from_audit(&audit))
         };
         let original = evaluate(&before)?;
@@ -405,8 +461,10 @@ pub fn run(args: Args) -> Result<ExitCode> {
         ));
     }
     ensure!(
-        base::resolve(&root, &args.base)? == report.base_commit
-            && base::working_tree(&root, &before, assets)? == after,
+        base::resolve(&root, &args.base)? == target
+            && resolve_head()? == report.head_commit
+            && (report.head_commit.is_some()
+                || base::working_tree(&root, &before, assets)? == after),
         "review inputs changed, rerun on a stable checkout"
     );
     let code = report.decide();

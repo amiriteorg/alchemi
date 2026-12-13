@@ -57,9 +57,11 @@ pub fn load(
     super::validate_spec_path(root, examples)?;
     super::validate_spec_path(root, documents.openapi.as_deref())?;
     let default = root.join("alchemi.audit.json");
-    let (mut contract, origin) = if let Some(path) =
-        spec.or((!draft && brief.is_none() && default.try_exists()?).then_some(default.as_path()))
-    {
+    let selected = match spec {
+        None if !draft && brief.is_none() && default.try_exists()? => Some(default.as_path()),
+        other => other,
+    };
+    let (mut contract, origin) = if let Some(path) = selected {
         let raw = sources::read(path).context("cannot read audit contract")?;
         // Preserve the typed parser's source coordinates, but refuse duplicate
         // keys in free-form values (including schema predicates and examples).

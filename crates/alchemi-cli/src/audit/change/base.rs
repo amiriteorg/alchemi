@@ -23,7 +23,7 @@ fn git(root: &Path) -> Command {
 pub(super) fn resolve(root: &Path, revision: &str) -> Result<String> {
     ensure!(
         !revision.starts_with('-') && !revision.is_empty(),
-        "expected a local base revision"
+        "expected a local Git revision"
     );
     ensure!(
         sources::git(root, &["rev-parse", "--show-prefix"])? == b"\n",
@@ -42,9 +42,21 @@ pub(super) fn resolve(root: &Path, revision: &str) -> Result<String> {
         result.status.success()
             && matches!(id.len(), 40 | 64)
             && id.bytes().all(|b| b.is_ascii_hexdigit()),
-        "base commit unavailable locally"
+        "commit unavailable locally"
     );
     Ok(id.into())
+}
+
+pub(super) fn merge_base(root: &Path, target: &str, head: &str) -> Result<String> {
+    let output = git(root)
+        .args(["merge-base", "--all", target, head])
+        .output()?;
+    let bases = std::str::from_utf8(&output.stdout)?;
+    ensure!(
+        output.status.success() && bases.lines().count() == 1,
+        "review requires one common ancestor, check local history"
+    );
+    resolve(root, bases.trim())
 }
 
 fn listing(root: &Path, args: &[&str]) -> Result<String> {

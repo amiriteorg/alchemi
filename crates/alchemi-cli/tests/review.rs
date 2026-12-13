@@ -312,9 +312,13 @@ fn offline_review_separates_static_findings_and_runtime_regressions() {
     .unwrap();
     let site = tempfile::tempdir().unwrap();
     let socket = std::env::var("ALCHEMI_DOCKER_SOCKET").unwrap();
-    for file in ["static.html", "review.html"] {
+    for file in ["static.html", "review.html", "committed.html"] {
         let mut c = command(p, env!("CARGO_BIN_EXE_alchemi"));
         c.args(["review", "--format", "html"]);
+        if file == "committed.html" {
+            commit(p);
+            c.args(["--base", "HEAD^", "--head", "HEAD", "--merge-base"]);
+        }
         if file == "review.html" {
             c.args([
                 "--spec",
@@ -329,7 +333,14 @@ fn offline_review_separates_static_findings_and_runtime_regressions() {
         assert_eq!(result.status.code(), Some(1));
         fs::write(site.path().join(file), result.stdout).unwrap();
     }
+    let revision = format!(
+        "Local review · {} → {}",
+        &oid(p, "HEAD^")[..10],
+        &oid(p, "HEAD")[..10]
+    );
     let spec = serde_json::json!({"version":1,"requirements":[{"id":"LOCAL","title":"Review","journeys":[
+        {"page":"committed.html","viewport":"mobile","steps":[],
+         "expect":[{"id":"revision","text":revision},{"id":"headline","text":"Review needed"}]},
         {"page":"review.html","viewport":"mobile","steps":[{"action":"click","id":"filter"}],
          "expect":[{"id":"headline","text":"Changes blocked"},{"id":"summary","text":"Showing 2 of 5 checks · Base → current"}]},
         {"page":"review.html","viewport":"desktop","steps":[{"action":"click","id":"filter"},{"action":"click","id":"filter"}],
@@ -358,4 +369,139 @@ fn offline_review_separates_static_findings_and_runtime_regressions() {
         assert_eq!(j["overflowPx"], 0);
         assert_eq!(j["blockedRequests"], 0);
     }
+}
+
+fn commit(p: &Path) {
+    git(p, &["add", "."]);
+    git(
+        p,
+        &[
+            "-c",
+            "user.name=Tests",
+            "-c",
+            "user.email=test@example.invalid",
+            "-c",
+            "commit.gpgSign=false",
+            "commit",
+            "-qm",
+            "change",
+        ],
+    );
+}
+
+fn oid(p: &Path, revision: &str) -> String {
+    let output = command(p, "git")
+        .args(["rev-parse", revision])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    String::from_utf8(output.stdout).unwrap().trim().to_owned()
+}
+
+#[test]
+fn committed_review_uses_only_the_pr_branch_and_preserves_legacy_output() {
+    let dir = project(&[("a.js", "export const x = 1;")]);
+    let p = dir.path();
+    let fork = oid(p, "HEAD");
+    fs::write(p.join("upstream.js"), "export const y = 2;").unwrap();
+    commit(p);
+    let upstream = oid(p, "HEAD");
+    git(p, &["checkout", "-qb", "candidate", &fork]);
+    fs::write(p.join("a.js"), "debugger; export const x = 2;").unwrap();
+    commit(p);
+    let head = oid(p, "HEAD");
+    fs::write(p.join("a.js"), "export const x = 1;").unwrap();
+    fs::write(p.join("local.js"), "const y = ;").unwrap();
+    let legacy = review(p, &[], 2);
+    assert!(legacy.get("headCommit").is_none() && legacy.get("targetCommit").is_none());
+    let args = ["--base", &upstream, "--head", "candidate", "--merge-base"];
+    let result = review(p, &args, 1);
+    assert_eq!(result["headCommit"], head);
+    assert_eq!(result["targetCommit"], upstream);
+    assert_eq!(result["baseCommit"], fork);
+    assert_eq!(result["behavior"], "unverified");
+    assert_eq!(result["impact"]["changed"], serde_json::json!(["a.js"]));
+    assert_eq!(result["findings"][0]["rule"], "alchemi.quality.debugger");
+    let direct = review(p, &["--base", &upstream, "--head", &head], 1);
+    assert_eq!(direct["baseCommit"], upstream);
+    assert!(direct.get("targetCommit").is_none());
+    assert_eq!(
+        direct["impact"]["changed"],
+        serde_json::json!(["a.js", "upstream.js"])
+    );
+    for args in [
+        vec!["--merge-base"],
+        vec!["--head", "missing"],
+        vec!["--head=--help"],
+    ] {
+        assert!(review(p, &args, 2).is_null());
+    }
+    for format in ["text", "html"] {
+        let out = command(p, env!("CARGO_BIN_EXE_alchemi"))
+            .arg("review")
+            .args(args)
+            .args(["--format", format])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1));
+        assert!(String::from_utf8(out.stdout).unwrap().contains(&head[..12]));
+    }
+    assert_eq!(oid(p, "HEAD"), head);
+    git(p, &["checkout", "--orphan", "unrelated", "-q"]);
+    commit(p);
+    assert!(review(p, &["--base", "HEAD", "--head", &head, "--merge-base"], 2).is_null());
+}
+
+#[test]
+#[ignore = "uses the pinned Node image"]
+fn committed_execution_ignores_local_sources_and_project_policy() {
+    let dir = project(&[
+        (
+            "src/quote.mjs",
+            include_str!("../../../fixtures/git-review/base.mjs"),
+        ),
+        (
+            "test/quote.test.mjs",
+            include_str!("../../../fixtures/combined-reviews/test/quote.test.mjs"),
+        ),
+    ]);
+    let p = dir.path();
+    fs::write(
+        p.join("src/quote.mjs"),
+        include_str!("../../../fixtures/combined-reviews/src/quote.mjs"),
+    )
+    .unwrap();
+    commit(p);
+    fs::write(p.join(".alchemi.toml"), "invalid").unwrap();
+    fs::write(p.join("src/quote.mjs"), "const PRIVATE_LOCAL=;").unwrap();
+    let spec = tempfile::tempdir().unwrap();
+    let file = spec.path().join("contract.json");
+    fs::write(
+        &file,
+        include_str!("../../../fixtures/combined-reviews/alchemi.audit.json"),
+    )
+    .unwrap();
+    let image = std::env::var("ALCHEMI_SANDBOX_IMAGE").unwrap();
+    let socket = std::env::var("ALCHEMI_DOCKER_SOCKET").unwrap();
+    let mut args = [
+        "--head",
+        "HEAD",
+        "--base",
+        "HEAD^",
+        "--spec",
+        file.to_str().unwrap(),
+        "--sandbox-image",
+        &image,
+        "--docker-socket",
+        &socket,
+    ];
+    let r = review(p, &args, 1);
+    assert_eq!(
+        r["comparison"]["regressions"],
+        serde_json::json!(["BULK case 1", "SHIP case 1"])
+    );
+    assert_eq!(r["comparison"]["current"]["checks"]["node:test"], "passed");
+    fs::copy(&file, p.join("inside.json")).unwrap();
+    args[5] = "inside.json";
+    assert!(review(p, &args, 2).is_null());
 }

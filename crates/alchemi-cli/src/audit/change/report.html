@@ -61,7 +61,7 @@ function el(tag,text,cls){
   if(cls)n.className=cls;
   return n;
 }
-get("revision").textContent="Local review · "+r.baseCommit.slice(0,10)+" → working tree";
+get("revision").textContent="Local review · "+r.baseCommit.slice(0,10)+" → "+(r.headCommit?.slice(0,10)??"working tree");
 get("headline").textContent=({blocked:"Changes blocked",review:"Review needed",incomplete:"Evidence incomplete","no-new-findings":"No new findings"})[r.verdict];
 get("reason").textContent=pair?({passed:"The current examples and project checks passed.",failed:"One or more current checks failed.",unverified:"A comparison is missing evidence. Inspect both runs before merging."})[r.behavior]:
   "Static review only. Behavior is unverified. Run both snapshots with an independent contract to check for regressions.";
@@ -121,6 +121,8 @@ for(const [label,paths] of [["Changed inputs",r.impact.changed],["Dependent modu
   get("paths").append(card);
 }
 for(const [label,id] of [["Commit",r.baseCommit],["Base",r.baselineId],["Current",r.snapshotId]])ids.append(el("code",label+" / "+id));
+if(r.headCommit)ids.append(el("code","Head commit / "+r.headCommit));
+if(r.targetCommit)ids.append(el("code","Target commit / "+r.targetCommit));
 get("print").onclick=()=>window.print();
 let restore;
 window.onbeforeprint=()=>{
