@@ -68,3 +68,9 @@ Older CLIs reject the new syntax. To use one, convert the scenarios to
 ordinary JSON journeys with `--draft --checklist`, review and merge them
 into the external contract, then remove the corresponding fences. No
 new dependencies, persisted data or runner protocol changes are needed.
+
+## Label and role targets
+
+[ADR 0033](0033-accessible-targets.md) extends both JSON and checklist
+journeys with literal labels and roles. For these targets the runner
+receives the selector, and reports use assertion numbers in place of IDs.

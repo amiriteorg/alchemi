@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "requirements": [
+    {
+      "id": "ENTRY",
+      "title": "The studio page opens",
+      "journeys": [{
+        "page": "index.html",
+        "viewport": "desktop",
+        "expect": [{"role":"heading","text":"Studio hire"}]
+      }]
+    }
+  ]
+}

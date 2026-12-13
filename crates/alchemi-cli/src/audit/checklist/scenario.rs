@@ -1,7 +1,7 @@
 //! A literal, line-oriented checklist dialect. Parse strings as data only.
 use alchemi_core::{
     audit::{ChecklistAssertion, ChecklistScenario, ChecklistStep},
-    journey::{ExpectedText, Journey, Step, Viewport},
+    journey::{ExpectedText, Fill, Journey, Step, Target, Viewport},
 };
 use anyhow::{Context, Result, bail, ensure};
 
@@ -25,17 +25,42 @@ fn literal(text: &str) -> Option<String> {
     rest.is_empty().then_some(value)
 }
 
+fn target(text: &str) -> Option<(Target, &str)> {
+    if text.starts_with('"') {
+        let (id, rest) = quoted(text)?;
+        return Some((Target::Id { id }, rest));
+    }
+    let (role, rest) = text.split_once(' ').unwrap_or((text, ""));
+    if role == "label" {
+        let (label, rest) = quoted(rest)?;
+        return Some((Target::Label { label }, rest));
+    }
+    let len = role.len();
+    let role = role.to_owned();
+    if rest.starts_with('"') {
+        let (name, rest) = quoted(rest)?;
+        Some((Target::Named { role, name }, rest))
+    } else {
+        Some((Target::Role { role }, &text[len..]))
+    }
+}
+
+fn one_target(text: &str) -> Option<Target> {
+    let (t, rest) = target(text)?;
+    rest.is_empty().then_some(t)
+}
+
 fn step(text: &str) -> Option<Step> {
     if let Some(s) = text.strip_prefix("fill ") {
-        let (id, rest) = quoted(s)?;
-        Some(Step::Fill {
-            id,
+        let (target, rest) = target(s)?;
+        Some(Step::Fill(Fill {
+            target,
             value: literal(rest.strip_prefix(" with ")?)?,
-        })
+        }))
     } else if let Some(s) = text.strip_prefix("click ") {
-        Some(Step::Click { id: literal(s)? })
+        Some(Step::Click(one_target(s)?))
     } else if let Some(s) = text.strip_prefix("wait for ") {
-        Some(Step::WaitFor { id: literal(s)? })
+        Some(Step::WaitFor(one_target(s)?))
     } else {
         let key = literal(text.strip_prefix("press ")?)?;
         Some(Step::Press {
@@ -45,9 +70,9 @@ fn step(text: &str) -> Option<Step> {
 }
 
 fn assertion(text: &str) -> Option<ExpectedText> {
-    let (id, rest) = quoted(text)?;
+    let (target, rest) = target(text)?;
     Some(ExpectedText {
-        id,
+        target,
         text: literal(rest.strip_prefix(" shows ")?)?,
     })
 }
@@ -108,10 +133,10 @@ pub(super) fn parse<'a>(
             trace.steps.push(ChecklistStep {
                 line: n,
                 action: match action {
-                    Step::Fill { .. } => "fill",
-                    Step::Click { .. } => "click",
+                    Step::Fill(_) => "fill",
+                    Step::Click(_) => "click",
                     Step::Press { .. } => "press",
-                    Step::WaitFor { .. } => "waitFor",
+                    Step::WaitFor(_) => "waitFor",
                 },
             });
             journey.steps.push(action);
@@ -128,7 +153,7 @@ pub(super) fn parse<'a>(
             ensure!(journey.expect.len() < 8, "too many assertions at line {n}");
             trace.assertions.push(ChecklistAssertion {
                 line: n,
-                id: expected.id.clone(),
+                id: expected.target.reference(trace.assertions.len() + 1),
             });
             journey.expect.push(expected);
         }

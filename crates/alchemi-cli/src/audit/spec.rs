@@ -429,7 +429,7 @@ fn validate_target(runtime: Runtime, module: &str, export: &str) -> Result<()> {
 }
 
 fn validate_journey(journey: &alchemi_core::journey::Journey) -> Result<()> {
-    use alchemi_core::journey::Step;
+    use alchemi_core::journey::{Step, Target};
     let page = &journey.page;
     ensure!(
         sources::valid_relative_path(page)
@@ -456,18 +456,57 @@ fn validate_journey(journey: &alchemi_core::journey::Journey) -> Result<()> {
                 .bytes()
                 .all(|c| c.is_ascii_alphanumeric() || b"-_:.".contains(&c))
     };
+    let valid_name = |s: &str| {
+        !s.is_empty()
+            && s.len() <= 256
+            && !s.chars().any(char::is_control)
+            && s.split_whitespace().collect::<Vec<_>>().join(" ") == s
+    };
+    let valid_role = |s: &str| {
+        matches!(
+            s,
+            "button"
+                | "link"
+                | "textbox"
+                | "searchbox"
+                | "spinbutton"
+                | "combobox"
+                | "checkbox"
+                | "radio"
+                | "switch"
+                | "tab"
+                | "menuitem"
+                | "heading"
+                | "status"
+                | "alert"
+                | "region"
+                | "dialog"
+                | "listitem"
+                | "cell"
+                | "row"
+                | "option"
+                | "progressbar"
+        )
+    };
+    let valid_target = |t: &Target, passive: bool| match t {
+        Target::Id { id } => valid(id),
+        Target::Label { label } => valid_name(label),
+        Target::Named { role, name } => valid_role(role) && valid_name(name),
+        Target::Role { role } => passive && valid_role(role),
+    };
     for step in &journey.steps {
-        let id = match step {
-            Step::Press { .. } => continue,
-            Step::Click { id } | Step::WaitFor { id } | Step::Fill { id, .. } => id,
-        };
-        ensure!(valid(id), "invalid step target ID");
+        if let Some(t) = step.target() {
+            ensure!(
+                valid_target(t, matches!(step, Step::WaitFor(_))),
+                "invalid browser action target"
+            );
+        }
     }
-    let mut ids = HashSet::new();
+    let mut targets = HashSet::new();
     for assertion in &journey.expect {
         ensure!(
-            valid(&assertion.id)
-                && ids.insert(&assertion.id)
+            valid_target(&assertion.target, true)
+                && targets.insert(&assertion.target)
                 && !assertion.text.trim().is_empty()
                 && assertion.text.len() <= 2048,
             "invalid or duplicate visible text assertion"

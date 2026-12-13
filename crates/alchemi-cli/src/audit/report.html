@@ -560,17 +560,24 @@ function scenarioView(s,journeys){
     for(const j of runs){
       const state=status(j);
       const labels={passed:"Passed",failed:"Failed",unverified:"Unverified",idle:"Not run"};
-      const cell=el("td",display && state!=="idle"?display(j):labels[state],state);
+      const cell=el("td",(display && state!=="idle"?display(j):null)??labels[state],state);
       row.append(cell);
     }
   }
+  const targets=runs[0].selectors;
   const labels={fill:"Fill field",click:"Click",press:"Press key",waitFor:"Wait for element"};
+  const problems={missing:"No match",ambiguous:"Multiple matches",unavailable:"Unavailable"};
   for(const [i,step] of s.steps.entries()){
-    result(step.line,labels[step.action],j=>j.loadMs===null || j.completedSteps<i?"idle":j.completedSteps===i?"failed":"passed");
+    const by=targets?.steps[i].by;
+    const action={fill:"Fill",click:"Click",waitFor:"Wait for"}[step.action];
+    const label=action && by && by!=="id"?action+(by==="label"?" by label":" "+by):labels[step.action];
+    result(step.line,label,j=>j.loadMs===null || j.completedSteps<i?"idle":j.completedSteps===i?"failed":"passed",
+      j=>problems[j.selectors?.steps[i].problem]);
   }
-  for(const a of s.assertions){
-    result(a.line,"Check #"+a.id,j=>j.loadMs===null || j.completedSteps<s.steps.length?"idle":
-      j.mismatches.includes(a.id)?"failed":"passed");
+  for(const [i,a] of s.assertions.entries()){
+    const label=a.id.startsWith("@")?"Check "+targets.assertions[i].by:"Check #"+a.id;
+    result(a.line,label,j=>j.loadMs===null || j.completedSteps<s.steps.length?"idle":
+      j.mismatches.includes(a.id)?"failed":"passed",j=>problems[j.selectors?.assertions[i].problem]);
   }
   if(runs.some(j=>j.loadMs!==null)){
     const metric=(label,value,unit="",problem="failed")=>result(null,label,
@@ -665,6 +672,11 @@ function claim(r) {
     const viewport=j.viewport==="desktop"?"Desktop · 1440 × 900":"Mobile · 390 × 844";
     top.append(el("code","Journey "+(i+1)+"  /  "+j.page+"  /  "+viewport),tag(j.status));
     row.append(top,el("p",j.evidence));
+    if(j.selectors && !entry?.scenarios?.some(s=>s.firstJourney<=i+1 && i+1<s.firstJourney+s.viewports.length)){
+      const kinds=list=>list.map(t=>t.by).join(" → ");
+      const steps=j.selectors.steps.length?"Actions · "+kinds(j.selectors.steps)+"   /   ":"";
+      row.append(el("small",steps+"Assertions · "+kinds(j.selectors.assertions)));
+    }
     if(j.loadMs!==null){
       const metrics=[
         j.loadMs+" ms load"+(j.maxLoadMs?" (limit "+j.maxLoadMs+" ms)":""),

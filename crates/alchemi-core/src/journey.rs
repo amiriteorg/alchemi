@@ -1,4 +1,4 @@
-//! Browser inputs are declarative. Only target IDs cross the boundary for assertions.
+//! Browser inputs are declarative. Only target selectors cross the boundary for assertions.
 use crate::audit::Status;
 use serde::{Deserialize, Serialize};
 
@@ -25,13 +25,58 @@ pub enum Viewport {
     Mobile,
 }
 
+/// Only one selector family is allowed. Flattening keeps existing ID contracts byte-stable.
+#[derive(Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+pub enum Target {
+    Id { id: String },
+    Label { label: String },
+    Named { role: String, name: String },
+    Role { role: String },
+}
+
+impl Target {
+    pub fn kind(&self) -> &str {
+        match self {
+            Self::Id { .. } => "id",
+            Self::Label { .. } => "label",
+            Self::Named { role, .. } | Self::Role { role } => role,
+        }
+    }
+
+    /// The reserved @ prefix is outside the ID alphabet.
+    pub fn reference(&self, number: usize) -> String {
+        match self {
+            Self::Id { id } => id.clone(),
+            _ => format!("@{number}"),
+        }
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Fill {
+    #[serde(flatten)]
+    pub target: Target,
+    pub value: String,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, tag = "action", rename_all = "camelCase")]
 pub enum Step {
-    Fill { id: String, value: String },
-    Click { id: String },
+    Fill(Fill),
+    Click(Target),
     Press { key: Key },
-    WaitFor { id: String },
+    WaitFor(Target),
+}
+
+impl Step {
+    pub fn target(&self) -> Option<&Target> {
+        match self {
+            Self::Fill(fill) => Some(&fill.target),
+            Self::Click(t) | Self::WaitFor(t) => Some(t),
+            Self::Press { .. } => None,
+        }
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -47,10 +92,55 @@ pub enum Key {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct ExpectedText {
-    pub id: String,
+    #[serde(flatten)]
+    pub target: Target,
     pub text: String,
+}
+
+#[derive(Copy, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Problem {
+    Missing,
+    Ambiguous,
+    Unavailable,
+}
+
+#[derive(Serialize)]
+pub struct Selector {
+    pub by: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub problem: Option<Problem>,
+}
+
+#[derive(Serialize)]
+pub struct Selectors {
+    pub steps: Vec<Selector>,
+    pub assertions: Vec<Selector>,
+}
+
+impl Journey {
+    pub fn selectors(&self) -> Option<Selectors> {
+        let selector = |by: &str| Selector {
+            by: by.to_owned(),
+            problem: None,
+        };
+        let steps: Vec<_> = self
+            .steps
+            .iter()
+            .map(|s| selector(s.target().map_or("key", Target::kind)))
+            .collect();
+        let assertions: Vec<_> = self
+            .expect
+            .iter()
+            .map(|a| selector(a.target.kind()))
+            .collect();
+        steps
+            .iter()
+            .chain(&assertions)
+            .any(|s| !matches!(s.by.as_str(), "id" | "key"))
+            .then_some(Selectors { steps, assertions })
+    }
 }
 
 #[derive(Serialize)]
@@ -63,6 +153,8 @@ pub struct JourneyResult {
     pub completed_steps: usize,
     pub assertions: usize,
     pub mismatches: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub selectors: Option<Selectors>,
     pub load_ms: Option<u32>,
     pub max_load_ms: Option<u32>,
     pub lcp_ms: Option<u32>,

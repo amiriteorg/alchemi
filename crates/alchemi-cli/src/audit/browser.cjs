@@ -254,7 +254,15 @@ async function run(browser, { files, page: entry, viewport, steps, targets, expl
   page.on("pageerror", () => pageErrors++);
   page.on("dialog", dialog => { pageErrors++; return dialog.dismiss(); });
   context.on("page", popup => { blockedRequests++; return popup.close(); });
-  const target = id => page.locator('css=[id="' + id + '"]');
+  function target(selector) {
+    if (selector.id !== undefined) return page.locator('css=[id="' + selector.id + '"]');
+    if (selector.label !== undefined) return page.getByLabel(selector.label, {exact:true});
+    return page.getByRole(selector.role, {name:selector.name, exact:true});
+  }
+  async function problem(locator) {
+    const matches = await locator.count();
+    return matches === 0 ? "missing" : matches > 1 ? "ambiguous" : "unavailable";
+  }
   const start = performance.now();
   await page.goto(origin + "/" + entry.split("/").map(encodeURIComponent).join("/"), {
     waitUntil:"load", timeout:2200,
@@ -266,25 +274,34 @@ async function run(browser, { files, page: entry, viewport, steps, targets, expl
   const overflow = () => page.evaluate(width =>
     Math.max(0, document.documentElement.scrollWidth - width), size.width);
   let overflowPx = await overflow();
+  let stepProblem = null;
   for (const step of steps) {
     try {
       switch (step.action) {
-        case "fill": await target(step.id).fill(step.value); break;
-        case "click": await target(step.id).click(); break;
+        case "fill": await target(step).fill(step.value); break;
+        case "click": await target(step).click(); break;
         case "press": await page.keyboard.press(step.key); break;
-        case "waitFor": await target(step.id).waitFor({state:"visible"}); break;
+        case "waitFor": await target(step).waitFor({state:"visible"}); break;
         default: throw Error();
       }
       completedSteps++;
-    } catch { break; }
+    } catch {
+      stepProblem = step.action === "press" ? "unavailable" : await problem(target(step));
+      break;
+    }
   }
   await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
   if (new URL(page.url()).origin !== origin) throw Error();
   overflowPx = Math.max(overflowPx, await overflow());
-  const texts = [];
-  for (const id of targets) texts.push(await visibleText(target(id)));
+  const texts = [], assertionProblems = [];
+  for (const selector of targets) {
+    const locator = target(selector);
+    const text = stepProblem ? null : await visibleText(locator);
+    texts.push(text);
+    assertionProblems.push(stepProblem || text !== null ? null : await problem(locator));
+  }
   const measurements = await measure(page);
-  return { loadMs, overflowPx, completedSteps, texts, pageErrors, blockedRequests, loaded:[...loaded], ...measurements };
+  return { loadMs, overflowPx, completedSteps, stepProblem, assertionProblems, texts, pageErrors, blockedRequests, loaded:[...loaded], ...measurements };
 }
 
 async function main() {

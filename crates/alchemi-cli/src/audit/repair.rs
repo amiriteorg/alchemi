@@ -160,7 +160,7 @@ fn targets(report: &Audit, spec: &spec::Contract, baseline: &Audit) -> BTreeMap<
                     && journey
                         .steps
                         .iter()
-                        .any(|s| matches!(s, Step::Fill { .. } | Step::Click { .. }));
+                        .any(|s| matches!(s, Step::Fill(_) | Step::Click(_)));
                 if let Some(px) = j.overflow_px
                     && px > 0
                 {

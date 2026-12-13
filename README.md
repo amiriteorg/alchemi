@@ -13,6 +13,7 @@ The default scan checks JavaScript, TypeScript, JSX, and TSX locally with Tree-s
 | SARIF or GitHub review comments | [Match source files](#match-sarif-to-the-checkout), [group findings by line](#review-sarif-and-github-comments-together) and [challenge tests at the reviewed lines](#challenge-tests-at-review-locations). |
 | A suggested edit on a pull request | [Test one inline suggestion](#verify-an-inline-suggestion) and compare the original, edit and repeat. |
 | A web feature with acceptance criteria | [Test the same flow on desktop and mobile](#test-a-browser-flow-from-a-checklist) directly from Markdown. |
+| A form with no stable element IDs | [Check labels, buttons and displayed results](#check-a-page-without-html-ids) on both screens. |
 | A generated site with no test plan | [Explore pages and controls](#explore-a-site-without-a-contract) on phone and desktop. |
 | A product brief, checklist or README | [Audit](#audit-a-generated-project) the [README promises](#check-readme-promises), [checklist](#audit-the-original-checklist) and [documented calls](#check-readme-examples). |
 | Invalid inputs accepted by a green test suite | [Check rejected inputs](#check-rejected-inputs) and require the expected error class. |
@@ -295,8 +296,9 @@ against both screens and the original calculation.
   `wait for "id"`. Skip actions when checking the initial page.
 - Finish with `Then "id" shows "text"`. Use `And "id" shows "text"` for
   additional elements in that same final state. Quote values as JSON
-  strings. Use HTML IDs without a leading hash. Keep titles free of private
-  data because they appear in local reports.
+  strings. Use HTML IDs without a leading hash or
+  [labels and roles](#check-a-page-without-html-ids). Keep titles free
+  of private data because they appear in local reports.
 - This is a [strict checklist format](docs/decisions/0032-browser-checklists.md).
   The browser limits apply, and a paired scenario uses two of the 32
   available execution slots. Unsupported lines stop conversion.
@@ -861,10 +863,68 @@ For a static site, point `audit` at the directory containing the rendered HTML a
 ```
 
 - Choose `desktop` (1440 × 900) or `mobile` (390 × 844 with touch emulation). Each journey gets fresh Chromium state. Use `fill`, `click`, `press` or `waitFor`. For example, `{"action":"click","id":"calculate"}` clicks a visible, enabled control. Supported keys are Enter, Tab, Space, Escape and the four arrow keys. Use a distinct ready element with `waitFor` for asynchronous updates.
-- Supply 1–8 visible text assertions and up to 16 steps. IDs refer to the HTML `id` attribute. Text comparisons collapse whitespace. An invisible, covered, missing or duplicate target cannot pass. Alchemi reports mismatched IDs and omits the page text and form values.
+- Supply 1–8 visible text assertions and up to 16 steps. IDs refer to the HTML `id` attribute. Text comparisons collapse whitespace. An invisible, covered, missing or duplicate target cannot pass. Alchemi reports mismatched IDs or assertion numbers and omits the page text and form values.
 - The audit checks for horizontal overflow, uncaught errors, dialogs and serious or critical axe violations. Lower severity violations are review items. Automated checks cover part of accessibility. Verify keyboard usability and assistive technology separately.
 - Timing budgets are optional. `maxLoadMs` measures entry navigation through load. `maxLcpMs` and `maxLayoutShift` check largest contentful paint and cumulative layout shift observed in the final document. These are brief lab samples. Missing required measurements and blocked requests leave a journey unverified unless a failure already takes precedence.
 - Use only local static resources. Remote services, other origins and arbitrary code in steps are unsupported. A journey with no browser image stays unverified. For MCP, use the same image with the startup `--audit-spec` and `--docker-socket` options. See [browser runtime and trust boundaries](docs/decisions/0006-browser-journeys.md).
+
+### Check a page without HTML IDs
+
+Use form labels and accessible names to test a generated site without
+adding test hooks. The [studio booking form](fixtures/studio-booking)
+starts at one hour. The [checklist](fixtures/checklists/booking.md) asks
+for a three-hour quote and checks what the form displays.
+
+````md
+- [x] `QUOTE` Preview reflects the chosen duration
+
+  ```journey
+  Given I open "index.html" on desktop and mobile
+  When I fill label "Hours" with "3"
+  And I click button "Preview cost"
+  And I wait for status "Estimate"
+  Then status "Estimate" shows "$72"
+  ```
+````
+
+With the [browser image and socket](#check-behavior-in-a-browser), try the
+checklist alongside an independent [page check](fixtures/checklists/booking.json).
+
+```sh
+studio_check() {
+  ./target/release/alchemi "$1" fixtures/studio-booking \
+    --spec fixtures/checklists/booking.json --checklist fixtures/checklists/booking.md \
+    --docker-socket "$ALCHEMI_DOCKER_SOCKET" --sandbox-image "$ALCHEMI_BROWSER_IMAGE" \
+    --format "$2"
+}
+studio_check audit html > studio.html || test $? = 1
+studio_check repair patch > studio.patch
+```
+
+Open `studio.html` and choose **View checks**. Both screens reached the
+result, but the assertion on line 10 failed. The form read the default
+duration after the customer changed it. Inspect `studio.patch` for the
+verified change. The checkout stays untouched.
+
+| Target | Checklist | JSON fields |
+| --- | --- | --- |
+| HTML ID | `"amount"` | `{"id":"amount"}` |
+| Form label | `label "Hours"` | `{"label":"Hours"}` |
+| Role with accessible name | `button "Preview cost"` | `{"role":"button","name":"Preview cost"}` |
+| Unique role for a wait or assertion | `status` | `{"role":"status"}` |
+
+Combine exactly one target with an action or assertion. For example,
+`{"action":"fill","label":"Hours","value":"3"}` and
+`{"role":"status","name":"Estimate","text":"$72"}` work in a JSON journey.
+Use the exact case and a single space between words. If two buttons match,
+Alchemi stops at that step. A missing target, multiple matches and an
+unavailable element have distinct diagnostics. Later checks remain unrun.
+
+Keep the expected result separate from the target's name. Target names
+go to the isolated browser. The CLI keeps expected text on the host.
+Reports show the target kind and an assertion number such as `@1` for
+a non-ID mismatch. Drafts contain the actual strings. See
+[supported roles and evidence](docs/decisions/0033-accessible-targets.md).
 
 ### Explore a site without a contract
 
@@ -1457,7 +1517,9 @@ to include [independent acceptance examples](#audit-the-original-checklist).
 The agent receives requirement IDs and checklist line numbers. Checklist
 titles, example arguments and expected values stay out of MCP evidence.
 For [browser scenarios](#test-a-browser-flow-from-a-checklist), the agent
-also receives action types, assertion target IDs and viewport results.
+also receives action types, assertion references and viewport results.
+[Label and role checks](#check-a-page-without-html-ids) include selector
+kinds and lookup failures. The label and name strings stay out of MCP evidence.
 Use the browser image for these checks. The same checklist applies to
 repairs and mutation challenges.
 
@@ -1858,6 +1920,7 @@ make check-examples     # requires Node and Python images, the socket and locked
 make check-openapi      # requires Node and Python images, the socket and locked MCP dependencies
 make check-schemas      # requires Node and Python images, the socket and locked MCP dependencies
 make check-api          # requires Node and Python images, the socket and locked MCP dependencies
+make check-locators     # requires the browser image, socket and locked MCP dependencies
 make check-scenarios    # requires the browser image, socket and locked MCP dependencies
 make check-checklist    # requires Node and Python images, the socket and locked MCP dependencies
 make check-scaling      # requires Node and Python images, the socket and locked MCP dependencies

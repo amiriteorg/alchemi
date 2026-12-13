@@ -95,6 +95,10 @@ preserve original test identities across challenges, repairs and test generation
 For Python changes, run `make check-python` with the Python and pytest images, local socket and MCP dependencies.
 For workload scaling changes, run `make check-scaling` with the Node and Python images,
 local socket and locked MCP dependencies. See [ADR 0010](docs/decisions/0010-workload-scaling.md).
+For [label and role targets](docs/decisions/0033-accessible-targets.md), run
+`cargo test --locked -p alchemi-cli --test locators`, `make check-locators`,
+`make check-scenarios`, `make check-browser` and `make check-explore`. Keep target
+names and labels out of evidence. Never choose the first of multiple matches.
 For [browser checklists](docs/decisions/0032-browser-checklists.md), run
 `cargo test --locked -p alchemi-cli --test scenarios`, `make check-scenarios`,
 `make check-checklist` and `make check-browser`. Keep every viewport in the repair proof.

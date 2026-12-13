@@ -1,7 +1,7 @@
 use crate::{sandbox::Runner, sources};
 use alchemi_core::{
     audit::{Issue, Priority, Status},
-    journey::{Impact, Journey, JourneyResult, Violation},
+    journey::{Impact, Journey, JourneyResult, Problem, Target, Violation},
 };
 use anyhow::Result;
 use serde::Deserialize;
@@ -40,6 +40,8 @@ pub(super) fn read(path: &Path, file: &str) -> Result<String> {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct Reply {
     completed_steps: usize,
+    step_problem: Option<Problem>,
+    assertion_problems: Vec<Option<Problem>>,
     texts: Vec<Option<String>>,
     load_ms: u32,
     lcp_ms: Option<u32>,
@@ -54,12 +56,15 @@ struct Reply {
 
 type Assets<'a> = BTreeMap<&'a str, &'a str>;
 
-fn collect(j: &Journey, files: &Assets, runner: &Runner) -> Option<Reply> {
-    let request = serde_json::json!({
+fn request(j: &Journey, files: &Assets) -> serde_json::Value {
+    serde_json::json!({
         "files":files,"page":j.page,"viewport":j.viewport,"steps":j.steps,
-        "targets":j.expect.iter().map(|e|&e.id).collect::<Vec<_>>(),
-    });
-    let bytes = runner.journey(&request.to_string()).ok()?;
+        "targets":j.expect.iter().map(|e|&e.target).collect::<Vec<_>>(),
+    })
+}
+
+fn collect(j: &Journey, files: &Assets, runner: &Runner) -> Option<Reply> {
+    let bytes = runner.journey(&request(j, files).to_string()).ok()?;
     let reply: Reply = serde_json::from_slice(&bytes).ok()?;
     (reply.completed_steps <= j.steps.len()
         && reply.loaded.contains(&j.page)
@@ -68,6 +73,19 @@ fn collect(j: &Journey, files: &Assets, runner: &Runner) -> Option<Reply> {
             .iter()
             .all(|asset| files.contains_key(asset.as_str()))
         && reply.texts.len() == j.expect.len()
+        && reply.assertion_problems.len() == j.expect.len()
+        && (reply.step_problem.is_some() == (reply.completed_steps < j.steps.len()))
+        && reply
+            .texts
+            .iter()
+            .zip(&reply.assertion_problems)
+            .all(|(text, problem)| {
+                if reply.step_problem.is_some() {
+                    text.is_none() && problem.is_none()
+                } else {
+                    text.is_some() != problem.is_some()
+                }
+            })
         && reply.load_ms <= 10000
         && reply.lcp_ms.is_none_or(|ms| ms <= 10000)
         && reply.worst_interaction_ms.is_none_or(|ms| ms <= 10000)
@@ -81,6 +99,14 @@ fn collect(j: &Journey, files: &Assets, runner: &Runner) -> Option<Reply> {
                     .all(|c| c.is_ascii_alphanumeric() || c == b'-')
         }))
     .then_some(reply)
+}
+
+fn describe(problem: Option<Problem>) -> &'static str {
+    match problem {
+        Some(Problem::Missing) => "No matching element was found.",
+        Some(Problem::Ambiguous) => "Multiple elements matched. Use a unique target.",
+        _ => "Check that the element is visible and available.",
+    }
 }
 
 fn normalized(s: &str) -> String {
@@ -103,6 +129,7 @@ pub(super) fn observe(
         completed_steps: 0,
         assertions: j.expect.len(),
         mismatches: vec![],
+        selectors: j.selectors(),
         load_ms: None,
         lcp_ms: None,
         max_lcp_ms: j.max_lcp_ms,
@@ -158,22 +185,58 @@ pub(super) fn observe(
             action: action.into(),
         });
     };
+    if let Some(selectors) = &mut result.selectors {
+        if let Some(step) = selectors.steps.get_mut(reply.completed_steps) {
+            step.problem = reply.step_problem;
+        }
+        for (target, problem) in selectors
+            .assertions
+            .iter_mut()
+            .zip(reply.assertion_problems.iter().copied())
+        {
+            target.problem = problem;
+        }
+    }
     if reply.completed_steps < j.steps.len() {
         add(
             Priority::Blocker,
             "browser.interaction",
             "A user action could not complete",
-            format!("Step {} failed.", reply.completed_steps + 1),
-            "Check the target ID, visibility, focus and enabled state.",
+            if result.selectors.is_some() {
+                format!(
+                    "Step {} failed. {}",
+                    reply.completed_steps + 1,
+                    describe(reply.step_problem)
+                )
+            } else {
+                format!("Step {} failed.", reply.completed_steps + 1)
+            },
+            if result.selectors.is_some() {
+                "Check for a unique accessible target, visibility and enabled state."
+            } else {
+                "Check the target ID, visibility, focus and enabled state."
+            },
         );
     } else {
-        for (expected, actual) in j.expect.iter().zip(reply.texts) {
+        for (i, (expected, actual)) in j.expect.iter().zip(reply.texts).enumerate() {
             if actual.as_deref().map(normalized) != Some(normalized(&expected.text)) {
-                result.mismatches.push(expected.id.clone());
-                let detail = if actual.is_some() {
-                    format!("Visible text differs at #{}.", expected.id)
-                } else {
-                    format!("Expected one visible, unobstructed #{}.", expected.id)
+                result.mismatches.push(expected.target.reference(i + 1));
+                let detail = match &expected.target {
+                    Target::Id { id } if actual.is_some() => {
+                        format!("Visible text differs at #{id}.")
+                    }
+                    Target::Id { id } => format!("Expected one visible, unobstructed #{id}."),
+                    t if actual.is_some() => format!(
+                        "Visible text differs at assertion {} ({}).",
+                        i + 1,
+                        t.kind()
+                    ),
+                    t => format!(
+                        "Assertion {} ({}). {}",
+                        i + 1,
+                        t.kind(),
+                        describe(reply.assertion_problems[i])
+                    ),
                 };
                 add(
                     Priority::Blocker,
@@ -287,4 +350,25 @@ pub(super) fn observe(
         result.evidence = "Visible results matched. No blocking browser findings.".into();
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn only_selectors_cross_the_assertion_boundary() {
+        let j:Journey=serde_json::from_value(serde_json::json!({
+            "page":"index.html","viewport":"desktop",
+            "steps":[{"action":"fill","label":"People","value":"3"}],
+            "expect":[{"role":"status","name":"Total","text":"PRIVATE_answer"},{"id":"details","text":"PRIVATE_summary"}]
+        })).unwrap();
+        let data = request(&j, &Assets::new());
+        assert_eq!(
+            data["targets"],
+            serde_json::json!([{"role":"status","name":"Total"},{"id":"details"}])
+        );
+        assert!(!data.to_string().contains("PRIVATE_"));
+        let evidence = serde_json::to_string(&j.selectors()).unwrap();
+        assert!(!evidence.contains("People") && !evidence.contains("Total"));
+    }
 }

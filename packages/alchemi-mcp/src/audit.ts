@@ -32,9 +32,18 @@ const observation = z.object({
   medianMs: z.number().nullable(), maxMedianMs: z.number().nullable(),
 });
 
+const targetRef = z.string().regex(/^(?:[A-Za-z0-9_:.-]{1,128}|@[1-8])$/);
+const selector = z.strictObject({
+  by: z.enum(["id","key","label","button","link","textbox","searchbox","spinbutton","combobox","checkbox","radio","switch","tab","menuitem","heading","status","alert","region","dialog","listitem","cell","row","option","progressbar"]),
+  problem: z.enum(["missing","ambiguous","unavailable"]).optional(),
+});
+const selectors = z.strictObject({
+  steps: z.array(selector).max(16), assertions: z.array(selector).min(1).max(8),
+});
 const journey = z.object({
+  selectors: selectors.optional(),
   page: path, viewport: z.enum(["mobile", "desktop"]), status, evidence: z.string(),
-  completedSteps: count, assertions: count, mismatches: z.array(z.string()).max(8),
+  completedSteps: count.max(16), assertions: count.min(1).max(8), mismatches: z.array(targetRef).max(8),
   loadMs: count.nullable(), maxLoadMs: count.nullable(), overflowPx: count.nullable(),
   lcpMs: count.nullable(), maxLcpMs: count.nullable(), worstInteractionMs: count.nullable(),
   layoutShift: z.number().nonnegative().nullable(), maxLayoutShift: z.number().nonnegative().nullable(),
@@ -50,7 +59,7 @@ const line = z.number().int().positive();
 const browserScenario = z.strictObject({
   line, firstJourney: line.max(32), viewports: z.array(z.enum(["desktop", "mobile"])).min(1).max(2),
   steps: z.array(z.strictObject({ line, action: z.enum(["fill", "click", "press", "waitFor"]) })).max(16),
-  assertions: z.array(z.strictObject({ line, id: z.string().regex(/^[A-Za-z0-9_:.-]{1,128}$/) })).min(1).max(8),
+  assertions: z.array(z.strictObject({ line, id: targetRef })).min(1).max(8),
 });
 const checklist = z.strictObject({
   id: z.string().regex(/^[a-f0-9]{64}$/),
@@ -133,6 +142,48 @@ export const auditReport = z.object({
 
 type Audit = z.infer<typeof auditReport>;
 
+type Journey = z.infer<typeof journey>;
+
+function targetKinds(j: Journey | undefined) {
+  return j?.selectors && [...j.selectors.steps, ...j.selectors.assertions].map(t=>t.by).join();
+}
+
+function consistentJourney(j: Journey, live: boolean, steps?: number): boolean {
+  const targets = j.selectors;
+  const total = targets?.steps.length ?? steps;
+  const stopped = total !== undefined && j.completedSteps < total;
+  if (new Set(j.mismatches).size !== j.mismatches.length || j.mismatches.length > j.assertions ||
+      (total !== undefined && j.completedSteps > total)) return false;
+  const positions = j.mismatches.filter(id => id.startsWith("@"));
+  if (positions.some(id => (targets?.assertions[Number(id.slice(1))-1]?.by ?? "id") === "id")) return false;
+  if (targets) {
+    if (targets.assertions.length !== j.assertions ||
+        ![...targets.steps,...targets.assertions].some(t => t.by !== "id" && t.by !== "key") ||
+        targets.steps.some((t,i) => Boolean(t.problem) !== (j.loadMs !== null && i === j.completedSteps)) ||
+        targets.assertions.some((t,i) => t.by === "key" || (t.problem && (stopped || j.loadMs === null ||
+          (t.by !== "id" && !positions.includes("@"+(i+1))))))) return false;
+    const ids = targets.assertions.filter(t=>t.by==="id");
+    const idFailures = j.mismatches.length - positions.length;
+    if (idFailures > ids.length || ids.filter(t=>t.problem).length > idFailures) return false;
+  }
+  if (j.loadMs === null) {
+    return j.status === "unverified" && !j.completedSteps && !j.mismatches.length &&
+      [j.overflowPx,j.pageErrors,j.blockedRequests,j.loadedAssets,j.accessibility,
+       j.worstInteractionMs,j.lcpMs,j.layoutShift].every(value => value === null);
+  }
+  if (!live || !j.loadedAssets?.includes(j.page) || !j.accessibility ||
+      j.overflowPx === null || j.pageErrors === null || j.blockedRequests === null ||
+      (stopped && j.mismatches.length)) return false;
+  const failed = stopped || j.mismatches.length || j.pageErrors || j.overflowPx ||
+    j.accessibility.some(v => v.impact === "serious" || v.impact === "critical") ||
+    (j.maxLoadMs !== null && j.loadMs > j.maxLoadMs) ||
+    (j.maxLcpMs !== null && j.lcpMs !== null && j.lcpMs > j.maxLcpMs) ||
+    (j.maxLayoutShift !== null && j.layoutShift !== null && j.layoutShift > j.maxLayoutShift);
+  const incomplete = j.blockedRequests || (j.maxLcpMs !== null && j.lcpMs === null) ||
+    (j.maxLayoutShift !== null && j.layoutShift === null);
+  return j.status === (failed ? "failed" : incomplete ? "unverified" : "passed");
+}
+
 function consistentChecklist(report: Audit): boolean {
   if (!report.checklist) return true;
   const byId = new Map(report.requirements.map(r => [r.id, r]));
@@ -169,25 +220,19 @@ function consistentChecklist(report: Audit): boolean {
       const ids = new Set(s.assertions.map(a => a.id));
       if (ids.size !== s.assertions.length) return false;
       const page = journeys[offset]?.page;
+      const kinds = targetKinds(journeys[offset]);
       for (const view of s.viewports) {
         const j = journeys[offset++];
         if (!j || j.page !== page || j.viewport !== view || j.assertions !== ids.size ||
-            j.completedSteps > s.steps.length || j.mismatches.some(id => !ids.has(id)) ||
-            new Set(j.mismatches).size !== j.mismatches.length ||
-            j.maxLoadMs !== null || j.maxLcpMs !== null || j.maxLayoutShift !== null) return false;
-        if (j.loadMs === null) {
-          if (j.status !== "unverified" || j.completedSteps || j.mismatches.length ||
-              [j.overflowPx,j.pageErrors,j.blockedRequests,j.loadedAssets,j.accessibility,
-               j.worstInteractionMs,j.lcpMs,j.layoutShift].some(value => value !== null)) return false;
-          continue;
-        }
-        const stopped = j.completedSteps < s.steps.length;
-        if (!report.image || !j.loadedAssets?.includes(j.page) || !j.accessibility ||
-            j.overflowPx === null || j.pageErrors === null || j.blockedRequests === null ||
-            (stopped && j.mismatches.length)) return false;
-        const failed = stopped || j.mismatches.length || j.pageErrors || j.overflowPx ||
-          j.accessibility.some(v => v.impact === "serious" || v.impact === "critical");
-        if (j.status !== (failed ? "failed" : j.blockedRequests ? "unverified" : "passed")) return false;
+            targetKinds(j) !== kinds || j.mismatches.some(id => !ids.has(id)) ||
+            j.maxLoadMs !== null || j.maxLcpMs !== null || j.maxLayoutShift !== null ||
+            !consistentJourney(j,Boolean(report.image),s.steps.length)) return false;
+        if (j.selectors && (j.selectors.steps.length !== s.steps.length ||
+            j.selectors.steps.some((t,i)=>(t.by==="key") !== (s.steps[i]?.action==="press")))) return false;
+        if (s.assertions.some((a,i) => {
+          const by = j.selectors?.assertions[i]?.by ?? "id";
+          return by === "id" ? a.id.startsWith("@") : a.id !== "@"+(i+1);
+        })) return false;
       }
     }
   }
@@ -316,6 +361,8 @@ export function consistentChecks(report: z.infer<typeof auditReport>): boolean {
     if (!consistentTable(r, checklistSlots+generated) ||
         (r.invariants && !consistentInvariants(r.invariants,r.cases,end,explicit)) ||
         ((r.table || r.invariants) && !report.image && r.cases.some(c => c.status !== "unverified" || c.samples !== 0 || c.medianMs !== null))) return false;
+    if (r.journeys?.some(j => j.selectors ? !consistentJourney(j,Boolean(report.image))
+        : j.mismatches.some(id => id.startsWith("@")))) return false;
     slots += r.cases.length + (r.journeys?.length ?? 0);
     for (const api of r.api ?? []) {
       slots += api.steps.length;

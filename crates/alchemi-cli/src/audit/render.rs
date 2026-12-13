@@ -438,8 +438,13 @@ fn text(out: &mut impl Write, a: &Audit) -> io::Result<()> {
                         if j.mismatches.contains(&check.id) {
                             writeln!(
                                 out,
-                                "    Failed assertion at line {} (#{})",
-                                check.line, check.id
+                                "    Failed assertion at line {} ({})",
+                                check.line,
+                                if let Some(position) = check.id.strip_prefix('@') {
+                                    format!("assertion {position}")
+                                } else {
+                                    format!("#{}", check.id)
+                                }
                             )?;
                         }
                     }

@@ -74,3 +74,9 @@ Tests use a deliberately flawed ticket counter, temporary fixes and synthetic pa
 [ADR 0032](0032-browser-checklists.md) adds literal browser scenarios
 to checklist items. It preserves existing journeys and pairs the same
 steps with one or both viewports. Each run counts toward the audit limit.
+
+## Label and role targets
+
+[ADR 0033](0033-accessible-targets.md) extends both JSON and checklist
+journeys with literal labels and roles. For these targets the runner
+receives the selector, and reports use assertion numbers in place of IDs.
