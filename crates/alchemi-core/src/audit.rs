@@ -72,6 +72,8 @@ pub struct Case<T> {
     pub expect: T,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_median_ms: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scaling: Option<crate::scaling::Scaling<T>>,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -117,6 +119,11 @@ pub struct Observation {
     pub samples: usize,
     pub median_ms: Option<f64>,
     pub max_median_ms: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scaling: Option<crate::scaling::Measurement>,
+    /// Record the actual comparison, independent of concurrent timing failures.
+    #[serde(skip)]
+    pub output_mismatch: bool,
 }
 
 #[derive(Serialize)]

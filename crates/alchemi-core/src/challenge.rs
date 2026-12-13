@@ -49,11 +49,7 @@ impl Evidence {
             }
             for (index, c) in r.cases.iter().enumerate() {
                 let id = format!("{} case {}", r.id, index + 1);
-                // Failed imports, missing values and timing-only failures are not output witnesses.
-                let measured = c.samples > 0
-                    && c.median_ms
-                        .is_some_and(|t| c.max_median_ms.is_none_or(|max| t <= max));
-                result.record(id, c.status, measured);
+                result.record(id, c.status, c.output_mismatch);
             }
             for (index, j) in r.journeys.iter().enumerate() {
                 result.record(

@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "requirements": [
+    {
+      "id": "CATALOG",
+      "title": "Count distinct product IDs within the catalog import budget",
+      "cases": [
+        {
+          "module": "src/catalog.mjs",
+          "export": "distinctCount",
+          "args": [[2, 1, 3, 1]],
+          "expect": 3,
+          "scaling": {
+            "argument": 0,
+            "input": "range",
+            "sizes": [1500, 3000, 6000],
+            "expected": [1500, 3000, 6000],
+            "maxGrowth": 8,
+            "maxP95Ms": 8
+          }
+        }
+      ]
+    }
+  ]
+}

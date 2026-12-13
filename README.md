@@ -6,7 +6,7 @@ Alchemi checks local code changes and returns findings that a developer, coding 
 
 The default scan checks JavaScript, TypeScript, JSX, and TSX locally with Tree-sitter. It needs no API key, model, or project dependencies. You can also run the TypeScript compiler explicitly or import existing analyzer reports.
 
-Use [audit](#audit-a-generated-project) to check product requirements against independent examples, find gaps in project tests and enforce performance budgets. Use [challenge](#challenge-a-passing-test-suite) to discover regressions a passing test suite would miss. Use [repair](#verify-a-repair) to generate a targeted fix or test an agent’s proposed diff against the same requirements.
+Use [audit](#audit-a-generated-project) to check product requirements against independent examples, find gaps in project tests and [check performance as input grows](#check-performance-as-input-grows). Use [challenge](#challenge-a-passing-test-suite) to discover regressions a passing test suite would miss. Use [repair](#verify-a-repair) to generate a targeted fix or test an agent’s proposed diff against the same requirements.
 
 ## Try it
 
@@ -86,9 +86,61 @@ The audit intentionally exits **1**. The project build and tests pass. Finding `
 - Supply `--spec` to override the root `alchemi.audit.json`. Without either, the audit drafts unverified claims from `README.md`. Use `--brief` to select a different Markdown document. Both formats are data only.
 - Each unique ID needs a title. Every case calls one exported function using positional JSON arguments. Expected values are required, including explicit `null`. Nested objects and arrays are compared by value. Async functions are supported. Use exact, representable JSON numbers.
 - `node` is the default. Use JS or TypeScript directly loadable by the pinned Node version. Declared root npm `build`, `typecheck` and `test` scripts run separately in fresh containers. The status measures the exit code. Recognized no-op scripts such as `exit 0` stay unverified. For Python, set `"runtime": "python"`, supply an importable module like `shop/cart.py`, use a Python image and name a module-level function. Select a [Python test framework](#check-python-projects) to run the project suite too.
-- Optional `maxMedianMs` runs five calls in one container with fresh arguments. Every result must match and the median call time must meet the budget. This excludes module load and container startup. Expect machine noise and shared module state. Without a budget Alchemi calls once.
+- Optional `maxMedianMs` runs five calls in one container with fresh arguments. Every result must match and the median call time must meet the budget. This excludes module load and container startup. Expect machine noise and shared module state. Without this budget the seed case runs once.
 - Optional source budgets apply to non-test modules. Bytes cover web and Python sources. Python contracts also enable Python syntax, function line limits and local import analysis. Import paths from tests indicate potential coverage. Aliases, computed imports and dynamic execution can escape this analysis. `--diff REV` adds changed files, dependent modules and affected tests to the full audit, including references to deleted files.
 - Combine audit with the same [report imports](#combine-existing-reports) and [trusted TypeScript compiler](#typescript-diagnostics) as scan. Review which external tools were selected. Imported results can be stale.
+
+### Check performance as input grows
+
+The [catalog fixture](fixtures/audit-catalog) passes its own tests but searches
+the entire list again for each ID. Try the following with the [local Node
+image and socket](#run-examples). The first command should exit **1** on a
+machine where the growth exceeds the budget. The second prints a patch only
+after two successful candidate audits. Neither command changes the project.
+
+```sh
+./target/release/alchemi audit fixtures/audit-catalog \
+  --docker-socket "$ALCHEMI_DOCKER_SOCKET" --sandbox-image "$ALCHEMI_SANDBOX_IMAGE" \
+  --format html > catalog.html
+./target/release/alchemi repair fixtures/audit-catalog \
+  --docker-socket "$ALCHEMI_DOCKER_SOCKET" --sandbox-image "$ALCHEMI_SANDBOX_IMAGE" \
+  --format patch > catalog.patch
+```
+
+Add an optional `scaling` object to a Node or Python function case.
+The [full example](fixtures/audit-catalog/alchemi.audit.json) starts with
+duplicate IDs, then checks three arrays of distinct IDs.
+
+```json
+{
+  "argument": 0,
+  "input": "range",
+  "sizes": [1500, 3000, 6000],
+  "expected": [1500, 3000, 6000],
+  "maxGrowth": 8,
+  "maxP95Ms": 8
+}
+```
+
+- Select a zero-based argument. For size `n`, `range` replaces an array with
+  integers from 0 through n−1, `cycle` repeats a nonempty array to length n,
+  and `size` replaces a nonnegative integer with n. Other arguments stay fixed.
+- Specify three increasing sizes from 1 through 32,768 and three corresponding
+  JSON answers. Provide at least one positive limit. Up to four cases may use
+  scaling. Each uses three of the 32 execution slots including the seed.
+- After the original case passes, two fresh containers each run three warm-ups
+  and 21 measured calls per size. Alchemi checks every result, including warm-ups.
+  `maxGrowth` limits the ratio of large to small call times, with a 0.1 ms floor
+  on the denominator. `maxP95Ms` limits the 95th percentile at the largest size.
+- A repeated timing breach produces `performance.scaling`. Conflicting or
+  borderline measurements stay unverified. Run on an idle machine with
+  representative data. Inspect the reported medians, p95, median absolute
+  deviations and individual samples before choosing budgets.
+
+The catalog repair replaces repeated searches with a `Set`. A growth fix must
+also improve the largest workload. Review memory use and input semantics,
+especially sparse arrays and `NaN`. See [measurement and repair
+criteria](docs/decisions/0010-workload-scaling.md) for a reproducible example.
 
 ### Check Python projects
 
@@ -256,7 +308,8 @@ and local rules. A repair must pass twice in fresh containers without new findin
 For your own project, use `--spec /path/to/acceptance.json` with an independently
 reviewed contract. Pass `--snapshot ID` from an audit using the same contract and image
 to reject stale inputs. Without `--patch`, Alchemi tries up to six small changes to
-numeric comparisons, form properties and overflowing fixed widths. To verify an
+numeric comparisons, form properties, overflowing fixed widths and repeated
+array searches when a scaling budget fails. To verify an
 agent's change, use `--patch file.diff` or `--patch -` for stdin. Use LF unified diffs
 with exact context, `--- a/path` and `+++ b/path` headers and `diff --git` separators
 between files. Both input and reconstructed output must fit 64 KiB. Change up to four
@@ -428,6 +481,7 @@ make check-mcp          # build and exercise the server with an SDK client
 docker pull python:3.13-alpine
 export ALCHEMI_PYTHON_IMAGE="$(docker image inspect --format '{{.Id}}' python:3.13-alpine)"
 make check-audit        # exercise Node and Python examples in Docker
+make check-scaling      # requires Node and Python images, the socket and locked MCP dependencies
 make check-python       # also requires ALCHEMI_PYTEST_IMAGE and locked MCP dependencies
 make check-browser      # with ALCHEMI_BROWSER_IMAGE and locked MCP dependencies installed
 make check-challenge    # requires Node and browser images, the socket and locked MCP dependencies

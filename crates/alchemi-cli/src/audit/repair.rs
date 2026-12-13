@@ -66,6 +66,7 @@ fn read_patch(path: &Path) -> Result<String> {
 struct Signals {
     numbers: Vec<f64>,
     form: bool,
+    scaling: bool,
     widths: Vec<u32>,
 }
 
@@ -88,11 +89,14 @@ fn targets(report: &Audit, spec: &spec::Contract, baseline: &Audit) -> BTreeMap<
                 continue;
             }
             for file in graph::reach(&graph, vec![c.module.clone()]) {
-                files
-                    .entry(file)
-                    .or_default()
-                    .numbers
-                    .extend(case.args.iter().filter_map(|v| v.as_f64()));
+                let signals = files.entry(file).or_default();
+                if old.scaling.as_ref().is_some_and(|m| m.timing_failure()) {
+                    signals.scaling = true;
+                } else {
+                    signals
+                        .numbers
+                        .extend(case.args.iter().filter_map(|v| v.as_f64()));
+                }
             }
         }
         for ((j, journey), old) in r.journeys.iter().zip(&req.journeys).zip(&prior.journeys) {
@@ -135,10 +139,19 @@ fn suggestions(original: &Files, targets: &BTreeMap<String, Signals>) -> Vec<Fil
             widths(source, &signals.widths)
         } else if file.ends_with(".py") && !signals.numbers.is_empty() {
             py.candidates(source, &signals.numbers).unwrap_or_default()
-        } else if syntax.supports(file) && (signals.form || !signals.numbers.is_empty()) {
-            syntax
-                .candidates(file, source, &signals.numbers, signals.form)
-                .unwrap_or_default()
+        } else if syntax.supports(file) {
+            let mut candidates = vec![];
+            if signals.scaling {
+                candidates.extend(syntax.distinct_counts(file, source).unwrap_or_default());
+            }
+            if signals.form || !signals.numbers.is_empty() {
+                candidates.extend(
+                    syntax
+                        .candidates(file, source, &signals.numbers, signals.form)
+                        .unwrap_or_default(),
+                );
+            }
+            candidates
         } else {
             continue;
         };
@@ -288,6 +301,10 @@ fn print(report: &Report, proof: Option<VerifiedRepair>, format: Format) -> Resu
                 "{}\nOriginal snapshot  {}",
                 report.reason, report.baseline.snapshot_id
             )?;
+            for (key, m) in &report.baseline.scaling {
+                writeln!(out, "  Original  {key}")?;
+                super::render::scaling(&mut out, m)?;
+            }
             for (i, t) in report.attempts.iter().enumerate() {
                 writeln!(
                     out,
@@ -301,6 +318,17 @@ fn print(report: &Report, proof: Option<VerifiedRepair>, format: Format) -> Resu
                 }
                 if !t.regressions.is_empty() {
                     writeln!(out, "  Regressed  {}", t.regressions.join(", "))?;
+                }
+                for (stage, run) in [
+                    ("Candidate", Some(&t.candidate)),
+                    ("Confirmation", t.confirmation.as_ref()),
+                ] {
+                    if let Some(run) = run {
+                        for (key, m) in &run.scaling {
+                            writeln!(out, "  {stage}  {key}")?;
+                            super::render::scaling(&mut out, m)?;
+                        }
+                    }
                 }
                 for added in &t.new_issues {
                     writeln!(

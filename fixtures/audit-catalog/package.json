@@ -1,0 +1,7 @@
+{
+  "name": "catalog-import",
+  "private": true,
+  "scripts": {
+    "test": "node --test"
+  }
+}

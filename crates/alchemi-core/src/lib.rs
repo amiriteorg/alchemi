@@ -3,6 +3,7 @@ pub mod audit;
 pub mod challenge;
 pub mod journey;
 pub mod repair;
+pub mod scaling;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};

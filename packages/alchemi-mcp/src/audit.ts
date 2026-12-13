@@ -1,3 +1,4 @@
+import { consistentMeasurement, measurement } from "./scaling.js";
 import { z } from "zod";
 
 // Project only explicitly supported fields. Leave free-form README/claim text,
@@ -13,6 +14,7 @@ export type Suite = z.infer<typeof suite>;
 
 const observation = z.object({
   module: path, export: z.string(), status, evidence: z.string(), samples: count,
+  scaling: measurement.optional(),
   medianMs: z.number().nullable(), maxMedianMs: z.number().nullable(),
 });
 
@@ -50,6 +52,13 @@ export const auditReport = z.object({
 });
 
 export function consistentChecks(report: z.infer<typeof auditReport>): boolean {
+  for (const r of report.requirements) {
+    for (const c of r.cases) {
+      if (c.scaling && (!report.image || !c.samples || c.status !== c.scaling.status ||
+          (c.status !== "passed" && (r.status === "passed" || report.verdict === "passed")) ||
+          !consistentMeasurement(c.scaling))) return false;
+    }
+  }
   if (report.runtime === "node") return report.checks.every(c => !c.suite);
   if (!report.checks.length) return true;
   const [check] = report.checks;

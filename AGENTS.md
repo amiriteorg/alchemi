@@ -51,6 +51,8 @@ with the local browser image, socket and locked MCP dependencies documented in t
 For repair changes, run `make check-repair` with the Node, Python and browser images.
 For challenge changes, run `make check-challenge` with the Node and browser images.
 For Python changes, run `make check-python` with the Python and pytest images, local socket and MCP dependencies.
+For workload scaling changes, run `make check-scaling` with the Node and Python images,
+local socket and locked MCP dependencies. See [ADR 0010](docs/decisions/0010-workload-scaling.md).
 CI, broader performance budgets, localization and design system are TBD.
 
 ## Security and operations

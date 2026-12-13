@@ -16,6 +16,8 @@ pub struct Run {
     pub snapshot_id: String,
     pub verdict: &'static str,
     pub outcomes: BTreeMap<String, Status>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub scaling: BTreeMap<String, crate::scaling::Measurement>,
     pub checks: BTreeMap<&'static str, Status>,
     pub blockers: usize,
 }
@@ -23,12 +25,17 @@ pub struct Run {
 impl Run {
     pub fn from_audit(a: &Audit) -> Self {
         let mut outcomes = BTreeMap::new();
+        let mut scaling = BTreeMap::new();
         for r in &a.requirements {
             if r.cases.is_empty() && r.journeys.is_empty() {
                 outcomes.insert(r.id.clone(), Status::Unverified);
             }
             for (i, c) in r.cases.iter().enumerate() {
-                outcomes.insert(format!("{} case {}", r.id, i + 1), c.status);
+                let key = format!("{} case {}", r.id, i + 1);
+                if let Some(data) = &c.scaling {
+                    scaling.insert(key.clone(), data.clone());
+                }
+                outcomes.insert(key, c.status);
             }
             for (i, j) in r.journeys.iter().enumerate() {
                 outcomes.insert(format!("{} journey {}", r.id, i + 1), j.status);
@@ -40,6 +47,7 @@ impl Run {
             snapshot_id: a.snapshot_id.clone(),
             verdict: a.verdict,
             outcomes,
+            scaling,
             checks: a.checks.iter().map(|c| (c.name, c.status)).collect(),
             blockers: a.summary.blockers,
         }
@@ -61,8 +69,16 @@ impl Run {
             && self.outcomes.values().any(|&s| s == Status::Failed)
     }
 
+    fn clears_scaling(&self, before: &Run) -> bool {
+        before
+            .scaling
+            .iter()
+            .all(|(key, m)| self.scaling.get(key).is_some_and(|a| a.clears(m)))
+    }
+
     fn green(&self, before: &Run) -> bool {
         self.verdict == "passed"
+            && self.clears_scaling(before)
             && self.blockers == 0
             && self.snapshot_id != before.snapshot_id
             && self.outcomes.keys().eq(before.outcomes.keys())
@@ -158,6 +174,8 @@ impl Attempt {
             "A previously passing check regressed."
         } else if !new_issues.is_empty() {
             "The change introduced findings."
+        } else if run.verdict == "passed" && !run.clears_scaling(&baseline) {
+            "The largest workload did not improve beyond measurement noise."
         } else if !run.green(&baseline) {
             "The change did not clear the audit."
         } else {
@@ -246,6 +264,7 @@ mod tests {
             skipped_tests: None,
             snapshot_id: snapshot.into(),
             verdict: "passed",
+            scaling: BTreeMap::new(),
             outcomes: BTreeMap::from([("A".into(), Status::Passed)]),
             checks: BTreeMap::from([("test", Status::Passed)]),
             blockers: 0,
@@ -300,6 +319,8 @@ mod tests {
                         samples: 1,
                         median_ms: None,
                         max_median_ms: None,
+                        scaling: None,
+                        output_mismatch: !passed,
                     }],
                 }],
                 checks: vec![],

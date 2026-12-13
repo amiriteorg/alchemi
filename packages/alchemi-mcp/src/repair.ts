@@ -1,3 +1,4 @@
+import { clearsScaling, consistentMeasurement, measurement, sameWorkloads, type Measurements } from "./scaling.js";
 import { createHash } from "node:crypto";
 import { z } from "zod";
 
@@ -5,6 +6,7 @@ const id = z.string().regex(/^[a-f0-9]{64}$/);
 const status = z.enum(["passed", "failed", "unverified"]);
 const run = z.strictObject({
   suiteId: id.optional(), skippedTests: z.number().int().nonnegative().optional(), snapshotId: id, verdict: z.enum(["passed", "failed", "incomplete"]),
+  scaling: z.record(z.string(), measurement).optional(),
   outcomes: z.record(z.string(), status), checks: z.record(z.string(), status),
   blockers: z.number().int().nonnegative(),
 });
@@ -29,17 +31,24 @@ function submissionId(diff: string): string {
 
 export function consistentRepair(
   report: z.infer<typeof repairReport>, code: number, snapshot: string, image: string, diff: string, suiteId?: string,
+  audited: Measurements = {},
 ): boolean {
   const { baseline, attempts, verdict, verified } = report;
   if (code !== { verified: 0, rejected: 1, incomplete: 2 }[verdict] || verified !== (verdict === "verified") ||
       report.image !== image || baseline.snapshotId !== snapshot || report.submissionId !== submissionId(diff)) return false;
+  for (const item of [baseline, ...attempts.flatMap(a => [a.candidate, a.confirmation])]) {
+    if (item && Object.entries(item.scaling ?? {}).some(([key, m]) =>
+        item.outcomes[key] !== m.status || !consistentMeasurement(m))) return false;
+  }
   if (!verified) return true;
+  if (!sameWorkloads(audited, baseline.scaling ?? {})) return false;
   if (baseline.suiteId !== suiteId || (suiteId && (!baseline.checks.test || baseline.skippedTests !== 0))) return false;
   const trial = attempts[0];
   if (!trial || !trial.confirmation || trial.regressions.length || trial.newIssues.length ||
       baseline.verdict !== "failed" || !Object.values(baseline.outcomes).includes("failed") ||
       [...Object.values(baseline.outcomes), ...Object.values(baseline.checks)].includes("unverified")) return false;
   const passed = (after: typeof baseline) => after.verdict === "passed" && !after.blockers &&
+    clearsScaling(baseline.scaling ?? {}, after.scaling ?? {}) &&
     after.snapshotId !== snapshot && after.suiteId === suiteId && (!suiteId || after.skippedTests === 0) && (["outcomes", "checks"] as const).every(group =>
       Object.keys(after[group]).length === Object.keys(baseline[group]).length &&
       Object.keys(baseline[group]).every(key => after[group][key] === "passed"));

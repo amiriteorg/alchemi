@@ -99,6 +99,9 @@ fn text(out: &mut impl Write, a: &Audit) -> io::Result<()> {
                 write!(out, "  {ms:.3} ms (n={})", c.samples)?;
             }
             writeln!(out)?;
+            if let Some(data) = &c.scaling {
+                scaling(out, data)?;
+            }
         }
         for (index, j) in r.journeys.iter().enumerate() {
             writeln!(
@@ -173,4 +176,43 @@ fn text(out: &mut impl Write, a: &Audit) -> io::Result<()> {
         out,
         "\nResults apply only to the listed checks and examples."
     )
+}
+
+pub(super) fn scaling(
+    out: &mut impl Write,
+    m: &alchemi_core::scaling::Measurement,
+) -> io::Result<()> {
+    write!(
+        out,
+        "    Workload {:?} {:?}  {:?}",
+        m.input, m.sizes, m.reason
+    )?;
+    if let Some(max) = m.max_growth {
+        write!(out, "  growth limit {max}x")?;
+    }
+    if let Some(max) = m.max_p95_ms {
+        write!(out, "  p95 limit {max} ms")?;
+    }
+    writeln!(out)?;
+    for (i, run) in m.runs.iter().enumerate() {
+        let [lo, hi] = run.growth_interval;
+        writeln!(
+            out,
+            "    Run {}  growth {:.2}x [{lo:.2}, {hi:.2}]",
+            i + 1,
+            run.growth
+        )?;
+        for level in &run.levels {
+            writeln!(
+                out,
+                "      {:5}  median {:.3}  p95 {:.3}  MAD {:.3} ms (n={})",
+                level.size,
+                level.median_ms,
+                level.p95_ms,
+                level.mad_ms,
+                level.samples_ms.len()
+            )?;
+        }
+    }
+    Ok(())
 }

@@ -5,6 +5,7 @@ mod execute;
 mod graph;
 mod render;
 pub mod repair;
+mod scaling;
 mod spec;
 mod suite;
 
@@ -342,15 +343,39 @@ impl Project {
                 }
             }
         }
-        if checks
+        let passed_tests = checks
             .iter()
-            .any(|c| c.name == "test" && c.status == Status::Passed)
-        {
-            for req in &requirements {
-                for (index, case) in req.cases.iter().enumerate() {
-                    if case.status != Status::Failed || case.samples == 0 {
-                        continue;
-                    }
+            .any(|c| c.name == "test" && c.status == Status::Passed);
+        for req in &requirements {
+            for (index, case) in req.cases.iter().enumerate() {
+                if let Some(scale) = &case.scaling
+                    && scale.timing_failure()
+                {
+                    let measured = scale
+                        .runs
+                        .iter()
+                        .map(|r| {
+                            format!("{:.2}× growth, {:.3} ms p95", r.growth, r.levels[2].p95_ms)
+                        })
+                        .collect::<Vec<_>>()
+                        .join(" / ");
+                    issues.push(Issue {
+                        priority: Priority::Blocker,
+                        rule: "performance.scaling".into(),
+                        file: case.module.clone(),
+                        line: 1,
+                        title: "Workload exceeded its performance budget twice".into(),
+                        evidence: format!(
+                            "{} example {} · {} to {} items · {measured}",
+                            req.id,
+                            index + 1,
+                            scale.sizes[0],
+                            scale.sizes[2]
+                        ),
+                        action: scale.evidence(),
+                    });
+                }
+                if passed_tests && case.output_mismatch {
                     let affected = graph.affected(BTreeSet::from([case.module.clone()]));
                     let action = match affected.tests.first() {
                         Some(path) => format!(

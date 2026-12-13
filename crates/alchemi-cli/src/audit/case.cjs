@@ -11,7 +11,7 @@ for (const [file, text] of Object.entries(files)) {
 async function invoke() {
   const fs = require("node:fs");
   const { pathToFileURL } = require("node:url");
-  const { module: file, export: key, args, samples } = JSON.parse(fs.readFileSync(0, "utf8"));
+  const { module: file, export: key, args, samples, batches, order } = JSON.parse(fs.readFileSync(0, "utf8"));
   const mod = await import(pathToFileURL(file));
   const fn = Object.hasOwn(mod, key) ? mod[key] : mod.default?.[key];
   if (typeof fn !== "function") throw Error();
@@ -23,7 +23,7 @@ async function invoke() {
     return v;
   });
   for (let i = 0; i < samples; i++) {
-    const input = structuredClone(args);
+    const input = structuredClone(order ? batches[order[i]] : args);
     const start = now();
     const result = await fn(...input);
     durations.push(Number(now() - start) / 1e6);

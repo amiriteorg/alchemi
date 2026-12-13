@@ -6,7 +6,15 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Alchemi · Repository audit</title>
 <style nonce="@NONCE@">
-@STYLE@</style>
+@STYLE@
+.scaling{margin-top:16px;background:var(--paper);padding:14px;border-radius:8px}
+.trials{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,350px),1fr));gap:18px}
+.trials table{border-collapse:collapse;width:100%;font:12px/1.6 ui-monospace,Menlo,monospace;text-align:right}
+.trials caption{text-align:left;margin:12px 0 6px;font-weight:bold}
+.trials td,.trials th{padding:5px 2px;border-top:1px solid var(--line)}
+.trials th:first-child{text-align:left}
+.trials details{margin-bottom:0;padding:8px 12px;font-size:13px}
+</style>
 </head>
 <body>
 <header><b class="brand">Alchemi</b><small id="snapshot"></small><button id="print">Print report</button></header>
@@ -65,6 +73,36 @@ function line(parent, state, title, caption) {
   row.append(tag(state),body);
   return row;
 }
+function scalingView(m) {
+  const panel=el("div",null,"scaling"), trials=el("div",null,"trials");
+  const limits=[];
+  if(m.maxGrowth) limits.push("Growth limit "+m.maxGrowth+"×");
+  if(m.maxP95Ms) limits.push("p95 limit "+m.maxP95Ms+" ms at size "+m.sizes[2]);
+  panel.append(el("h3","Workload scaling · "+m.input),el("p",limits.join("  /  ")));
+  const ms=v=>v<0.001 && v>0?"<0.001":v.toFixed(3);
+  m.runs.forEach((run,i)=>{
+    const card=el("div"), table=el("table"), samples=el("details");
+    const span=run.growthInterval.map(x=>x.toFixed(2)).join("–");
+    table.append(el("caption","Run "+(i+1)+" · "+run.growth.toFixed(2)+"× growth ("+span+"×)"));
+    const headings=el("tr");
+    for(const label of ["Size","Median","p95","MAD"]) headings.append(el("th",label));
+    table.append(headings);
+    samples.append(el("summary","Individual times (ms)","row"));
+    for(const level of run.levels) {
+      const row=el("tr");
+      row.append(el("th",level.size));
+      for(const value of [level.medianMs,level.p95Ms,level.madMs]) row.append(el("td",ms(value)));
+      table.append(row);
+      samples.append(el("strong","Size "+level.size),el("p",level.samplesMs.map(ms).join(" · "),"mono"));
+    }
+    card.append(table,samples);
+    trials.append(card);
+  });
+  if(m.runs.length) panel.append(el("small",m.warmups+" warm-ups and "+m.runs[0].levels[0].samplesMs.length+
+    " samples per size in ms · MAD is median absolute deviation"),trials,
+    hint("Growth compares the largest and smallest workloads with a "+m.floorMs+" ms floor on the smallest time. Parentheses show the middle range of paired ratios."));
+  return panel;
+}
 function claim(r) {
   const box=el("details");
   box.open = r.status !== "passed";
@@ -79,7 +117,8 @@ function claim(r) {
     const top=el("div",null,"row");
     top.append(el("code","#"+(i+1)+"  "+c.module+" / "+c.export),tag(c.status));
     row.append(top,el("p",c.evidence));
-    if(c.samples) row.append(el("small",c.medianMs.toFixed(3)+" ms median · "+count(c.samples,"sample")+(c.maxMedianMs ? " · limit "+c.maxMedianMs+" ms" : "")));
+    if(c.samples) row.append(el("small",(c.scaling?"Seed · ":"")+c.medianMs.toFixed(3)+" ms median · "+count(c.samples,"sample")+(c.maxMedianMs ? " · limit "+c.maxMedianMs+" ms" : "")));
+    if(c.scaling) row.append(scalingView(c.scaling));
     box.append(row);
   });
   journeys.forEach((j,i)=>{

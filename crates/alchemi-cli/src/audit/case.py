@@ -32,8 +32,9 @@ try:
         sys.exit(125)
     function = getattr(module, request["export"])
     values, durations = [], []
-    for _ in range(request["samples"]):
-        args = copy.deepcopy(request["args"])
+    for i in range(request["samples"]):
+        source = request["batches"][request["order"][i]] if "order" in request else request["args"]
+        args = copy.deepcopy(source)
         start = time.perf_counter_ns()
         value = function(*args)
         if inspect.isawaitable(value):

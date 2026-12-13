@@ -122,6 +122,7 @@ fn validate(contract: &Contract) -> Result<()> {
     );
     let mut ids = HashSet::new();
     let mut count = 0;
+    let mut sweeps = 0;
     for req in &contract.requirements {
         ensure!(
             (1..=64).contains(&req.id.len())
@@ -140,7 +141,10 @@ fn validate(contract: &Contract) -> Result<()> {
         );
         for journey in &req.journeys {
             count += 1;
-            ensure!(count <= 32, "limit of 32 cases and journeys exceeded");
+            ensure!(
+                count <= 32,
+                "limit of 32 case, journey and scaling runs exceeded"
+            );
             ensure!(
                 contract.runtime == Runtime::Node,
                 "browser journeys require the Node runtime"
@@ -149,6 +153,12 @@ fn validate(contract: &Contract) -> Result<()> {
         }
         for case in &req.cases {
             count += 1;
+            if let Some(config) = &case.scaling {
+                super::scaling::validate(case, config)?;
+                count += alchemi_core::scaling::RUNS;
+                sweeps += 1;
+                ensure!(sweeps <= 4, "limit of four scaling cases exceeded");
+            }
             ensure!(count <= 32, "limit of 32 cases exceeded");
             ensure!(
                 sources::valid_relative_path(&case.module)

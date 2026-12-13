@@ -10,12 +10,23 @@ pub type Files = BTreeMap<String, String>;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Reply {
-    values: Vec<Value>,
-    durations: Vec<f64>,
+pub(super) struct Reply {
+    pub(super) values: Vec<Value>,
+    pub(super) durations: Vec<f64>,
 }
 
-fn matches_value(a: &Value, b: &Value) -> bool {
+impl Reply {
+    pub(super) fn valid(&self, samples: usize) -> bool {
+        self.values.len() == samples
+            && self.durations.len() == samples
+            && self
+                .durations
+                .iter()
+                .all(|n| n.is_finite() && *n >= 0.0 && *n <= 10000.0)
+    }
+}
+
+pub(super) fn matches_value(a: &Value, b: &Value) -> bool {
     match (a, b) {
         (Value::Array(a), Value::Array(b)) => {
             a.len() == b.len() && a.iter().zip(b).all(|(x, y)| matches_value(x, y))
@@ -48,6 +59,8 @@ fn observe(
         samples: 0,
         median_ms: None,
         max_median_ms: case.max_median_ms,
+        scaling: None,
+        output_mismatch: false,
     };
     if !files.contains_key(case.module.as_str()) {
         result.evidence =
@@ -72,13 +85,7 @@ fn observe(
         }
         Err(_) => None,
     };
-    let Some(reply) = reply.as_mut().filter(|r| {
-        r.values.len() == samples
-            && r.durations.len() == samples
-            && r.durations
-                .iter()
-                .all(|n| n.is_finite() && *n >= 0.0 && *n <= 10000.0)
-    }) else {
+    let Some(reply) = reply.as_mut().filter(|r| r.valid(samples)) else {
         result.evidence = unavailable.into();
         return result;
     };
@@ -92,6 +99,7 @@ fn observe(
         .find(|value| !matches_value(value, &case.expect))
     {
         result.status = Status::Failed;
+        result.output_mismatch = true;
         result.evidence = match (&case.expect, actual) {
             (Value::Number(a),Value::Number(b))=>format!("Expected {a}, received {b}. Check the boundary and reproduce this result."),
             _=>"The returned JSON differs from the expected result. Check the returned type and fields.".into(),
@@ -103,6 +111,12 @@ fn observe(
         result.evidence = format!(
             "Median {median:.3} ms exceeds {limit} ms. Profile this call with the same input."
         );
+    } else if let Some(config) = &case.scaling {
+        let scale = super::scaling::measure(runtime, case, config, files, runner);
+        result.status = scale.status;
+        result.output_mismatch = !scale.mismatch_sizes.is_empty();
+        result.evidence = scale.evidence();
+        result.scaling = Some(scale);
     } else {
         result.status = Status::Passed;
         result.evidence = "All returned values matched the expected JSON.".into();
