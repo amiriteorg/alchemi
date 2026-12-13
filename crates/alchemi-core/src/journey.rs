@@ -96,6 +96,76 @@ pub struct ExpectedText {
     #[serde(flatten)]
     pub target: Target,
     pub text: String,
+    #[serde(
+        default,
+        deserialize_with = "starting_text",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub from: Option<String>,
+}
+
+// An explicit null must never silently remove the control run.
+fn starting_text<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    String::deserialize(d).map(Some)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Transition {
+    pub step: usize,
+    pub action: &'static str,
+    pub control_ms: Option<u32>,
+    pub checks: Vec<ChangeCheck>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChangeCheck {
+    pub assertion: usize,
+    pub reference: String,
+    pub before: Status,
+    pub after: Status,
+    pub without_action: Status,
+}
+
+impl Journey {
+    pub fn changes(&self) -> bool {
+        self.expect.iter().any(|e| e.from.is_some())
+    }
+
+    pub fn transition(&self) -> Option<Transition> {
+        if !self.changes() {
+            return None;
+        }
+        let (index, action) = self.steps.iter().enumerate().rev().find_map(|(i, step)| {
+            let action = match step {
+                Step::Click(_) => "click",
+                Step::Fill(_) => "fill",
+                Step::Press { .. } => "press",
+                Step::WaitFor(_) => return None,
+            };
+            Some((i, action))
+        })?;
+        let checks = self
+            .expect
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| e.from.is_some())
+            .map(|(i, e)| ChangeCheck {
+                assertion: i + 1,
+                reference: e.target.reference(i + 1),
+                before: Status::Unverified,
+                after: Status::Unverified,
+                without_action: Status::Unverified,
+            })
+            .collect();
+        Some(Transition {
+            step: index + 1,
+            action,
+            control_ms: None,
+            checks,
+        })
+    }
 }
 
 #[derive(Copy, Clone, Serialize, Deserialize)]
@@ -135,11 +205,12 @@ impl Journey {
             .iter()
             .map(|a| selector(a.target.kind()))
             .collect();
-        steps
-            .iter()
-            .chain(&assertions)
-            .any(|s| !matches!(s.by.as_str(), "id" | "key"))
-            .then_some(Selectors { steps, assertions })
+        (self.changes()
+            || steps
+                .iter()
+                .chain(&assertions)
+                .any(|s| !matches!(s.by.as_str(), "id" | "key")))
+        .then_some(Selectors { steps, assertions })
     }
 }
 
@@ -155,6 +226,8 @@ pub struct JourneyResult {
     pub mismatches: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub selectors: Option<Selectors>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub transition: Option<Transition>,
     pub load_ms: Option<u32>,
     pub max_load_ms: Option<u32>,
     pub lcp_ms: Option<u32>,

@@ -55,6 +55,11 @@ check-scaling: build-mcp
 	"$(CARGO)" test --locked -p alchemi-cli --test scaling -- --ignored --test-threads=1
 	node --test packages/alchemi-mcp/test/scaling.mjs
 
+.PHONY: check-transitions
+check-transitions: build-mcp
+	"$(CARGO)" test --locked -p alchemi-cli --test transitions -- --ignored --test-threads=1
+	node --test packages/alchemi-mcp/test/transitions.mjs
+
 .PHONY: check-locators
 check-locators: build-mcp
 	"$(CARGO)" test --locked -p alchemi-cli --test locators -- --ignored --test-threads=1

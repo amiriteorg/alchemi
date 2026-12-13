@@ -217,7 +217,7 @@ async function explorePage(page, options, stats, size) {
   return {effect:before.digest === after.digest ? "unchanged" : "responded"};
 }
 
-async function run(browser, { files, page: entry, viewport, steps, targets, explore }) {
+async function run(browser, { files, page: entry, viewport, steps, targets, explore, probe, holdMs }) {
   const mobile = viewport === "mobile";
   const size = mobile ? { width:390, height:844 } : { width:1440, height:900 };
   const context = await browser.newContext({
@@ -274,8 +274,13 @@ async function run(browser, { files, page: entry, viewport, steps, targets, expl
   const overflow = () => page.evaluate(width =>
     Math.max(0, document.documentElement.scrollWidth - width), size.width);
   let overflowPx = await overflow();
-  let stepProblem = null;
+  let stepProblem = null, before, triggered;
   for (const step of steps) {
+    if (probe && completedSteps === probe.index) {
+      before = [];
+      for (const i of probe.targets) before.push(await visibleText(target(targets[i])));
+      triggered = performance.now();
+    }
     try {
       switch (step.action) {
         case "fill": await target(step).fill(step.value); break;
@@ -290,6 +295,7 @@ async function run(browser, { files, page: entry, viewport, steps, targets, expl
       break;
     }
   }
+  if (holdMs && !stepProblem) await new Promise(resolve => setTimeout(resolve,holdMs));
   await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
   if (new URL(page.url()).origin !== origin) throw Error();
   overflowPx = Math.max(overflowPx, await overflow());
@@ -300,8 +306,9 @@ async function run(browser, { files, page: entry, viewport, steps, targets, expl
     texts.push(text);
     assertionProblems.push(stepProblem || text !== null ? null : await problem(locator));
   }
+  const elapsedMs = before && !stepProblem ? Math.ceil(performance.now()-triggered) : undefined;
   const measurements = await measure(page);
-  return { loadMs, overflowPx, completedSteps, stepProblem, assertionProblems, texts, pageErrors, blockedRequests, loaded:[...loaded], ...measurements };
+  return { before, elapsedMs, loadMs, overflowPx, completedSteps, stepProblem, assertionProblems, texts, pageErrors, blockedRequests, loaded:[...loaded], ...measurements };
 }
 
 async function main() {

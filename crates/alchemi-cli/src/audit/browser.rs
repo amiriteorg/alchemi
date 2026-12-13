@@ -1,3 +1,4 @@
+mod transition;
 use crate::{sandbox::Runner, sources};
 use alchemi_core::{
     audit::{Issue, Priority, Status},
@@ -39,6 +40,8 @@ pub(super) fn read(path: &Path, file: &str) -> Result<String> {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct Reply {
+    before: Option<Vec<Option<String>>>,
+    elapsed_ms: Option<u32>,
     completed_steps: usize,
     step_problem: Option<Problem>,
     assertion_problems: Vec<Option<Problem>>,
@@ -57,16 +60,30 @@ struct Reply {
 type Assets<'a> = BTreeMap<&'a str, &'a str>;
 
 fn request(j: &Journey, files: &Assets) -> serde_json::Value {
-    serde_json::json!({
+    let mut data = serde_json::json!({
         "files":files,"page":j.page,"viewport":j.viewport,"steps":j.steps,
         "targets":j.expect.iter().map(|e|&e.target).collect::<Vec<_>>(),
-    })
+    });
+    if let Some(t) = j.transition() {
+        data["probe"] = serde_json::json!({"index":t.step-1,"targets":t.checks.iter().map(|c|c.assertion-1).collect::<Vec<_>>()});
+    }
+    data
 }
 
-fn collect(j: &Journey, files: &Assets, runner: &Runner) -> Option<Reply> {
-    let bytes = runner.journey(&request(j, files).to_string()).ok()?;
+fn collect(j: &Journey, files: &Assets, runner: &Runner, hold: Option<u32>) -> Option<Reply> {
+    let mut data = request(j, files);
+    if let Some(ms) = hold {
+        data["holdMs"] = ms.into();
+    }
+    let bytes = runner.journey(&data.to_string()).ok()?;
     let reply: Reply = serde_json::from_slice(&bytes).ok()?;
+    let probe = j
+        .transition()
+        .filter(|t| reply.completed_steps >= t.step - 1);
     (reply.completed_steps <= j.steps.len()
+        && reply.before.as_ref().map(Vec::len) == probe.as_ref().map(|t| t.checks.len())
+        && reply.elapsed_ms.is_some() == (probe.is_some() && reply.step_problem.is_none())
+        && reply.elapsed_ms.is_none_or(|ms| ms <= 10000)
         && reply.loaded.contains(&j.page)
         && reply
             .loaded
@@ -130,6 +147,7 @@ pub(super) fn observe(
         assertions: j.expect.len(),
         mismatches: vec![],
         selectors: j.selectors(),
+        transition: j.transition(),
         load_ms: None,
         lcp_ms: None,
         max_lcp_ms: j.max_lcp_ms,
@@ -154,11 +172,14 @@ pub(super) fn observe(
             "Supply a local browser image and Docker socket to run this journey.".into();
         return result;
     };
-    let Some(reply) = collect(j, assets, runner) else {
+    let Some(reply) = collect(j, assets, runner, None) else {
         result.evidence =
             "Browser unavailable. Check the image, engine, response size and deadline.".into();
         return result;
     };
+    if let Some(proof) = &mut result.transition {
+        transition::observe(proof, j, &reply, assets, runner);
+    }
     result.loaded_assets = Some(reply.loaded.into_iter().collect());
     result.completed_steps = reply.completed_steps;
     result.load_ms = Some(reply.load_ms);
@@ -246,6 +267,36 @@ pub(super) fn observe(
                     "Reproduce the journey and check the rendered value and event handler.",
                 );
             }
+        }
+    }
+    let mut missing_control = false;
+    if let Some(proof) = &result.transition {
+        for check in &proof.checks {
+            if check.before == Status::Failed {
+                add(
+                    Priority::Blocker,
+                    "browser.before",
+                    "The initial state missed the requirement",
+                    format!(
+                        "Assertion {} failed before step {}.",
+                        check.assertion, proof.step
+                    ),
+                    "Check the initial display and whether an earlier step already changed it.",
+                );
+            }
+            if check.without_action == Status::Failed {
+                add(
+                    Priority::Blocker,
+                    "browser.control",
+                    "The starting state did not hold without the action",
+                    format!(
+                        "Assertion {} failed with step {} omitted.",
+                        check.assertion, proof.step
+                    ),
+                    "Inspect automatic updates, timers and default content. Repeat with the control unchanged.",
+                );
+            }
+            missing_control |= check.without_action == Status::Unverified;
         }
     }
     if reply.overflow_px > 0 {
@@ -339,6 +390,10 @@ pub(super) fn observe(
     if !failures.is_empty() {
         result.status = Status::Failed;
         result.evidence = failures.join(" ");
+    } else if missing_control {
+        result.evidence =
+            "No usable replay without the action. Check the browser, requests and control duration."
+                .into();
     } else if j.max_lcp_ms.is_some() && reply.lcp_ms.is_none()
         || j.max_layout_shift.is_some() && reply.layout_shift.is_none()
     {
@@ -347,7 +402,12 @@ pub(super) fn observe(
         result.evidence = "Blocked requests left this journey incomplete.".into();
     } else {
         result.status = Status::Passed;
-        result.evidence = "Visible results matched. No blocking browser findings.".into();
+        result.evidence = if result.transition.is_some() {
+            "The visible result changed as expected and the starting state held without the action."
+                .into()
+        } else {
+            "Visible results matched. No blocking browser findings.".into()
+        };
     }
     result
 }

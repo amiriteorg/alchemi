@@ -135,7 +135,7 @@ fn parse(text: &str) -> Result<Vec<Item>> {
         }
         while let Some((n, _)) = lines.next_if(|(_, s)| *s == "```journey") {
             let parsed = scenario::parse(&mut lines, n)?;
-            examples += parsed.trace.viewports.len();
+            examples += parsed.trace.viewports.len() * (1 + usize::from(parsed.journey.changes()));
             ensure!(
                 examples <= 32,
                 "checklist example limits exceeded at line {n}"

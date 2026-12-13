@@ -1,0 +1,11 @@
+--- a/draft.mjs
++++ b/draft.mjs
+@@ -5 +5,7 @@
+-save.addEventListener("click", () => {});
++title.addEventListener("input", () => {
++  state.textContent = "Unsaved";
++});
++save.addEventListener("click", () => {
++  localStorage.setItem("draft-title", title.value);
++  state.textContent = "Saved";
++});

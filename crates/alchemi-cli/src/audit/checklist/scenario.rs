@@ -71,10 +71,13 @@ fn step(text: &str) -> Option<Step> {
 
 fn assertion(text: &str) -> Option<ExpectedText> {
     let (target, rest) = target(text)?;
-    Some(ExpectedText {
-        target,
-        text: literal(rest.strip_prefix(" shows ")?)?,
-    })
+    let (from, text) = if let Some(value) = rest.strip_prefix(" changes from ") {
+        let (start, rest) = quoted(value)?;
+        (Some(start), literal(rest.strip_prefix(" to ")?)?)
+    } else {
+        (None, literal(rest.strip_prefix(" shows ")?)?)
+    };
+    Some(ExpectedText { target, from, text })
 }
 
 pub(super) fn parse<'a>(
@@ -153,6 +156,7 @@ pub(super) fn parse<'a>(
             ensure!(journey.expect.len() < 8, "too many assertions at line {n}");
             trace.assertions.push(ChecklistAssertion {
                 line: n,
+                change: expected.from.is_some(),
                 id: expected.target.reference(trace.assertions.len() + 1),
             });
             journey.expect.push(expected);

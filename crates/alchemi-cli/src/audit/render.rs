@@ -420,6 +420,18 @@ fn text(out: &mut impl Write, a: &Audit) -> io::Result<()> {
                 j.status,
                 j.evidence
             )?;
+            if let Some(t) = &j.transition {
+                for c in &t.checks {
+                    writeln!(
+                        out,
+                        "    Assertion {}   Before {} {:?}   After {:?}   Without step {} {:?}",
+                        c.assertion, t.action, c.before, c.after, t.step, c.without_action
+                    )?;
+                }
+                if let Some(ms) = t.control_ms {
+                    writeln!(out, "    Separate replay   {ms} ms without step {}", t.step)?;
+                }
+            }
             if let Some(s) = entry.and_then(|e| {
                 e.scenarios.iter().find(|s| {
                     (s.first_journey..s.first_journey + s.viewports.len()).contains(&(index + 1))
@@ -435,7 +447,15 @@ fn text(out: &mut impl Write, a: &Audit) -> io::Result<()> {
                         )?;
                     }
                     for check in &s.assertions {
-                        if j.mismatches.contains(&check.id) {
+                        if j.mismatches.contains(&check.id)
+                            || j.transition.as_ref().is_some_and(|t| {
+                                t.checks.iter().any(|c| {
+                                    c.reference == check.id
+                                        && [c.before, c.without_action]
+                                            .contains(&alchemi_core::audit::Status::Failed)
+                                })
+                            })
+                        {
                             writeln!(
                                 out,
                                 "    Failed assertion at line {} ({})",

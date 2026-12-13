@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "requirements": [{
+    "id": "FINAL",
+    "title": "The editor displays a confirmation",
+    "journeys": [{
+      "page": "index.html",
+      "viewport": "desktop",
+      "steps": [
+        {"action":"fill","label":"Title","value":"Spring notes"},
+        {"action":"click","role":"button","name":"Save draft"}
+      ],
+      "expect": [{"role":"status","name":"Draft state","text":"Saved"}]
+    }]
+  }]
+}

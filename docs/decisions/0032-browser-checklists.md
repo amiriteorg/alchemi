@@ -74,3 +74,9 @@ new dependencies, persisted data or runner protocol changes are needed.
 [ADR 0033](0033-accessible-targets.md) extends both JSON and checklist
 journeys with literal labels and roles. For these targets the runner
 receives the selector, and reports use assertion numbers in place of IDs.
+
+## Change assertions
+
+[ADR 0034](0034-browser-transitions.md) adds an optional starting value
+to a visible text assertion. It requires a separate control run per
+viewport. Existing final text checks keep their original meaning.

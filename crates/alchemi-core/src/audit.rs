@@ -406,6 +406,8 @@ pub struct ChecklistStep {
 #[derive(Clone, PartialEq, Eq, Serialize)]
 pub struct ChecklistAssertion {
     pub line: usize,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub change: bool,
     pub id: String,
 }
 

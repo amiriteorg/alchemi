@@ -350,7 +350,7 @@ pub(super) fn validate(contract: &Contract) -> Result<()> {
             ensure!(count <= 32, "limit of 32 execution slots exceeded");
         }
         for journey in &req.journeys {
-            count += 1;
+            count += 1 + usize::from(journey.changes());
             ensure!(
                 count <= 32,
                 "limit of 32 case, journey and scaling runs exceeded"
@@ -502,8 +502,22 @@ fn validate_journey(journey: &alchemi_core::journey::Journey) -> Result<()> {
             );
         }
     }
+    ensure!(
+        !journey.changes() || journey.transition().is_some(),
+        "a change requires a click, fill or key press"
+    );
     let mut targets = HashSet::new();
     for assertion in &journey.expect {
+        if let Some(from) = &assertion.from {
+            ensure!(
+                !from.trim().is_empty()
+                    && from.len() <= 2048
+                    && !from
+                        .split_whitespace()
+                        .eq(assertion.text.split_whitespace()),
+                "a change requires two distinct visible texts"
+            );
+        }
         ensure!(
             valid_target(&assertion.target, true)
                 && targets.insert(&assertion.target)

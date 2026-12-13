@@ -13,6 +13,7 @@ The default scan checks JavaScript, TypeScript, JSX, and TSX locally with Tree-s
 | SARIF or GitHub review comments | [Match source files](#match-sarif-to-the-checkout), [group findings by line](#review-sarif-and-github-comments-together) and [challenge tests at the reviewed lines](#challenge-tests-at-review-locations). |
 | A suggested edit on a pull request | [Test one inline suggestion](#verify-an-inline-suggestion) and compare the original, edit and repeat. |
 | A web feature with acceptance criteria | [Test the same flow on desktop and mobile](#test-a-browser-flow-from-a-checklist) directly from Markdown. |
+| A button that looks successful even when broken | [Check the result before, after and without the action](#verify-that-an-action-changes-the-result). |
 | A form with no stable element IDs | [Check labels, buttons and displayed results](#check-a-page-without-html-ids) on both screens. |
 | A generated site with no test plan | [Explore pages and controls](#explore-a-site-without-a-contract) on phone and desktop. |
 | A product brief, checklist or README | [Audit](#audit-a-generated-project) the [README promises](#check-readme-promises), [checklist](#audit-the-original-checklist) and [documented calls](#check-readme-examples). |
@@ -300,8 +301,9 @@ against both screens and the original calculation.
   [labels and roles](#check-a-page-without-html-ids). Keep titles free
   of private data because they appear in local reports.
 - This is a [strict checklist format](docs/decisions/0032-browser-checklists.md).
-  The browser limits apply, and a paired scenario uses two of the 32
-  available execution slots. Unsupported lines stop conversion.
+  The browser limits apply. A paired scenario uses two of the 32
+  available execution slots, or four with a
+  [change assertion](#verify-that-an-action-changes-the-result). Unsupported lines stop conversion.
 
 ### Write a contract
 
@@ -926,6 +928,60 @@ Reports show the target kind and an assertion number such as `@1` for
 a non-ID mismatch. Drafts contain the actual strings. See
 [supported roles and evidence](docs/decisions/0033-accessible-targets.md).
 
+### Verify that an action changes the result
+
+The [draft editor](fixtures/save-draft) displays “Saved” even when its
+button does nothing. A [final text check](fixtures/checklists/draft.json)
+passes. Add a [change assertion](fixtures/checklists/draft.md) to check
+the starting state and repeat the setup without pressing the button.
+
+````md
+- [x] `SAVE` The save button updates the draft indicator
+
+  ```journey
+  Given I open "index.html" on desktop and mobile
+  When I fill label "Title" with "Spring notes"
+  And I click button "Save draft"
+  Then status "Draft state" changes from "Unsaved" to "Saved"
+  ```
+````
+
+With the [browser image and socket](#check-behavior-in-a-browser), try the
+original check, then verify the stronger requirement and a proposed fix.
+
+```sh
+draft_check() {
+  operation=$1
+  shift
+  ./target/release/alchemi "$operation" fixtures/save-draft \
+    --spec fixtures/checklists/draft.json --sandbox-image "$ALCHEMI_BROWSER_IMAGE" \
+    --docker-socket "$ALCHEMI_DOCKER_SOCKET" "$@"
+}
+draft_check audit
+draft_check audit --checklist fixtures/checklists/draft.md --format html > draft.html || test $? = 1
+draft_check repair --checklist fixtures/checklists/draft.md \
+  --patch fixtures/checklists/draft.patch --format patch > save.patch
+```
+
+Open `draft.html` and select **View checks**. The final text matches on
+both screens. **Before click** fails because the editor already claims
+success. **Without click** fails because a fresh browser shows the same
+success without using the button. The verified patch updates the
+indicator on edit and save. This example checks the visible indicator.
+It does not check whether data survives a reload.
+
+For JSON add `from` to an existing text assertion, for example
+`{"role":"status","name":"Draft state","from":"Unsaved","text":"Saved"}`.
+Use a stable target that is visible in both states. The two values must
+differ after whitespace normalization.
+
+Alchemi checks the last click, fill or key press. Trailing waits can
+synchronize the final result. Each viewport uses two execution slots,
+one for the full flow and one for the replay. A missing replay cannot
+pass. The [timing window and evidence limits](docs/decisions/0034-browser-transitions.md)
+matter for asynchronous pages. Use ordinary `shows` when only the final
+state matters.
+
 ### Explore a site without a contract
 
 Use `explore` when you have generated HTML but no list of expected results.
@@ -1520,6 +1576,8 @@ For [browser scenarios](#test-a-browser-flow-from-a-checklist), the agent
 also receives action types, assertion references and viewport results.
 [Label and role checks](#check-a-page-without-html-ids) include selector
 kinds and lookup failures. The label and name strings stay out of MCP evidence.
+The agent receives separate before, after and replay outcomes for
+[change assertions](#verify-that-an-action-changes-the-result).
 Use the browser image for these checks. The same checklist applies to
 repairs and mutation challenges.
 
@@ -1920,6 +1978,7 @@ make check-examples     # requires Node and Python images, the socket and locked
 make check-openapi      # requires Node and Python images, the socket and locked MCP dependencies
 make check-schemas      # requires Node and Python images, the socket and locked MCP dependencies
 make check-api          # requires Node and Python images, the socket and locked MCP dependencies
+make check-transitions  # requires the browser image, socket and locked MCP dependencies
 make check-locators     # requires the browser image, socket and locked MCP dependencies
 make check-scenarios    # requires the browser image, socket and locked MCP dependencies
 make check-checklist    # requires Node and Python images, the socket and locked MCP dependencies

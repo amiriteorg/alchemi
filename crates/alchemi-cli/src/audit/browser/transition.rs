@@ -1,0 +1,106 @@
+//! A final value alone does not establish a transition. Never send either answer to Chromium.
+use super::{Assets, Reply, collect, normalized};
+use crate::sandbox::Runner;
+use alchemi_core::{
+    audit::Status,
+    journey::{Journey, Transition},
+};
+
+fn compare(text: &Option<String>, expected: &str) -> Status {
+    if text.as_deref().map(normalized) == Some(normalized(expected)) {
+        Status::Passed
+    } else {
+        Status::Failed
+    }
+}
+
+// Replay just the setup. The control request cannot perform the trigger or
+// continue through waits that depend on the trigger.
+fn replay(j: &Journey, proof: &Transition) -> Journey {
+    let mut setup = j.clone();
+    setup.steps.truncate(proof.step - 1);
+    setup.expect.retain(|e| e.from.is_some());
+    for e in &mut setup.expect {
+        e.from = None;
+    }
+    setup
+}
+
+pub(super) fn observe(
+    proof: &mut Transition,
+    j: &Journey,
+    primary: &Reply,
+    assets: &Assets,
+    runner: &Runner,
+) {
+    let Some(before) = &primary.before else {
+        return;
+    };
+    for (check, initial) in proof.checks.iter_mut().zip(before) {
+        let index = check.assertion - 1;
+        let expected = &j.expect[index];
+        check.before = compare(
+            initial,
+            expected.from.as_deref().expect("transition requires from"),
+        );
+        if primary.step_problem.is_none() {
+            check.after = compare(&primary.texts[index], &expected.text);
+        }
+    }
+    // A stopped journey already failed. Do not assign a result to an unrun control.
+    let Some(elapsed) = primary.elapsed_ms.filter(|ms| *ms <= 2500) else {
+        return;
+    };
+    let hold = elapsed.max(100);
+    proof.control_ms = Some(hold);
+    let Some(control) = collect(&replay(j, proof), assets, runner, Some(hold)) else {
+        return;
+    };
+    if control.step_problem.is_some() || control.page_errors > 0 || control.blocked_requests > 0 {
+        return;
+    }
+    for (check, text) in proof.checks.iter_mut().zip(&control.texts) {
+        let from = j.expect[check.assertion - 1]
+            .from
+            .as_deref()
+            .expect("transition requires from");
+        check.without_action = compare(text, from);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::request;
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn both_requests_hide_the_answers_and_only_the_main_run_gets_the_trigger() {
+        let j: Journey = serde_json::from_value(json!({
+            "page":"index.html","viewport":"mobile",
+            "steps":[
+                {"action":"fill","id":"title","value":"demo"},
+                {"action":"press","key":"Enter"},
+                {"action":"waitFor","id":"ready"}
+            ],
+            "expect":[
+                {"id":"summary","text":"PRIVATE_static"},
+                {"id":"result","from":"PRIVATE_start","text":"PRIVATE_end"}
+            ]
+        }))
+        .unwrap();
+        let data = request(&j, &Assets::new());
+        assert_eq!(data["probe"], json!({"index":1,"targets":[1]}));
+        assert_eq!(data["steps"][1]["key"], "Enter");
+        let setup = replay(&j, &j.transition().unwrap());
+        let control = request(&setup, &Assets::new());
+        assert!(control.get("probe").is_none());
+        assert_eq!(control["targets"], json!([{"id":"result"}]));
+        assert_eq!(
+            control["steps"],
+            json!([{"action":"fill","id":"title","value":"demo"}])
+        );
+        assert!(!data.to_string().contains("PRIVATE_"));
+        assert!(!control.to_string().contains("PRIVATE_"));
+    }
+}
