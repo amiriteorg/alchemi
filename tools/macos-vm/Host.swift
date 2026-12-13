@@ -103,7 +103,7 @@ struct Base {
               throw WorkerError.invalid
             }
             try Frame(code: stage.rawValue, body: input).send(to: channel)
-            return try Frame.receive(from: channel, limit: stage.isScript ? 0 : Frame.outputLimit)
+            return try Frame.receive(from: channel, limit: stage.outputLimit)
           }
           guard [0, 20, 22, 23, 124, 125].contains(result.code) else { throw WorkerError.invalid }
           try await vm.stop()
@@ -128,7 +128,7 @@ struct Base {
       guard args.count == 4, args[1].hasPrefix("/"),
         let stage = Stage.allCases.first(where: { $0.name == args[3] })
       else { throw WorkerError.invalid }
-      alarm(115)
+      alarm(stage == .swiftBuild ? 410 : 115)
       let base = Base(directory: URL(fileURLWithPath: args[1]))
       let directory = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
         .appendingPathComponent(UUID().uuidString)

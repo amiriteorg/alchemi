@@ -222,7 +222,7 @@ fn input(data: &str, stage: &str) -> Result<(std::fs::File, u64)> {
         "build" | "typecheck" | "test" => 0,
         "node" | "node-tests" | "python" | "python-tests" | "browser" | "node-api"
         | "python-api" => 65536,
-        name if analyzer(name) => 2 * 1024 * 1024,
+        name if analyzer(name) || name == "swift-build" => 2 * 1024 * 1024,
         _ => bail!("unsupported stage"),
     };
     let mut stdin = tempfile::tempfile()?;
@@ -234,6 +234,10 @@ fn input(data: &str, stage: &str) -> Result<(std::fs::File, u64)> {
 impl Runner for Docker {
     fn execute(&self, temp: &TempDir, data: &str, stage: &str) -> Result<(ExitStatus, Vec<u8>)> {
         let (stdin, limit) = input(data, stage)?;
+        ensure!(
+            stage != "swift-build",
+            "Swift builds require the macOS worker"
+        );
         if self.isolation == Isolation::Rootless {
             let mut info = self.docker(temp);
             info.args([
@@ -293,7 +297,11 @@ impl Runner for MacVm {
             .stdin(stdin)
             .stdout(Stdio::null())
             .stderr(Stdio::null());
-        run(command, Duration::from_secs(120), limit)
+        run(
+            command,
+            Duration::from_secs(if stage == "swift-build" { 420 } else { 120 }),
+            limit,
+        )
     }
 }
 

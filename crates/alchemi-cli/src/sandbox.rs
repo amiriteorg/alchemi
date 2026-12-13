@@ -263,7 +263,10 @@ impl Runner {
     }
 
     pub fn analyze(&self, data: &str, stage: &str) -> Result<String> {
-        ensure!(analyzer(stage), "unsupported scanner");
+        ensure!(
+            analyzer(stage) || stage == "swift-build",
+            "unsupported scanner"
+        );
         let (status, bytes) = self.engine.execute(&tempdir()?, data, stage)?;
         ensure!(status.success(), "scanner stage failed");
         String::from_utf8(bytes).context("invalid scanner encoding")
