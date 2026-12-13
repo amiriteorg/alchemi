@@ -1,4 +1,6 @@
+mod agent;
 mod analyzers;
+mod patch;
 mod report;
 mod sources;
 
@@ -23,6 +25,9 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Internal, single-request bridge for the stdio MCP server.
+    #[command(hide = true)]
+    McpRequest { root: PathBuf },
     /// Check JavaScript, TypeScript and JSX. Exit 0 clean, 1 findings, 2 incomplete.
     Scan {
         /// Directory to scan. In diff mode use the repository root.
@@ -45,12 +50,23 @@ enum Format {
 }
 
 fn run() -> Result<ExitCode> {
-    let Command::Scan {
-        path,
-        diff,
-        format,
-        analyzers,
-    } = Cli::parse().command;
+    match Cli::parse().command {
+        Command::McpRequest { root } => agent::run(&root),
+        Command::Scan {
+            path,
+            diff,
+            format,
+            analyzers,
+        } => scan(path, diff, format, analyzers),
+    }
+}
+
+fn scan(
+    path: PathBuf,
+    diff: Option<String>,
+    format: Format,
+    analyzers: analyzers::Analyzers,
+) -> Result<ExitCode> {
     let root = path
         .canonicalize()
         .with_context(|| format!("cannot open {}", path.display()))?;

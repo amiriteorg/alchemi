@@ -14,3 +14,10 @@ build:
 check-typescript:
 	@test -n "$$TYPESCRIPT" || { echo "Set TYPESCRIPT to the absolute path of lib/typescript.js"; exit 2; }
 	"$(CARGO)" test --locked -p alchemi-cli --test typescript -- --ignored
+
+.PHONY: build-mcp check-mcp
+build-mcp: build
+	npm --prefix packages/alchemi-mcp run build
+
+check-mcp: build
+	npm --prefix packages/alchemi-mcp test

@@ -13,6 +13,8 @@ MIT OR Apache-2.0. Reviewers, work tracker, supported platform matrix and privac
 - `crates/alchemi-adapters` implements syntax checks and report normalization. Keep filesystem, Git
   and compiler execution in `crates/alchemi-cli`. See [ADR 0001](docs/decisions/0001-local-scan.md)
   and [ADR 0002](docs/decisions/0002-external-diagnostics.md).
+- `packages/alchemi-mcp` owns the stdio transport and session cache. Keep repository access in
+  the Rust CLI and never mark a static preview verified. See [ADR 0003](docs/decisions/0003-stdio-mcp.md).
 - `fixtures/` contains intentional findings. Update CLI contract tests with changes to
   [documented output and exit codes](README.md). Never emit an unverified patch.
 - `assets/icon.svg` is used by the README. Keep that relative link valid.
@@ -27,6 +29,8 @@ Run `make build` for an optimized build, `make check` for formatting, Clippy and
 `TYPESCRIPT` set to the trusted compiler module for real compiler tests and
 `./.agents/bin/eng security` for standalone scans. The initial local target is under
 two seconds for the three fixture projects together, excluding compilation.
+For MCP changes, install locked dependencies with `npm ci --prefix packages/alchemi-mcp --ignore-scripts`
+and run `make check-mcp` for the real stdio client tests.
 CI, broader performance budgets, localization and design system are TBD.
 
 ## Security and operations

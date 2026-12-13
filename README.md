@@ -49,6 +49,46 @@ To disable a check, create an optional `.alchemi.toml` in the directory being sc
 disabled_rules = ["alchemi.quality.debugger"]
 ```
 
+## Use with a coding agent
+
+Build the optional stdio MCP server with Node 22 or later, npm, and the Rust prerequisites above.
+
+```sh
+npm ci --prefix packages/alchemi-mcp --ignore-scripts
+make build-mcp
+```
+
+For clients that use `mcpServers`, add this entry to the client configuration. Replace both example paths with absolute paths. The first points into this Alchemi installation. The second selects a trusted Git checkout with at least one commit.
+
+```json
+{
+  "mcpServers": {
+    "alchemi": {
+      "command": "node",
+      "args": [
+        "/absolute/path/to/alchemi/packages/alchemi-mcp/dist/server.js",
+        "--root",
+        "/absolute/path/to/your/project"
+      ]
+    }
+  }
+}
+```
+
+The client starts the process. It communicates over stdin and stdout. There is no port or background service to manage. The server finds the release binary in this checkout by default. To use a different installation, append `--binary` and the absolute path to the matching Alchemi executable.
+
+| Tool | Arguments | Result |
+| --- | --- | --- |
+| `alchemi_check_diff` | Optional `paths` array of exact relative file names and optional `depth` of `"fast"` | Number of changed web files scanned and their built-in findings |
+| `alchemi_explain_finding` | `findingId` from the last check | Evidence, impact and guidance for that finding |
+| `alchemi_verify_patch` | `findingId` and `unifiedDiff` for the same file | In-memory syntax and finding comparison, including the number of new findings |
+
+Try asking your agent to **check my changes, explain the first finding, and preview a fix without editing files**. A scan includes staged, unstaged and untracked sources against HEAD. Omitting `paths` or passing an empty array selects all matching changes. Specify up to 100 file paths to narrow a large scan. More than 200 findings returns an error. Start a new check after edits or a server restart.
+
+**Patch checks are static previews.** Use a single unified diff of at most 64 KiB with `--- a/path` and `+++ b/path` headers, LF line separators and exact context. The server rejects stale source, policy changes and mismatched patches. It never writes the edit. A clean preview still returns `verified: false`, with build and test results set to `null`. It cannot establish that the project builds or that the change is safe to apply.
+
+Only use the server with a trusted Git configuration. Your MCP client receives file paths, symbols and findings. Review its data-sharing settings. See [the server design](docs/decisions/0003-stdio-mcp.md) for limits and trust boundaries.
+
 ## TypeScript diagnostics
 
 Pass the path to a **trusted** TypeScript compiler module with Node on your PATH. For example, from a checkout with TypeScript installed in `node_modules` you can check the included fixture.
@@ -97,9 +137,10 @@ Inputs are limited to 2 MiB per report and 10,000 external findings in total. Ou
 make check   # formatting, Clippy, unit and end-to-end tests
 make build   # optimized binary
 make check-typescript   # optional, requires Node and TYPESCRIPT as above
+make check-mcp          # build and exercise the server with an SDK client
 ```
 
-See the [architecture decision](docs/decisions/0001-local-scan.md) and [fixture tests](crates/alchemi-cli/tests/scan.rs). The [external diagnostics decision](docs/decisions/0002-external-diagnostics.md) describes the trust boundaries. An MCP interface, sandbox patch verification and browser-based UX checks are planned.
+See the [architecture decision](docs/decisions/0001-local-scan.md) and [fixture tests](crates/alchemi-cli/tests/scan.rs). The [external diagnostics decision](docs/decisions/0002-external-diagnostics.md) describes the trust boundaries. Sandboxed builds and tests for patch verification and browser-based UX checks are planned.
 
 ## License
 

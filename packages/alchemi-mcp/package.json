@@ -1,0 +1,22 @@
+{
+  "name": "@amiriteorg/alchemi-mcp",
+  "version": "0.1.0",
+  "description": "Local stdio MCP server for Alchemi",
+  "private": true,
+  "license": "MIT OR Apache-2.0",
+  "type": "module",
+  "bin": { "alchemi-mcp": "./dist/server.js" },
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "npm run build && node --test test/*.test.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.5",
+    "typescript": "5.9.3"
+  }
+}

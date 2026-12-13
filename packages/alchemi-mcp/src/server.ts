@@ -1,0 +1,155 @@
+#!/usr/bin/env node
+import { execFile } from "node:child_process";
+import { isAbsolute } from "node:path";
+import { fileURLToPath } from "node:url";
+import { parseArgs } from "node:util";
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
+import { z } from "zod";
+
+const { values } = parseArgs({
+  options: { root: { type: "string" }, binary: { type: "string" } },
+});
+const root = values.root ?? "";
+const executable = process.platform === "win32" ? "alchemi.exe" : "alchemi";
+const binary = values.binary ?? fileURLToPath(new URL("../../../target/release/" + executable, import.meta.url));
+if (!root || !isAbsolute(root) || !isAbsolute(binary)) {
+  console.error("Usage: alchemi-mcp --root /absolute/git/root [--binary /absolute/path/to/alchemi]");
+  process.exit(2);
+}
+
+const id = z.string().regex(/^[a-f0-9]{64}$/);
+const path = z.string().min(1).max(4096);
+const finding = z.strictObject({
+  id, ruleId: z.string(), layer: z.literal("deterministic"),
+  severity: z.enum(["critical", "high", "medium", "low"]),
+  category: z.enum(["quality", "accessibility", "security", "efficiency", "ux"]),
+  confidence: z.number().min(0).max(1),
+  location: z.strictObject({
+    file: path, startLine: z.number().int().positive(), endLine: z.number().int().positive(),
+    symbol: z.string().optional(), route: z.string().optional(),
+  }),
+  title: z.string(), evidence: z.string(), impact: z.string(),
+});
+const scan = z.strictObject({
+  filesScanned: z.number().int().nonnegative(), findings: z.array(finding).max(200),
+});
+const bridgeScan = scan.extend({ snapshots: z.record(z.string(), id) });
+const preview = z.strictObject({
+  findingId: id, file: path, scope: z.literal("single-file-static"),
+  applies: z.literal(true), syntaxPassed: z.literal(true), findingResolved: z.boolean(),
+  newFindingsIntroduced: z.number().int().nonnegative(), remainingFindings: z.number().int().nonnegative(),
+  verified: z.literal(false), buildPassed: z.null(), testsPassed: z.null(), limitations: z.string(),
+});
+
+function failure(message: string): CallToolResult {
+  return { isError: true, content: [{ type: "text", text: message }] };
+}
+
+function success(data: Record<string, unknown>): CallToolResult {
+  return { structuredContent: data, content: [{ type: "text", text: JSON.stringify(data) }] };
+}
+
+// All subprocess arguments come from launch configuration. Tool data goes through stdin.
+class ToolError extends Error {}
+let active = false;
+const shutdown = new AbortController();
+async function request(
+  input: Record<string, unknown>, signal: AbortSignal,
+  handle: (response: unknown) => CallToolResult,
+): Promise<CallToolResult> {
+  if (active) return failure("A scan is running. Retry after it completes.");
+  active = true;
+  try {
+    const output = await new Promise<string>((resolve, reject) => {
+      const child = execFile(binary, ["mcp-request", root], {
+        timeout: 30_000, maxBuffer: 1024 * 1024, encoding: "utf8",
+        signal: AbortSignal.any([signal, shutdown.signal]),
+        env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, GIT_TERMINAL_PROMPT: "0" },
+      }, (error, stdout) => {
+        if (error) reject(new ToolError("Alchemi could not finish. Check the binary, narrow paths, or retry."));
+        else resolve(stdout);
+      });
+      // A child that exits early may close the pipe before the write completes.
+      child.stdin?.on("error", () => reject(new ToolError("Alchemi closed its input pipe.")));
+      child.stdin?.end(JSON.stringify(input));
+    });
+    const data: unknown = JSON.parse(output);
+    const error = z.strictObject({ error: z.string() }).safeParse(data);
+    if (error.success) return failure(error.data.error);
+    return handle(data);
+  } catch (error) {
+    return failure(error instanceof ToolError ? error.message : "Unexpected response from the Alchemi binary.");
+  } finally {
+    active = false;
+  }
+}
+
+const server = new McpServer({ name: "alchemi", version: "0.1.0" });
+const annotations = { readOnlyHint: true, destructiveHint: false, openWorldHint: false };
+const latest = new Map<string, { finding: z.infer<typeof finding>; snapshot: string }>();
+const unknownFinding = "Unknown or expired finding. Run alchemi_check_diff first.";
+
+server.registerTool("alchemi_check_diff", {
+  description: "Check staged, unstaged and untracked web files against HEAD. Replaces this session's findings.",
+  annotations,
+  inputSchema: z.strictObject({
+    paths: z.array(path).max(100).optional().describe("Exact relative file paths. Omit for all changed web sources."),
+    depth: z.literal("fast").optional().describe("Built-in syntax rules only."),
+  }),
+  outputSchema: scan,
+}, async ({ paths }, { signal }) => {
+  if (active) return failure("A scan is running. Retry after it completes.");
+  latest.clear();
+  return request({ operation: "check", paths: paths ?? [] }, signal, raw => {
+    const { snapshots, ...result } = bridgeScan.parse(raw);
+    for (const row of result.findings) {
+      if (!snapshots[row.location.file]) return failure("Missing source snapshot. Check the Alchemi binary.");
+    }
+    for (const row of result.findings) {
+      latest.set(row.id, { finding: row, snapshot: snapshots[row.location.file]! });
+    }
+    return success(result);
+  });
+});
+
+const guidance = new Map([
+  ["alchemi.quality.debugger", "Remove the debugger statement and run the affected workflow."],
+  ["alchemi.quality.focused-test", "Remove .only from the test or suite and run the whole test file."],
+  ["alchemi.accessibility.img-alt", "Describe the image's purpose in alt text. Use an empty alt only for decorative images."],
+]);
+
+server.registerTool("alchemi_explain_finding", {
+  description: "Explain a finding from the last diff check, with its location, evidence, impact and guidance.",
+  annotations,
+  inputSchema: z.strictObject({ findingId: id }),
+  outputSchema: z.strictObject({ finding, guidance: z.string() }),
+}, ({ findingId }) => {
+  const entry = latest.get(findingId);
+  if (!entry) return failure(unknownFinding);
+  const row = entry.finding;
+  return success({ finding: row, guidance: guidance.get(row.ruleId) ?? row.title });
+});
+
+server.registerTool("alchemi_verify_patch", {
+  description: "Preview a single-file unified diff in memory. Rechecks syntax and built-in rules only. No edits, builds or tests. Always returns verified=false.",
+  annotations,
+  inputSchema: z.strictObject({
+    findingId: id,
+    unifiedDiff: z.string().min(1).max(65536).describe("At most 64 KiB with --- a/path and +++ b/path headers and exact context."),
+  }),
+  outputSchema: preview,
+}, async ({ findingId, unifiedDiff }, { signal }) => {
+  const entry = latest.get(findingId);
+  if (!entry) return failure(unknownFinding);
+  if (Buffer.byteLength(unifiedDiff) > 65536) return failure("Diff exceeds 64 KiB.");
+  return request({
+    operation: "preview", file: entry.finding.location.file,
+    findingId, snapshot: entry.snapshot, unifiedDiff,
+  }, signal, raw => success(preview.parse(raw)));
+});
+
+const transport = new StdioServerTransport(process.stdin, process.stdout, { maxBufferSize: 512 * 1024 });
+process.stdin.once("end", () => { shutdown.abort(); void server.close(); });
+await server.connect(transport);
