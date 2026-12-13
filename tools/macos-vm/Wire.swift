@@ -3,7 +3,7 @@ import Foundation
 // One request per VM. Both ends know the operation table. No command strings on the wire.
 enum Stage: UInt8, CaseIterable {
   case build = 1
-  case typecheck, test, node, python, nodeTests, pythonTests, nodeAPI, pythonAPI, swiftBuild
+  case typecheck, test, node, python, nodeTests, pythonTests, nodeAPI, pythonAPI, swiftBuild, xcodeTest
 
   var name: String {
     switch self {
@@ -17,10 +17,12 @@ enum Stage: UInt8, CaseIterable {
     case .nodeAPI: "node-api"
     case .pythonAPI: "python-api"
     case .swiftBuild: "swift-build"
+    case .xcodeTest: "xcode-test"
     }
   }
 
-  var outputLimit: Int { self == .swiftBuild ? 2 * 1024 * 1024 : isScript ? 0 : Frame.outputLimit }
+  var usesXcode: Bool { self == .swiftBuild || self == .xcodeTest }
+  var outputLimit: Int { usesXcode ? 2 * 1024 * 1024 : isScript ? 0 : Frame.outputLimit }
   var isScript: Bool { self == .build || self == .typecheck || self == .test }
 }
 

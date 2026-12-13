@@ -13,6 +13,7 @@ pub mod review;
 pub mod scaling;
 pub mod strengthen;
 pub mod table;
+pub mod xcode;
 
 use serde::Serialize;
 use sha2::{Digest, Sha256};

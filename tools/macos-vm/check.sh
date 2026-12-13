@@ -6,10 +6,11 @@ trap 'rm -rf "$scratch"' EXIT
 for target in Host WireTests; do
     xcrun swiftc -swift-version 6 -warnings-as-errors -O Wire.swift "$target.swift" -o "$scratch/$target"
 done
-for target in Guest BuildTests; do
-    xcrun swiftc -swift-version 6 -warnings-as-errors -O Wire.swift SwiftBuild.swift SwiftDiagnostics.swift "$target.swift" -o "$scratch/$target"
+for target in Guest BuildTests XcodeTests; do
+    xcrun swiftc -swift-version 6 -warnings-as-errors -O Wire.swift SwiftBuild.swift SwiftDiagnostics.swift XcodeTest.swift "$target.swift" -o "$scratch/$target"
 done
 "$scratch/BuildTests"
+"$scratch/XcodeTests"
 "$scratch/WireTests"
 cd "$scratch"
 mkdir base work

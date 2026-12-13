@@ -2,6 +2,8 @@ import Foundation
 
 @main struct WireTests {
   static func main() throws {
+    precondition(Stage.swiftBuild.rawValue == 10 && Stage.xcodeTest.rawValue == 11)
+    precondition(Stage.xcodeTest.outputLimit == 2 * 1024 * 1024)
     for stage in Stage.allCases {
       let frame = Frame(code: stage.rawValue, body: Data(stage.name.utf8))
       let channel = Pipe()

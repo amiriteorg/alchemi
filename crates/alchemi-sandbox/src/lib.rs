@@ -49,6 +49,10 @@ pub fn analyzer(stage: &str) -> bool {
     )
 }
 
+fn uses_xcode(stage: &str) -> bool {
+    matches!(stage, "swift-build" | "xcode-test")
+}
+
 fn validate(image: &str, socket: &std::path::Path) -> Result<()> {
     ensure!(
         image.strip_prefix("sha256:").is_some_and(|s| s.len() == 64
@@ -222,7 +226,7 @@ fn input(data: &str, stage: &str) -> Result<(std::fs::File, u64)> {
         "build" | "typecheck" | "test" => 0,
         "node" | "node-tests" | "python" | "python-tests" | "browser" | "node-api"
         | "python-api" => 65536,
-        name if analyzer(name) || name == "swift-build" => 2 * 1024 * 1024,
+        name if analyzer(name) || uses_xcode(name) => 2 * 1024 * 1024,
         _ => bail!("unsupported stage"),
     };
     let mut stdin = tempfile::tempfile()?;
@@ -234,10 +238,7 @@ fn input(data: &str, stage: &str) -> Result<(std::fs::File, u64)> {
 impl Runner for Docker {
     fn execute(&self, temp: &TempDir, data: &str, stage: &str) -> Result<(ExitStatus, Vec<u8>)> {
         let (stdin, limit) = input(data, stage)?;
-        ensure!(
-            stage != "swift-build",
-            "Swift builds require the macOS worker"
-        );
+        ensure!(!uses_xcode(stage), "Xcode stages require the macOS worker");
         if self.isolation == Isolation::Rootless {
             let mut info = self.docker(temp);
             info.args([
@@ -299,7 +300,7 @@ impl Runner for MacVm {
             .stderr(Stdio::null());
         run(
             command,
-            Duration::from_secs(if stage == "swift-build" { 420 } else { 120 }),
+            Duration::from_secs(if uses_xcode(stage) { 420 } else { 120 }),
             limit,
         )
     }
@@ -317,6 +318,27 @@ mod tests {
         assert_eq!(input("{}", "test").unwrap().1, 0);
         assert_eq!(input("{}", "python-api").unwrap().1, 65536);
         assert_eq!(input("{}", "swiftlint").unwrap().1, 2 * 1024 * 1024);
+    }
+
+    #[test]
+    fn xcode_is_mac_only() {
+        let temp = tempdir().unwrap();
+        let docker = Docker::new(
+            format!("sha256:{}", "a".repeat(64)),
+            temp.path().into(),
+            Isolation::Docker,
+        )
+        .unwrap();
+        for stage in ["swift-build", "xcode-test"] {
+            assert_eq!(input("{}", stage).unwrap().1, 2 * 1024 * 1024);
+            assert!(
+                docker
+                    .execute(&temp, "{}", stage)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("macOS worker")
+            );
+        }
     }
 
     #[cfg(unix)]

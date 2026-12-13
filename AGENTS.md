@@ -53,6 +53,11 @@ MIT OR Apache-2.0. Reviewers, work tracker, supported platform matrix and privac
   Run `cargo test --locked -p alchemi-cli --test swift_build`, `make check-macos-vm` with
   the trusted test binary and `make check-swift-build` on a provisioned Mac. Keep project
   builds in the disposable VM. Never send compiler prose or declaration names to the host.
+- [ADR 0053](docs/decisions/0053-xcode-tests.md) covers Xcode test evidence.
+  Run `cargo test --locked -p alchemi-cli --test xcode_test`, `make check-macos-vm`
+  with `ALCHEMI_TEST_IOS=1` and `make check-xcode-test` on a provisioned Mac.
+  Only fixed synthetic worker tests may run on the host. Require matching suites
+  in two fresh guests and keep assertion messages inside the guest.
 - [ADR 0050](docs/decisions/0050-suggest-only-ci.md) covers committed CI and the Action.
   Use `make check-ci check-review check-github-review check-mcp` with the documented
   images and socket. Run the trusted reviewer outside the proposed checkout.

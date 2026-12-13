@@ -35,6 +35,10 @@ import Foundation
     try FileManager.default.createDirectory(
       at: work, withIntermediateDirectories: false,
       attributes: [.posixPermissions: 0o700])
+    if stage == .xcodeTest {
+      alarm(300)
+      return Frame(code: 0, body: try XcodeTest.execute(request.body, work: work))
+    }
     if stage == .swiftBuild {
       alarm(300)
       return Frame(code: 0, body: try SwiftBuild.execute(request.body, work: work))
@@ -52,7 +56,7 @@ import Foundation
     }
     let node = URL(fileURLWithPath: "/opt/alchemi/bin/node")
     switch stage {
-    case .swiftBuild: throw WorkerError.invalid
+    case .swiftBuild, .xcodeTest: throw WorkerError.invalid
     case .build, .typecheck, .test:
       process.executableURL = node
       process.arguments = ["-e", try source("sandbox.cjs"), stage.name]

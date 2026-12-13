@@ -206,3 +206,8 @@ check-swift-build:
 .PHONY: check-ci
 check-ci: build
 	node --test packages/alchemi-action/run.test.mjs
+
+.PHONY: check-xcode-test
+check-xcode-test:
+	@test -n "$$ALCHEMI_MACOS_BUNDLE" && test -n "$$ALCHEMI_MACOS_IMAGE" || { echo "Set ALCHEMI_MACOS_BUNDLE and ALCHEMI_MACOS_IMAGE"; exit 2; }
+	"$(CARGO)" test --locked --release -p alchemi-cli --test xcode_test -- --include-ignored --test-threads=1
