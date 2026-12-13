@@ -35,6 +35,7 @@ dependencies = [
  "alchemi-core",
  "alchemi-graph",
  "alchemi-router",
+ "alchemi-sandbox",
  "anyhow",
  "clap",
  "ignore",
@@ -69,6 +70,14 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "alchemi-sandbox"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "tempfile",
 ]
 
 [[package]]
