@@ -520,7 +520,41 @@ fn operation_filters_distinguish_missing_examples_from_static_checks() {
             {"page":"index.html","viewport":"mobile",
              "steps":[{"action":"click","id":"section-1"},{"action":"fill","id":"query","value":"no matches"},
                  {"action":"click","id":"review-omissions"}],
-             "expect":[{"id":"results-0","text":"Requirements (1)"},{"id":"gap-OAS-1-GET","text":"Provide a JSON example for every response or one bodyless status."}]},
+             "expect":[{"id":"results-0","text":"Requirements (1)"},{"id":"gap-OAS-1-GET","text":"Provide a JSON example per response, a single JSON schema response or a bodyless status."}]},
+            {"page":"index.html","viewport":"desktop",
+             "steps":[{"action":"click","id":"review-openapi"},{"action":"fill","id":"query","value":"POST"}],
+             "expect":[{"id":"results-0","text":"Requirements (1)"}]}
+        ]}]}),
+    );
+    let result = audit(dir.path(), true, 0);
+    for journey in result["requirements"][0]["journeys"].as_array().unwrap() {
+        assert_eq!(journey["accessibility"], json!([]));
+        assert_eq!(journey["overflowPx"], 0);
+        assert_eq!(journey["blockedRequests"], 0);
+    }
+}
+
+#[test]
+#[ignore = "checks schema controls and redacted positions in isolated Chromium"]
+fn response_schema_checks_can_be_found_without_exposing_payloads() {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures");
+    let output = Command::new(env!("CARGO_BIN_EXE_alchemi"))
+        .arg("audit")
+        .arg(fixtures.join("shipping-node"))
+        .arg("--openapi")
+        .arg(fixtures.join("reports/shipping-schema.openapi.json"))
+        .args(["--handler", "src/quote.mjs:handler", "--format", "html"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    let dir = tempdir().unwrap();
+    fs::write(dir.path().join("index.html"), output.stdout).unwrap();
+    save(
+        dir.path(),
+        &json!({"version":1,"requirements":[{"id":"SCHEMA","title":"Review documented responses","journeys":[
+            {"page":"index.html","viewport":"mobile",
+             "steps":[{"action":"click","id":"review-openapi"},{"action":"fill","id":"query","value":"schemaCheck"}],
+             "expect":[{"id":"results-0","text":"Requirements (2)"}]},
             {"page":"index.html","viewport":"desktop",
              "steps":[{"action":"click","id":"review-openapi"},{"action":"fill","id":"query","value":"POST"}],
              "expect":[{"id":"results-0","text":"Requirements (1)"}]}

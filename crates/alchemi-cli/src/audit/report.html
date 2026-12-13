@@ -42,6 +42,14 @@
 .operation .failed strong{color:var(--red)}
 .operation li>p{margin:0;grid-column:2/-1}
 .operation .tag{justify-self:end}
+.schema{display:flex;align-items:baseline;gap:6px 12px;flex-wrap:wrap;font-size:14px}
+.schema code{font-size:13px;color:var(--ink)}
+.schema .failed{color:var(--red)}
+.schema .passed{color:var(--green)}
+.schema .unverified{color:var(--gold)}
+.schema small{flex-basis:100%}
+#review-schema-failures{color:var(--red)}
+.sequence .schema{margin-bottom:0}
 @media(max-width:600px){
   .operation li{grid-template-columns:1fr 1fr;padding:12px}
   .operation .tag{grid-row:1;grid-column:2}
@@ -332,12 +340,15 @@ function checklistView() {
 }
 const operations=new Map(report.openapi?.entries.map(e=>[e.requirementId,e]));
 const omissions=new Set([...operations.keys()].filter(id=>operations.get(id).gap));
+const hasSchema=r=>r.api?.some(s=>s.steps.some(step=>step.schemaCheck));
+const schemaFailed=r=>r.api?.some(s=>s.steps.some(step=>step.schemaCheck?.violation));
 function operationCoverage(){
   if(!operations.size)return;
   const panel=byId("openapi");
   const covered=operations.size-omissions.size;
   const total=[...operations.values()].reduce((sum,e)=>sum+e.examples,0);
-  const label=covered+" of "+count(operations.size,"operation")+" with examples · "+count(total,"request");
+  const schemas=[...operations.values()].reduce((sum,e)=>sum+(e.schemaChecks||0),0);
+  const label=covered+" of "+count(operations.size,"operation")+(schemas?" with checks":" with examples")+" · "+count(total,"request")+(schemas?" · "+count(schemas,"schema check"):"");
   panel.append(el("strong","OpenAPI"),el("span",label,omissions.size?"partial":""));
   function control(value,text){
     const button=el("button",text);
@@ -352,22 +363,50 @@ function operationCoverage(){
     panel.append(button);
   }
   if(omissions.size)control("omissions","Review "+count(omissions.size,"gap"));
+  if(requirements.some(schemaFailed))control("schema-failures","Schema failures");
   if(covered)control("openapi","View operations");
   panel.hidden=false;
 }
-const mismatchLabels={status:"HTTP status",json:"JSON body",contentType:"Content-Type",empty:"unexpected body"};
+const mismatchLabels={schema:"response schema",status:"HTTP status",json:"JSON body",contentType:"Content-Type",empty:"unexpected body"};
+function expectedBody(step){
+  if(step.schemaCheck)return step.schemaCheck.exact?"Schema + exact JSON":"JSON schema";
+  return step.expectsJson?"JSON":"empty body";
+}
+function schemaResult(check){
+  const area=el("p",null,"schema"),v=check.violation;
+  const reasons={
+    type:"Unexpected type",const:"Wrong fixed value",enum:"Value outside the allowed set",
+    minimum:"Value too low",maximum:"Value too high",exclusiveMinimum:"Value must exceed the lower bound",
+    exclusiveMaximum:"Value must be below the upper bound",minLength:"Text too short",maxLength:"Text too long",
+    minItems:"Too few items",maxItems:"Too many items",minProperties:"Too few fields",maxProperties:"Too many fields",
+    required:"Missing field",additionalProperties:"Unexpected field",invalidJson:"Invalid JSON or duplicate keys"
+  };
+  area.append(el("span",v?reasons[v.rule]:"Schema "+check.status,check.status));
+  if(v){
+    const labels={property:"Property",item:"Item",required:"Required key"};
+    const parts=v.at.map(part=>{const [key]=Object.keys(part);return labels[key]+" "+part[key]});
+    area.append(el("code",[...parts,v.rule].join("  ›  ")));
+    if(v.at.some(p=>p.property))area.append(el("small","Count from 1 in the schema’s sorted property names."));
+    if(v.rule==="required")area.append(el("small","Count from 1 in the schema’s required list."));
+  }
+  return area;
+}
+function mismatches(step){
+  return step.mismatches.filter(k=>k!=="schema").map(k=>mismatchLabels[k]).join(", ");
+}
 function operationView(scenarios){
   const list=el("ol",null,"operation");
   list.setAttribute("aria-label","Documented requests");
   for(const [index,s] of scenarios.entries()){
     const step=s.steps[0], row=el("li",null,step.status);
     const expected=el("div"),observed=el("div");
-    expected.append(el("small","Expected"),el("span",step.expectedStatus+(step.expectsJson?" · JSON":" · empty")));
+    expected.append(el("small","Expected"),el("span",step.expectedStatus+" · "+expectedBody(step)));
     observed.append(el("small","Observed"),el("span",step.actualStatus===null?(image?"No result":"Not run"):step.actualStatus+" · "+step.elapsedMs+" ms"));
     row.append(el("code","#"+(index+1)),expected,observed,tag(step.status));
-    if(step.mismatches.length){
+    if(step.schemaCheck)row.append(schemaResult(step.schemaCheck));
+    if(mismatches(step)){
       const reason=el("p");
-      reason.append(el("strong","Mismatch · "+step.mismatches.map(k=>mismatchLabels[k]).join(", ")));
+      reason.append(el("strong","Mismatch · "+mismatches(step)));
       row.append(reason);
     }else if(step.status==="unverified")row.append(hint(s.evidence));
     list.append(row);
@@ -391,13 +430,13 @@ function apiView(s,index) {
     };
     stats.append(button);
   }
-  const labels=mismatchLabels;
   s.steps.forEach((step,i)=>{
     const row=el("li",null,step.status), body=el("div");
-    const expected="Expected "+step.expectedStatus+(step.expectsJson?" · JSON":" · empty body");
+    const expected="Expected "+step.expectedStatus+" · "+expectedBody(step);
     const observed=step.actualStatus===null?"No observation":"Received "+step.actualStatus+" in "+step.elapsedMs+" ms";
     body.append(el("span",expected),el("small",observed));
-    if(step.mismatches.length) body.append(el("strong","Mismatch · "+step.mismatches.map(k=>labels[k]).join(", ")));
+    if(step.schemaCheck)body.append(schemaResult(step.schemaCheck));
+    if(mismatches(step))body.append(el("strong","Mismatch · "+mismatches(step)));
     row.append(el("code",(i+1)+"  "+step.method),body,tag(step.status));
     sequence.append(row);
   });
@@ -479,7 +518,7 @@ function claim(r) {
   const box=el("details");
   box.id="claim-"+r.id;
   const operation=operations.get(r.id);
-  box.open = r.status !== "passed" || statusFilter.value==="rejections" || (operation && statusFilter.value==="openapi");
+  box.open = r.status !== "passed" || statusFilter.value==="rejections" || statusFilter.value==="schemas" || (operation && statusFilter.value==="openapi");
   const entry=links.get(r.id), block=examples.get(r.id), lines=entry?.exampleLines||block?.exampleLines||[];
   const journeys=r.journeys||[], api=r.api||[];
   const totals=[block?.promiseLine?"Promise line "+block.promiseLine:r.id];
@@ -715,6 +754,8 @@ function draw(all=false) {
       if(all)return true;
       const source=issueSources.get(x);
       if(n===0 && filter==="openapi"){if(!operations.has(x.id))return false}
+      else if(n===0 && filter==="schemas"){if(!hasSchema(x))return false}
+      else if(n===0 && filter==="schema-failures"){if(!schemaFailed(x))return false}
       else if(n===0 && filter==="omissions"){if(!omissions.has(x.id))return false}
       else if(n===0 && filter==="gaps"){if(!gaps.has(x.id))return false}
       else if(n===0 && filter==="rejections"){if(!hasRejections(x))return false}
@@ -773,6 +814,8 @@ function select(n,filter=""){
   if(n===0 && promises.size)statusFilter.add(new Option("Promises","promises"));
   if(n===0 && gaps.size)statusFilter.add(new Option("Missing examples","gaps"));
   if(n===0 && operations.size)statusFilter.add(new Option("OpenAPI","openapi"));
+  if(n===0 && requirements.some(hasSchema))statusFilter.add(new Option("Schemas","schemas"));
+  if(n===0 && requirements.some(schemaFailed))statusFilter.add(new Option("Schema failures","schema-failures"));
   if(n===0 && omissions.size)statusFilter.add(new Option("API gaps","omissions"));
   if(n===1 && shared.size)statusFilter.add(new Option("Shared lines","shared"));
   if(n===1 && (npm || totalsBySource.size>1)){

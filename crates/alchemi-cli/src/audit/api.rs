@@ -1,7 +1,8 @@
 use super::execute::matches_value;
 use crate::sandbox::Runner;
+use alchemi_adapters::{openapi::unique_json, schema};
 use alchemi_core::{
-    api::{Expected, Method, Scenario, ScenarioResult, StepResult},
+    api::{Expected, Method, Scenario, ScenarioResult, SchemaCheck, StepResult, Violation},
     audit::{Runtime, Status},
 };
 use anyhow::{Result, ensure};
@@ -36,6 +37,20 @@ pub(super) fn validate(scenario: &Scenario<Value>) -> Result<()> {
         let code = step.expect.code();
         ensure!((200..=599).contains(&code), "expected a final HTTP status");
         match &step.expect {
+            Expected::Schema {
+                schema: rule, json, ..
+            } => {
+                ensure!(
+                    !matches!(code, 204 | 205 | 304),
+                    "this status requires an empty body"
+                );
+                let normalized = schema::normalize(None, rule).map_err(anyhow::Error::msg)?;
+                ensure!(
+                    json.as_ref()
+                        .is_none_or(|v| schema::check(&normalized, v).is_ok()),
+                    schema::CONFLICT
+                );
+            }
             Expected::Json { .. } => ensure!(
                 !matches!(code, 204 | 205 | 304),
                 "this status requires an empty body"
@@ -118,14 +133,41 @@ fn check(result: &mut StepResult, expected: &Expected<Value>, response: Response
                 result.mismatches.push("empty");
             }
         }
-        Expected::Json { json, .. } => {
+        Expected::Json { .. } | Expected::Schema { .. } => {
             if !json_type(&response.media) {
                 result.mismatches.push("contentType");
             }
-            let actual = response
-                .body
-                .and_then(|body| serde_json::from_str::<Value>(&body).ok());
-            if !actual.is_some_and(|v| matches_value(&v, json)) {
+            let actual = response.body.and_then(|body| unique_json(&body).ok());
+            let exact = match expected {
+                Expected::Json { json, .. } => Some(json),
+                Expected::Schema {
+                    schema: rule, json, ..
+                } => {
+                    let violation = match &actual {
+                        Some(v) => schema::check(rule, v).err(),
+                        None => Some(Violation {
+                            rule: "invalidJson",
+                            at: vec![],
+                        }),
+                    };
+                    let status = if violation.is_some() {
+                        result.mismatches.push("schema");
+                        Status::Failed
+                    } else {
+                        Status::Passed
+                    };
+                    result.schema_check = Some(SchemaCheck {
+                        exact: json.is_some(),
+                        status,
+                        violation,
+                    });
+                    json.as_ref()
+                }
+                Expected::Empty { .. } => unreachable!(),
+            };
+            if let Some(json) = exact
+                && !actual.is_some_and(|v| matches_value(&v, json))
+            {
                 result.mismatches.push("json");
             }
         }
@@ -155,7 +197,15 @@ pub(super) fn observe(
                 method: step.method,
                 status: Status::Unverified,
                 expected_status: step.expect.code(),
-                expects_json: matches!(step.expect, Expected::Json { .. }),
+                expects_json: !matches!(step.expect, Expected::Empty { .. }),
+                schema_check: match &step.expect {
+                    Expected::Schema { json, .. } => Some(SchemaCheck {
+                        exact: json.is_some(),
+                        status: Status::Unverified,
+                        violation: None,
+                    }),
+                    _ => None,
+                },
                 actual_status: None,
                 elapsed_ms: None,
                 mismatches: vec![],
@@ -198,12 +248,14 @@ mod tests {
         let s:Scenario<Value>=serde_json::from_value(json!({
             "module":"app.mjs","export":"handler","steps":[
                 {"method":"PUT","path":"/","json":null,"expect":{"status":201,"json":"PRIVATE_EXPECTATION"}},
-                {"method":"GET","path":"/","expect":{"status":200,"json":null}}
+                {"method":"GET","path":"/","expect":{"status":200,"json":null}},
+                {"method":"GET","path":"/","expect":{"status":200,"schema":{"type":"string","const":"PRIVATE_SCHEMA"}}}
             ]
         })).unwrap();
         let data = request_data(&s, &BTreeMap::new());
         assert!(
-            !data.contains("PRIVATE_EXPECTATION")
+            !data.contains("PRIVATE_")
+                && !data.contains("schema")
                 && !data.contains("201")
                 && !data.contains("expect")
         );
@@ -238,6 +290,7 @@ mod tests {
             status: Status::Unverified,
             expected_status: 200,
             expects_json: true,
+            schema_check: None,
             actual_status: None,
             elapsed_ms: None,
             mismatches: vec![],

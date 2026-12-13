@@ -7,6 +7,7 @@ pub mod python;
 pub mod repair;
 pub mod reports;
 pub mod review;
+pub mod schema;
 
 use alchemi_core::{Category, Config, Finding, Layer, Location, Severity, fingerprint};
 use anyhow::{Context, Result, ensure};

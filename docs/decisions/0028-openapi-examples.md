@@ -80,7 +80,9 @@ check that the project itself does not contain copies of sensitive inputs.
 
 ### Limits
 
-This tests selected examples. Schema conformance, server base paths, webhooks,
+[ADR 0029](0029-response-schemas.md) extends the pairing rules to check
+declared response schemas and allow a single schema response without
+an exact example. Full schema conformance, server base paths, webhooks,
 authorization, full route discovery, live deployments and YAML parsing are
 outside this check. Use explicit stateful scenarios for multi-request flows.
 A successful audit cannot establish correctness for all possible requests.

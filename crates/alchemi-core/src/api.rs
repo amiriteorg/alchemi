@@ -52,16 +52,38 @@ pub struct Step<T> {
 }
 
 #[derive(Serialize, Deserialize)]
-#[serde(untagged, deny_unknown_fields)]
+#[serde(
+    untagged,
+    deny_unknown_fields,
+    bound(deserialize = "T: Deserialize<'de>")
+)]
 pub enum Expected<T> {
-    Json { status: u16, json: T },
-    Empty { status: u16, empty: bool },
+    Schema {
+        status: u16,
+        schema: T,
+        #[serde(
+            default,
+            deserialize_with = "present",
+            skip_serializing_if = "Option::is_none"
+        )]
+        json: Option<T>,
+    },
+    Json {
+        status: u16,
+        json: T,
+    },
+    Empty {
+        status: u16,
+        empty: bool,
+    },
 }
 
 impl<T> Expected<T> {
     pub fn code(&self) -> u16 {
         match self {
-            Self::Json { status, .. } | Self::Empty { status, .. } => *status,
+            Self::Schema { status, .. }
+            | Self::Json { status, .. }
+            | Self::Empty { status, .. } => *status,
         }
     }
 }
@@ -83,9 +105,34 @@ pub struct StepResult {
     pub status: Status,
     pub expected_status: u16,
     pub expects_json: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub schema_check: Option<SchemaCheck>,
     pub actual_status: Option<u16>,
     pub elapsed_ms: Option<u32>,
     pub mismatches: Vec<&'static str>,
+}
+
+#[derive(Serialize)]
+pub struct SchemaCheck {
+    pub exact: bool,
+    pub status: Status,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub violation: Option<Violation>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Violation {
+    pub rule: &'static str,
+    pub at: Vec<Position>,
+}
+
+/// One-based positions avoid exporting property names or response data.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Position {
+    Property(usize),
+    Required(usize),
+    Item(usize),
 }
 
 impl StepResult {
@@ -114,6 +161,8 @@ pub struct Operation {
     pub line: usize,
     pub method: &'static str,
     pub examples: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub schema_checks: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub gap: Option<&'static str>,
 }

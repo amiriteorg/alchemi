@@ -94,9 +94,11 @@ export const auditReport = z.object({
     entries: z.array(z.strictObject({
       requirementId, pathIndex: line.max(100), line: line.max(2097152),
       method: z.enum(["GET","POST","PUT","PATCH","DELETE","HEAD","OPTIONS","TRACE"]),
-      examples: count.max(32), gap: z.enum([
+      examples: count.max(32), schemaChecks: count.positive().max(32).optional(), gap: z.enum([
+        "Use a supported response schema with explicit types and local references.",
+        "The response example violates its schema. Reconcile the two before replay.",
         "Supply explicit JSON or scalar parameter examples.",
-        "Provide a JSON example for every response or one bodyless status.",
+        "Provide a JSON example per response, a single JSON schema response or a bodyless status.",
         "Pair distinct request and response examples by matching names.",
         "Use simple scalar path parameters or form query parameters.",
         "Inline the example or use a direct local component reference.",
@@ -244,6 +246,7 @@ export function consistentOpenApi(report: Audit, handler?: string): boolean {
     if (e.pathIndex < path || e.pathIndex > path+1 || (e.pathIndex===path && method>=e.method) ||
         e.requirementId !== "OAS-"+e.pathIndex+"-"+e.method || r.id !== e.requirementId ||
         r.cases.length || r.table || r.invariants || r.journeys?.length ||
+        (r.api?.filter(s=>s.steps[0]?.schemaCheck).length ?? 0) !== (e.schemaChecks ?? 0) ||
         (r.api?.length ?? 0) !== e.examples || !!e.gap !== !e.examples ||
         (e.gap && r.status !== "unverified")) return false;
     for (const s of r.api ?? []) {

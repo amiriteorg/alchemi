@@ -1,0 +1,53 @@
+{
+  "openapi": "3.1.0",
+  "info": {"title": "Shipping terms", "version": "1.0"},
+  "paths": {
+    "/quote": {
+      "post": {
+        "requestBody": {
+          "required": true,
+          "content": {"application/json": {"example": {"items": 4}}}
+        },
+        "responses": {
+          "200": {
+            "description": "Four items ship for free. Additional quote details may vary.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/FreeQuote"}}}
+          }
+        }
+      }
+    },
+    "/zones/{zone}": {
+      "parameters": [
+        {"name": "zone", "in": "path", "required": true, "schema": {"type": "string"}, "example": "north"}
+      ],
+      "get": {
+        "parameters": [
+          {"name": "unit", "in": "query", "schema": {"type": "string"}, "example": "items"}
+        ],
+        "responses": {
+          "200": {
+            "description": "Check the published boundary and its type.",
+            "content": {"application/json": {
+              "example": {"minimum": 4},
+              "schema": {
+                "type": "object",
+                "required": ["minimum"],
+                "properties": {"minimum": {"type": "integer", "minimum": 1}},
+                "additionalProperties": false
+              }
+            }}
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "FreeQuote": {
+        "type": "object",
+        "required": ["shipping"],
+        "properties": {"shipping": {"type": "integer", "minimum": 0, "maximum": 0}}
+      }
+    }
+  }
+}

@@ -6,13 +6,19 @@ use alchemi_core::{
 };
 use anyhow::{Result, ensure};
 mod source;
+
+/// Reuse the same duplicate-key policy for contracts and JSON response bodies.
+pub fn unique_json(text: &str) -> serde_json::Result<Value> {
+    source::parse(text).map(|(value, _)| value)
+}
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
 type Object = Map<String, Value>;
 type Attempt<T> = Result<T, &'static str>;
 const INPUT: &str = "Supply explicit JSON or scalar parameter examples.";
-const OUTPUT: &str = "Provide a JSON example for every response or one bodyless status.";
+const OUTPUT: &str =
+    "Provide a JSON example per response, a single JSON schema response or a bodyless status.";
 const PAIR: &str = "Pair distinct request and response examples by matching names.";
 const PARAM: &str = "Use simple scalar path parameters or form query parameters.";
 const REFERENCE: &str = "Inline the example or use a direct local component reference.";
@@ -63,7 +69,7 @@ fn examples<'a>(root: &'a Value, obj: &'a Object, missing: &'static str) -> Atte
     }
 }
 
-fn media<'a>(root: &'a Value, obj: &'a Object, missing: &'static str) -> Attempt<Examples<'a>> {
+fn media<'a>(obj: &'a Object, missing: &'static str) -> Attempt<&'a Object> {
     let content = obj
         .get("content")
         .and_then(Value::as_object)
@@ -71,11 +77,10 @@ fn media<'a>(root: &'a Value, obj: &'a Object, missing: &'static str) -> Attempt
     if content.len() != 1 {
         return Err(missing);
     }
-    let json = content
+    content
         .get("application/json")
         .and_then(Value::as_object)
-        .ok_or(missing)?;
-    examples(root, json, missing)
+        .ok_or(missing)
 }
 
 fn encode(s: &str) -> String {
@@ -220,7 +225,13 @@ fn operation(
     let params = parameters(root, item, op)?;
     let body = op
         .get("requestBody")
-        .map(|v| media(root, resolve(root, v, "requestBodies")?, INPUT))
+        .map(|v| {
+            examples(
+                root,
+                media(resolve(root, v, "requestBodies")?, INPUT)?,
+                INPUT,
+            )
+        })
         .transpose()?;
     if method == Method::Get && body.is_some() {
         return Err(INPUT);
@@ -256,11 +267,36 @@ fn operation(
                 return Err(OUTPUT);
             }
             for &key in &keys {
-                outputs.insert(key, (status, None));
+                outputs.insert(key, (status, None, None));
             }
         } else {
-            for (key, value) in media(root, response, OUTPUT)? {
-                if outputs.insert(key, (status, Some(value))).is_some() {
+            let content = media(response, OUTPUT)?;
+            let schema = content
+                .get("schema")
+                .map(|v| crate::schema::normalize(Some(root), v))
+                .transpose()?;
+            if let Some(rule) = &schema
+                && !content.contains_key("example")
+                && !content.contains_key("examples")
+            {
+                if responses.keys().filter(|k| !k.starts_with("x-")).count() != 1 {
+                    return Err(PAIR);
+                }
+                for &key in &keys {
+                    outputs.insert(key, (status, None, Some(rule.clone())));
+                }
+                continue;
+            }
+            for (key, value) in examples(root, content, OUTPUT)? {
+                if let Some(rule) = &schema
+                    && crate::schema::check(rule, value).is_err()
+                {
+                    return Err(crate::schema::CONFLICT);
+                }
+                if outputs
+                    .insert(key, (status, Some(value), schema.clone()))
+                    .is_some()
+                {
                     return Err(PAIR);
                 }
             }
@@ -277,7 +313,7 @@ fn operation(
     }
     let mut inputs = BTreeSet::new();
     let mut steps = vec![];
-    for (key, (status, value)) in outputs {
+    for (key, (status, value, schema)) in outputs {
         let path = route(path, &params, key)?;
         let json = body.as_ref().map(|v| select(v, key)).transpose()?;
         if json
@@ -290,12 +326,17 @@ fn operation(
         if !inputs.insert((path.clone(), json.map(Value::to_string))) {
             return Err(PAIR);
         }
-        let expect = match value {
-            Some(v) => Expected::Json {
+        let expect = match (schema, value) {
+            (Some(schema), _) => Expected::Schema {
+                status,
+                schema,
+                json: value.cloned(),
+            },
+            (None, Some(v)) => Expected::Json {
                 status,
                 json: v.clone(),
             },
-            None => Expected::Empty {
+            (None, None) => Expected::Empty {
                 status,
                 empty: true,
             },
@@ -381,7 +422,12 @@ pub fn document(
             let path_index = index + 1;
             let id = format!("OAS-{path_index}-{label}");
             let line = lines[path][field];
+            let schemas = steps
+                .iter()
+                .filter(|s| matches!(s.expect, Expected::Schema { .. }))
+                .count();
             entries.push(Operation {
+                schema_checks: (schemas > 0).then_some(schemas),
                 line,
                 requirement_id: id.clone(),
                 path_index,

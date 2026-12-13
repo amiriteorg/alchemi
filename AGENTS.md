@@ -92,6 +92,10 @@ For [OpenAPI example imports](docs/decisions/0028-openapi-examples.md), run
 `cargo test --locked -p alchemi-cli --test openapi`, `make check-openapi` and `make check-browser`
 with Node, Python and browser images, local socket and locked MCP dependencies. Keep examples
 additive and unsupported operations unverified. Never fetch server URLs or remote references.
+For [response schemas](docs/decisions/0029-response-schemas.md), run
+`cargo test --locked -p alchemi-cli --test schemas`, `make check-schemas`, `make check-api`,
+`make check-openapi` and `make check-browser` with the same setup as OpenAPI. Keep constraints
+on the host and never generate an exact snapshot assertion from a schema alone.
 For [HTTP scenario](docs/decisions/0012-http-scenarios.md) changes, run `make check-api` with
 the same dependencies as scaling. Keep the listener and client on disposable container loopback.
 For [README promises](docs/decisions/0025-readme-promises.md), run `make check-examples`,

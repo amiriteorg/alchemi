@@ -46,8 +46,9 @@ after a business mismatch because only the CLI knows the expected results.
 A request uses GET, POST, PUT, PATCH or DELETE, with optional JSON on methods
 other than GET. The CLI encodes request JSON before sending it to the client,
 preserving explicit nulls and avoiding a JavaScript number round trip.
-Expect a final status from 200 through 599. Choose either `empty: true` or
-`json`, with the latter requiring one JSON Content-Type and a complete
+Expect a final status from 200 through 599. Choose `empty: true` or
+a JSON expectation with `json`, [`schema`](0029-response-schemas.md) or both.
+JSON expectations require one JSON Content-Type and a complete
 UTF-8 JSON value. Media type comparison ignores case and parameters and
 accepts application/json and structured application types ending in +json.
 Use empty responses for 204, 205 and 304. JSON comparison follows function

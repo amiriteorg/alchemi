@@ -61,6 +61,15 @@ pub fn load(
         spec.or((!draft && brief.is_none() && default.try_exists()?).then_some(default.as_path()))
     {
         let raw = sources::read(path).context("cannot read audit contract")?;
+        // Preserve the typed parser's source coordinates, but refuse duplicate
+        // keys in free-form values (including schema predicates and examples).
+        alchemi_adapters::openapi::unique_json(&raw).map_err(|e| {
+            anyhow::anyhow!(
+                "invalid audit contract at line {}, column {}",
+                e.line(),
+                e.column()
+            )
+        })?;
         let contract = serde_json::from_str(&raw).map_err(|e| {
             anyhow::anyhow!(
                 "invalid audit contract at line {}, column {}",

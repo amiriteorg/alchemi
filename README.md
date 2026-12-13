@@ -653,7 +653,9 @@ Add an `api` array to a requirement. Each entry describes one scenario.
   external URLs, redirects, automatic retries or custom headers.
 - Use GET, PUT, POST, PATCH or DELETE and a local path starting with one slash.
   Optional `json` supplies the request body except on GET. Every response
-  needs a status and either exact JSON with a JSON media type or `"empty":true`.
+  needs a status and a body expectation. Choose exact JSON, a
+  [response schema](#check-response-schemas), both, or `"empty":true`.
+  JSON responses require a JSON media type.
   JSON `null` differs from an empty body.
 - Each scenario supports 1–8 requests. Each request uses one of the 32
   execution slots. Missing or partial execution leaves the scenario unverified.
@@ -712,9 +714,58 @@ The repair verifies the change twice before emitting the patch. The
   `--snapshot ID` from the last executed audit. A changed document invalidates
   the ID. Keep `--draft`, expanded contracts and test patches private because
   they can contain inputs and expected responses.
-- Alchemi ignores server URLs, never retrieves remote references and
-  does not validate schemas or infer answers from types.
+- Alchemi checks [declared response schemas](#check-response-schemas)
+  locally. It ignores server URLs and never retrieves remote references.
   See [example pairing and limits](docs/decisions/0028-openapi-examples.md).
+
+### Check response schemas
+
+A quote can include a different tracking ID every time. To check the shipping
+charge while allowing extra details, run the [shipping schema example](fixtures/reports/shipping-schema.openapi.json).
+
+```sh
+./target/release/alchemi audit fixtures/shipping-node \
+  --openapi fixtures/reports/shipping-schema.openapi.json --handler src/quote.mjs:handler \
+  --sandbox-image "$ALCHEMI_SANDBOX_IMAGE" --docker-socket "$ALCHEMI_DOCKER_SOCKET" \
+  --format html > schemas.html
+```
+
+Open `schemas.html` and choose **Schema failures**. Both project tests pass
+and the POST returns 200. The audit exits **1** because the charge exceeds
+the allowed maximum of zero. **Property 1** identifies the first property
+in the schema when sorted by name. The GET passes both its schema and
+its exact example. To try the verified fix, replace `audit` with `repair`
+and `--format html > schemas.html` with `--format patch > shipping.patch`.
+
+A [manual HTTP step](#check-an-http-api) can use the same rule in `expect`.
+
+```json
+{
+  "method": "POST", "path": "/quote", "json": {"items": 4},
+  "expect": {
+    "status": 200,
+    "schema": {
+      "type": "object", "required": ["shipping"],
+      "properties": {"shipping": {"type": "integer", "minimum": 0, "maximum": 0}}
+    }
+  }
+}
+```
+
+- A single response status with a supported JSON schema can cover all
+  request examples. When the response also supplies an example, Alchemi
+  enforces both checks. In a manual step, add `expect.json` for an exact
+  answer. An explicit `null` requires JSON null.
+- Use explicit types, object fields, required keys, arrays, length and
+  numeric bounds, scalar choices and local OpenAPI schema references.
+  [Supported rules and limits](docs/decisions/0029-response-schemas.md)
+  describe the subset. Request schemas do not generate test inputs.
+- Unsupported rules or conflicting examples leave the OpenAPI operation
+  unverified. An invalid manual contract stops the audit with exit **2**.
+  Malformed responses and duplicate JSON keys fail the body check.
+- JSON and MCP reports give the first failing keyword and one-based
+  positions, omitting field names and payloads. In HTML, choose **Schemas**
+  to review all requirements with schema checks.
 
 ### Check behavior in a browser
 
@@ -1074,7 +1125,10 @@ Use a Node contract with `nodeTests` or a root npm test script that discovers `*
 using `node:test`. For Python, use a contract with `pythonTests` set to `unittest`
 or `pytest` that discovers `test_alchemi_*.py`. Use `--spec`, `--checklist`
 and `--examples` to supply independent examples. The generator supports
-function calls and ordered HTTP scenarios. Browser journeys and scaling
+function calls and ordered HTTP scenarios. Every JSON step needs an exact
+example for test generation. A schema alone can permit different valid
+responses, so Alchemi leaves that scenario for a manual assertion.
+Browser journeys and scaling
 checks still participate in the audit but cannot supply a generated test.
 
 - Alchemi runs the original audit twice. It records only passing behavior
@@ -1620,6 +1674,7 @@ make check-invariants   # requires Node and Python images, the socket and locked
 make check-inputs       # requires Node and Python images, the socket and locked MCP dependencies
 make check-examples     # requires Node and Python images, the socket and locked MCP dependencies
 make check-openapi      # requires Node and Python images, the socket and locked MCP dependencies
+make check-schemas      # requires Node and Python images, the socket and locked MCP dependencies
 make check-api          # requires Node and Python images, the socket and locked MCP dependencies
 make check-checklist    # requires Node and Python images, the socket and locked MCP dependencies
 make check-scaling      # requires Node and Python images, the socket and locked MCP dependencies

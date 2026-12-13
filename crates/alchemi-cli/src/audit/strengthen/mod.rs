@@ -185,7 +185,7 @@ fn strengthen(exp: &Experiment) -> Result<(Report, Option<String>)> {
         return Ok((report, None));
     }
     let Some(plans) = generate::select(&exp.project.spec, &report.before) else {
-        report.reason = "Cannot cover every gap with up to four function or HTTP tests. Narrow the sample or add a manual test.";
+        report.reason = "Cannot cover every gap with up to four exact examples. Use a manual assertion for variable HTTP responses.";
         return Ok((report, None));
     };
     let mut tests = generate::generate(exp, plans)?;

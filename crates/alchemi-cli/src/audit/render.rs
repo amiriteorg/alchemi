@@ -56,6 +56,27 @@ pub(super) fn integrity(
     )
 }
 
+fn schema_result(out: &mut impl Write, check: &alchemi_core::api::SchemaCheck) -> io::Result<()> {
+    use alchemi_core::api::Position;
+    let mode = if check.exact {
+        "schema and exact JSON"
+    } else {
+        "schema only"
+    };
+    write!(out, "   {mode}   {:?}", check.status)?;
+    if let Some(v) = &check.violation {
+        write!(out, "   {}", v.rule)?;
+        for part in &v.at {
+            match part {
+                Position::Property(i) => write!(out, " / property {i}")?,
+                Position::Item(i) => write!(out, " / item {i}")?,
+                Position::Required(i) => write!(out, " / required key {i}")?,
+            }
+        }
+    }
+    Ok(())
+}
+
 fn text(out: &mut impl Write, a: &Audit) -> io::Result<()> {
     let s = &a.summary;
     writeln!(
@@ -176,9 +197,15 @@ fn text(out: &mut impl Write, a: &Audit) -> io::Result<()> {
     if let Some(doc) = &a.openapi {
         let covered = doc.entries.iter().filter(|e| e.gap.is_none()).count();
         let requests = doc.entries.iter().map(|e| e.examples).sum();
+        let schemas: usize = doc.entries.iter().filter_map(|e| e.schema_checks).sum();
+        let label = if schemas == 0 {
+            "examples".to_owned()
+        } else {
+            format!("checks   {}", count(schemas, "schema check"))
+        };
         writeln!(
             out,
-            "\nOpenAPI   {covered} of {} operations with examples   {}   {}",
+            "\nOpenAPI   {covered} of {} operations with {label}   {}   {}",
             doc.entries.len(),
             count(requests, "request"),
             &doc.id[..12]
@@ -365,6 +392,9 @@ fn text(out: &mut impl Write, a: &Audit) -> io::Result<()> {
                 }
                 if !step.mismatches.is_empty() {
                     write!(out, "   mismatch in {}", step.mismatches.join(", "))?;
+                }
+                if let Some(check) = &step.schema_check {
+                    schema_result(out, check)?;
                 }
                 writeln!(out)?;
             }

@@ -48,7 +48,13 @@ pub fn select<'a>(spec: &'a Contract, before: &Report) -> Option<Vec<Plan<'a>>> 
             }
         }
         for (i, s) in req.api.iter().enumerate() {
-            if edits::eligible(&s.module) {
+            // Snapshot assertions must never freeze a response allowed to vary.
+            if edits::eligible(&s.module)
+                && !s
+                    .steps
+                    .iter()
+                    .any(|step| matches!(step.expect, Expected::Schema { json: None, .. }))
+            {
                 let keys = (0..s.steps.len())
                     .map(|j| alchemi_core::api::key(&req.id, i, j))
                     .collect();
@@ -125,6 +131,14 @@ impl Subject<'_> {
                         cells.len() == 3
                             && cells[0] == step.expect.code()
                             && match &step.expect {
+                                Expected::Schema { schema, json, .. } => {
+                                    cells[1] == "json"
+                                        && json
+                                            .as_ref()
+                                            .is_some_and(|v| execute::matches_value(&cells[2], v))
+                                        && alchemi_adapters::schema::check(schema, &cells[2])
+                                            .is_ok()
+                                }
                                 Expected::Json { json, .. } => {
                                     cells[1] == "json" && execute::matches_value(&cells[2], json)
                                 }
