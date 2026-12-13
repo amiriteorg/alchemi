@@ -1,0 +1,228 @@
+//! Forge-neutral, suggest-only CI artifacts. No credentials or network client.
+use super::{Format, Priority, Report, Runtime, Status};
+use crate::report::PATH;
+use alchemi_core::fingerprint;
+use anyhow::{Context, Result, ensure};
+use percent_encoding::utf8_percent_encode;
+use serde_json::{Value, json};
+use std::{
+    fmt::Write as _,
+    fs,
+    io::Write,
+    path::{Path, PathBuf},
+    process::ExitCode,
+};
+
+#[derive(clap::Args)]
+pub struct Args {
+    #[arg(default_value = ".")]
+    path: PathBuf,
+    /// Compare against this local Git revision.
+    #[arg(long, required_unless_present = "nightly", conflicts_with = "nightly")]
+    base: Option<String>,
+    /// Full inventory of the head commit, including existing findings.
+    #[arg(long)]
+    nightly: bool,
+    /// Candidate Git revision. Working tree changes are always excluded.
+    #[arg(long, default_value = "HEAD")]
+    head: String,
+    /// Start the review at the unique common ancestor of base and head.
+    #[arg(long, requires = "base")]
+    merge_base: bool,
+    /// New directory outside the reviewed checkout. Parent must exist.
+    #[arg(long)]
+    output: PathBuf,
+    #[command(flatten)]
+    runtime: Runtime,
+}
+
+fn sarif(report: &Report, scope: &str) -> Value {
+    let mut occurrences = std::collections::BTreeMap::new();
+    let mut results = Vec::new();
+    for issue in &report.findings {
+        let ordinal = occurrences
+            .entry((&issue.rule, &issue.file, &issue.evidence))
+            .or_insert(0usize);
+        *ordinal += 1;
+        let id = fingerprint([
+            "ci/v1",
+            &issue.rule,
+            &issue.file,
+            &issue.evidence,
+            &ordinal.to_string(),
+        ]);
+        let level = if issue.priority == Priority::Blocker {
+            "error"
+        } else {
+            "warning"
+        };
+        let mut item = json!({
+            "ruleId": issue.rule,
+            "level": level,
+            "partialFingerprints": {"alchemi/ci/v1": id},
+            "message": {"text": format!("{}. {}", issue.title, issue.action)}
+        });
+        if issue.rule.starts_with("change.removed-") {
+            // The old line may now refer to unrelated code or a missing file.
+            item["properties"] = json!({
+                "baseFile": issue.file, "baseLine": issue.line, "baseCommit": report.base_commit
+            });
+        } else {
+            item["locations"] = json!([{"physicalLocation": {
+                "artifactLocation": {"uri": utf8_percent_encode(&issue.file, PATH).to_string()},
+                "region": {"startLine": issue.line}
+            }}]);
+        }
+        results.push(item);
+    }
+    json!({
+        "$schema":"https://json.schemastore.org/sarif-2.1.0.json","version":"2.1.0",
+        "runs":[{"tool":{"driver":{"name":"Alchemi","version":env!("CARGO_PKG_VERSION")}},
+            "results":results,
+            "invocations":[{"executionSuccessful":report.verdict!="incomplete"}],
+            "properties":{"scope":scope,"headCommit":report.head_commit,"baseCommit":report.base_commit,
+                "verdict":report.verdict,"behavior":report.behavior}
+        }]
+    })
+}
+
+fn digest(report: &Report, scope: &str) -> String {
+    let verdict = match report.verdict {
+        "no-new-findings" if scope == "Nightly" => "No findings",
+        "no-new-findings" => "No new findings",
+        "review" => "Review needed",
+        "blocked" => "Changes blocked",
+        _ => "Incomplete evidence",
+    };
+    let mut text = format!("## Alchemi · {scope} · {verdict}\n\n");
+    let behavior = match report.behavior {
+        Status::Unverified => "unverified",
+        Status::Passed => "passed",
+        Status::Failed => "failed",
+    };
+    let head = report.head_commit.as_deref().expect("committed CI review");
+    if scope == "Nightly" {
+        writeln!(text, "Full inventory at `{head}`  ").unwrap();
+    } else {
+        writeln!(text, "Base `{}` → head `{head}`  ", report.base_commit).unwrap();
+    }
+    let count = |n: usize, label: &str| format!("{n} {label}{}", if n == 1 { "" } else { "s" });
+    writeln!(
+        text,
+        "{} · {} · {} · Behavior **{behavior}**",
+        count(report.impact.changed.len(), "supported input"),
+        count(report.findings.len(), "finding"),
+        count(report.impact.tests.len(), "affected test")
+    )
+    .unwrap();
+    if let Some(pair) = &report.comparison {
+        writeln!(
+            text,
+            "\nIsolated runs · {} regressions · {} missing checks · {} skipped tests on head",
+            pair.regressions.len(),
+            pair.removed_checks.len(),
+            pair.current.skipped_tests.unwrap_or(0)
+        )
+        .unwrap();
+        if pair.suite_changed {
+            text.push_str("\nCollected test identities changed.\n");
+        }
+        if scope == "Nightly" {
+            text.push_str("\nBoth runs used the same commit.\n");
+        }
+    } else {
+        text.push_str("\nStatic review only. No project tests ran.\n");
+    }
+    if !report.unparsed.is_empty() {
+        writeln!(
+            text,
+            "\nSyntax analysis was incomplete for {} files.",
+            report.unparsed.len()
+        )
+        .unwrap();
+    }
+    for f in report.findings.iter().take(10) {
+        let side = if f.rule.starts_with("change.removed-") {
+            "base"
+        } else {
+            "head"
+        };
+        let path = utf8_percent_encode(&f.file, PATH).to_string();
+        writeln!(
+            text,
+            "\n- {side} `{path}:{}` · `{}` · {}. {}",
+            f.line, f.rule, f.title, f.action
+        )
+        .unwrap();
+    }
+    if report.findings.len() > 10 {
+        writeln!(
+            text,
+            "\n{} additional findings in review.json.",
+            report.findings.len() - 10
+        )
+        .unwrap();
+    }
+    text
+}
+
+fn destination(path: &Path, root: &Path) -> Result<PathBuf> {
+    let parent = path.parent().context("missing output parent")?;
+    let parent = if parent.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        parent
+    }
+    .canonicalize()?;
+    let output = parent.join(path.file_name().context("missing output directory name")?);
+    ensure!(
+        !output.starts_with(root.canonicalize()?) && !output.try_exists()?,
+        "choose a new CI output directory outside the repository"
+    );
+    Ok(output)
+}
+
+pub fn run(args: Args) -> Result<ExitCode> {
+    let output = destination(&args.output, &args.path)?;
+    let scope = if args.nightly { "Nightly" } else { "Review" };
+    let (report, code) = super::evaluate(
+        super::Args {
+            path: args.path,
+            base: args.base.unwrap_or_else(|| args.head.clone()),
+            head: Some(args.head),
+            merge_base: args.merge_base,
+            runtime: args.runtime,
+            format: Format::Json,
+        },
+        args.nightly,
+    )?;
+    let review = if args.nightly {
+        let mut inventory = serde_json::to_value(&report)?;
+        inventory["scope"] = json!("nightly");
+        serde_json::to_vec_pretty(&inventory)?
+    } else {
+        serde_json::to_vec_pretty(&report)?
+    };
+    let files = [
+        (
+            "review.sarif",
+            serde_json::to_vec_pretty(&sarif(&report, scope))?,
+        ),
+        ("digest.md", digest(&report, scope).into_bytes()),
+        ("review.json", review),
+    ];
+    ensure!(
+        files.iter().all(|(_, v)| v.len() <= 16 * 1024 * 1024),
+        "CI artifact exceeds 16 MiB"
+    );
+    fs::create_dir(&output)?;
+    for (name, data) in files {
+        fs::File::create_new(output.join(name))?.write_all(&data)?;
+    }
+    println!(
+        "Alchemi · {scope} · {} · {} findings",
+        report.verdict,
+        report.findings.len()
+    );
+    Ok(ExitCode::from(code))
+}

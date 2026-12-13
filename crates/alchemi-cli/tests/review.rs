@@ -501,7 +501,129 @@ fn committed_execution_ignores_local_sources_and_project_policy() {
         serde_json::json!(["BULK case 1", "SHIP case 1"])
     );
     assert_eq!(r["comparison"]["current"]["checks"]["node:test"], "passed");
+    for (name, flags) in [("pr", &args[..]), ("night", &args[4..])] {
+        let output = spec.path().join(name);
+        let mut ci = command(p, env!("CARGO_BIN_EXE_alchemi"));
+        ci.args(["ci", "--output"]).arg(&output).args(flags);
+        if name == "night" {
+            ci.arg("--nightly");
+        }
+        let result = ci.output().unwrap();
+        assert_eq!(
+            result.status.code(),
+            Some(1),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let ci: Value =
+            serde_json::from_slice(&fs::read(output.join("review.json")).unwrap()).unwrap();
+        assert_eq!(ci["behavior"], "failed");
+        assert_eq!(ci["verdict"], "blocked");
+        assert_eq!(ci["comparison"]["current"]["checks"]["node:test"], "passed");
+        if name == "night" {
+            assert_eq!(
+                ci["comparison"]["baseline"]["outcomes"],
+                ci["comparison"]["current"]["outcomes"]
+            );
+        } else {
+            assert_eq!(
+                ci["comparison"]["regressions"],
+                r["comparison"]["regressions"]
+            );
+        }
+    }
     fs::copy(&file, p.join("inside.json")).unwrap();
     args[5] = "inside.json";
     assert!(review(p, &args, 2).is_null());
+}
+
+#[test]
+fn ci_emits_committed_findings_once_and_keeps_removed_locations_off_the_head() {
+    let dir = project(&[
+        ("src/a %.js", "debugger;\nexport const a=1;"),
+        ("test/old.test.js", "import '../src/a %.js';"),
+    ]);
+    let root = dir.path();
+    fs::remove_file(root.join("test/old.test.js")).unwrap();
+    fs::write(
+        root.join("src/a %.js"),
+        "debugger;\nexport const a=2;\ndebugger;",
+    )
+    .unwrap();
+    commit(root);
+    fs::write(root.join("src/a %.js"), "PRIVATE_LOCAL = ;").unwrap();
+    let output = tempfile::tempdir().unwrap();
+    let run = |dest: &Path, flags: &[&str]| {
+        command(root, env!("CARGO_BIN_EXE_alchemi"))
+            .args(["ci", ".", "--output"])
+            .arg(dest)
+            .args(flags)
+            .output()
+            .unwrap()
+    };
+    let diff = output.path().join("diff");
+    let flags = ["--base", "HEAD^", "--merge-base"];
+    let result = run(&diff, &flags);
+    assert_eq!(
+        result.status.code(),
+        Some(1),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let read = |path: &Path| -> Value { serde_json::from_slice(&fs::read(path).unwrap()).unwrap() };
+    let report = read(&diff.join("review.json"));
+    assert_eq!(
+        report,
+        review(
+            root,
+            &["--base", "HEAD^", "--head", "HEAD", "--merge-base"],
+            1
+        )
+    );
+    let sarif = read(&diff.join("review.sarif"));
+    let items = sarif["runs"][0]["results"].as_array().unwrap();
+    assert_eq!(items.len(), report["findings"].as_array().unwrap().len());
+    let removed = items
+        .iter()
+        .find(|f| f["ruleId"] == "change.removed-test")
+        .unwrap();
+    assert!(removed.get("locations").is_none());
+    assert_eq!(removed["properties"]["baseFile"], "test/old.test.js");
+    assert!(items.iter().any(
+        |f| f["locations"][0]["physicalLocation"]["artifactLocation"]["uri"] == "src/a%20%25.js"
+    ));
+    let digest = fs::read_to_string(diff.join("digest.md")).unwrap();
+    assert!(digest.contains("unverified") && !digest.contains("PRIVATE_"));
+    assert_eq!(run(&diff, &flags).status.code(), Some(2));
+    assert_eq!(fs::read_to_string(diff.join("digest.md")).unwrap(), digest);
+    assert_eq!(run(&root.join("inside"), &flags).status.code(), Some(2));
+    assert!(!root.join("inside").exists());
+    let nightly = output.path().join("nightly");
+    assert_eq!(run(&nightly, &["--nightly"]).status.code(), Some(1));
+    let full = read(&nightly.join("review.json"));
+    assert_eq!(
+        full["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|f| f["rule"].as_str().unwrap().ends_with("debugger"))
+            .count(),
+        2
+    );
+    assert_eq!(full["existing"], 0);
+    assert_eq!(full["scope"], "nightly");
+    assert!(
+        fs::read_to_string(nightly.join("digest.md"))
+            .unwrap()
+            .contains("Nightly")
+    );
+    for wrong in [
+        &["--nightly", "--base", "HEAD"][..],
+        &["--base", "missing"],
+        &[],
+    ] {
+        let path = output.path().join("bad");
+        assert_eq!(run(&path, wrong).status.code(), Some(2));
+        assert!(!path.exists());
+    }
 }

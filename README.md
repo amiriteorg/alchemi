@@ -88,6 +88,36 @@ The adapter preserves the review exit status. Invalid input, stale or closed PRs
 
 Alchemi compares built-in findings across both snapshots, flags removed exports and tests, and checks for broken local imports even in unchanged callers. It follows imports in both versions to find dependent files and affected tests. Import paths estimate reachability. They cannot establish which lines a test executes.
 
+### Run suggest-only CI
+
+Use a trusted Alchemi installation and a local checkout with full history.
+For a PR, pass the target tip and the actual proposed commit. Scheduled runs
+can inventory the full committed tree, including older findings.
+
+```sh
+reports=$(mktemp -d)
+alchemi ci . --base origin/main --head HEAD --merge-base --output "$reports/pr"
+alchemi ci . --nightly --head HEAD --output "$reports/nightly"
+```
+
+Each command creates a new directory outside the repository. Read
+`digest.md` for a summary, `review.json` for findings, affected tests and
+behavior evidence, and `review.sarif` for static diagnostics. Removed tests
+and exports retain base locations. The exit code is **0** for no findings
+requiring attention, **1** for review or blocked changes and **2** for
+incomplete evidence or an error. Check the exit code even if SARIF is empty.
+
+This covers the same web and Python inputs as `review`. Zero changed inputs
+can mean the diff was outside scope. Static runs leave behavior unverified.
+Add the same external `--spec`, pinned `--sandbox-image` and local
+`--sandbox-endpoint` as a committed review to execute acceptance examples.
+Nightly runs repeat the head audit in independent guests and flag disagreements.
+
+The [GitHub Action](packages/alchemi-action/README.md) annotates the job and
+can update one review comment. Publication is opt-in. Alchemi never pushes
+or merges. See [ADR 0050](docs/decisions/0050-suggest-only-ci.md) for the
+artifact contract, limits and failure handling.
+
 ### Catch a regression despite passing tests
 
 Use the [local Node sandbox](#run-examples) to set the image ID and socket. Run this example from the Alchemi clone. It creates a temporary repository and compares two versions against the same [independent pricing requirements](fixtures/combined-reviews/alchemi.audit.json).
@@ -2664,6 +2694,7 @@ make check-strengthen   # requires Node, Python and pytest images, the socket an
 make check-http-compare # requires Node, Python and browser images, the socket and locked MCP dependencies
 make check-compare      # requires Node and Python images, the socket and locked MCP dependencies
 make check-review       # requires Node, Python and browser images, socket and locked MCP dependencies
+make check-ci            # Node 22+, three local Git projects and simulated GitHub
 make check-github-review # Node 22+, Node image and socket. Uses a simulated GitHub API
 make check-suggestions  # requires Node, Python and browser images, socket and locked MCP dependencies
 make check-repair       # requires all three images, the socket and locked MCP dependencies

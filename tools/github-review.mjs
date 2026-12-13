@@ -145,10 +145,9 @@ async function current(api,v) {
     "Pull request changed or closed. Recheck both commits.");
 }
 
-async function publish(api,v,body) {
+async function previous(api,v,me) {
   const repo="/repos/"+v.repo;
   const list=repo+"/issues/"+v.pr+"/comments";
-  const me=await api("/user");
   requireThat(Number.isSafeInteger(me.id) && me.id>0,"Expected a dedicated GitHub user token.");
   let own;
   for(let page=1; ; page++) {
@@ -163,6 +162,13 @@ async function publish(api,v,body) {
     if(comments.length<100) break;
   }
   await current(api,v);
+  return own;
+}
+
+async function publish(api,v,body,me,own) {
+  const repo="/repos/"+v.repo;
+  const list=repo+"/issues/"+v.pr+"/comments";
+  requireThat(body.length<=60000,"Review summary exceeds publication limit.");
   if(own?.body.replaceAll("\r\n","\n")===body) return;
   const saved=own ? await api(repo+"/issues/comments/"+own.id,"PATCH",body)
                   : await api(list,"POST",body);
@@ -171,6 +177,33 @@ async function publish(api,v,body) {
   // GitHub comment writes have no commit precondition. Do not silently report
   // success if a new push raced the write.
   await current(api,v);
+}
+
+// The Actions installation token has no authenticated user endpoint.
+// Only edit the GitHub Actions bot's marked comment on the exact PR.
+export async function actionPublisher(args,token,maxRuns,request=fetch) {
+  const v=options(args);
+  requireThat(token && Number.isInteger(maxRuns) && maxRuns>=1 && maxRuns<=100,
+    "Missing Actions token or invalid publication budget.");
+  const api=client(request,token);
+  await current(api,v);
+  const me=await api("/users/github-actions%5Bbot%5D");
+  requireThat(me.login==="github-actions[bot]" && me.type==="Bot","Unexpected Actions bot identity.");
+  const own=await previous(api,v,me);
+  const count=/\n<!-- alchemi:ci:runs=(\d+) -->$/.exec(own?.body??"");
+  requireThat(!own || count,"Unrecognized Actions review counter.");
+  const runs=Number(count?.[1]??0);
+  requireThat(runs<maxRuns,"PR publication budget reached.");
+  return async report=>{
+    requireThat(report.headCommit===v.head && report.targetCommit===v.base,
+      "Cannot publish a different review.");
+    const latest=await previous(api,v,me);
+    requireThat(latest?.id===own?.id && latest?.body===own?.body,"Concurrent review detected.");
+    const body=summary(v,report);
+    const tracked=n=>body+"\n<!-- alchemi:ci:runs="+n+" -->";
+    if(own?.body.replaceAll("\r\n","\n")===tracked(runs)) return;
+    await publish(api,v,tracked(runs+1),me,own);
+  };
 }
 
 export async function review(args,env,request=fetch) {
@@ -183,7 +216,10 @@ export async function review(args,env,request=fetch) {
   }
   const report=analyze(v,env);
   const body=summary(v,report);
-  if(api) await publish(api,v,body);
+  if(api) {
+    const me=await api("/user");
+    await publish(api,v,body,me,await previous(api,v,me));
+  }
   return {body,code:verdicts.get(report.verdict)[0]};
 }
 

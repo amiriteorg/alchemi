@@ -1,5 +1,6 @@
 //! First-party review of two in-memory snapshots. No external review service.
 mod base;
+pub mod ci;
 
 use super::{Files, Format, Project, graph, render, review, snapshot, spec, validate_spec_path};
 use crate::{sandbox::Runner, sources};
@@ -32,6 +33,14 @@ pub struct Args {
     /// Compare from the unique common ancestor of --base and --head.
     #[arg(long, requires = "head")]
     merge_base: bool,
+    #[command(flatten)]
+    runtime: Runtime,
+    #[arg(long, value_enum, default_value = "text")]
+    format: Format,
+}
+
+#[derive(clap::Args)]
+struct Runtime {
     /// Also run both snapshots against this independent JSON contract.
     #[arg(long,requires_all=["sandbox_image","docker_socket"])]
     spec: Option<PathBuf>,
@@ -42,8 +51,6 @@ pub struct Args {
     /// Isolation backend chosen by the operator at startup.
     #[arg(long, value_enum, requires = "sandbox_image")]
     sandbox_backend: Option<crate::sandbox::Backend>,
-    #[arg(long, value_enum, default_value = "text")]
-    format: Format,
 }
 
 // Keep unresolved targets private. Match by importer and literal specifier
@@ -366,6 +373,13 @@ fn print(r: &Report, format: Format) -> Result<()> {
 }
 
 pub fn run(args: Args) -> Result<ExitCode> {
+    let format = args.format;
+    let (report, code) = evaluate(args, false)?;
+    print(&report, format)?;
+    Ok(ExitCode::from(code))
+}
+
+fn evaluate(args: Args, nightly: bool) -> Result<(Report, u8)> {
     let root = args
         .path
         .canonicalize()
@@ -378,6 +392,10 @@ pub fn run(args: Args) -> Result<ExitCode> {
             .transpose()
     };
     let head = resolve_head()?;
+    ensure!(
+        !nightly || head.as_ref() == Some(&target),
+        "nightly commit changed during resolution"
+    );
     let id = if args.merge_base {
         base::merge_base(&root, &target, head.as_deref().context("missing head")?)?
     } else {
@@ -385,7 +403,7 @@ pub fn run(args: Args) -> Result<ExitCode> {
     };
     let defaults = Budgets::default();
     let mut project = None;
-    if let Some(path) = args.spec {
+    if let Some(path) = args.runtime.spec {
         if head.is_some() {
             ensure!(
                 !path.canonicalize()?.starts_with(&root),
@@ -396,9 +414,9 @@ pub fn run(args: Args) -> Result<ExitCode> {
         let documents = spec::Documents::default();
         let loaded = spec::load(&root, Some(&path), None, None, &documents, false)?;
         let runner = Runner::new(
-            args.sandbox_image.context("missing image")?,
-            args.docker_socket.context("missing socket")?,
-            args.sandbox_backend.unwrap_or_default(),
+            args.runtime.sandbox_image.context("missing image")?,
+            args.runtime.docker_socket.context("missing socket")?,
+            args.runtime.sandbox_backend.unwrap_or_default(),
         )?;
         project = Some(Project {
             root: root.clone(),
@@ -430,7 +448,15 @@ pub fn run(args: Args) -> Result<ExitCode> {
         "no supported review inputs"
     );
     let budgets = project.as_ref().map_or(&defaults, |p| &p.spec.budgets);
-    let mut report = compare(id, &before, &after, budgets);
+    // A nightly inventory includes existing findings. Runtime checks still
+    // use real Git inputs for both independent runs of the pinned head.
+    let mut report = if nightly {
+        let mut inventory = compare(id, &Files::new(), &after, budgets);
+        inventory.baseline_id = identity(&before);
+        inventory
+    } else {
+        compare(id, &before, &after, budgets)
+    };
     report.head_commit = head;
     report.target_commit = args.merge_base.then(|| target.clone());
     if let Some(p) = project {
@@ -472,6 +498,16 @@ pub fn run(args: Args) -> Result<ExitCode> {
         "review inputs changed, rerun on a stable checkout"
     );
     let code = report.decide();
-    print(&report, args.format)?;
-    Ok(ExitCode::from(code))
+    if nightly
+        && report.comparison.as_ref().is_some_and(|pair| {
+            pair.baseline.outcomes != pair.current.outcomes
+                || pair.baseline.checks != pair.current.checks
+                || pair.suite_changed
+        })
+    {
+        report.behavior = Status::Unverified;
+        report.verdict = "incomplete";
+        return Ok((report, 2));
+    }
+    Ok((report, code))
 }
