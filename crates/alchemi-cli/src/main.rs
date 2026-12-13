@@ -10,6 +10,7 @@ mod report;
 mod rules;
 mod sandbox;
 mod sources;
+mod xcode_test;
 
 use alchemi_adapters::AnalyzerAdapter;
 use anyhow::{Context, Result};
@@ -32,6 +33,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Repeat XCTest and Swift Testing in disposable macOS guests.
+    XcodeTest(xcode_test::Args),
     /// Compile or test local Tree-sitter rules from accepted specialist findings.
     #[command(subcommand)]
     Rules(rules::Command),
@@ -115,6 +118,7 @@ enum Format {
 
 fn run() -> Result<ExitCode> {
     match Cli::parse().command {
+        Command::XcodeTest(args) => xcode_test::run(args),
         Command::Rules(cmd) => rules::run(cmd),
         Command::Arena(arena::Command::Run { specialists }) => arena::run(specialists),
         Command::Inspect(args) => inspect::run(args),

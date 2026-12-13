@@ -6,6 +6,7 @@ use alchemi_adapters::reports::Reports;
 use anyhow::{Context, Result, bail, ensure};
 use clap::Args;
 use local::Tool;
+pub(crate) use local::{encode, swift_sources, validate_swift};
 use std::{
     io::Read,
     path::{Component, Path, PathBuf},

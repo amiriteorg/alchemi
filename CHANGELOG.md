@@ -2,6 +2,10 @@
 
 ## 0.1.0 (unreleased)
 
+- Repeat XCTest and Swift Testing suites in fresh macOS guests with
+  `alchemi xcode-test`. Compare outcomes across simulators and enforce
+  test counts, UI coverage and duration limits. Rebuild and pin the
+  optional VM worker to use the new command.
 - Compile accepted specialist findings into local Tree-sitter rules with
   positive and negative examples. Apply base rules in Git review and CI,
   preview new rules over stdio and scan repeats offline. Re-run inspection

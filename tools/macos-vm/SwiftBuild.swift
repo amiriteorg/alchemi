@@ -103,6 +103,14 @@ enum SwiftBuild {
     _ executable: String, _ arguments: [String], in work: URL,
     scratch: URL, compiler: Bool
   ) throws -> Data {
+    let (status, data) = try capture(executable, arguments, in: work, scratch: scratch, compiler: compiler)
+    guard status == 0 else { throw WorkerError.unavailable }
+    return data
+  }
+
+  static func capture(
+    _ executable: String, _ arguments: [String], in work: URL, scratch: URL, compiler: Bool
+  ) throws -> (Int32, Data) {
     let process = Process()
     process.executableURL = URL(fileURLWithPath: executable)
     process.arguments = arguments
@@ -133,9 +141,8 @@ enum SwiftBuild {
       }
     }
     process.waitUntilExit()
-    guard process.terminationReason == .exit, process.terminationStatus == 0
-    else { throw WorkerError.unavailable }
-    return data
+    guard process.terminationReason == .exit else { throw WorkerError.unavailable }
+    return (process.terminationStatus, data)
   }
 
   // A fresh index must include an unambiguous record for a submitted source.

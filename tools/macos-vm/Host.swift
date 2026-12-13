@@ -128,7 +128,7 @@ struct Base {
       guard args.count == 4, args[1].hasPrefix("/"),
         let stage = Stage.allCases.first(where: { $0.name == args[3] })
       else { throw WorkerError.invalid }
-      alarm(stage == .swiftBuild ? 410 : 115)
+      alarm(stage.usesXcode ? 410 : 115)
       let base = Base(directory: URL(fileURLWithPath: args[1]))
       let directory = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
         .appendingPathComponent(UUID().uuidString)

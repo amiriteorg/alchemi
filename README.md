@@ -2373,6 +2373,50 @@ The build requires a self-contained offline target and a separate invocation
 from Linux analyzers. See [ADR 0049](docs/decisions/0049-swift-build.md)
 for supported files, limits and coverage.
 
+### Repeat Xcode tests
+
+Run a shared scheme twice per destination in fresh, pinned macOS guests.
+This experimental command supports XCTest and Swift Testing. The
+[example package](fixtures/xcode-test) intentionally contains a failure,
+a skip and a passing test. It should exit **1**.
+
+```sh
+./target/release/alchemi xcode-test fixtures/xcode-test --scheme Aurum \
+  --sandbox-endpoint "$BASE" --sandbox-image "$PIN" --min-tests 3
+```
+
+For an iOS app with its own UI tests, choose full device type and runtime
+identifiers installed in the [guest](tools/macos-vm/README.md).
+
+```sh
+./target/release/alchemi xcode-test ./App --xcode-project App.xcodeproj \
+  --scheme App --sandbox-endpoint "$BASE" --sandbox-image "$PIN" \
+  --ios-runtime "$RUNTIME" --simulator "$PHONE" --simulator "$TABLET" \
+  --dark --large-text --require-ui --max-test-ms 30000
+```
+
+Omit simulator flags for macOS. Select one to three distinct device types
+for iOS. Defaults are light appearance and standard large text. `--large-text`
+selects the largest accessibility category. `--require-ui` requires a test
+from a UI bundle on every run. It does not generate UI journeys.
+
+The version 1 JSON report includes the image, snapshot ID, policy and
+destinations. Compare hashed test IDs in each pair of attempts. Inspect
+`unstable` for outcome changes, `slow` for timing overruns and failure
+locations for the corresponding Swift files. Test names and messages stay
+inside the guest.
+
+- **0** means every observed case passed twice with matching identities
+  across destinations and all requested limits satisfied.
+- **1** means a case failed or exceeded its time budget on either attempt.
+- **2** means unverified or invalid. Skips, expected failures, changed
+  suites or insufficient coverage prevent a pass. Worker failures, changed
+  inputs and malformed evidence produce no partial report.
+
+The default minimum is one test. Use `--min-tests` to guard against missing
+coverage. Allow up to two 420-second VM runs per destination. See
+[ADR 0053](docs/decisions/0053-xcode-tests.md) for evidence and limitations.
+
 ### Check Swift syntax and Apple metadata
 
 Rebuild the Swift image above to include the Apple analyzer. Run it on the

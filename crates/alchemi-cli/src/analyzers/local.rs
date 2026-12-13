@@ -37,42 +37,37 @@ impl Tool {
         let name = path.rsplit('/').next().unwrap();
         match self {
             Self::SwiftBuild => {
-                !path.split('/').any(|p| {
-                    p.starts_with('.')
+                swift_path(path)
+                    && (matches!(
+                        name,
+                        "Package.resolved" | "project.pbxproj" | "contents.xcworkspacedata"
+                    ) || (name == "Contents.json" && path.contains(".xcassets/"))
                         || matches!(
-                            p,
-                            "DerivedData" | "xcuserdata" | "build" | "Pods" | "Carthage"
-                        )
-                }) && (matches!(
-                    name,
-                    "Package.resolved" | "project.pbxproj" | "contents.xcworkspacedata"
-                ) || (name == "Contents.json" && path.contains(".xcassets/"))
-                    || matches!(
-                        name.rsplit_once('.').map(|(_, ext)| ext),
-                        Some(
-                            "swift"
-                                | "xcscheme"
-                                | "xcconfig"
-                                | "plist"
-                                | "xcprivacy"
-                                | "entitlements"
-                                | "strings"
-                                | "xcstrings"
-                                | "storyboard"
-                                | "xib"
-                                | "metal"
-                                | "h"
-                                | "c"
-                                | "m"
-                                | "mm"
-                                | "cpp"
-                                | "modulemap"
-                                | "png"
-                                | "jpg"
-                                | "pdf"
-                                | "svg"
-                        )
-                    ))
+                            name.rsplit_once('.').map(|(_, ext)| ext),
+                            Some(
+                                "swift"
+                                    | "xcscheme"
+                                    | "xcconfig"
+                                    | "plist"
+                                    | "xcprivacy"
+                                    | "entitlements"
+                                    | "strings"
+                                    | "xcstrings"
+                                    | "storyboard"
+                                    | "xib"
+                                    | "metal"
+                                    | "h"
+                                    | "c"
+                                    | "m"
+                                    | "mm"
+                                    | "cpp"
+                                    | "modulemap"
+                                    | "png"
+                                    | "jpg"
+                                    | "pdf"
+                                    | "svg"
+                            )
+                        ))
             }
             Self::Apple => alchemi_adapters::reports::apple::supported(path),
             Self::Semgrep => !matches!(name, ".semgrepignore" | ".gitignore" | ".semgrepconfig"),
@@ -178,39 +173,81 @@ fn snapshot(
     Ok(files)
 }
 
+fn swift_path(path: &str) -> bool {
+    !path.split('/').any(|p| {
+        p.starts_with('.')
+            || matches!(
+                p,
+                "DerivedData" | "xcuserdata" | "build" | "Pods" | "Carthage"
+            )
+    })
+}
+
+pub(crate) fn swift_sources(root: &Path) -> Result<BTreeMap<String, Vec<u8>>> {
+    snapshot(root, &[Tool::SwiftBuild], |path| {
+        swift_path(path) && path.ends_with(".xctestplan")
+    })
+}
+
+pub(crate) fn encode(bytes: &[u8]) -> Result<String> {
+    let mut hex = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        write!(hex, "{b:02x}")?;
+    }
+    Ok(hex)
+}
+
+pub(crate) fn validate_swift(
+    selected: &BTreeMap<&str, String>,
+    project: Option<&str>,
+    scheme: Option<&str>,
+) -> Result<()> {
+    if let Some(name) = scheme {
+        ensure!(
+            !name.trim().is_empty()
+                && name.len() <= 128
+                && !name.starts_with('-')
+                && name
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b" _.-".contains(&c)),
+            "expected a shared scheme"
+        );
+    }
+    if let Some(project) = project {
+        ensure!(
+            sources::valid_relative_path(project)
+                && !project.starts_with('-')
+                && project.ends_with(".xcodeproj")
+                && selected.contains_key(format!("{project}/project.pbxproj").as_str())
+                && scheme.is_some(),
+            "expected a local Xcode project and shared scheme"
+        );
+    } else {
+        ensure!(
+            selected.contains_key("Package.swift"),
+            "Swift verification requires a root Package.swift or --xcode-project"
+        );
+    }
+    ensure!(
+        selected
+            .keys()
+            .any(|f| f.ends_with(".swift") && *f != "Package.swift"),
+        "no Swift sources"
+    );
+    Ok(())
+}
+
 impl Local {
     pub(super) fn has(&self, tool: Tool) -> bool {
         self.run_analyzer.contains(&tool)
     }
 
     fn swift_request(&self, selected: &BTreeMap<&str, String>) -> Result<String> {
-        if let Some(project) = &self.xcode_project {
-            ensure!(
-                sources::valid_relative_path(project)
-                    && !project.starts_with('-')
-                    && project.ends_with(".xcodeproj")
-                    && selected.contains_key(format!("{project}/project.pbxproj").as_str())
-                    && self.xcode_scheme.as_ref().is_some_and(|s| {
-                        !s.trim().is_empty()
-                            && s.len() <= 128
-                            && !s.starts_with('-')
-                            && s.bytes()
-                                .all(|c| c.is_ascii_alphanumeric() || b" _.-".contains(&c))
-                    }),
-                "expected a local Xcode project and shared scheme"
-            );
-        } else {
-            ensure!(
-                selected.contains_key("Package.swift"),
-                "swift-build requires a root Package.swift or --xcode-project"
-            );
-        }
-        ensure!(
-            selected
-                .keys()
-                .any(|f| f.ends_with(".swift") && *f != "Package.swift"),
-            "no Swift sources"
-        );
+        validate_swift(
+            selected,
+            self.xcode_project.as_deref(),
+            self.xcode_scheme.as_deref(),
+        )?;
         Ok(serde_json::to_string(&serde_json::json!({
             "files": selected,
             "periphery": self.with_periphery,
@@ -277,11 +314,7 @@ impl Local {
                     if build && file.ends_with(".swift") {
                         std::str::from_utf8(bytes).context("Swift input must be UTF-8")?;
                     }
-                    let mut hex = String::with_capacity(bytes.len() * 2);
-                    for b in bytes {
-                        write!(hex, "{b:02x}")?;
-                    }
-                    selected.insert(file.as_str(), hex);
+                    selected.insert(file.as_str(), encode(bytes)?);
                 }
             }
             ensure!(!selected.is_empty(), "no eligible {} inputs", tool.stage());

@@ -11,7 +11,7 @@ test alone does not establish guest compatibility.
 ```sh
 make build check-macos-vm
 xcrun swiftc -swift-version 6 -O tools/macos-vm/Wire.swift tools/macos-vm/Host.swift -o target/release/alchemi-macos-vm
-xcrun swiftc -swift-version 6 -O tools/macos-vm/Wire.swift tools/macos-vm/SwiftBuild.swift tools/macos-vm/SwiftDiagnostics.swift tools/macos-vm/Guest.swift -o target/release/alchemi-guest
+xcrun swiftc -swift-version 6 -O tools/macos-vm/Wire.swift tools/macos-vm/SwiftBuild.swift tools/macos-vm/SwiftDiagnostics.swift tools/macos-vm/XcodeTest.swift tools/macos-vm/Guest.swift -o target/release/alchemi-guest
 ```
 
 Sign the host companion with the virtualization entitlement in
@@ -99,3 +99,30 @@ the iOS SDK. The second requires all six sample findings. Allow up to 420 second
 build stage including boot. The guest returns at most 2 MiB of structured
 diagnostics. See [ADR 0049](../../docs/decisions/0049-swift-build.md)
 for the scope and limitations of these checks.
+
+## Optional Xcode tests
+
+Use a guest with a full Xcode installation and a test-capable session for
+the dedicated account. Verify that Xcode and xcresulttool can access the
+selected SDK. For simulator tests the account needs CoreSimulator access,
+a locally installed runtime, and permission to run the selected UI tests.
+The sample launch daemon does not establish a graphical login. If the
+session cannot run the tests, verification stops. Never use a developer's
+personal login or credentials in the disposable base.
+
+The host-side synthetic check now exercises a fixed Swift package with
+both XCTest and Swift Testing. With `ALCHEMI_TEST_IOS=1` it also creates,
+boots and removes a temporary iPhone simulator on the host. Only use this
+option on a Mac with an available iOS runtime. No checkout is submitted
+to Xcode by this check.
+
+After installing both companions and repinning the offline base, test
+the full CLI path with the sample inside two fresh VMs.
+
+```sh
+ALCHEMI_MACOS_BUNDLE="$BASE" ALCHEMI_MACOS_IMAGE="$PIN" make check-xcode-test
+```
+
+This live check expects a macOS assertion failure, skip and pass on both
+runs. Exercise simulator schemes separately inside a capable guest. See
+[ADR 0053](../../docs/decisions/0053-xcode-tests.md) for the limits.
