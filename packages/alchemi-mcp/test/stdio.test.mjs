@@ -1,4 +1,5 @@
 import { test } from "node:test";
+import { appStoreReport, consistentAppStore } from "../dist/app-store.js";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, writeFileSync, readFileSync, rmSync, symlinkSync } from "node:fs";
@@ -279,6 +280,20 @@ test("app review reads only the startup artifact and never verifies signatures",
   assert.deepEqual(result.structuredContent.findings.map(f => f.ruleId.split(".").at(-1)),
     ["missing-manifest", "unsigned", "usage-camera", "usage-contacts"]);
   assert.doesNotMatch(JSON.stringify(result), /PRIVATE|Missing\.ipa/);
+  const observed = appStoreReport.parse(result.structuredContent);
+  const consistent = (report, code = 1) => consistentAppStore(report, code, ["contacts"], ["user-defaults"], false);
+  assert.equal(consistent(observed), true);
+  assert.equal(consistent(observed, 0), false);
+  assert.equal(consistent({ ...observed, requiredUsage: [] }), false);
+  assert.equal(consistent({ ...observed, requiredApis: [] }), false);
+  assert.equal(consistent({ ...observed, manifestRequired: false }), false);
+  assert.equal(consistent({ ...observed, declaredApis: ["user-defaults"] }), false);
+  for (const removed of observed.findings) {
+    assert.equal(consistent({ ...observed, findings: observed.findings.filter(f => f !== removed) }), false);
+  }
+  for (const extra of [{ signatureVerified: true }, { rawOutput: "PRIVATE" }, { detectedApis: ["unknown"] }]) {
+    assert.equal(appStoreReport.safeParse({ ...observed, ...extra }).success, false);
+  }
   assert.equal((await call("app_store_check", { path: join(cases, "Control.app") })).isError, true);
   writeFileSync(artifact, "PRIVATE invalid");
   assert.equal((await call("app_store_check")).isError, true);
