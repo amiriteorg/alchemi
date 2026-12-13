@@ -200,20 +200,19 @@ fn review(
     (modules, graph)
 }
 
-pub fn run(args: Args) -> Result<ExitCode> {
-    let root = args.path.canonicalize().context("cannot open audit root")?;
-    ensure!(root.is_dir(), "audit path must be a directory");
-    let load = || {
-        spec::load(
-            &root,
-            args.spec.as_deref(),
-            args.brief.as_deref(),
-            args.draft,
-        )
-    };
-    let (spec, contract) = load()?;
-    if let Some(path) = &args.spec
-        && let Ok(relative) = path.canonicalize()?.strip_prefix(&root)
+struct Project {
+    root: PathBuf,
+    spec: spec::Contract,
+    contract: &'static str,
+    config: Config,
+    runner: Option<Runner>,
+    spec_path: Option<PathBuf>,
+    brief_path: Option<PathBuf>,
+}
+
+fn validate_spec_path(root: &Path, path: Option<&Path>) -> Result<()> {
+    if let Some(path) = path
+        && let Ok(relative) = path.canonicalize()?.strip_prefix(root)
     {
         let path = relative.to_string_lossy();
         ensure!(
@@ -224,6 +223,187 @@ pub fn run(args: Args) -> Result<ExitCode> {
             "keep the contract separate from runtime inputs"
         );
     }
+    Ok(())
+}
+
+impl Project {
+    fn has_journeys(&self) -> bool {
+        self.spec
+            .requirements
+            .iter()
+            .any(|r| !r.journeys.is_empty())
+    }
+
+    fn snapshot_id(&self, files: &Files) -> Result<String> {
+        let spec = &self.spec;
+        let config = &self.config;
+        let spec_text = serde_json::to_string(spec)?;
+        let snapshot_id = fingerprint(
+            [
+                spec_text.as_str(),
+                self.runner
+                    .as_ref()
+                    .map(|r| r.image.as_str())
+                    .unwrap_or_default(),
+                &serde_json::to_string(&config.disabled_rules)?,
+            ]
+            .into_iter()
+            .chain(files.iter().flat_map(|(k, v)| [k.as_str(), v.as_str()])),
+        );
+        Ok(snapshot_id)
+    }
+
+    fn check_fresh(&self, original: &Files) -> Result<()> {
+        let (current, origin) = spec::load(
+            &self.root,
+            self.spec_path.as_deref(),
+            self.brief_path.as_deref(),
+            false,
+        )?;
+        ensure!(
+            origin == self.contract
+                && serde_json::to_string(&current)? == serde_json::to_string(&self.spec)?
+                && sources::config(&self.root)?.disabled_rules == self.config.disabled_rules
+                && snapshot(
+                    &self.root,
+                    &sources::inventory(&self.root)?,
+                    self.has_journeys()
+                )? == *original,
+            "inputs changed during audit, rerun on a stable checkout"
+        );
+        Ok(())
+    }
+
+    fn evaluate(
+        &self,
+        files: &Files,
+        changed: Option<BTreeSet<String>>,
+        mut issues: Vec<Issue>,
+        external_analyzers: Vec<&'static str>,
+    ) -> Result<Audit> {
+        let root = &self.root;
+        let spec = &self.spec;
+        let has_journeys = self.has_journeys();
+        let snapshot_id = self.snapshot_id(files)?;
+        let (modules, graph) = review(files, &self.config, &spec.budgets, &changed, &mut issues);
+        let impact = changed.map(|set| graph.affected(set));
+        let (checks, mut requirements) =
+            execute::run(spec, files, self.runner.as_ref(), &mut issues)?;
+        if let Some(changes) = &impact {
+            for journey in requirements.iter_mut().flat_map(|r| &mut r.journeys) {
+                if let Some(files) = &journey.loaded_assets {
+                    journey.changed_assets = Some(
+                        files
+                            .iter()
+                            .filter(|file| changes.changed.binary_search(file).is_ok())
+                            .cloned()
+                            .collect(),
+                    );
+                }
+            }
+        }
+        if checks
+            .iter()
+            .any(|c| c.name == "test" && c.status == Status::Passed)
+        {
+            for req in &requirements {
+                for (index, case) in req.cases.iter().enumerate() {
+                    if case.status != Status::Failed || case.samples == 0 {
+                        continue;
+                    }
+                    let affected = graph.affected(BTreeSet::from([case.module.clone()]));
+                    let action = match affected.tests.first() {
+                        Some(path) => format!(
+                            "Add a regression test for {} in {path} or another test of this behavior.",
+                            case.export
+                        ),
+                        None => format!(
+                            "Add a regression test for {} using this example.",
+                            case.export
+                        ),
+                    };
+                    issues.push(Issue {
+                        priority: Priority::Blocker,
+                        rule: "testing.missed-case".into(),
+                        file: case.module.clone(),
+                        line: 1,
+                        title: "Project tests passed despite a failed example".into(),
+                        evidence: format!(
+                            "{} example {} failed. {}",
+                            req.id,
+                            index + 1,
+                            case.evidence
+                        ),
+                        action,
+                    });
+                }
+            }
+        }
+        issues.sort_by(|a, b| {
+            (&a.priority, &a.file, a.line, &a.rule).cmp(&(&b.priority, &b.file, b.line, &b.rule))
+        });
+        let count = |status| requirements.iter().filter(|r| r.status == status).count();
+        let test_files = modules.iter().filter(|m| m.test).count();
+        let summary = Summary {
+            source_files: modules.len() - test_files,
+            browser_assets: has_journeys
+                .then(|| files.keys().filter(|path| browser::available(path)).count()),
+            test_files,
+            passed: count(Status::Passed),
+            failed: count(Status::Failed),
+            unverified: count(Status::Unverified),
+            blockers: issues
+                .iter()
+                .filter(|i| i.priority == Priority::Blocker)
+                .count(),
+        };
+        let overall = Status::combine(
+            requirements
+                .iter()
+                .map(|r| r.status)
+                .chain(checks.iter().map(|c| c.status)),
+        );
+        let verdict = if summary.blockers > 0 || overall == Status::Failed {
+            "failed"
+        } else if overall == Status::Unverified || requirements.is_empty() {
+            "incomplete"
+        } else {
+            "passed"
+        };
+        let project = root
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        Ok(Audit {
+            version: 1,
+            project,
+            snapshot_id,
+            runtime: spec.runtime,
+            image: self.runner.as_ref().map(|r| r.image.clone()),
+            contract: self.contract,
+            external_analyzers,
+            verdict,
+            summary,
+            requirements,
+            checks,
+            modules,
+            issues,
+            impact,
+        })
+    }
+}
+
+pub fn run(args: Args) -> Result<ExitCode> {
+    let root = args.path.canonicalize().context("cannot open audit root")?;
+    ensure!(root.is_dir(), "audit path must be a directory");
+    let (spec, contract) = spec::load(
+        &root,
+        args.spec.as_deref(),
+        args.brief.as_deref(),
+        args.draft,
+    )?;
+    validate_spec_path(&root, args.spec.as_deref())?;
     if args.draft {
         println!("{}", serde_json::to_string_pretty(&spec)?);
         return Ok(ExitCode::SUCCESS);
@@ -234,18 +414,26 @@ pub fn run(args: Args) -> Result<ExitCode> {
         .zip(args.docker_socket)
         .map(|(image, socket)| Runner::new(image, socket))
         .transpose()?;
-    let config = sources::config(&root)?;
-    let paths = sources::inventory(&root)?;
-    let has_journeys = spec.requirements.iter().any(|r| !r.journeys.is_empty());
-    let files = snapshot(&root, &paths, has_journeys)?;
+    let project = Project {
+        config: sources::config(&root)?,
+        root,
+        spec,
+        contract,
+        runner,
+        spec_path: args.spec,
+        brief_path: args.brief,
+    };
+    let root = &project.root;
+    let paths = sources::inventory(root)?;
+    let files = snapshot(root, &paths, project.has_journeys())?;
     let changed = args
         .diff
         .as_deref()
-        .map(|base| sources::changed(&root, base))
+        .map(|base| sources::changed(root, base))
         .transpose()?
         .map(|paths| paths.into_iter().collect());
     let external_analyzers = args.analyzers.selected();
-    let mut reports = args.analyzers.load(&root)?;
+    let mut reports = args.analyzers.load(root)?;
     let mut issues = vec![];
     for file in paths {
         issues.extend(reports.take(&file).into_iter().map(diagnostic));
@@ -254,125 +442,14 @@ pub fn run(args: Args) -> Result<ExitCode> {
         reports.is_empty(),
         "diagnostic references a missing, excluded or symlinked file"
     );
-    let (modules, graph) = review(&files, &config, &spec.budgets, &changed, &mut issues);
-    let impact = changed.map(|set| graph.affected(set));
-    let spec_text = serde_json::to_string(&spec)?;
-    let snapshot_id = fingerprint(
-        [
-            spec_text.as_str(),
-            args.sandbox_image.as_deref().unwrap_or_default(),
-            &serde_json::to_string(&config.disabled_rules)?,
-        ]
-        .into_iter()
-        .chain(files.iter().flat_map(|(k, v)| [k.as_str(), v.as_str()])),
-    );
-    let (checks, mut requirements) = execute::run(&spec, &files, runner.as_ref(), &mut issues)?;
-    if runner.is_some() {
-        let (current, origin) = load()?;
-        ensure!(
-            contract == origin
-                && serde_json::to_string(&current)? == spec_text
-                && sources::config(&root)?.disabled_rules == config.disabled_rules
-                && snapshot(&root, &sources::inventory(&root)?, has_journeys)? == files,
-            "inputs changed during audit, rerun on a stable checkout"
-        );
+    let report = project.evaluate(&files, changed, issues, external_analyzers)?;
+    if project.runner.is_some() {
+        project.check_fresh(&files)?;
     }
-    if let Some(changes) = &impact {
-        for journey in requirements.iter_mut().flat_map(|r| &mut r.journeys) {
-            if let Some(files) = &journey.loaded_assets {
-                journey.changed_assets = Some(
-                    files
-                        .iter()
-                        .filter(|file| changes.changed.binary_search(file).is_ok())
-                        .cloned()
-                        .collect(),
-                );
-            }
-        }
-    }
-    if checks
-        .iter()
-        .any(|c| c.name == "test" && c.status == Status::Passed)
-    {
-        for req in &requirements {
-            for (index, case) in req.cases.iter().enumerate() {
-                if case.status != Status::Failed || case.samples == 0 {
-                    continue;
-                }
-                let affected = graph.affected(BTreeSet::from([case.module.clone()]));
-                let action = match affected.tests.first() {
-                    Some(path) => format!(
-                        "Add a regression test for {} in {path} or another test of this behavior.",
-                        case.export
-                    ),
-                    None => format!(
-                        "Add a regression test for {} using this example.",
-                        case.export
-                    ),
-                };
-                issues.push(Issue {
-                    priority: Priority::Blocker,
-                    rule: "testing.missed-case".into(),
-                    file: case.module.clone(),
-                    line: 1,
-                    title: "Project tests passed despite a failed example".into(),
-                    evidence: format!("{} example {} failed. {}", req.id, index + 1, case.evidence),
-                    action,
-                });
-            }
-        }
-    }
-    issues.sort_by(|a, b| {
-        (&a.priority, &a.file, a.line, &a.rule).cmp(&(&b.priority, &b.file, b.line, &b.rule))
-    });
-    let count = |status| requirements.iter().filter(|r| r.status == status).count();
-    let test_files = modules.iter().filter(|m| m.test).count();
-    let summary = Summary {
-        source_files: modules.len() - test_files,
-        browser_assets: has_journeys
-            .then(|| files.keys().filter(|path| browser::available(path)).count()),
-        test_files,
-        passed: count(Status::Passed),
-        failed: count(Status::Failed),
-        unverified: count(Status::Unverified),
-        blockers: issues
-            .iter()
-            .filter(|i| i.priority == Priority::Blocker)
-            .count(),
-    };
-    let overall = Status::combine(
-        requirements
-            .iter()
-            .map(|r| r.status)
-            .chain(checks.iter().map(|c| c.status)),
-    );
-    let (verdict, code) = if summary.blockers > 0 || overall == Status::Failed {
-        ("failed", 1)
-    } else if overall == Status::Unverified || requirements.is_empty() {
-        ("incomplete", 2)
-    } else {
-        ("passed", 0)
-    };
-    let project = root
-        .file_name()
-        .unwrap_or_default()
-        .to_string_lossy()
-        .into_owned();
-    let report = Audit {
-        version: 1,
-        project,
-        snapshot_id,
-        runtime: spec.runtime,
-        image: args.sandbox_image,
-        contract,
-        external_analyzers,
-        verdict,
-        summary,
-        requirements,
-        checks,
-        modules,
-        issues,
-        impact,
+    let code = match report.verdict {
+        "passed" => 0,
+        "failed" => 1,
+        _ => 2,
     };
     render::print(&report, args.format)?;
     Ok(ExitCode::from(code))
