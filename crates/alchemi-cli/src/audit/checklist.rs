@@ -64,8 +64,10 @@ fn example(row: [&str; 4]) -> Result<Case<Value>> {
         export: export.to_owned(),
         args: serde_json::from_str(args)
             .map_err(|_| anyhow::anyhow!("expected a JSON argument array"))?,
-        expect: serde_json::from_str(expect)
-            .map_err(|_| anyhow::anyhow!("expected a JSON result"))?,
+        expect: Some(
+            serde_json::from_str(expect).map_err(|_| anyhow::anyhow!("expected a JSON result"))?,
+        ),
+        expect_error: None,
         preserve_args: false,
         max_median_ms: None,
         scaling: None,

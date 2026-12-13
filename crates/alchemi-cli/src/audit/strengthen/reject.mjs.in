@@ -1,0 +1,13 @@
+import { isNativeError } from "node:util/types";
+
+const classes = new Map([[RangeError.prototype, "RangeError"], [TypeError.prototype, "TypeError"]]);
+async function observe(target, args) {
+  if (typeof target !== "function" || /^class\b/.test(Function.prototype.toString.call(target))) throw Error();
+  let raised = null;
+  try {
+    await target(...args);
+  } catch (error) {
+    raised = (isNativeError(error) && classes.get(Object.getPrototypeOf(error))) || "other";
+  }
+  return [raised, @INPUTS@];
+}

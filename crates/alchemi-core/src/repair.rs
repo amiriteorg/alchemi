@@ -332,6 +332,7 @@ mod tests {
                     journeys: vec![],
                     api: vec![],
                     cases: vec![Observation {
+                        error_check: None,
                         module: "a.js".into(),
                         export: "double".into(),
                         status,

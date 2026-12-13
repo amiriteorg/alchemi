@@ -148,7 +148,11 @@ fn merge_examples(
             None => (String::new(), vec![]),
             Some(Ok(items)) => {
                 let (_, first) = items.first().context("missing documentation example")?;
-                let title = format!("{} returns the documented results", first.export);
+                let title = if items.iter().any(|(_, c)| c.expect_error.is_some()) {
+                    format!("{} handles the documented inputs", first.export)
+                } else {
+                    format!("{} returns the documented results", first.export)
+                };
                 let (lines, cases) = items.into_iter().unzip();
                 entry.example_lines = lines;
                 (title, cases)
@@ -307,6 +311,20 @@ pub(super) fn validate(contract: &Contract) -> Result<()> {
             validate_journey(journey)?;
         }
         for case in &req.cases {
+            ensure!(
+                case.expect.is_some() != case.expect_error.is_some(),
+                "provide exactly one of expect or expectError"
+            );
+            if let Some(error) = case.expect_error {
+                ensure!(
+                    error.supported(contract.runtime),
+                    "unsupported error class for this runtime"
+                );
+                ensure!(
+                    case.max_median_ms.is_none() && case.scaling.is_none(),
+                    "error cases cannot set timing or scaling budgets"
+                );
+            }
             count += 1;
             if case.preserve_args {
                 ensure!(

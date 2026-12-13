@@ -46,6 +46,9 @@ and run `make check-mcp` for the real stdio client tests. For sandbox changes, u
 `make check-sandbox` with the local socket and immutable image ID documented in the README.
 For audit changes, run `cargo test --locked -p alchemi-cli --test audit` and `make check-audit`
 with the Node and Python images and local engine socket documented in the README.
+For [rejected inputs](docs/decisions/0026-expected-errors.md), run `make check-rejections`
+with Node, Python, the socket and locked MCP dependencies. Keep expected classes on the host.
+Only exceptions raised during a call or await can satisfy a rejection case.
 For [input preservation](docs/decisions/0022-input-preservation.md), run `make check-inputs`
 with the Node and Python images, local socket and locked MCP dependencies. Keep argument
 values out of input change evidence and withhold timing conclusions when inputs change.

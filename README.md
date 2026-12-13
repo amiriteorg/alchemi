@@ -12,6 +12,7 @@ The default scan checks JavaScript, TypeScript, JSX, and TSX locally with Tree-s
 | SARIF or GitHub review comments | [Match source files](#match-sarif-to-the-checkout), [group findings by line](#review-sarif-and-github-comments-together) and [challenge tests at the reviewed lines](#challenge-tests-at-review-locations). |
 | A generated site with no test plan | [Explore pages and controls](#explore-a-site-without-a-contract) on phone and desktop. |
 | A product brief, checklist or README | [Audit](#audit-a-generated-project) the [README promises](#check-readme-promises), [checklist](#audit-the-original-checklist) and [documented calls](#check-readme-examples). |
+| Invalid inputs accepted by a green test suite | [Check rejected inputs](#check-rejected-inputs) and require the expected error class. |
 | Correct return values but corrupted caller data | [Check for changes to arguments](#check-for-changes-to-arguments) and verify a fix. |
 | Correct examples but fragile behavior | [Check equivalent inputs](#check-equivalent-inputs) by reordering, repeating or swapping values. |
 | Pricing, eligibility or delivery rules | [Check every input combination](#check-every-input-combination) in a decision table. |
@@ -259,11 +260,47 @@ with the box checked. The audit then exits **2**.
 ```
 
 - Supply `--spec` to override the root `alchemi.audit.json`. Without either file, a checklist or an examples document, the audit drafts unverified claims from `README.md`. Use `--brief` to select a different Markdown document. Both formats are data only.
-- Each unique ID needs a title. Every case calls one exported function using positional JSON arguments. Expected values are required, including explicit `null`. Nested objects and arrays are compared by value. Async functions are supported. Use exact, representable JSON numbers.
+- Each unique ID needs a title. Every case calls one exported function using positional JSON arguments. Supply either `expect` for a return value (including explicit `null`) or [`expectError`](#check-rejected-inputs) for a rejection. Nested objects and arrays are compared by value. Async functions are supported. Use exact, representable JSON numbers.
 - `node` is the default. Use JS or TypeScript directly loadable by the pinned Node version. Declared root npm `build`, `typecheck` and `test` scripts run separately in fresh containers. The status measures the exit code. Recognized no-op scripts such as `exit 0` stay unverified. For Python, set `"runtime": "python"`, supply an importable module like `shop/cart.py`, use a Python image and name a module-level function. Select a [Python test framework](#check-python-projects) to run the project suite too.
 - Optional `maxMedianMs` runs five calls in one container with fresh arguments. Every result must match and the median call time must meet the budget. This excludes module load and container startup. Expect machine noise and shared module state. Without this budget the seed case runs once.
 - Optional source budgets apply to non-test modules. Bytes cover web and Python sources. Python contracts also enable Python syntax, function line limits and local import analysis. Import paths from tests indicate potential coverage. Aliases, computed imports and dynamic execution can escape this analysis. `--diff REV` adds changed files, dependent modules and affected tests to the full audit, including references to deleted files.
 - Combine audit with the same [report imports](#combine-existing-reports) and [trusted TypeScript compiler](#typescript-diagnostics) as scan. Review which external tools were selected. Imported results can be stale.
+
+### Check rejected inputs
+
+The [Node booking service](fixtures/seats-node) and [Python equivalent](fixtures/seats-python)
+pass both of their tests. They charge correctly for two seats and reject
+negative bookings. Both accept zero seats. Require the exact error that
+callers should receive for the missing boundary.
+
+```json
+{"module":"src/booking.mjs","export":"reserve","args":[0],"expectError":"RangeError"}
+```
+
+With the [Node sandbox](#run-examples), generate the report and try a repair.
+
+```sh
+project=fixtures/seats-node
+./target/release/alchemi audit "$project" --sandbox-image "$ALCHEMI_SANDBOX_IMAGE" \
+  --docker-socket "$ALCHEMI_DOCKER_SOCKET" --format html > bookings.html
+./target/release/alchemi repair "$project" --sandbox-image "$ALCHEMI_SANDBOX_IMAGE" \
+  --docker-socket "$ALCHEMI_DOCKER_SOCKET"
+```
+
+The audit exits **1**. Open `bookings.html` and select **Rejection checks**
+to compare the required and observed errors. The repair command reproduces
+the failure and checks a candidate twice. It leaves the checkout unchanged.
+
+- Node supports `RangeError` and `TypeError`. Python supports `ValueError`,
+  `TypeError`, `KeyError` and `IndexError`. A subclass or returned error name
+  fails the check. Reports omit exception messages and traces.
+- In [documented calls](#check-readme-examples), write
+  `reserve(0); // => throws RangeError` or `reserve(0) # => raises ValueError`
+  below the corresponding import. These also work in [README promises](#check-readme-promises).
+- Use `preserveArgs` when rejection must leave caller data unchanged. Timing
+  budgets, scaling and invariants require ordinary return cases. Include
+  valid neighbors too. A bug inside the function could raise the same class
+  for the wrong reason. See [runtime boundaries and follow-up checks](docs/decisions/0026-expected-errors.md).
 
 ### Check for changes to arguments
 

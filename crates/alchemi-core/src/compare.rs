@@ -30,6 +30,7 @@ pub struct Variation {
 #[serde(rename_all = "camelCase")]
 pub enum Observation {
     Returned,
+    Raised,
     Failed,
     Missing,
     Unstable,
@@ -50,6 +51,8 @@ pub enum Outcome {
 pub enum Comparison {
     Same,
     ChangedArgs,
+    Accepted,
+    ErrorClass,
     Higher,
     Lower,
     ShorterArray,
@@ -78,7 +81,10 @@ impl Probe {
     pub fn outcome(&self) -> Outcome {
         use Observation::*;
         match (self.reference, self.candidate, self.comparison) {
-            (Returned, Mutated, Some(Comparison::ChangedArgs)) => Outcome::Changed,
+            (Raised, Raised, Some(Comparison::Same)) => Outcome::Matched,
+            (Raised, Raised, Some(Comparison::ErrorClass))
+            | (Raised, Returned, Some(Comparison::Accepted)) => Outcome::Changed,
+            (Returned | Raised, Mutated, Some(Comparison::ChangedArgs)) => Outcome::Changed,
             (Returned, Returned, Some(Comparison::Same)) => Outcome::Matched,
             (Returned, Returned, Some(_)) => Outcome::Changed,
             _ => Outcome::Inconclusive,

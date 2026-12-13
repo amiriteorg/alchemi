@@ -13,9 +13,12 @@ async function invoke() {
   const { pathToFileURL } = require("node:url");
   const { isDeepStrictEqual } = require("node:util");
   const { module: file, export: key, args, samples, batches, order, checkInputs } = JSON.parse(fs.readFileSync(0, "utf8"));
+  const { isNativeError } = require("node:util").types;
+  const classes = new Map([[RangeError.prototype, "RangeError"], [TypeError.prototype, "TypeError"]]);
   const mod = await import(pathToFileURL(file));
   const fn = Object.hasOwn(mod, key) ? mod[key] : mod.default?.[key];
-  if (typeof fn !== "function") throw Error();
+  if (typeof fn !== "function" || /^class\b/.test(Function.prototype.toString.call(fn))) throw Error();
+  let raised;
   const values = [], durations = [], changedArgs = checkInputs ? [] : undefined;
   const now = process.hrtime.bigint.bind(process.hrtime);
   const encode = value => JSON.stringify(value, (_, v) => {
@@ -27,14 +30,21 @@ async function invoke() {
     const original = order ? batches[order[i]] : args;
     const input = structuredClone(original);
     const start = now();
-    const result = await fn(...input);
+    let result;
+    try {
+      result = await fn(...input);
+    } catch (error) {
+      // Only a call may supply exception evidence. Never inspect a message or name.
+      if (samples !== 1) throw error;
+      raised = (isNativeError(error) && classes.get(Object.getPrototypeOf(error))) || "other";
+    }
     durations.push(Number(now() - start) / 1e6);
     if (checkInputs) {
       changedArgs.push(original.flatMap((v, j) => isDeepStrictEqual(v, input[j]) ? [] : [j + 1]));
     }
-    values.push(JSON.parse(encode(result)));
+    if (!raised) values.push(JSON.parse(encode(result)));
   }
-  fs.writeFileSync(3, JSON.stringify({values, durations, changedArgs}));
+  fs.writeFileSync(3, JSON.stringify({values, durations, changedArgs, raised}));
   process.exit(0);
 }
 const child = spawnSync(process.execPath, ["-e", "(" + invoke.toString() + ")().catch(()=>process.exit(20))"], {

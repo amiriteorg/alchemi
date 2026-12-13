@@ -12,7 +12,8 @@ script success or the presence of a symbol as evidence that a requirement passed
 The core owns types and status aggregation. Adapters observe the same web syntax tree as
 the scan rules. The CLI owns repository discovery, dependency traversal, Docker and rendering.
 
-An example must return the expected JSON for every sample. Array order matters, object key
+A return example must match the expected JSON for every sample.
+[Rejection cases](0026-expected-errors.md) require a specific exception class. Array order matters, object key
 order does not. Failure takes precedence over missing evidence. The overall verdict also
 accounts for declared npm checks, source budgets and high priority findings. A project test
 that passes alongside a measured failed example creates a separate finding. An import path

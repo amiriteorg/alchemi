@@ -421,3 +421,37 @@ fn promise_gap_filter_clears_search_and_excludes_static_examples() {
         assert_eq!(journey["blockedRequests"], 0);
     }
 }
+
+#[test]
+#[ignore = "checks rejection evidence in isolated Chromium"]
+fn rejection_filter_distinguishes_unexecuted_cases_from_real_errors() {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/seats-node");
+    let output = Command::new(env!("CARGO_BIN_EXE_alchemi"))
+        .arg("audit")
+        .arg(source)
+        .args(["--format", "html"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    let dir = tempdir().unwrap();
+    fs::write(dir.path().join("index.html"), output.stdout).unwrap();
+    save(
+        dir.path(),
+        &json!({"version":1,"requirements":[{"id":"ERRORS","title":"Review invalid inputs","journeys":[
+            {"page":"index.html","viewport":"mobile",
+             "steps":[{"action":"click","id":"status"},{"action":"press","key":"ArrowDown"},
+                 {"action":"press","key":"ArrowDown"},{"action":"press","key":"ArrowDown"},
+                 {"action":"press","key":"ArrowDown"},{"action":"press","key":"Enter"}],
+             "expect":[{"id":"results-0","text":"Requirements (1)"},{"id":"observed-MINIMUM-2","text":"Not run"}]},
+            {"page":"index.html","viewport":"desktop",
+             "steps":[{"action":"fill","id":"query","value":"RangeError"}],
+             "expect":[{"id":"results-0","text":"Requirements (1)"},{"id":"observed-MINIMUM-1","text":"Not run"}]}
+        ]}]}),
+    );
+    let result = audit(dir.path(), true, 0);
+    for journey in result["requirements"][0]["journeys"].as_array().unwrap() {
+        assert_eq!(journey["accessibility"], json!([]));
+        assert_eq!(journey["overflowPx"], 0);
+        assert_eq!(journey["blockedRequests"], 0);
+    }
+}

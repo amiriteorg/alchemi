@@ -116,6 +116,11 @@ pub fn sample(spec: &Contract, limit: u8) -> Vec<Input<'_>> {
         return calls;
     }
     for call in &calls {
+        // A rejection is an explicit invalid input. It cannot supply a JSON
+        // answer for exporting neighboring examples.
+        if call.seed.expect_error.is_some() {
+            continue;
+        }
         let mut pool = vec![];
         let mut local = BTreeSet::new();
         let seed = call.seed;

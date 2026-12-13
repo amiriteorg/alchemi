@@ -402,7 +402,10 @@ impl Project {
                     .find(|r| r.id == entry.requirement_id)
                     .context("missing documentation example")?;
                 for (case, line) in claim.cases.iter_mut().zip(&entry.example_lines) {
-                    if case.output_mismatch {
+                    if case.output_mismatch && case.error_check.is_some() {
+                        case.evidence
+                            .push_str(&format!(" See documentation line {line}."));
+                    } else if case.output_mismatch {
                         case.evidence = format!(
                             "Returned JSON differs from the documented result on line {line}."
                         );
@@ -496,7 +499,15 @@ impl Project {
                 }
                 if passed_tests && (case.output_mismatch || case.mutated()) {
                     let affected = graph.affected(BTreeSet::from([case.module.clone()]));
-                    let action = if case.mutated() {
+                    let action = if let Some(check) = &case.error_check
+                        && !case.mutated()
+                    {
+                        format!(
+                            "Add a regression test that calls {} with this invalid input and requires {}.",
+                            case.export,
+                            check.expected.label()
+                        )
+                    } else if case.mutated() {
                         format!(
                             "Save a copy of the arguments before calling {}. Assert that they are unchanged after the call.",
                             case.export

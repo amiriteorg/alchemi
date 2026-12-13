@@ -180,8 +180,8 @@ function performancePanel(){
 }
 if(r.performance)performancePanel();
 const actions={increment:"Add one",decrement:"Subtract one",zero:"Set to zero",toggle:"Flip boolean",shorten:"Remove last element",extend:"Repeat last element",empty:"Empty value",reverse:"Reverse order"};
-const observed={mutated:"Changed caller inputs twice",returned:"Stable JSON",failed:"Call failed twice",missing:"Missing module",unstable:"Inconsistent runs",conflict:"Disagrees with example"};
-const change={changedArgs:"The candidate changed caller data. The reference preserved it.",higher:"The candidate returned a higher number.",lower:"The candidate returned a lower number.",longerArray:"The candidate returned a longer array.",shorterArray:"The candidate returned a shorter array.",objectKeys:"The returned object has different top-level fields.",jsonType:"The returned JSON type changed.",value:"The returned value changed."};
+const observed={raised:"Raised an error twice",mutated:"Changed caller inputs twice",returned:"Stable JSON",failed:"Call failed twice",missing:"Missing module",unstable:"Inconsistent runs",conflict:"Disagrees with example"};
+const change={accepted:"The candidate accepted a rejected input.",errorClass:"The candidate raised a different error class.",changedArgs:"The candidate changed caller data. The reference preserved it.",higher:"The candidate returned a higher number.",lower:"The candidate returned a lower number.",longerArray:"The candidate returned a longer array.",shorterArray:"The candidate returned a shorter array.",objectKeys:"The returned object has different top-level fields.",jsonType:"The returned JSON type changed.",value:"The returned value changed."};
 const labels={changed:"Changed",matched:"Matched",inconclusive:"Unclear"};
 const rows=r.trials.map((t,i)=>{
   const box=el("details"),top=el("summary",undefined,"item"),title=el("div"),v=t.variation;
@@ -194,7 +194,7 @@ const rows=r.trials.map((t,i)=>{
     col.append(el("small",name),el("p",t.preserveArgs && value==="returned"?"Stable JSON · inputs preserved":observed[value]));
     runs.append(col);
   }
-  const action=t.reference==="mutated"?"The reference violated the input preservation rule. Check the contract before comparison.":t.result==="inconclusive"?"Check the example, supported input range, dependencies and determinism.":t.result==="matched"?"Both implementations returned equal JSON.":!v?"The candidate disagrees with a supplied example. Run the audit to inspect it.":s.inconclusive?"Review this difference once the unclear calls are resolved.":"Use --format spec to inspect this input and the reference answer in a private contract.";
+  const action=t.reference==="mutated"?"The reference violated the input preservation rule. Check the contract before comparison.":t.result==="inconclusive"?"Check the example, supported input range, dependencies and determinism.":t.result==="matched"?(t.reference==="raised"?"Both implementations raised the required error.":"Both implementations returned equal JSON."):!v?"The candidate disagrees with a supplied example. Run the audit to inspect it.":s.inconclusive?"Review this difference once the unclear calls are resolved.":"Use --format spec to inspect this input and the reference answer in a private contract.";
   box.append(top,runs);
   if(t.result==="changed")box.append(el("p",change[t.comparison],"difference"));
   box.append(el("p",action,"muted"));

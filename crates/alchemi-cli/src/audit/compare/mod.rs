@@ -127,7 +127,7 @@ impl Side {
             "args":call.args, "samples":1, "checkInputs":call.seed.preserve_args
         })
         .to_string();
-        let run = || -> Result<Option<(Value, Vec<usize>)>> {
+        let run = || -> Result<Option<(Observation, Value, Vec<usize>)>> {
             let Some(bytes) = runner.example(project.spec.runtime, &data)? else {
                 return Ok(None);
             };
@@ -135,7 +135,7 @@ impl Side {
                 .ok()
                 .context("invalid comparison response")?;
             ensure!(
-                reply.valid(1, call.seed.preserve_args.then_some(call.seed)),
+                reply.valid_call(1, project.spec.runtime, call.seed),
                 "invalid comparison samples"
             );
             ensure!(
@@ -146,22 +146,34 @@ impl Side {
                 .changed_args
                 .and_then(|mut rows| rows.pop())
                 .unwrap_or_default();
-            Ok(reply.values.pop().map(|value| (value, changed)))
+            if let Some(error) = reply.raised {
+                // Unexpected exceptions on ordinary probes stay inconclusive.
+                return Ok(call
+                    .seed
+                    .expect_error
+                    .map(|_| (Raised, json!(error), changed)));
+            }
+            Ok(reply.values.pop().map(|value| (Returned, value, changed)))
         };
         let first = run()?;
         let second = run()?;
         match (first, second) {
-            (Some((a, x)), Some((b, y))) if x == y && execute::matches_value(&a, &b) => {
+            (Some((left, a, x)), Some((right, b, y)))
+                if left == right && x == y && execute::matches_value(&a, &b) =>
+            {
                 if !x.is_empty() {
                     return Ok((Mutated, None));
                 }
                 if reference
                     && call.variation.is_none()
-                    && !execute::matches_value(&a, &call.seed.expect)
+                    && !match &call.seed.expect {
+                        Some(expected) => left == Returned && execute::matches_value(&a, expected),
+                        None => left == Raised && json!(call.seed.expect_error) == a,
+                    }
                 {
                     Ok((Conflict, None))
                 } else {
-                    Ok((Returned, Some(a)))
+                    Ok((left, Some(a)))
                 }
             }
             (None, None) => Ok((Failed, None)),
@@ -198,7 +210,8 @@ fn compare(
             .requirements
             .iter()
             .flat_map(|r| &r.cases)
-            .all(|c| c.args.iter().all(inputs::representable) && inputs::representable(&c.expect)),
+            .all(|c| c.args.iter().all(inputs::representable)
+                && c.expect.as_ref().is_none_or(inputs::representable)),
         "comparison input outside the safe numeric range"
     );
     let calls = inputs::sample(contract, limit);
@@ -235,13 +248,18 @@ fn compare(
             preserve_args: call.seed.preserve_args,
             reference: left,
             candidate: right,
-            comparison: if left == Observation::Returned && right == Observation::Mutated {
-                Some(Comparison::ChangedArgs)
-            } else {
-                answer
+            comparison: match (left, right) {
+                (Observation::Returned | Observation::Raised, Observation::Mutated) => {
+                    Some(Comparison::ChangedArgs)
+                }
+                (Observation::Raised, Observation::Returned) => Some(Comparison::Accepted),
+                (Observation::Raised, Observation::Raised) if answer != actual => {
+                    Some(Comparison::ErrorClass)
+                }
+                _ => answer
                     .as_ref()
                     .zip(actual.as_ref())
-                    .map(|(a, b)| describe(a, b))
+                    .map(|(a, b)| describe(a, b)),
             },
         };
         ensure!(
@@ -259,7 +277,8 @@ fn compare(
                     module: probe.module.clone(),
                     export: probe.export.clone(),
                     args: call.args.clone(),
-                    expect: answer.context("missing reference observation")?,
+                    expect: Some(answer.context("missing reference observation")?),
+                    expect_error: None,
                     preserve_args: call.seed.preserve_args,
                     max_median_ms: None,
                     scaling: None,

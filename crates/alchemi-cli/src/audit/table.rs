@@ -166,7 +166,8 @@ fn compile(table: &mut Table<Value>, cases: &mut Vec<Case<Value>>, left: &mut us
             module: table.module.clone(),
             export: table.export.clone(),
             args,
-            expect,
+            expect: Some(expect),
+            expect_error: None,
             preserve_args: false,
             max_median_ms: None,
             scaling: None,
@@ -216,6 +217,8 @@ pub(super) fn check_conflicts(contract: &Contract) -> Result<()> {
                 .any(|g| g.order(i + 1).is_some() || g.invariant.case == i + 1)
             {
                 "invariant"
+            } else if c.expect_error.is_some() {
+                "rejection"
             } else {
                 continue;
             };
@@ -229,7 +232,12 @@ pub(super) fn check_conflicts(contract: &Contract) -> Result<()> {
                         .all(|(a, b)| matches_value(a, b))
                 {
                     ensure!(
-                        matches_value(&c.expect, &other.expect),
+                        c.expect_error == other.expect_error
+                            && match (&c.expect, &other.expect) {
+                                (Some(a), Some(b)) => matches_value(a, b),
+                                (None, None) => true,
+                                _ => false,
+                            },
                         "conflicting answer for {} {kind} case {}",
                         r.id,
                         i + 1

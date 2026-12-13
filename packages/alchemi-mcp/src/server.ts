@@ -290,6 +290,7 @@ if (explore && sandboxImage) server.registerTool("alchemi_explore_site", {
 server.registerTool("alchemi_audit", {
   description: "Review repository requirements, tests, findings and change impact against HEAD. " +
     (imports ? "Includes operator-supplied review evidence and lines flagged by multiple sources. " : "") +
+    (auditSpec ? "Checks declared rejection classes without exposing exception messages. " : "") +
     (auditPromises ? "Requires examples for each recognized feature bullet. " : "") +
     (auditExamples ? "Checks documented calls and identifies unsupported examples by line. " : "") +
     (auditChecklist ? "Includes the operator’s acceptance checklist and source line references. " : "") +
@@ -321,7 +322,7 @@ server.registerTool("alchemi_audit", {
     const scaling: Measurements = {};
     for (const r of result.requirements) r.cases.forEach((c, i) => {
       const key = r.id + " case " + (i + 1);
-      if (r.invariants?.some(g=>g.case===i+1 || (g.firstCase<=i+1 && i+1<g.firstCase+g.orders.length))) {
+      if (c.errorCheck || r.invariants?.some(g=>g.case===i+1 || (g.firstCase<=i+1 && i+1<g.firstCase+g.orders.length))) {
         protectedOutcomes.set(key,c.status);
       }
       if (c.inputCheck) {

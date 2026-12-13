@@ -1,6 +1,8 @@
 use super::{browser, spec::Contract};
 use crate::sandbox::Runner;
-use alchemi_core::audit::{Case, Check, Claim, InputCheck, Observation, Runtime, Status};
+use alchemi_core::audit::{
+    Case, Check, Claim, ErrorCheck, ErrorClass, InputCheck, Observation, Runtime, Status,
+};
 use anyhow::{Result, ensure};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -11,13 +13,29 @@ pub type Files = BTreeMap<String, String>;
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct Reply {
+    #[serde(default, deserialize_with = "present_error")]
+    pub(super) raised: Option<ErrorClass>,
     pub(super) changed_args: Option<Vec<Vec<usize>>>,
     pub(super) values: Vec<Value>,
     pub(super) durations: Vec<f64>,
 }
 
+fn present_error<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<ErrorClass>, D::Error> {
+    ErrorClass::deserialize(d).map(Some)
+}
+
 impl Reply {
     pub(super) fn valid(&self, samples: usize, checked: Option<&Case<Value>>) -> bool {
+        self.raised.is_none() && self.valid_samples(samples, checked)
+    }
+
+    pub(super) fn valid_call(&self, samples: usize, runtime: Runtime, case: &Case<Value>) -> bool {
+        self.raised
+            .is_none_or(|e| samples == 1 && (e == ErrorClass::Other || e.supported(runtime)))
+            && self.valid_samples(samples, case.preserve_args.then_some(case))
+    }
+
+    fn valid_samples(&self, samples: usize, checked: Option<&Case<Value>>) -> bool {
         let inputs_valid = match (&self.changed_args, checked) {
             (None, None) => true,
             (Some(rows), Some(case)) => {
@@ -36,7 +54,7 @@ impl Reply {
             _ => false,
         };
         inputs_valid
-            && self.values.len() == samples
+            && self.values.len() + usize::from(self.raised.is_some()) == samples
             && self.durations.len() == samples
             && self
                 .durations
@@ -71,6 +89,10 @@ fn observe(
     runner: Option<&Runner>,
 ) -> Observation {
     let mut result = Observation {
+        error_check: case.expect_error.map(|expected| ErrorCheck {
+            expected,
+            observed: None,
+        }),
         module: case.module.clone(),
         export: case.export.clone(),
         status: Status::Unverified,
@@ -110,11 +132,16 @@ fn observe(
     };
     let Some(reply) = reply
         .as_mut()
-        .filter(|r| r.valid(samples, case.preserve_args.then_some(case)))
+        .filter(|r| r.valid_call(samples, runtime, case))
     else {
         result.evidence = unavailable.into();
         return result;
     };
+    if reply.raised.is_some() && case.expect_error.is_none() {
+        result.status = Status::Failed;
+        result.evidence = "The call raised an exception before returning JSON.".into();
+        return result;
+    }
     if let (Some(check), Some(rows)) = (&mut result.input_check, &reply.changed_args) {
         check.changed_args.extend(rows.iter().flatten());
         check.changed_args.sort_unstable();
@@ -129,10 +156,42 @@ fn observe(
     reply.durations.sort_by(f64::total_cmp);
     let median = reply.durations[samples / 2];
     result.median_ms = Some(median);
+    if let Some(check) = &mut result.error_check {
+        let observed = reply.raised.map_or("returned", ErrorClass::label);
+        check.observed = Some(observed);
+        result.output_mismatch = reply.raised != Some(check.expected);
+        let expected = check.expected.label();
+        result.evidence = match reply.raised {
+            None => format!(
+                "Expected {expected}, but the call returned a value. Check the validation boundary."
+            ),
+            Some(ErrorClass::Other) => {
+                format!("Expected {expected}, but the call raised a different error.")
+            }
+            Some(_) if result.output_mismatch => {
+                format!("Expected {expected}, but the call raised {observed}.")
+            }
+            Some(_) => format!("The call raised {expected} as required."),
+        };
+        result.status = if result.output_mismatch || result.mutated() {
+            Status::Failed
+        } else {
+            Status::Passed
+        };
+        if result.mutated() {
+            result
+                .evidence
+                .push_str(" The call also changed caller data.");
+        }
+        return result;
+    }
+    let Some(expected) = &case.expect else {
+        return result;
+    };
     let mismatch = reply
         .values
         .iter()
-        .find(|value| !matches_value(value, &case.expect));
+        .find(|value| !matches_value(value, expected));
     result.output_mismatch = mismatch.is_some();
     if let Some(check) = &result.input_check
         && !check.changed_args.is_empty()
@@ -159,7 +218,7 @@ fn observe(
         );
     } else if let Some(actual) = mismatch {
         result.status = Status::Failed;
-        result.evidence = match (&case.expect, actual) {
+        result.evidence = match (expected, actual) {
             (Value::Number(a),Value::Number(b))=>format!("Expected {a}, received {b}. Check the boundary and reproduce this result."),
             _=>"The returned JSON differs from the expected result. Check the returned type and fields.".into(),
         };

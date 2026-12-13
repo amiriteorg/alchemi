@@ -6,7 +6,7 @@ import type { auditReport } from "./audit.js";
 export const compareLimit = 4;
 const id = z.string().regex(/^[a-f0-9]{64}$/);
 const count = z.number().int().nonnegative();
-const observation = z.enum(["returned", "missing", "unstable", "failed", "mutated"]);
+const observation = z.enum(["returned", "raised", "missing", "unstable", "failed", "mutated"]);
 const trial = z.strictObject({
   requirementId: z.string(), case: count.positive(), module: z.string(), export: z.string(),
   variation: z.strictObject({
@@ -15,7 +15,7 @@ const trial = z.strictObject({
   }).nullable(),
   preserveArgs: z.literal(true).optional(),
   reference: z.union([observation,z.literal("conflict")]), candidate: observation,
-  comparison: z.enum(["same","higher","lower","shorterArray","longerArray","objectKeys","jsonType","value","changedArgs"]).nullable(),
+  comparison: z.enum(["same","higher","lower","shorterArray","longerArray","objectKeys","jsonType","value","changedArgs","accepted","errorClass"]).nullable(),
   result: z.enum(["matched", "changed", "inconclusive"]),
 });
 const workload = z.strictObject({
@@ -37,7 +37,8 @@ export function compareInputs(audit: z.infer<typeof auditReport>) {
   })));
   const workloads = audit.requirements.flatMap(r => r.cases).flatMap((c,i) =>
     c.scaling ? [{trial:i+1, config:c.scaling}] : []);
-  return { snapshot: audit.snapshotId, runtime:audit.runtime, calls, workloads };
+  const rejections = audit.requirements.flatMap(r => r.cases.map(c=>!!c.errorCheck));
+  return { snapshot: audit.snapshotId, runtime:audit.runtime, calls, workloads, rejections };
 }
 
 type Measurement = z.infer<typeof measurement>;
@@ -84,12 +85,20 @@ export function consistentComparison(
     const seed = t.variation === null;
     if (seed !== (i < calls.length)) return false;
     const source = {requirementId:t.requirementId, case:t.case, module:t.module, export:t.export, preserveArgs:!!t.preserveArgs};
-    if (seed ? !isDeepStrictEqual(calls[i],source) : !calls.some(c=>isDeepStrictEqual(c,source))) return false;
+    const index = seed ? i : calls.findIndex(c=>isDeepStrictEqual(c,source));
+    if (index < 0 || !isDeepStrictEqual(calls[index],source)) return false;
+    const rejection = inputs.rejections[index];
+    if (rejection && (!seed || t.reference === "returned")) return false;
+    if (!rejection && (t.reference === "raised" || t.candidate === "raised")) return false;
     if (!seed && t.reference === "conflict") return false;
     if (!t.preserveArgs && (t.reference === "mutated" || t.candidate === "mutated")) return false;
-    const mutated = t.reference === "returned" && t.candidate === "mutated";
-    if ((t.comparison === "changedArgs") !== mutated ||
-        (t.comparison !== null) !== (mutated || (t.reference === "returned" && t.candidate === "returned"))) return false;
+    const mutated = (t.reference === "returned" || t.reference === "raised") && t.candidate === "mutated";
+    const accepted = t.reference === "raised" && t.candidate === "returned";
+    const raised = t.reference === "raised" && t.candidate === "raised";
+    if ((t.comparison === "changedArgs") !== mutated || (t.comparison === "accepted") !== accepted ||
+        (raised && t.comparison !== "same" && t.comparison !== "errorClass") ||
+        (!raised && t.comparison === "errorClass") ||
+        (t.comparison !== null) !== (accepted || raised || mutated || (t.reference === "returned" && t.candidate === "returned"))) return false;
     const result = t.comparison === null ? "inconclusive" : t.comparison === "same" ? "matched" : "changed";
     if (result !== t.result || (result === "changed" && snapshot === report.referenceSnapshotId)) return false;
     if (seed) summary.seeds++;

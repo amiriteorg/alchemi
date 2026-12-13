@@ -55,6 +55,8 @@ a limited Markdown grammar. It does not interpret HTML or run a renderer.
 - JS also accepts `assert.strictEqual` with scalars and `assert.deepEqual`
   or `assert.deepStrictEqual` with structured values. An initial
   `import assert from "node:assert/strict";` is optional.
+- Direct literal calls also support [typed rejection annotations](0026-expected-errors.md)
+  such as `// => throws RangeError` and `# => raises ValueError`.
 - Use JSON literals with quoted object keys. Simple single-quoted strings
   without escapes and trailing commas are also accepted. Use `True`,
   `False` and `None` in Python. Use values within the runtime's JSON range.

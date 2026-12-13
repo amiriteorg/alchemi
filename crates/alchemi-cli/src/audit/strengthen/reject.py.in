@@ -1,0 +1,16 @@
+
+
+classes = {ValueError: "ValueError", IndexError: "IndexError", KeyError: "KeyError", TypeError: "TypeError"}
+
+
+async def observe(target, args):
+    raised = None
+    try:
+        value = target(*args)
+        if inspect.isawaitable(value):
+            await value
+    except Exception as error:
+        if error.__traceback__.tb_next is None:
+            raise
+        raised = next((name for cls, name in classes.items() if type(error) is cls), "other")
+    return [raised, @INPUTS@]

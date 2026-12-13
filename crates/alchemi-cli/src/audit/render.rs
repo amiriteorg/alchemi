@@ -266,6 +266,11 @@ fn text(out: &mut impl Write, a: &Audit) -> io::Result<()> {
                 };
                 write!(out, "  [{origin} line {}]", lines[index])?;
             }
+            if let Some(check) = &c.error_check
+                && check.observed.is_none()
+            {
+                write!(out, "  Expected error   {}", check.expected.label())?;
+            }
             if let Some(check) = &c.input_check {
                 use alchemi_core::audit::Status;
                 match check.status {
@@ -274,6 +279,9 @@ fn text(out: &mut impl Write, a: &Audit) -> io::Result<()> {
                     }
                     Status::Passed => write!(out, "  Inputs preserved")?,
                     Status::Unverified => write!(out, "  Inputs unverified")?,
+                    Status::Failed if c.error_check.is_some() => {
+                        write!(out, "  Changed arguments {:?}", check.changed_args)?
+                    }
                     Status::Failed => {} // Positions are already in the failure message.
                 }
             }

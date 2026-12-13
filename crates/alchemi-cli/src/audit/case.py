@@ -22,6 +22,22 @@ def same(before, after):
     return before == after
 
 
+classes = {ValueError: "ValueError", IndexError: "IndexError", KeyError: "KeyError", TypeError: "TypeError"}
+
+
+def classify(error):
+    return next((name for cls, name in classes.items() if type(error) is cls), "other")
+
+
+async def resolve(value):
+    # Some Python versions only accept coroutines in asyncio.run. Await the
+    # actual object here so runner setup errors stay outside the observation.
+    try:
+        return await value, None
+    except Exception as error:
+        return None, classify(error)
+
+
 request = json.load(sys.stdin)
 for filename, content in request.pop("files").items():
     path = Path(filename)
@@ -43,19 +59,32 @@ try:
     if Path(module.__file__).resolve() != target.resolve():
         sys.exit(125)
     function = getattr(module, request["export"])
+    raised = None
     values, durations, changed = [], [], []
     for i in range(request["samples"]):
         source = request["batches"][request["order"][i]] if "order" in request else request["args"]
         args = copy.deepcopy(source)
         start = time.perf_counter_ns()
-        value = function(*args)
-        if inspect.isawaitable(value):
-            value = asyncio.run(value)
+        try:
+            value = function(*args)
+        except Exception as error:
+            # An argument binding error never entered the function.
+            if request["samples"] != 1 or error.__traceback__.tb_next is None:
+                raise
+            raised = classify(error)
+        else:
+            if inspect.isawaitable(value):
+                value, raised = asyncio.run(resolve(value))
+                if raised is not None and request["samples"] != 1:
+                    sys.exit(20)
         durations.append((time.perf_counter_ns() - start) / 1e6)
         if request.get("checkInputs"):
             changed.append([j + 1 for j, v in enumerate(source) if not same(v, args[j])])
-        values.append(copy.deepcopy(value))
+        if raised is None:
+            values.append(copy.deepcopy(value))
     reply = dict(values=values, durations=durations)
+    if raised is not None:
+        reply["raised"] = raised
     if request.get("checkInputs"):
         reply["changedArgs"] = changed
     message = json.dumps(reply, allow_nan=False)

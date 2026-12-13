@@ -94,13 +94,97 @@ pub struct Requirement<T> {
     pub api: Vec<crate::api::Scenario<T>>,
 }
 
+/// Exact built-in exception classes. Never deserialize free-form error data.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(try_from = "String")]
+pub enum ErrorClass {
+    TypeError,
+    RangeError,
+    ValueError,
+    IndexError,
+    KeyError,
+    #[serde(rename = "other")]
+    Other,
+}
+
+impl TryFrom<String> for ErrorClass {
+    type Error = &'static str;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        Self::parse(&value).ok_or("unsupported error class")
+    }
+}
+
+impl ErrorClass {
+    pub fn parse(name: &str) -> Option<Self> {
+        [
+            Self::TypeError,
+            Self::RangeError,
+            Self::ValueError,
+            Self::IndexError,
+            Self::KeyError,
+            Self::Other,
+        ]
+        .into_iter()
+        .find(|e| e.label() == name)
+    }
+
+    pub fn supported(self, runtime: Runtime) -> bool {
+        match self {
+            Self::Other => false,
+            Self::TypeError => true,
+            Self::RangeError => runtime == Runtime::Node,
+            Self::ValueError | Self::IndexError | Self::KeyError => runtime == Runtime::Python,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::TypeError => "TypeError",
+            Self::RangeError => "RangeError",
+            Self::ValueError => "ValueError",
+            Self::IndexError => "IndexError",
+            Self::KeyError => "KeyError",
+            Self::Other => "other",
+        }
+    }
+}
+
+#[derive(Serialize)]
+pub struct ErrorCheck {
+    pub expected: ErrorClass,
+    pub observed: Option<&'static str>,
+}
+
+// Explicit JSON null is a return value. Absence of the key is distinct.
+fn supplied<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(d).map(Some)
+}
+
 #[derive(Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(
+    rename_all = "camelCase",
+    deny_unknown_fields,
+    bound(deserialize = "T: Deserialize<'de>")
+)]
 pub struct Case<T> {
     pub module: String,
     pub export: String,
     pub args: Vec<T>,
-    pub expect: T,
+    #[serde(
+        default,
+        deserialize_with = "supplied",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub expect: Option<T>,
+    #[serde(
+        default,
+        deserialize_with = "supplied",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub expect_error: Option<ErrorClass>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub preserve_args: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -152,6 +236,8 @@ pub struct InputCheck {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Observation {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error_check: Option<ErrorCheck>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub input_check: Option<InputCheck>,
     pub module: String,

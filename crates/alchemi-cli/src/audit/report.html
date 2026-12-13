@@ -17,6 +17,17 @@
 .api-filter{font-size:13px;padding:5px 10px}
 @media(max-width:600px){.sequence li{grid-template-columns:auto auto;gap:6px;padding:9px}.sequence div{grid-column:1/-1;grid-row:2}.sequence .tag{grid-row:1;grid-column:2}}
 @media print{.sequence li[hidden]{display:grid}}
+.rejection{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px 20px;margin:12px 0;padding:13px 17px;border-radius:14px;background:var(--well);border:1px solid var(--line);box-shadow:var(--shine)}
+.rejection dt{color:var(--quiet);font-size:13px}
+.rejection dd{margin:2px 0 0;font:550 14px/1.5 var(--mono)}
+.rejection div+div{padding-left:20px;border-left:1px solid var(--line)}
+.rejection .match{color:var(--green)}
+.rejection .different{color:var(--red)}
+@media(max-width:480px){
+  .rejection{grid-template-columns:1fr;padding:12px}
+  .rejection div+div{padding:9px 0 0;border:0;border-top:1px solid var(--line)}
+}
+@media print{.rejection{break-inside:avoid}}
 #coverage{grid-column:1/-1;border-top:1px solid var(--rim);padding-top:18px;display:flex;align-items:center;gap:14px 20px;flex-wrap:wrap}
 #coverage[hidden]{display:none}
 #coverage h2{margin:0;font-size:16px;letter-spacing:-.02em}
@@ -369,16 +380,39 @@ function equivalent(r, rows){
   }
   return area;
 }
+const hasRejections=r=>r.cases.some(c=>c.errorCheck);
+function rejection(row,c,id){
+  const {expected,observed}=c.errorCheck;
+  const panel=el("dl",null,"rejection");
+  const actual=observed==="returned"?"Returned a value":observed==="other"?"Different error":
+    observed||(image?"No observation":"Not run");
+  for(const [label,value] of [["Expected error",expected],["Observed",actual]]){
+    const cell=el("div"), result=el("dd",value);
+    if(label==="Observed"){
+      result.id=id;
+      if(observed)result.className=expected===observed?"match":"different";
+    }
+    cell.append(el("dt",label),result);
+    panel.append(cell);
+  }
+  row.append(panel);
+  if(!observed)row.append(el("p",c.evidence));
+  else if(observed==="returned")row.append(el("p","Check the validation boundary and add a test for this input."));
+  else if(observed!==expected)row.append(el("p","Check which error the caller needs to handle."));
+  if(c.inputCheck?.status==="failed")row.append(el("p","Changed argument positions · "+c.inputCheck.changedArgs.join(", ")));
+}
 function claim(r) {
   const box=el("details");
   box.id="claim-"+r.id;
-  box.open = r.status !== "passed";
+  box.open = r.status !== "passed" || statusFilter.value==="rejections";
   const entry=links.get(r.id), block=examples.get(r.id), lines=entry?.exampleLines||block?.exampleLines||[];
   const journeys=r.journeys||[], api=r.api||[];
   const totals=[block?.promiseLine?"Promise line "+block.promiseLine:r.id];
   if(entry) totals.push("Checklist line "+entry.line);
   if(block && !block.promiseLine) totals.push("Documentation line "+block.line);
-  if(r.cases.length) totals.push(count(r.cases.length,"example"));
+  const rejected=r.cases.filter(c=>c.errorCheck).length;
+  if(r.cases.length>rejected) totals.push(count(r.cases.length-rejected,"example"));
+  if(rejected) totals.push(count(rejected,"rejection check"));
   if(api.length) totals.push(count(api.length,"API scenario"));
   if(journeys.length) totals.push(count(journeys.length,"browser journey"));
   box.append(line("summary",r.status,r.title,totals.join("  /  ")));
@@ -414,7 +448,8 @@ function claim(r) {
       }
       if(cell)row.append(el("small","Decision row "+cell.row+" · Input positions "+cell.positions.join(", ")));
     }
-    row.append(el("p",c.evidence));
+    if(c.errorCheck)rejection(row,c,"observed-"+r.id+"-"+(i+1));
+    else row.append(el("p",c.evidence));
     const info=[];
     if(c.inputCheck && c.inputCheck.status!=="failed"){
       info.push(c.inputCheck.status==="unverified"?"Inputs unverified":c.scaling?"Seed inputs preserved":"Inputs preserved");
@@ -538,6 +573,7 @@ function draw(all=false) {
       if(all)return true;
       const source=issueSources.get(x);
       if(n===0 && filter==="gaps"){if(!gaps.has(x.id))return false}
+      else if(n===0 && filter==="rejections"){if(!hasRejections(x))return false}
       else if(n===0 && filter==="promises"){if(!promises.has(x.id))return false}
       else if(byLine){if(!shared.has(x))return false}
       else if(n===1 && filter.startsWith("from:")){if(filter!=="from:"+source)return false}
@@ -586,6 +622,7 @@ function select(n,filter=""){
   Array.from(nav.children).forEach((b,i)=>b.setAttribute("aria-pressed",String(n===i)));
   statusFilter.replaceChildren(new Option("All results",""));
   for(const value of [["passed","failed","unverified"],["blocker","review"],["source","test"]][n]) statusFilter.add(new Option(value,value));
+  if(n===0 && requirements.some(hasRejections))statusFilter.add(new Option("Rejection checks","rejections"));
   if(n===0 && promises.size)statusFilter.add(new Option("Promises","promises"));
   if(n===0 && gaps.size)statusFilter.add(new Option("Missing examples","gaps"));
   if(n===1 && shared.size)statusFilter.add(new Option("Shared lines","shared"));

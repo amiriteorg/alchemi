@@ -1,5 +1,5 @@
 //! Parse a small data language for examples. No snippet is compiled or evaluated.
-use alchemi_core::audit::{Case, Runtime};
+use alchemi_core::audit::{Case, ErrorClass, Runtime};
 use serde_json::{Map, Value};
 
 pub struct Block {
@@ -303,9 +303,23 @@ fn parse(runtime: Runtime, line: usize, body: &[(usize, &str)]) -> Result<Cases,
                 return Err(n);
             }
         }
-        let expect = data.value(0).ok_or(expected_line)?;
+        let (expect, expect_error) =
+            if !assertion && !log && !repl && data.take(if py { "raises " } else { "throws " }) {
+                let error = ErrorClass::parse(data.rest).ok_or(n)?;
+                if !error.supported(runtime) {
+                    return Err(n);
+                }
+                data.rest = "";
+                (None, Some(error))
+            } else {
+                (Some(data.value(0).ok_or(expected_line)?), None)
+            };
         // JSON structural comparison cannot establish JavaScript reference identity.
-        if identity && (expect.is_object() || expect.is_array()) {
+        if identity
+            && expect
+                .as_ref()
+                .is_some_and(|v| v.is_object() || v.is_array())
+        {
             return Err(n);
         }
         if !py && assertion && !data.take(")") {
@@ -324,6 +338,7 @@ fn parse(runtime: Runtime, line: usize, body: &[(usize, &str)]) -> Result<Cases,
                 export: export.into(),
                 args,
                 expect,
+                expect_error,
                 preserve_args: false,
                 max_median_ms: None,
                 scaling: None,
@@ -458,11 +473,11 @@ f(); // => "quote\""
             calls[0].1.args,
             vec![json!({"k":[false,"=>",null]}), json!(-1.5)]
         );
-        assert_eq!(calls[0].1.expect, json!(["a", "b"]));
+        assert_eq!(calls[0].1.expect, Some(json!(["a", "b"])));
         assert_eq!(calls[1].1.args, vec![json!("a) // => b")]);
         assert_eq!(
             blocks[1].cases.as_ref().unwrap()[0].1.expect,
-            json!("quote\"")
+            Some(json!("quote\""))
         );
     }
 
@@ -471,13 +486,13 @@ f(); // => "quote\""
         let blocks=extract("~~~py\nfrom cart import price\nassert price(False, {'a': None}) == True\nprice(1) # => 'True'\n~~~\n~~~pycon\n>>> from shop.cart import price\n>>> price('None')\n{'paid': True}\n~~~").unwrap();
         let calls = blocks[0].cases.as_ref().unwrap();
         assert_eq!(calls[0].1.args, vec![json!(false), json!({"a":null})]);
-        assert_eq!(calls[0].1.expect, true);
-        assert_eq!(calls[1].1.expect, "True");
+        assert_eq!(calls[0].1.expect, Some(json!(true)));
+        assert_eq!(calls[1].1.expect, Some(json!("True")));
         let (n, c) = &blocks[1].cases.as_ref().unwrap()[0];
         assert_eq!(*n, 8);
         assert_eq!(c.module, "shop/cart.py");
         assert_eq!(c.args, vec![json!("None")]);
-        assert_eq!(c.expect, json!({"paid":true}));
+        assert_eq!(c.expect, Some(json!({"paid":true})));
     }
 
     #[test]

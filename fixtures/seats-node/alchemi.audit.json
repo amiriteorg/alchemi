@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "runtime": "node",
+  "nodeTests": {"minTests": 2},
+  "requirements": [
+    {
+      "id": "PRICE",
+      "title": "Each seat costs five credits",
+      "cases": [
+        {"module":"src/booking.mjs","export":"reserve","args":[2],"expect":10}
+      ]
+    },
+    {
+      "id": "MINIMUM",
+      "title": "A booking requires at least one seat",
+      "cases": [
+        {"module":"src/booking.mjs","export":"reserve","args":[-1],"expectError":"RangeError"},
+        {"module":"src/booking.mjs","export":"reserve","args":[0],"expectError":"RangeError"}
+      ]
+    }
+  ]
+}

@@ -14,7 +14,7 @@ const invariant = z.strictObject({
 });
 export const invariants = z.array(invariant).min(1).max(31);
 type Group = z.infer<typeof invariant>;
-type Case = { module: string; export: string; scaling?: unknown; inputCheck?: unknown; maxMedianMs: number | null };
+type Case = { module: string; export: string; scaling?: unknown; errorCheck?: unknown; inputCheck?: unknown; maxMedianMs: number | null };
 
 // Rebuild the positions from the equality pattern, without ever receiving argument values.
 // Stop after the first extra order, even for a forged 16-element permutation request.
@@ -53,7 +53,7 @@ export function consistentInvariants(groups: Group[], cases: Case[], end: number
   if (!next || next <= explicit || end > cases.length) return false;
   for (const g of groups) {
     const seed = cases[g.case-1];
-    if (!seed || seed.scaling || g.case > explicit || g.firstCase !== next ||
+    if (!seed || seed.errorCheck || seed.scaling || g.case > explicit || g.firstCase !== next ||
         next + g.orders.length - 1 > end || !g.orders.length ||
         g.pattern.some((v,i)=>v>i+1 || g.pattern[v-1]!==v) ||
         !isDeepStrictEqual(g.orders,ordersFor(g))) return false;

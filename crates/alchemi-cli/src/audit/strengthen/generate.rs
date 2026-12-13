@@ -103,13 +103,19 @@ impl Subject<'_> {
     }
 
     fn accepts(&self, observed: &Value) -> bool {
+        let matches = |c: &Case<Value>, value: &Value| match &c.expect {
+            Some(expected) => execute::matches_value(value, expected),
+            None => c.expect_error.is_some_and(|e| value == e.label()),
+        };
         match self {
-            Self::Function(c) if c.preserve_args => observed.as_array().is_some_and(|pair| {
-                pair.len() == 2
-                    && execute::matches_value(&pair[0], &c.expect)
-                    && execute::matches_value(&pair[1], &json!(c.args))
-            }),
-            Self::Function(c) => execute::matches_value(observed, &c.expect),
+            Self::Function(c) if c.preserve_args || c.expect_error.is_some() => {
+                observed.as_array().is_some_and(|pair| {
+                    pair.len() == 2
+                        && matches(c, &pair[0])
+                        && (!c.preserve_args || execute::matches_value(&pair[1], &json!(c.args)))
+                })
+            }
+            Self::Function(c) => matches(c, observed),
             Self::Http(s) => observed.as_array().is_some_and(|rows| {
                 rows.len() == s.steps.len()
                     && rows.iter().zip(&s.steps).all(|(row, step)| {
@@ -139,6 +145,8 @@ impl Subject<'_> {
             Runtime::Node => {
                 let source = quoted(&format!("./{module}"));
                 let observe = match self {
+                    Self::Function(c) if c.expect_error.is_some() => &include_str!("reject.mjs.in")
+                        .replace("@INPUTS@", if c.preserve_args { "args" } else { "null" }),
                     Self::Function(c) if c.preserve_args => {
                         "const observe = async (target, args) => [await target(...args), args];\n"
                     }
@@ -157,6 +165,8 @@ impl Subject<'_> {
                 ensure!(!stem.contains('.'), "unsupported Python module path");
                 let source = quoted(&stem.replace('/', "."));
                 let observe = match self {
+                    Self::Function(c) if c.expect_error.is_some() => &include_str!("reject.py.in")
+                        .replace("@INPUTS@", if c.preserve_args { "args" } else { "None" }),
                     Self::Function(c) if c.preserve_args => {
                         "\n\nasync def observe(target, args):\n    value = target(*args)\n    if inspect.isawaitable(value):\n        value = await value\n    return [value, args]\n"
                     }

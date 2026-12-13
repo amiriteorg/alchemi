@@ -49,7 +49,11 @@ fn derive(
     ensure!(seed.scaling.is_none(), "select an unscaled case");
     ensure!(seed.args.len() <= 16, "at most 16 arguments per invariant");
     seed.args.iter().try_for_each(literal)?;
-    literal(&seed.expect)?;
+    literal(
+        seed.expect
+            .as_ref()
+            .context("invariants require a return value")?,
+    )?;
     let items = match invariant.rule {
         Swap(_) => &seed.args,
         Permutations(n) | DuplicateEach(n) | Reverse(n) => n
@@ -163,6 +167,7 @@ pub(super) fn expand(contract: &mut Contract) -> Result<()> {
                     export: seed.export.clone(),
                     args,
                     expect: seed.expect.clone(),
+                    expect_error: None,
                     preserve_args: seed.preserve_args,
                     max_median_ms: seed.max_median_ms,
                     scaling: None,

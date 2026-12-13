@@ -15,7 +15,13 @@ export const suiteSchema = z.strictObject({
 });
 export type Suite = z.infer<typeof suiteSchema>;
 
+const errorClass = z.enum(["TypeError","RangeError","ValueError","IndexError","KeyError"]);
+const errorCheck = z.strictObject({
+  expected: errorClass,
+  observed: z.union([errorClass,z.enum(["returned","other"])]).nullable(),
+});
 const observation = z.object({
+  errorCheck: errorCheck.optional(),
   module: path, export: z.string(), status, evidence: z.string(), samples: count,
   inputCheck: z.strictObject({
     status, changedArgs: z.array(count.positive().max(16)).max(16),
@@ -167,7 +173,7 @@ function consistentTable(r: Audit["requirements"][number], trailingCases: number
   for (const [i,cell] of t.cells.entries()) {
     const c = r.cases[offset+i]!;
     if (cell.row > t.rowCount || cell.positions.length !== t.shape.length ||
-        c.module !== first.module || c.export !== first.export || c.inputCheck || c.scaling || c.maxMedianMs !== null) return false;
+        c.module !== first.module || c.export !== first.export || c.errorCheck || c.inputCheck || c.scaling || c.maxMedianMs !== null) return false;
     rows.add(cell.row);
     let next = i;
     for (let j = t.shape.length - 1; j >= 0; j--) {
@@ -189,6 +195,20 @@ export function tableOutcomes(report: Audit): Map<string,string> {
     });
   }
   return outcomes;
+}
+
+function consistentError(report: Audit, c: Audit["requirements"][number]["cases"][number]): boolean {
+  const {expected,observed} = c.errorCheck!;
+  const supported = (name:string) => name === "TypeError" ||
+    (report.runtime === "node" ? name === "RangeError" : ["ValueError","KeyError","IndexError"].includes(name));
+  if (!supported(expected) || c.maxMedianMs !== null || c.scaling) return false;
+  if (observed === null) {
+    return c.samples === 0 && c.medianMs === null &&
+      (c.status === "unverified" || (!!report.image && c.status === "failed"));
+  }
+  return !!report.image && c.samples === 1 && c.medianMs !== null && c.medianMs >= 0 && c.medianMs <= 10000 &&
+    (supported(observed) || observed === "other" || observed === "returned") &&
+    c.status === (observed === expected && c.inputCheck?.status !== "failed" ? "passed" : "failed");
 }
 
 export function consistentChecks(report: z.infer<typeof auditReport>): boolean {
@@ -215,7 +235,8 @@ export function consistentChecks(report: z.infer<typeof auditReport>): boolean {
       (!outcomes.length || outcomes.includes("unverified")) ? "unverified" : "passed";
     if (status !== r.status) return false;
     counts[status]++;
-    for (const c of r.cases) {
+    for (const [i,c] of r.cases.entries()) {
+      if (c.errorCheck && (i >= explicit || !consistentError(report,c))) return false;
       if (c.inputCheck) {
         const {status, changedArgs} = c.inputCheck;
         if (changedArgs.some((v,i)=> i && v<=changedArgs[i-1]!) ||
