@@ -1,0 +1,260 @@
+use serde_json::Value;
+use std::{env, fs, path::Path, process::Command};
+use tempfile::{TempDir, tempdir};
+
+fn repo() -> TempDir {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    fs::create_dir(root.join("checkout")).unwrap();
+    fs::write(
+        root.join("checkout/checkout.test.js"),
+        include_str!("../../../fixtures/checkout/checkout.test.js"),
+    )
+    .unwrap();
+    fs::create_dir(root.join("math")).unwrap();
+    fs::write(root.join("math/sum.ts"), "// PRIVATE_TEST_MARKER\n").unwrap();
+    fs::write(
+        root.join("package-lock.json"),
+        include_str!("../../../fixtures/analyzers/package-lock.json"),
+    )
+    .unwrap();
+    dir
+}
+
+fn cli(root: &Path, mode: &str, args: &[&str], code: i32) -> Vec<u8> {
+    let out = Command::new(env!("CARGO_BIN_EXE_alchemi"))
+        .current_dir(root)
+        .arg(mode)
+        .args(args)
+        .output()
+        .unwrap();
+    for stream in [&out.stdout, &out.stderr] {
+        assert!(!String::from_utf8_lossy(stream).contains("PRIVATE_"));
+    }
+    assert_eq!(
+        out.status.code(),
+        Some(code),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    if code == 2 {
+        assert!(out.stdout.is_empty());
+    }
+    out.stdout
+}
+
+const ALL: &[&str] = &[
+    "--run-analyzer",
+    "semgrep",
+    "--run-analyzer",
+    "osv",
+    "--run-analyzer",
+    "gitleaks",
+];
+
+#[test]
+fn explicit_local_image_and_unambiguous_selection_required() {
+    let dir = repo();
+    let id = format!("sha256:{}", "a".repeat(64));
+    let setup = &[
+        "--analyzer-image",
+        &id,
+        "--analyzer-socket",
+        "/tmp/missing.sock",
+    ];
+    for invalid in [
+        ALL.to_vec(),
+        setup.to_vec(),
+        [
+            ALL,
+            &[
+                "--analyzer-image",
+                "latest",
+                "--analyzer-socket",
+                "/tmp/test.sock",
+            ],
+        ]
+        .concat(),
+        [
+            ALL,
+            &[
+                "--analyzer-image",
+                &id,
+                "--analyzer-socket",
+                "tcp://example.invalid",
+            ],
+        ]
+        .concat(),
+        [ALL, setup, &["--run-analyzer", "osv"]].concat(),
+        [
+            ALL,
+            setup,
+            &["--format", "sarif", "--include-source-hashes"],
+        ]
+        .concat(),
+        [ALL, setup, &["--semgrep-report", "missing"]].concat(),
+        [ALL, setup].concat(),
+    ] {
+        cli(dir.path(), "scan", &invalid, 2);
+    }
+    for flag in ["--draft", "--expand-cases"] {
+        cli(dir.path(), "audit", &[ALL, setup, &[flag]].concat(), 2);
+    }
+    let help = cli(dir.path(), "scan", &["--help"], 0);
+    assert!(String::from_utf8(help).unwrap().contains("--run-analyzer"));
+}
+
+fn live(root: &Path, mode: &str, tools: &[&str], args: &[&str], code: i32) -> Vec<u8> {
+    let image = env::var("ALCHEMI_ANALYZER_IMAGE").unwrap();
+    let socket = env::var("ALCHEMI_DOCKER_SOCKET").unwrap();
+    cli(
+        root,
+        mode,
+        &[
+            tools,
+            &["--analyzer-image", &image, "--analyzer-socket", &socket],
+            args,
+        ]
+        .concat(),
+        code,
+    )
+}
+
+#[test]
+#[ignore = "requires isolated fixture scanner image and local Docker"]
+fn live_findings_equal_imports_even_with_untrusted_scanner_settings() {
+    let dir = repo();
+    let root = dir.path();
+    for file in [
+        ".gitleaks.toml",
+        ".gitleaksignore",
+        ".semgrepignore",
+        "osv-scanner.toml",
+    ] {
+        fs::write(root.join(file), "PRIVATE_BAD_CONFIGURATION\n*\n").unwrap();
+    }
+    let exports = tempdir().unwrap();
+    let leaks = exports.path().join("leaks.json");
+    let sem = exports.path().join("sem.json");
+    let osv = exports.path().join("osv.json");
+    fs::write(
+        &leaks,
+        include_str!("../../../fixtures/reports/gitleaks.json"),
+    )
+    .unwrap();
+    fs::write(&sem, include_str!("../../../fixtures/reports/semgrep.json")).unwrap();
+    fs::write(
+        &osv,
+        include_str!("../../../fixtures/reports/osv.json")
+            .replace("reports/example.lock", "package-lock.json"),
+    )
+    .unwrap();
+    let args = ["--report-version", "2"];
+    let reports = [
+        "--gitleaks-report",
+        leaks.to_str().unwrap(),
+        "--semgrep-report",
+        sem.to_str().unwrap(),
+        "--osv-report",
+        osv.to_str().unwrap(),
+    ];
+    let imported = cli(root, "scan", &[reports.as_slice(), &args].concat(), 1);
+    let actual = live(root, "scan", ALL, &args, 1);
+    assert_eq!(
+        String::from_utf8(actual).unwrap(),
+        String::from_utf8(imported).unwrap()
+    );
+    let audit: Value =
+        serde_json::from_slice(&live(root, "audit", ALL, &["--format", "json"], 1)).unwrap();
+    assert_eq!(
+        audit["externalAnalyzers"],
+        serde_json::json!(["gitleaks", "semgrep", "osv"])
+    );
+    let offline: Value = serde_json::from_slice(&cli(
+        root,
+        "audit",
+        &[reports.as_slice(), &["--format", "json"]].concat(),
+        1,
+    ))
+    .unwrap();
+    assert_eq!(audit, offline);
+    assert!(
+        audit["issues"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|issue| issue["rule"] == "testing.no-import")
+    );
+}
+
+#[test]
+#[ignore = "requires isolated fixture scanner image and local Docker"]
+fn live_clean_runs_and_incomplete_inputs_are_distinct() {
+    let dir = repo();
+    let root = dir.path();
+    fs::write(root.join("math/sum.ts"), "export const total = 4;").unwrap();
+    fs::write(
+        root.join("checkout/checkout.test.js"),
+        "test('works', () => {});",
+    )
+    .unwrap();
+    let lock = root.join("package-lock.json");
+    fs::write(
+        &lock,
+        fs::read_to_string(&lock).unwrap().replace("0.0.0", "0.0.1"),
+    )
+    .unwrap();
+    assert_eq!(live(root, "scan", ALL, &[], 0), b"[]\n");
+    fs::remove_file(lock).unwrap();
+    let osv = &["--run-analyzer", "osv"];
+    live(root, "scan", osv, &[], 2);
+    fs::write(root.join("requirements.txt"), "demo==1.0.0\n").unwrap();
+    live(root, "scan", osv, &[], 2);
+    fs::write(root.join("math/sum.ts"), "test.only('x', () => {});").unwrap();
+    live(root, "scan", ALL, &[], 2);
+}
+
+#[test]
+#[ignore = "requires isolated fixture scanner image and local Docker"]
+fn live_selection_combines_distinct_sources_and_rejects_repeated_ones() {
+    let dir = repo();
+    let root = dir.path();
+    let exports = tempdir().unwrap();
+    let sem = exports.path().join("sem.json");
+    fs::write(&sem, include_str!("../../../fixtures/reports/semgrep.json")).unwrap();
+    let from_disk = ["--semgrep-report", sem.to_str().unwrap()];
+    live(root, "scan", &["--run-analyzer", "semgrep"], &from_disk, 2);
+    live(root, "scan", ALL, &["--run-analyzer", "osv"], 2);
+    live(
+        root,
+        "scan",
+        ALL,
+        &["--format", "sarif", "--include-source-hashes"],
+        2,
+    );
+    let output: Value = serde_json::from_slice(&live(
+        root,
+        "scan",
+        &["--run-analyzer", "gitleaks"],
+        &from_disk,
+        1,
+    ))
+    .unwrap();
+    let ids = output
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["ruleId"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        ids,
+        [
+            "semgrep.example.focused-test",
+            "alchemi.quality.focused-test",
+            "gitleaks.example-token"
+        ]
+    );
+    fs::remove_dir_all(root.join("checkout")).unwrap();
+    fs::remove_dir_all(root.join("math")).unwrap();
+    live(root, "scan", &["--run-analyzer", "semgrep"], &[], 2);
+}

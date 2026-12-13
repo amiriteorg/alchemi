@@ -4,6 +4,8 @@
 
 - Preview or create a strict project configuration with `alchemi init`. Select
   `scan --report-version 2` for platform hints in JSON and SARIF.
+- Run selected Semgrep, Gitleaks and OSV-Scanner checks locally in isolated
+  containers with `scan` or `audit`. Offline report imports remain available.
 - Review working changes and pinned Git commits, trace impacted modules and
   tests, and compare behavior in isolated Node, Python and browser runs.
 - Scan web sources locally and export JSON or SARIF. Import existing reports

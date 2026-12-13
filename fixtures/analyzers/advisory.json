@@ -1,0 +1,1 @@
+{"schema_version":"1.6.0","id":"TEST-ADVISORY-1","modified":"2025-01-01T00:00:00Z","published":"2025-01-01T00:00:00Z","summary":"PRIVATE_SUMMARY","affected":[{"package":{"ecosystem":"npm","name":"example"},"versions":["0.0.0"]}]}

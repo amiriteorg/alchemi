@@ -158,6 +158,7 @@ fn scan(
     let mut adapter = WebSyntax::default();
     let mut findings = Vec::new();
     let analyzers::Loaded {
+        local,
         reports,
         reviews: inputs,
         dependencies,
@@ -187,6 +188,7 @@ fn scan(
     });
     analyzers.reviews.check_imports(&root, &inputs)?;
     analyzers.check_dependencies(&root, &dependencies)?;
+    local.check(&root)?;
     let mut stdout = io::stdout().lock();
     match format {
         Format::Json => match report_version {

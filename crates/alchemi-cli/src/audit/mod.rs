@@ -46,10 +46,10 @@ pub struct Args {
     #[arg(long, conflicts_with_all = ["checklist","examples","promises"])]
     brief: Option<PathBuf>,
     /// Print an editable JSON contract from the examples, checklist, brief or README and stop.
-    #[arg(long,conflicts_with_all=["sandbox_image","docker_socket","diff","format","Analyzers","Reviews"])]
+    #[arg(long,conflicts_with_all=["sandbox_image","docker_socket","diff","format","Analyzers","Reviews","Local"])]
     draft: bool,
     /// Print a private contract with tables and invariants converted to literal cases. No execution.
-    #[arg(long,conflicts_with_all=["draft","brief","checklist","examples","promises","sandbox_image","docker_socket","diff","format","Analyzers","Reviews"])]
+    #[arg(long,conflicts_with_all=["draft","brief","checklist","examples","promises","sandbox_image","docker_socket","diff","format","Analyzers","Reviews","Local"])]
     #[arg(visible_alias = "expand-tables")]
     expand_cases: bool,
     /// Include changed files and affected tests without narrowing the audit.
@@ -682,6 +682,7 @@ pub fn run(args: Args) -> Result<ExitCode> {
         .map(|paths| paths.into_iter().collect());
     let external_analyzers = args.analyzers.selected();
     let crate::analyzers::Loaded {
+        local,
         mut reports,
         reviews: inputs,
         dependencies,
@@ -701,6 +702,7 @@ pub fn run(args: Args) -> Result<ExitCode> {
     );
     let mut report = project.evaluate(&files, changed, issues, external_analyzers)?;
     if project.runner.is_some()
+        || local.active()
         || args.suggestions
         || project.openapi.is_some()
         || inputs.as_ref().is_some_and(|i| i.sarif_integrity.is_some())
@@ -709,6 +711,7 @@ pub fn run(args: Args) -> Result<ExitCode> {
     }
     args.analyzers.reviews.check_imports(root, &inputs)?;
     args.analyzers.check_dependencies(root, &dependencies)?;
+    local.check(root)?;
     report.snyk_inputs = dependencies;
     report.review_inputs = inputs.map(|mut input| {
         input.suggestions = previews;

@@ -1920,6 +1920,58 @@ The example reports `typescript.TS2322` at line 2 of [order.ts](fixtures/typescr
 
 The compiler reads the root `tsconfig.json` and checks the whole project, even in diff mode. Alchemi asks for diagnostics without emitting JavaScript or build metadata. Use a leaf project without project references. Configuration errors, a missing compiler, and checks exceeding 30 seconds exit with code 2. Only use this option with a trusted compiler and checkout. Node runs with your permissions and TypeScript may read referenced files outside the scan directory.
 
+## Run local analyzers
+
+`scan` and `audit` can run Semgrep Community Edition, Gitleaks and OSV-Scanner
+without a reviewer account. Select each tool explicitly. Each runs in a fresh
+container on a local Docker engine with networking disabled. No scanner runs
+by default. [Offline imports](#combine-existing-reports) still work on their own.
+
+Build the optional image from a trusted Alchemi checkout with Docker, curl and
+Python 3.10 or later. This setup step downloads pinned tools. It sends a
+temporary build context containing only the image recipe, tools, policies
+and selected database archives to Docker. Use a local Docker context.
+
+```sh
+export ALCHEMI_DOCKER_SOCKET="$HOME/.docker/run/docker.sock"  # often /var/run/docker.sock on Linux
+IMAGE=$(python3 tools/analyzers/build.py)
+./target/release/alchemi scan fixtures/checkout \
+  --analyzer-image "$IMAGE" --analyzer-socket "$ALCHEMI_DOCKER_SOCKET" \
+  --run-analyzer semgrep --run-analyzer gitleaks --report-version 2
+```
+
+The example exits **1**. Both the built-in check and the supplied Semgrep
+rules flag the focused test. The [starter rules](tools/analyzers/semgrep.yml)
+also cover empty JavaScript catches and ignored Python exceptions. To use
+your own local policy, pass `--rules /trusted/rules.yml` at image build time.
+Gitleaks scans current files using its default rules. Git history is outside
+the snapshot.
+
+For OSV, prepare a trusted [offline cache](https://google.github.io/osv-scanner/usage/offline-mode/)
+with `osv-scalibr/<ecosystem>/all.zip` under the cache directory. Include
+each required ecosystem. Rebuild the image when the cache changes.
+
+```sh
+IMAGE=$(python3 tools/analyzers/build.py --database /path/to/cache)
+./target/release/alchemi audit /path/to/project \
+  --analyzer-image "$IMAGE" --analyzer-socket "$ALCHEMI_DOCKER_SOCKET" \
+  --run-analyzer osv --run-analyzer semgrep --run-analyzer gitleaks
+```
+
+The scanner image is independent of the runtime image used to check behavior.
+A static audit can still report incomplete requirements. Each analyzer may
+use a live run or a report import. Selecting both for one tool exits **2**.
+The scanner stages never fall back to host tools. A missing database,
+unavailable image, timeout, invalid report or changed snapshot also exits **2**
+without a partial report. Keep a record of the image ID and database date.
+The resulting findings use the same schema and IDs as imported diagnostics.
+
+Scan exclusions and ignore rules still apply. The snapshot limit is 4,096
+files, 2 MiB per file and 16 MiB total including paths. Each tool has 60
+seconds and 2 MiB of JSON output. Coverage depends on the selected rules,
+recognized files and database contents. See [ADR 0042](docs/decisions/0042-local-analyzers.md)
+for the supported lockfiles, trust boundaries and test procedure.
+
 ## Combine existing reports
 
 These flags import existing JSON files offline. They do not launch the scanners. The following example combines three **synthetic** report findings with the three built-in fixture findings.

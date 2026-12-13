@@ -1,0 +1,20 @@
+rules:
+  - id: quality.focused-test
+    languages: [javascript, typescript]
+    message: A focused test can suppress the rest of the suite.
+    severity: WARNING
+    pattern: test.only(...)
+  - id: quality.empty-catch
+    languages: [javascript, typescript]
+    message: Check whether this exception needs handling.
+    severity: WARNING
+    pattern: try { ... } catch ($ERR) {}
+  - id: quality.ignored-exception
+    languages: [python]
+    message: Check whether this exception needs handling.
+    severity: WARNING
+    pattern: |
+      try:
+        ...
+      except $ERR:
+        pass

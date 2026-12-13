@@ -158,6 +158,10 @@ fn wait(child: &mut Child, limit: Duration) -> Result<ExitStatus> {
     }
 }
 
+fn analyzer(stage: &str) -> bool {
+    matches!(stage, "semgrep" | "gitleaks" | "osv")
+}
+
 impl Runner {
     pub fn new(image: String, socket: PathBuf) -> Result<Self> {
         ensure!(
@@ -217,7 +221,7 @@ impl Runner {
                 "--label=io.alchemi.sandbox=1",
                 "--tmpfs=/work:rw,nosuid,nodev,size=64m,mode=0700,uid=1000,gid=1000",
                 "--tmpfs=/tmp:rw,noexec,nosuid,nodev,size=32m,mode=1777",
-                if matches!(stage, "python" | "python-tests" | "python-api") {
+                if analyzer(stage) || matches!(stage, "python" | "python-tests" | "python-api") {
                     "--entrypoint=python3"
                 } else {
                     "--entrypoint=node"
@@ -227,6 +231,9 @@ impl Runner {
             .arg(temp.path().join(stage))
             .arg(&self.image);
         match stage {
+            name if analyzer(name) => {
+                command.args(["-I", "-B", "-c", include_str!("analyzers/local.py"), name])
+            }
             "node-api" => command.args(["-e", include_str!("audit/api.cjs")]),
             "python-api" => command.args(["-I", "-B", "-c", include_str!("audit/api.py")]),
             "browser" => command.args(["-e", include_str!("audit/browser.cjs")]),
@@ -330,33 +337,47 @@ impl Runner {
         }
     }
 
+    pub fn analyze(&self, data: &str, stage: &str) -> Result<String> {
+        ensure!(analyzer(stage), "unsupported scanner");
+        let (status, bytes) = self.execute(&tempdir()?, data, stage)?;
+        ensure!(status.success(), "scanner stage failed");
+        String::from_utf8(bytes).context("invalid scanner encoding")
+    }
+
     fn execute(&self, temp: &TempDir, data: &str, stage: &str) -> Result<(ExitStatus, Vec<u8>)> {
         let mut stdin = tempfile::tempfile()?;
         stdin.write_all(data.as_bytes())?;
         stdin.rewind()?;
         let mut command = self.stage_command(temp, stage);
-        if matches!(
-            stage,
-            "node"
-                | "python"
-                | "node-tests"
-                | "python-tests"
-                | "browser"
-                | "node-api"
-                | "python-api"
-        ) {
+        let scanner = analyzer(stage);
+        let limit = if scanner { 2 * 1024 * 1024 } else { 65536 };
+        if scanner
+            || matches!(
+                stage,
+                "node"
+                    | "python"
+                    | "node-tests"
+                    | "python-tests"
+                    | "browser"
+                    | "node-api"
+                    | "python-api"
+            )
+        {
             command.stdout(Stdio::piped());
         }
         let mut child = command.stdin(stdin).spawn()?;
         let reader = child.stdout.take().map(|pipe| {
             thread::spawn(move || {
                 let mut bytes = Vec::new();
-                pipe.take(65537).read_to_end(&mut bytes)?;
-                ensure!(bytes.len() <= 65536, "excessive sandbox output");
+                pipe.take(limit + 1).read_to_end(&mut bytes)?;
+                ensure!(bytes.len() as u64 <= limit, "excessive sandbox output");
                 Ok::<_, anyhow::Error>(bytes)
             })
         });
-        let result = wait(&mut child, Duration::from_secs(10));
+        let result = wait(
+            &mut child,
+            Duration::from_secs(if scanner { 60 } else { 10 }),
+        );
         if result.is_err()
             && let Ok(id) = fs::read_to_string(temp.path().join(stage))
             && id.len() == 64
@@ -456,6 +477,9 @@ mod tests {
             "python",
             "python-tests",
             "browser",
+            "semgrep",
+            "osv",
+            "gitleaks",
         ] {
             let cmd = runner.stage_command(&temp, stage);
             let args: Vec<_> = cmd.get_args().map(|s| s.to_str().unwrap()).collect();
