@@ -10,6 +10,7 @@ The built-in reviewer works offline with JavaScript, TypeScript, JSX, TSX and Py
 | --- | --- |
 | A pull request or local changes | [Review a Git change](#review-a-git-change) to find new problems, affected tests and regressions. |
 | A self-hosted GitHub review job | [Preview a PR summary](#review-a-pull-request) or update one comment with links to the reviewed lines. |
+| A new Alchemi build | [Run the local Arena benchmark](#benchmark-the-built-in-web-rules) against labeled examples. |
 | Source code without Git history | [Scan local web files](#try-it) or [audit a directory](#audit-a-generated-project). |
 | A web feature with acceptance criteria | [Test the same flow on desktop and mobile](#test-a-browser-flow-from-a-checklist) directly from Markdown. |
 | A button that looks successful even when broken | [Check the result before, after and without the action](#verify-that-an-action-changes-the-result). |
@@ -150,7 +151,7 @@ This example intentionally exits **1**. It finds the image without alternative t
 | 1 | Scan completed with findings. |
 | 2 | Invalid input or incomplete scan. See stderr. |
 
-JSON is the default. It contains an array sorted by relative path and source position. SARIF carries the same IDs in `partialFingerprints["alchemi/v1"]`. Built-in IDs hash the rule, relative path, enclosing symbol when available, syntax tokens and duplicate occurrence. Blank lines and comments above a match leave its ID unchanged. Moving a file or changing matched tokens can change it.
+JSON is the default. It contains an array sorted by relative path and source position. SARIF carries the same IDs in `partialFingerprints["alchemi/v1"]`. Built-in IDs hash the rule, relative path, enclosing symbol when available and duplicate occurrence. Quality and accessibility IDs also include syntax tokens. Web security IDs use the syntax node kind to keep literal values out of the fingerprint. Blank lines and comments above a match leave its ID unchanged. Moving a file or changing matched tokens can change it.
 
 ### Initialize a project
 
@@ -1293,7 +1294,7 @@ Reports respect reduced transparency preferences and print the full evidence on 
 | 1 | `failed` | A failed example, failed project check or blocker takes priority over gaps. |
 | 2 | `incomplete` | No requirements, missing examples, unavailable execution or another unverified check. Invalid inputs also exit 2 with an error on stderr. |
 
-Text is the default. `--format json` returns a versioned object with `verdict`, `summary`, `checks`, `requirements`, `issues`, `modules`, optional diff `impact`, optional `checklist` line references and a `snapshotId` for the selected sources, contract, checklist, disabled rules and image. Blockers include parse errors, high or critical findings, exceeded budgets and measured examples missed by passing project tests. Reviews flag possible stubs, skipped tests, swallowed errors, disabled rules and gaps in test imports. A passing verdict applies only to the selected checks and examples. Reviewers still own the specification, coverage and release decision.
+Text is the default. `--format json` returns a versioned object with `verdict`, `summary`, `checks`, `requirements`, `issues`, `modules`, optional diff `impact`, optional `checklist` line references and a `snapshotId` for the selected sources, contract, checklist, active scan policy and image. Blockers include parse errors, high or critical findings, exceeded budgets and measured examples missed by passing project tests. Reviews flag possible stubs, skipped tests, swallowed errors, disabled rules and gaps in test imports. A passing verdict applies only to the selected checks and examples. Reviewers still own the specification, coverage and release decision.
 
 The runner sends a bounded source snapshot and the example inputs into a disposable container. Expected answers stay in the CLI. Reports may contain paths, requirement text, package metadata and numeric mismatches. Keep sensitive data out of examples. See [audit isolation, limits and failure modes](docs/decisions/0005-repository-audit.md) before enabling execution.
 
@@ -1702,6 +1703,11 @@ separately. See [repair design and limits](docs/decisions/0007-verified-repairs.
 | `alchemi.quality.focused-test` | Direct calls to `test.only`, `it.only`, or `describe.only` that may skip the rest of a suite |
 | `alchemi.quality.debugger` | A debugger statement, excluding comments and strings |
 | `alchemi.accessibility.img-alt` | A JSX `img` with neither an `alt` attribute nor spread props |
+| `alchemi.security.dynamic-code` | Direct calls to `eval`, `Function` or `new Function` with arguments |
+| `alchemi.security.dynamic-html` | A nonliteral assignment to `.innerHTML` or `.outerHTML` |
+| `alchemi.security.credential-literal` | A nonempty string literal in a credential-like variable declaration or object property |
+| `alchemi.security.legacy-digest` | A literal MD5 or SHA-1 selection in `crypto.createHash` or `crypto.subtle.digest` |
+| `alchemi.security.route-guard` | A literal Express-style route without the configured middleware before its handler. Opt in below. |
 
 These checks inspect syntax. They cannot resolve shadowed test helpers, decide if an image description is useful, or infer what a spread supplies.
 
@@ -1714,6 +1720,49 @@ files still accept a single top-level setting.
 ```toml
 disabled_rules = ["alchemi.quality.debugger"]
 ```
+
+### Require explicit middleware on routes
+
+If every route must register a specific middleware, add this setting under
+`[project]` in a version 2 `.alchemi.toml`.
+
+```toml
+version = 2
+[project]
+required_route_guard = "authorize"
+```
+
+For example, `router.post("/demo", authorize, save)` satisfies this policy.
+The guard must be a direct identifier before the final handler. This
+convention suits projects using literal paths on `app` or `router`. It
+cannot see global middleware, resolve aliases, verify permissions or assess
+the guard's implementation. Git review uses its own fixed defaults on both
+sides and ignores repository overrides.
+
+The five web security rules raise review items. A match can be deliberate,
+such as a placeholder credential or sanitized markup. Confirm each case
+in context. See [ADR 0045](docs/decisions/0045-web-policies-arena.md)
+for exact coverage and migration.
+
+## Benchmark the built-in web rules
+
+```sh
+./target/release/alchemi arena run
+```
+
+The binary includes five labeled files covering the eight built-in rules.
+No checkout, project configuration, Docker image or network is needed.
+Compare builds with the same `corpusId`. JSON includes per-rule precision
+and recall, unexpected and missing locations, false positives per thousand
+lines, and local p50 and p95 in microseconds across 21 timed passes.
+Timing covers parsing and matching in memory, excluding process startup,
+disk access and JSON output.
+
+Exit **0** means all 13 labels matched exactly with no extra findings.
+Exit **1** means results differ. Exit **2** means the benchmark could
+not finish reliably. These scores apply only to the embedded examples.
+The separate [Apple checks](#check-swift-syntax-and-apple-metadata)
+have their own live image tests.
 
 ## Use with a coding agent
 

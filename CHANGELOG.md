@@ -2,6 +2,11 @@
 
 ## 0.1.0 (unreleased)
 
+- Add four default web syntax checks for dynamic code, HTML assignments,
+  credential literals and legacy digests. Opt into route middleware checks
+  with `project.required_route_guard` in version 2.
+- Run `alchemi arena run` offline to measure the built-in web rules on five
+  embedded files. The default CLI test suite checks the exact labels.
 - Run `--run-analyzer apple` with `scan` or `audit` for ten local checks across
   Swift syntax, app property lists, entitlements and privacy manifests.
 - Import SwiftLint JSON or run three SwiftLint rules in an isolated container.

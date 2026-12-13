@@ -35,7 +35,8 @@ fn snapshot(file: &str, text: &str, config: &Config) -> String {
     fingerprint(
         [file, text]
             .into_iter()
-            .chain(config.disabled_rules.iter().map(String::as_str)),
+            .chain(config.disabled_rules.iter().map(String::as_str))
+            .chain(config.guard_identity().as_deref()),
     )
 }
 

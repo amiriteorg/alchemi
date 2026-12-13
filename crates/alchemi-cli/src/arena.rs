@@ -1,0 +1,195 @@
+//! A closed benchmark. No repository reads, candidate execution or remote reporting.
+use alchemi_adapters::{AnalyzerAdapter, WebSyntax};
+use alchemi_core::{Config, fingerprint};
+use anyhow::{Result, ensure};
+use serde::Serialize;
+use serde_json::{Value, json};
+use std::{
+    collections::BTreeMap,
+    io::{self, Write},
+    process::ExitCode,
+    time::Instant,
+};
+
+#[derive(clap::Subcommand)]
+pub enum Command {
+    /// Benchmark built-in web rules against the embedded, labeled fixture corpus.
+    Run,
+}
+
+const SETTINGS: &str = include_str!("../../../fixtures/arena/project.toml");
+const CASES: [(&str, &str); 5] = [
+    (
+        "checkout/checkout.test.js",
+        include_str!("../../../fixtures/checkout/checkout.test.js"),
+    ),
+    ("math/sum.ts", include_str!("../../../fixtures/math/sum.ts")),
+    (
+        "profile/avatar.tsx",
+        include_str!("../../../fixtures/profile/avatar.tsx"),
+    ),
+    (
+        "arena/policy.ts",
+        include_str!("../../../fixtures/arena/policy.ts.txt"),
+    ),
+    (
+        "arena/control.tsx",
+        include_str!("../../../fixtures/arena/control.tsx.txt"),
+    ),
+];
+const RUNS: usize = 21;
+
+#[derive(Clone, Debug, Serialize, Ord, PartialOrd, Eq, PartialEq)]
+struct Hit {
+    file: String,
+    rule: String,
+    line: usize,
+}
+
+// Expected locations are independent of rule definitions and parser output.
+fn expected() -> Vec<Hit> {
+    [
+        ("checkout/checkout.test.js", "quality.focused-test", 1),
+        ("math/sum.ts", "quality.debugger", 3),
+        ("profile/avatar.tsx", "accessibility.img-alt", 3),
+        ("arena/policy.ts", "security.dynamic-html", 2),
+        ("arena/policy.ts", "security.dynamic-html", 3),
+        ("arena/policy.ts", "security.dynamic-code", 4),
+        ("arena/policy.ts", "security.dynamic-code", 5),
+        ("arena/policy.ts", "security.credential-literal", 6),
+        ("arena/policy.ts", "security.credential-literal", 7),
+        ("arena/policy.ts", "security.legacy-digest", 8),
+        ("arena/policy.ts", "security.legacy-digest", 9),
+        ("arena/policy.ts", "security.route-guard", 10),
+        ("arena/policy.ts", "security.route-guard", 11),
+    ]
+    .into_iter()
+    .map(|(file, rule, line)| Hit {
+        file: file.to_owned(),
+        rule: format!("alchemi.{rule}"),
+        line,
+    })
+    .collect()
+}
+
+fn measure(config: &Config) -> Result<Vec<Hit>> {
+    let mut syntax = WebSyntax::default();
+    let mut hits = vec![];
+    for (file, source) in CASES {
+        for item in syntax.analyze(file, source, config)? {
+            hits.push(Hit {
+                file: item.location.file,
+                rule: item.rule_id,
+                line: item.location.start_line,
+            });
+        }
+    }
+    hits.sort();
+    Ok(hits)
+}
+
+#[derive(Default)]
+struct Counts {
+    matched: usize,
+    extra: usize,
+    missed: usize,
+}
+
+impl Counts {
+    fn metrics(&self) -> Value {
+        let ratio = |total: usize| (total != 0).then(|| self.matched as f64 / total as f64);
+        json!({"matched":self.matched,"falsePositives":self.extra,"falseNegatives":self.missed,
+               "precision":ratio(self.matched+self.extra),"recall":ratio(self.matched+self.missed)})
+    }
+}
+
+// Consume each expected hit at most once. Duplicates count as extra reports.
+fn score(mut remaining: Vec<Hit>, observed: Vec<Hit>) -> (Counts, Value, Vec<Value>) {
+    let mut overall = Counts::default();
+    let mut rules = BTreeMap::<String, Counts>::new();
+    let mut differences = vec![];
+    for item in observed {
+        let rule = rules.entry(item.rule.clone()).or_default();
+        if let Some(position) = remaining.iter().position(|label| *label == item) {
+            remaining.swap_remove(position);
+            overall.matched += 1;
+            rule.matched += 1;
+        } else {
+            overall.extra += 1;
+            rule.extra += 1;
+            differences.push(json!({"unexpected":item}));
+        }
+    }
+    for item in remaining {
+        overall.missed += 1;
+        rules.entry(item.rule.clone()).or_default().missed += 1;
+        differences.push(json!({"missing":item}));
+    }
+    let rules = rules
+        .iter()
+        .map(|(key, value)| (key, value.metrics()))
+        .collect::<BTreeMap<_, _>>();
+    (overall, json!(rules), differences)
+}
+
+pub fn run() -> Result<ExitCode> {
+    let config = crate::sources::parse_config(SETTINGS)?;
+    let labels = expected();
+    let id = fingerprint(
+        [SETTINGS, &serde_json::to_string(&labels)?]
+            .into_iter()
+            .chain(CASES.into_iter().flat_map(|(name, source)| [name, source])),
+    );
+    let lines = CASES
+        .iter()
+        .map(|(_, source)| source.lines().count())
+        .sum::<usize>();
+    let reference = measure(&config)?;
+    let mut elapsed = Vec::with_capacity(RUNS);
+    for _ in 0..RUNS {
+        let start = Instant::now();
+        let hits = measure(&config)?;
+        elapsed.push(start.elapsed().as_micros());
+        ensure!(hits == reference, "benchmark findings changed across runs");
+    }
+    elapsed.sort_unstable();
+    let percentile = |p: usize| elapsed[(RUNS * p).div_ceil(100) - 1];
+    let (counts, rules, differences) = score(labels, reference);
+    let output = json!({
+        "version":1,"toolVersion":env!("CARGO_PKG_VERSION"),"corpus":"web-seed-v1","corpusId":id,
+        "host":{"os":std::env::consts::OS,"arch":std::env::consts::ARCH,
+            "parallelism":std::thread::available_parallelism().ok().map(|n|n.get())},
+        "files":CASES.len(),"lines":lines,"summary":counts.metrics(),"rules":rules,
+        "falsePositivesPerKloc":1000.0*counts.extra as f64/lines as f64,
+        "latencyUs":{"runs":RUNS,"p50":percentile(50),"p95":percentile(95)},
+        "differences":differences
+    });
+    let mut stdout = io::stdout().lock();
+    serde_json::to_writer_pretty(&mut stdout, &output)?;
+    writeln!(stdout)?;
+    Ok(if differences.is_empty() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(1)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn duplicates_wrong_lines_and_wrong_rules_are_never_matches() {
+        let labels = expected();
+        let mut observed = labels.clone();
+        observed[0].line += 1;
+        observed[1].rule = "other".into();
+        observed.push(observed[2].clone());
+        let (counts, rules, differences) = score(labels, observed);
+        assert_eq!((counts.matched, counts.missed, counts.extra), (11, 2, 3));
+        assert_eq!(differences.len(), 5);
+        assert_eq!(rules["other"]["precision"], 0.0);
+        assert_eq!(rules["other"]["recall"], Value::Null);
+        assert_eq!(rules["alchemi.quality.debugger"]["precision"], Value::Null);
+        assert_eq!(rules["alchemi.accessibility.img-alt"]["precision"], 0.5);
+    }
+}

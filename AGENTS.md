@@ -22,6 +22,10 @@ MIT OR Apache-2.0. Reviewers, work tracker, supported platform matrix and privac
 - [ADR 0044](docs/decisions/0044-apple-static.md) covers SwiftSyntax and metadata.
   Run `cargo test --locked -p alchemi-cli --test apple` and `make check-apple check-swift`
   with the rebuilt Swift fixture image. Require a result for each selected file.
+- [ADR 0045](docs/decisions/0045-web-policies-arena.md) covers web policies and
+  the embedded benchmark. Run `cargo test --locked -p alchemi-cli --test policy --test arena`,
+  `make check-mcp check-sandbox check-audit check-review` and `target/release/alchemi arena run`.
+  Preserve source privacy and bind previews to the configured middleware policy.
 - `crates/alchemi-adapters` implements syntax checks and report normalization. Keep filesystem, Git
   and compiler execution in `crates/alchemi-cli`. See [ADR 0001](docs/decisions/0001-local-scan.md)
   and [ADR 0002](docs/decisions/0002-external-diagnostics.md).

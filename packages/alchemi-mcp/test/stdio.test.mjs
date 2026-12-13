@@ -204,3 +204,18 @@ test("a configured checklist stays static without Docker and cannot be replaced 
   writeFileSync(checklist, "# Empty");
   assert.equal((await call("audit")).isError, true);
 });
+
+test("route policy changes invalidate previews and suppress literal values", async t => {
+  const { root, call } = await project(t);
+  const policy = join(root, ".alchemi.toml");
+  writeFileSync(policy, 'version = 2\n[project]\nrequired_route_guard = "authorize"\n');
+  const initial = await call("check_diff", { paths: [file] });
+  const findingId = initial.structuredContent.findings[0].id;
+  writeFileSync(policy, 'version = 2\n[project]\nrequired_route_guard = "permit"\n');
+  assert.equal((await call("verify_patch", { findingId, unifiedDiff: patch })).isError, true);
+  writeFileSync(join(root, file), 'router.get("/demo", authorize, show);\nconst apiKey = "PRIVATE_SYNTHETIC";\n');
+  const result = await call("check_diff", { paths: [file] });
+  assert.doesNotMatch(JSON.stringify(result), /PRIVATE_|\/demo/);
+  assert.deepEqual(result.structuredContent.findings.map(f => f.ruleId),
+    ["alchemi.security.route-guard", "alchemi.security.credential-literal"]);
+});

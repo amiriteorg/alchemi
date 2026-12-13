@@ -1,2 +1,7 @@
 .agents/** linguist-vendored
 fixtures/** linguist-detectable=false
+# Arena corpus IDs cover the exact source bytes on all platforms.
+fixtures/arena/* text eol=lf
+fixtures/checkout/checkout.test.js text eol=lf
+fixtures/math/sum.ts text eol=lf
+fixtures/profile/avatar.tsx text eol=lf

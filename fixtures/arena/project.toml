@@ -1,0 +1,4 @@
+version = 2
+
+[project]
+required_route_guard = "authorize"

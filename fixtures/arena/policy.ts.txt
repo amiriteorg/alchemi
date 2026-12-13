@@ -1,0 +1,12 @@
+export function render(panel: HTMLElement, label: string) {
+  panel.innerHTML = label;
+  panel.outerHTML = format(label);
+  eval(label);
+  new Function(label);
+  const clientSecret = "PRIVATE_SYNTHETIC";
+  const config = { api_key: "PRIVATE_PLACEHOLDER" };
+  crypto.createHash("md5");
+  crypto.subtle.digest("SHA-1", data);
+  router.post("/demo", save);
+  app.get("/sample", log, show);
+}
