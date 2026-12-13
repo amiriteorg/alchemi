@@ -125,7 +125,7 @@ fn preview(
     };
     let verified = outcome.typecheck != Some(false)
         && VerifiedPatch::from_proof(diff.to_owned(), proof).is_some();
-    response["scope"] = json!("docker-npm");
+    response["scope"] = json!(runner.scope);
     response["buildPassed"] = json!(outcome.build);
     response["typecheckPassed"] = json!(outcome.typecheck);
     response["testsPassed"] = json!(outcome.tests);

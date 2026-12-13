@@ -25,7 +25,7 @@ const diff = (value = "3") => `--- a/src/math.mjs
  }
 `;
 
-async function project(t, dockerSocket = socket, auditSpec) {
+async function project(t, dockerSocket = socket, auditSpec, backend) {
   const root = mkdtempSync(join(tmpdir(), "alchemi sandbox "));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const git = (...args) => execFileSync("git", args, { cwd: root, env: { PATH: process.env.PATH } });
@@ -66,14 +66,16 @@ async function project(t, dockerSocket = socket, auditSpec) {
   write(".env", "PRIVATE_TEST=secret");
   write("private.txt", "not a project source");
   const transport = new StdioClientTransport({
-    command: process.execPath, args: [script, "--root", root, "--sandbox-image", image, "--docker-socket", dockerSocket,
+    command: process.execPath, args: [script, "--root", root, "--sandbox-image", image,
+      ...(backend ? ["--sandbox-backend",backend,"--sandbox-endpoint",dockerSocket] : ["--docker-socket",dockerSocket]),
       ...(auditSpec ? ["--audit-spec", auditSpec] : [])],
     env: { PRIVATE_TEST: "private" }, stderr: "pipe"
   });
   const client = new Client({ name: "sandbox-test", version: "1.0.0" });
   t.after(() => client.close());
   await client.connect(transport);
-  const call = (name, args) => client.callTool({ name: "alchemi_" + name, arguments: args });
+  const call = (name, args) => client.callTool({ name: "alchemi_" + name, arguments: args },
+    undefined, backend === "macos-vm" ? {timeout: 540_000} : undefined);
   const verify = async (unifiedDiff, extra = {}) => {
     const scan = await call("check_diff", {});
     const findingId = scan.structuredContent.findings.find(f => f.location.file === "src/math.mjs").id;
@@ -115,7 +117,9 @@ test("successful isolated build, type check, tests and re-scan are required", as
   assert.equal(build.structuredContent.testsPassed, null);
   assert.equal(build.structuredContent.verified, false);
   assert.ok(!JSON.stringify(build).includes("123456789"));
-  assert.equal((await verify(diff(), { command: "noop" })).isError, true);
+  for (const extra of [{ command: "noop" }, { backend: "microvm" }, { sandboxBackend: "docker" }, { endpoint: socket }]) {
+    assert.equal((await verify(diff(), extra)).isError, true);
+  }
 });
 
 test("no Docker endpoint never falls back to running project scripts on the host", async t => {
@@ -180,4 +184,36 @@ test("a startup contract enables isolated examples and returns only structured e
   assert.equal(result.structuredContent.requirements[0].cases[0].samples, 1);
   assert.ok(!JSON.stringify(result).includes("PRIVATE_"));
   assert.ok(!existsSync(join(root, "build-output.txt")));
+});
+
+test("selected backend proves passing and failing changes with the same fields", async t => {
+  const backend = process.env.ALCHEMI_TEST_BACKEND ?? "docker";
+  const { verify, git } = await project(t, socket, undefined, backend);
+  const original = git("status", "--porcelain").toString();
+  const pass = (await verify(diff())).structuredContent;
+  const fail = (await verify(diff("4"))).structuredContent;
+  assert.ok(pass && fail, "the selected backend must complete both isolated runs");
+  for (const result of [pass, fail]) {
+    assert.equal(result.scope, backend + "-npm");
+    assert.equal(result.imageId, image);
+    assert.match(result.sandboxId, /^alchemi-/);
+    for (const field of ["snapshotId", "diffId"]) assert.match(result[field], /^[0-9a-f]{64}$/);
+    for (const field of ["buildPassed", "typecheckPassed", "findingResolved"]) assert.equal(result[field], true);
+    assert.equal(result.newFindingsIntroduced, 0);
+    assert.ok(result.durationMs > 0);
+    assert.equal(result.verified, result === pass);
+    assert.equal(result.testsPassed, result === pass);
+  }
+  assert.notEqual(pass.snapshotId, fail.snapshotId);
+  assert.notEqual(pass.sandboxId, fail.sandboxId);
+  assert.equal(git("status", "--porcelain").toString(), original);
+});
+
+test("backend options stay at startup and a missing engine cannot fall back", async t => {
+  for (const backend of ["rootless", "microvm"]) {
+    const { verify } = await project(t, "/nonexistent/alchemi-test.sock", undefined, backend);
+    const response = await verify(diff());
+    assert.equal(response.isError, true);
+    assert.equal(response.structuredContent, undefined);
+  }
 });

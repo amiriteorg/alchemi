@@ -1,18 +1,16 @@
-//! Optional Docker verification. No host paths, inherited environment or tool-supplied commands
+//! Optional isolated verification. No host paths, inherited environment or tool-supplied commands
 //! are passed into the container. A fresh copy of the exact same input is sent to every stage.
 use crate::sources;
 use alchemi_adapters::WebSyntax;
 use alchemi_core::{Config, fingerprint};
+use alchemi_sandbox::analyzer;
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::Value;
 use std::{
     collections::BTreeMap,
     fs,
-    io::{Read, Seek, Write},
     path::{Path, PathBuf},
-    process::{Child, Command, ExitStatus, Stdio},
-    thread,
-    time::{Duration, Instant},
+    time::Instant,
 };
 use tempfile::{TempDir, tempdir};
 
@@ -32,7 +30,7 @@ impl Failure {
                 "Cannot prepare the npm snapshot. Check the src target, root build/test scripts and file limits."
             }
             Self::Runtime => {
-                "Sandbox unavailable or interrupted. Check the local Docker socket and pinned Node image."
+                "Sandbox unavailable or interrupted. Check the local backend, endpoint and pinned image."
             }
             Self::Timeout => "The sandbox stage exceeded its deadline. No patch was verified.",
             Self::Changed => {
@@ -42,9 +40,20 @@ impl Failure {
     }
 }
 
+#[derive(Default, Debug, Clone, Copy, clap::ValueEnum)]
+pub enum Backend {
+    #[default]
+    Docker,
+    Rootless,
+    Microvm,
+    MacosVm,
+}
+
 pub struct Runner {
+    pub scope: &'static str,
+    pub identity: String,
     pub image: String,
-    socket: PathBuf,
+    engine: Box<dyn alchemi_sandbox::Runner>,
 }
 
 pub struct Outcome {
@@ -140,126 +149,42 @@ fn bundle(
     })
 }
 
-fn wait(child: &mut Child, limit: Duration) -> Result<ExitStatus> {
-    let start = Instant::now();
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => return Ok(status),
-            Ok(None) if start.elapsed() < limit => thread::sleep(Duration::from_millis(20)),
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                bail!("Docker operation timed out or failed");
-            }
-        }
-    }
-}
-
-fn analyzer(stage: &str) -> bool {
-    matches!(
-        stage,
-        "semgrep" | "gitleaks" | "osv" | "swiftlint" | "apple"
-    )
-}
-
 impl Runner {
-    pub fn new(image: String, socket: PathBuf) -> Result<Self> {
-        ensure!(
-            image.strip_prefix("sha256:").is_some_and(|s| s.len() == 64
-                && s.bytes()
-                    .all(|c| c.is_ascii_digit() || matches!(c, b'a'..=b'f'))),
-            "expected a full image ID"
-        );
-        ensure!(
-            socket.is_absolute() && socket.to_str().is_some(),
-            "expected an absolute local Docker socket path"
-        );
-        Ok(Self { image, socket })
-    }
-
-    fn docker(&self, temp: &TempDir) -> Command {
-        let mut command = Command::new("docker");
-        command
-            .env_clear()
-            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
-            .env("HOME", temp.path())
-            .current_dir(temp.path())
-            .arg("--host")
-            .arg(format!("unix://{}", self.socket.display()))
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        command
-    }
-
-    fn stage_command(&self, temp: &TempDir, stage: &str) -> Command {
-        let mut command = self.docker(temp);
-        command
-            .args([
-                "run",
-                "--rm",
-                "--interactive",
-                "--init",
-                "--pull=never",
-                "--network=none",
-                "--cap-drop=ALL",
-                "--security-opt=no-new-privileges",
-                "--read-only",
-                if stage == "browser" {
-                    "--pids-limit=160"
-                } else {
-                    "--pids-limit=64"
-                },
-                "--memory=512m",
-                "--memory-swap=512m",
-                "--cpus=1",
-                "--log-driver=none",
-                "--user=1000:1000",
-                "--workdir=/work",
-                "--env=HOME=/tmp",
-                "--env=npm_config_update_notifier=false",
-                "--label=io.alchemi.sandbox=1",
-                "--tmpfs=/work:rw,nosuid,nodev,size=64m,mode=0700,uid=1000,gid=1000",
-                "--tmpfs=/tmp:rw,noexec,nosuid,nodev,size=32m,mode=1777",
-                if analyzer(stage) || matches!(stage, "python" | "python-tests" | "python-api") {
-                    "--entrypoint=python3"
-                } else {
-                    "--entrypoint=node"
-                },
-                "--cidfile",
-            ])
-            .arg(temp.path().join(stage))
-            .arg(&self.image);
-        match stage {
-            name if analyzer(name) => {
-                command.args(["-I", "-B", "-c", include_str!("analyzers/local.py"), name])
-            }
-            "node-api" => command.args(["-e", include_str!("audit/api.cjs")]),
-            "python-api" => command.args(["-I", "-B", "-c", include_str!("audit/api.py")]),
-            "browser" => command.args(["-e", include_str!("audit/browser.cjs")]),
-            "node" => command.args(["-e", include_str!("audit/case.cjs")]),
-            // Use a file entry point for node:test. Inheriting the eval
-            // invocation in test workers can stall native collection.
-            "node-tests" => command.args([
-                "-e",
-                r#"const {spawnSync} = require("node:child_process");
-                const main = "/tmp/alchemi-suite.cjs";
-                require("node:fs").writeFileSync(main, process.argv[1], {flag:"wx"});
-                const child = spawnSync(process.execPath, [main], {
-                    stdio:"inherit", timeout:7000, killSignal:"SIGKILL"
-                });
-                process.exit(child.status === 0 ? 0 : 125);"#,
-                include_str!("audit/suite.cjs"),
-            ]),
-            "python-tests" => command.args(["-I", "-B", "-c", include_str!("audit/suite.py")]),
-            "python" => command.args(["-I", "-B", "-c", include_str!("audit/case.py")]),
-            _ => command.args(["-e", include_str!("sandbox.cjs"), stage]),
+    pub fn new(image: String, endpoint: PathBuf, backend: Backend) -> Result<Self> {
+        use alchemi_sandbox::{Docker, Isolation, MacVm};
+        let (scope, engine): (&str, Box<dyn alchemi_sandbox::Runner>) = match backend {
+            Backend::Docker => (
+                "docker-npm",
+                Box::new(Docker::new(image.clone(), endpoint, Isolation::Docker)?),
+            ),
+            Backend::Rootless => (
+                "rootless-npm",
+                Box::new(Docker::new(image.clone(), endpoint, Isolation::Rootless)?),
+            ),
+            Backend::Microvm => (
+                "microvm-npm",
+                Box::new(Docker::new(image.clone(), endpoint, Isolation::Microvm)?),
+            ),
+            Backend::MacosVm => (
+                "macos-vm-npm",
+                Box::new(MacVm::new(image.clone(), endpoint)?),
+            ),
         };
-        command
+        // Preserve historical Docker IDs. Never reuse proof from a different backend.
+        let identity = match backend {
+            Backend::Docker => image.clone(),
+            _ => fingerprint(["sandbox/v1", scope, &image]),
+        };
+        Ok(Self {
+            image,
+            scope,
+            identity,
+            engine,
+        })
     }
-
     fn stage(&self, temp: &TempDir, data: &str, stage: &str) -> Result<bool, Failure> {
         let (status, _) = self
+            .engine
             .execute(temp, data, stage)
             .map_err(|_| Failure::Runtime)?;
         match status.code() {
@@ -279,13 +204,13 @@ impl Runner {
     }
 
     pub fn node_suite(&self, data: &str) -> Result<Vec<u8>> {
-        let (status, bytes) = self.execute(&tempdir()?, data, "node-tests")?;
+        let (status, bytes) = self.engine.execute(&tempdir()?, data, "node-tests")?;
         ensure!(status.success(), "Node suite unavailable");
         Ok(bytes)
     }
 
     pub fn python_suite(&self, data: &str) -> Result<Vec<u8>> {
-        let (status, bytes) = self.execute(&tempdir()?, data, "python-tests")?;
+        let (status, bytes) = self.engine.execute(&tempdir()?, data, "python-tests")?;
         ensure!(status.success(), "Python suite unavailable");
         Ok(bytes)
     }
@@ -301,9 +226,9 @@ impl Runner {
             Runtime::Python => "python-api",
         };
         let temp = tempdir().map_err(|_| "Cannot prepare an isolated API run.")?;
-        let (status, bytes) = self
-            .execute(&temp, data, stage)
-            .map_err(|_| "API sandbox unavailable. Check Docker and the 64 KiB reply limit.")?;
+        let (status, bytes) = self.engine.execute(&temp, data, stage).map_err(
+            |_| "API sandbox unavailable. Check the backend and the 64 KiB reply limit.",
+        )?;
         match status.code() {
             Some(0) => Ok(bytes),
             Some(22) => Err("A response exceeded 16 KiB. Use a smaller example."),
@@ -314,7 +239,7 @@ impl Runner {
     }
 
     pub fn journey(&self, data: &str) -> Result<Vec<u8>> {
-        let (status, bytes) = self.execute(&tempdir()?, data, "browser")?;
+        let (status, bytes) = self.engine.execute(&tempdir()?, data, "browser")?;
         ensure!(status.success(), "browser unavailable");
         Ok(bytes)
     }
@@ -329,7 +254,7 @@ impl Runner {
             Runtime::Python => "python",
             Runtime::Node => "node",
         };
-        let (status, bytes) = self.execute(&tempdir()?, data, stage)?;
+        let (status, bytes) = self.engine.execute(&tempdir()?, data, stage)?;
         match status.code() {
             Some(0) => Ok(Some(bytes)),
             Some(20) => Ok(None),
@@ -339,62 +264,9 @@ impl Runner {
 
     pub fn analyze(&self, data: &str, stage: &str) -> Result<String> {
         ensure!(analyzer(stage), "unsupported scanner");
-        let (status, bytes) = self.execute(&tempdir()?, data, stage)?;
+        let (status, bytes) = self.engine.execute(&tempdir()?, data, stage)?;
         ensure!(status.success(), "scanner stage failed");
         String::from_utf8(bytes).context("invalid scanner encoding")
-    }
-
-    fn execute(&self, temp: &TempDir, data: &str, stage: &str) -> Result<(ExitStatus, Vec<u8>)> {
-        let mut stdin = tempfile::tempfile()?;
-        stdin.write_all(data.as_bytes())?;
-        stdin.rewind()?;
-        let mut command = self.stage_command(temp, stage);
-        let scanner = analyzer(stage);
-        let limit = if scanner { 2 * 1024 * 1024 } else { 65536 };
-        if scanner
-            || matches!(
-                stage,
-                "node"
-                    | "python"
-                    | "node-tests"
-                    | "python-tests"
-                    | "browser"
-                    | "node-api"
-                    | "python-api"
-            )
-        {
-            command.stdout(Stdio::piped());
-        }
-        let mut child = command.stdin(stdin).spawn()?;
-        let reader = child.stdout.take().map(|pipe| {
-            thread::spawn(move || {
-                let mut bytes = Vec::new();
-                pipe.take(limit + 1).read_to_end(&mut bytes)?;
-                ensure!(bytes.len() as u64 <= limit, "excessive sandbox output");
-                Ok::<_, anyhow::Error>(bytes)
-            })
-        });
-        let result = wait(
-            &mut child,
-            Duration::from_secs(if scanner { 60 } else { 10 }),
-        );
-        if result.is_err()
-            && let Ok(id) = fs::read_to_string(temp.path().join(stage))
-            && id.len() == 64
-            && id.bytes().all(|c| c.is_ascii_hexdigit())
-        {
-            // Only clean up the ID Docker wrote into this invocation's private directory.
-            if let Ok(mut cleanup) = self.docker(temp).args(["rm", "--force", &id]).spawn() {
-                let _ = wait(&mut cleanup, Duration::from_secs(2));
-            }
-        }
-        let bytes = match reader {
-            Some(handle) => handle
-                .join()
-                .map_err(|_| anyhow::anyhow!("sandbox reader failed"))??,
-            None => Vec::new(),
-        };
-        Ok((result?, bytes))
     }
 
     pub fn verify(
@@ -409,7 +281,7 @@ impl Runner {
         let temp = tempdir().map_err(|_| Failure::Runtime)?;
         let input =
             bundle(root, file, original, candidate, config).map_err(|_| Failure::Snapshot)?;
-        let snapshot_id = fingerprint([self.image.as_str(), input.data.as_str()]);
+        let snapshot_id = fingerprint([self.identity.as_str(), input.data.as_str()]);
         let build = self.stage(&temp, &input.data, "build")?;
         let typecheck = if build && input.typecheck {
             Some(self.stage(&temp, &input.data, "typecheck")?)
@@ -450,8 +322,15 @@ mod tests {
     #[test]
     fn rejects_mutable_images_remote_endpoints_and_non_source_targets() {
         let id = format!("sha256:{}", "b".repeat(64));
-        assert!(Runner::new("node:latest".into(), "/tmp/docker.sock".into()).is_err());
-        assert!(Runner::new(id, "tcp://example.test".into()).is_err());
+        assert!(
+            Runner::new(
+                "node:latest".into(),
+                "/tmp/docker.sock".into(),
+                Backend::Docker
+            )
+            .is_err()
+        );
+        assert!(Runner::new(id, "tcp://example.test".into(), Backend::Docker).is_err());
         for path in [
             "test.js",
             "test/setup.ts",
@@ -463,54 +342,6 @@ mod tests {
             assert!(!eligible_target(path));
         }
         assert!(eligible_target("src/components/price.tsx"));
-    }
-
-    #[test]
-    fn fixed_container_has_no_host_mounts_or_network() {
-        let image = format!("sha256:{}", "b".repeat(64));
-        let runner = Runner::new(image.clone(), "/tmp/test.sock".into()).unwrap();
-        let temp = tempdir().unwrap();
-        for stage in [
-            "test",
-            "node",
-            "node-tests",
-            "python",
-            "python-tests",
-            "browser",
-            "semgrep",
-            "osv",
-            "gitleaks",
-            "swiftlint",
-            "apple",
-        ] {
-            let cmd = runner.stage_command(&temp, stage);
-            let args: Vec<_> = cmd.get_args().map(|s| s.to_str().unwrap()).collect();
-            for required in [
-                "--pull=never",
-                "--network=none",
-                "--cap-drop=ALL",
-                "--read-only",
-                "--security-opt=no-new-privileges",
-                "--user=1000:1000",
-                "--rm",
-                if stage == "browser" {
-                    "--pids-limit=160"
-                } else {
-                    "--pids-limit=64"
-                },
-                "--memory=512m",
-                "--cpus=1",
-                "--env=npm_config_update_notifier=false",
-                &image,
-            ] {
-                assert!(args.contains(&required), "missing {required}");
-            }
-            assert!(!args.iter().any(|a| {
-                ["-v", "--volume", "--mount", "--privileged", "--device"]
-                    .iter()
-                    .any(|flag| a.starts_with(flag))
-            }));
-        }
     }
 
     #[test]

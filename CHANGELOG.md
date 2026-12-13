@@ -2,6 +2,9 @@
 
 ## 0.1.0 (unreleased)
 
+- Select Docker, rootless Docker, Kata or an experimental Apple silicon
+  VM at startup. Preserve default Docker snapshots and bind new proof
+  to the selected backend. Add a live backend conformance check.
 - Inspect linked functions across web, Python and Swift with four static
   passes, paired citations and optional local triage. Run
   `alchemi arena run --specialists` to check the labeled examples.

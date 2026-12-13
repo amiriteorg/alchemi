@@ -60,8 +60,11 @@ pub struct Args {
     /// Full immutable ID of a local Node or Python image. Enables isolated execution.
     #[arg(long, requires = "docker_socket")]
     sandbox_image: Option<String>,
-    #[arg(long, requires = "sandbox_image")]
+    #[arg(long, requires = "sandbox_image", visible_alias = "sandbox-endpoint")]
     docker_socket: Option<PathBuf>,
+    /// Isolation backend chosen by the operator at startup.
+    #[arg(long, value_enum, requires = "sandbox_image")]
+    sandbox_backend: Option<crate::sandbox::Backend>,
     /// List eligible GitHub suggestion IDs without applying them.
     #[arg(long, requires="github_reviews",conflicts_with_all=["draft","expand_cases"])]
     suggestions: bool,
@@ -317,7 +320,7 @@ impl Project {
                 spec_text.as_str(),
                 self.runner
                     .as_ref()
-                    .map(|r| r.image.as_str())
+                    .map(|r| r.identity.as_str())
                     .unwrap_or_default(),
                 &serde_json::to_string(&config.disabled_rules)?,
             ]
@@ -656,7 +659,7 @@ pub fn run(args: Args) -> Result<ExitCode> {
         .sandbox_image
         .clone()
         .zip(args.docker_socket)
-        .map(|(image, socket)| Runner::new(image, socket))
+        .map(|(image, socket)| Runner::new(image, socket, args.sandbox_backend.unwrap_or_default()))
         .transpose()?;
     let project = Project {
         config: sources::config(&root)?,

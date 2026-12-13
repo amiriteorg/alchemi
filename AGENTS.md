@@ -39,6 +39,11 @@ MIT OR Apache-2.0. Reviewers, work tracker, supported platform matrix and privac
   and [ADR 0002](docs/decisions/0002-external-diagnostics.md).
 - `packages/alchemi-mcp` owns the stdio transport and session cache. Keep repository access in
   the Rust CLI and never mark a static preview verified. See [ADR 0003](docs/decisions/0003-stdio-mcp.md).
+- [ADR 0048](docs/decisions/0048-sandbox-runners.md) covers `crates/alchemi-sandbox`.
+  Keep the fixed guest programs and transports separate from host proof decisions.
+  Run the sandbox crate and CLI backends tests, `make check-sandbox check-mcp`,
+  `make check-backend` on each available engine and `make check-macos-vm` on Apple silicon.
+  Report live guest coverage separately from stand-in tests.
 - [ADR 0004](docs/decisions/0004-npm-sandbox.md) covers the optional npm runner. Only startup
   configuration selects a local engine and image. Never run candidate scripts on the host.
 - [ADR 0005](docs/decisions/0005-repository-audit.md) covers `alchemi audit`. Keep expected

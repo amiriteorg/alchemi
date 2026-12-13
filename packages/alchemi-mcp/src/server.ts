@@ -40,6 +40,7 @@ const { values } = parseArgs({
     "audit-handler": { type: "string" },
     "audit-examples": { type: "string" },
     "audit-promises": { type: "boolean" },
+    "sandbox-backend": { type: "string" }, "sandbox-endpoint": { type: "string" },
     "audit-spec": { type: "string" }, "sandbox-image": { type: "string" }, "docker-socket": { type: "string" } },
 });
 const root = values.root ?? "";
@@ -51,16 +52,22 @@ if (!root || !isAbsolute(root) || !isAbsolute(binary)) {
 }
 
 const sandboxImage = values["sandbox-image"];
-const dockerSocket = values["docker-socket"];
-const sandboxEnabled = sandboxImage !== undefined || dockerSocket !== undefined;
-const bridgeArgs = ["mcp-request", root];
+const backend = values["sandbox-backend"] ?? "docker";
+const endpoint = values["sandbox-endpoint"] ?? values["docker-socket"];
+const sandboxEnabled = sandboxImage !== undefined || endpoint !== undefined || values["sandbox-backend"] !== undefined;
+const runtimeArgs: string[] = [];
 if (sandboxEnabled) {
-  if (!sandboxImage || !/^sha256:[a-f0-9]{64}$/.test(sandboxImage) || !dockerSocket || !isAbsolute(dockerSocket)) {
-    console.error("Supply both --sandbox-image sha256:<64 lowercase hex characters> and --docker-socket /absolute/path.");
+  if (!sandboxImage || !/^sha256:[a-f0-9]{64}$/.test(sandboxImage) || !endpoint || !isAbsolute(endpoint) ||
+      (values["sandbox-endpoint"] !== undefined && values["docker-socket"] !== undefined) ||
+      !["docker", "rootless", "microvm", "macos-vm"].includes(backend) ||
+      (backend === "macos-vm" && (process.platform !== "darwin" || process.arch !== "arm64" || values["enable-exploration"]))) {
+    console.error("Supply a supported startup backend, immutable --sandbox-image and one absolute --sandbox-endpoint or --docker-socket.");
     process.exit(2);
   }
-  bridgeArgs.push("--sandbox-image", sandboxImage, "--docker-socket", dockerSocket);
+  runtimeArgs.push("--sandbox-image", sandboxImage, "--docker-socket", endpoint);
+  if (backend !== "docker") runtimeArgs.push("--sandbox-backend", backend);
 }
+const bridgeArgs = ["mcp-request", root, ...runtimeArgs];
 
 const base = values["review-base"];
 const reviewSpec = values["review-spec"];
@@ -119,7 +126,7 @@ if (auditSpec !== undefined) {
   }
   auditArgs.push("--spec", auditSpec, ...documentArgs);
   // Existing patch verification permissions alone never enable audit execution.
-  if (sandboxImage && dockerSocket) auditArgs.push("--sandbox-image", sandboxImage, "--docker-socket", dockerSocket);
+  if (sandboxImage && endpoint) auditArgs.push(...runtimeArgs);
 }
 
 const reference = values["compare-against"];
@@ -132,7 +139,7 @@ if (comparePerformance && !reference) {
   console.error("Supply --compare-against for --compare-performance.");
   process.exit(2);
 }
-if (reference !== undefined && (!isAbsolute(reference) || !auditSpec || !sandboxImage || !dockerSocket)) {
+if (reference !== undefined && (!isAbsolute(reference) || !auditSpec || !sandboxImage || !endpoint)) {
   console.error("Supply an absolute --compare-against with --audit-spec, --sandbox-image and --docker-socket.");
   process.exit(2);
 }
@@ -147,7 +154,7 @@ if (reviewSets && !reviewRepairs) {
 const reviewChallenges = !!values["enable-review-challenges"];
 const challenges = reviewChallenges || values["enable-challenges"];
 const strengthening = values["enable-strengthening"];
-if ((repairs || reviewRepairs || challenges || strengthening) && !(auditSpec && sandboxImage && dockerSocket)) {
+if ((repairs || reviewRepairs || challenges || strengthening) && !(auditSpec && sandboxImage && endpoint)) {
   console.error("Enabling repairs, challenges or strengthening requires --audit-spec, --sandbox-image and --docker-socket.");
   process.exit(2);
 }
@@ -229,7 +236,7 @@ const scan = z.strictObject({
 });
 const bridgeScan = scan.extend({ snapshots: z.record(z.string(), id) });
 const preview = z.strictObject({
-  findingId: id, file: path, scope: z.enum(["single-file-static", "docker-npm"]),
+  findingId: id, file: path, scope: z.enum(["single-file-static", "docker-npm", "rootless-npm", "microvm-npm", "macos-vm-npm"]),
   applies: z.literal(true), syntaxPassed: z.literal(true), findingResolved: z.boolean(),
   newFindingsIntroduced: z.number().int().nonnegative(), remainingFindings: z.number().int().nonnegative(),
   verified: z.boolean(), buildPassed: z.boolean().nullable(), testsPassed: z.boolean().nullable(), limitations: z.string(),
@@ -264,14 +271,14 @@ function invocation(input: Request) {
     case "review": {
       if (!base) throw new ToolError("Missing review base.");
       const args=["review",root,"--base",base,"--format","json"];
-      if (reviewSpec && sandboxImage && dockerSocket) {
-        args.push("--spec",reviewSpec,"--sandbox-image",sandboxImage,"--docker-socket",dockerSocket);
+      if (reviewSpec && sandboxImage && endpoint) {
+        args.push("--spec",reviewSpec,...runtimeArgs);
       }
       return {args, timeout:reviewSpec ? 900_000 : 60_000, allowReport:true};
     }
     case "explore": {
-      if (!explore || !sandboxImage || !dockerSocket) throw new ToolError("Missing browser configuration.");
-      return { args: ["explore", root, "--format", "json", "--sandbox-image", sandboxImage, "--docker-socket", dockerSocket,
+      if (!explore || !sandboxImage || !endpoint) throw new ToolError("Missing browser configuration.");
+      return { args: ["explore", root, "--format", "json", ...runtimeArgs,
         ...(input.page ? ["--page=" + input.page] : [])], timeout: (input.page ? 2 : 16)*9*15_000, allowReport: true };
     }
     case "audit":
@@ -280,8 +287,8 @@ function invocation(input: Request) {
     case "repair":
     case "strengthen":
     case "challenge": {
-      if (!auditSpec || !dockerSocket || !sandboxImage) throw new ToolError("Missing runtime configuration.");
-      const args = [input.operation, root, "--spec", auditSpec, ...documentArgs, "--sandbox-image", sandboxImage, "--docker-socket", dockerSocket,
+      if (!auditSpec || !endpoint || !sandboxImage) throw new ToolError("Missing runtime configuration.");
+      const args = [input.operation, root, "--spec", auditSpec, ...documentArgs, ...runtimeArgs,
         "--format", "json", "--snapshot", input.snapshot];
       if (input.operation === "compare") {
         if (!reference) throw new ToolError("Missing reference project.");
@@ -327,7 +334,8 @@ async function request(
     const { args, timeout, stdin, allowReport } = invocation(input);
     const { output, code } = await new Promise<{ output: string; code: number }>((resolve, reject) => {
       const child = execFile(binary, args, {
-        timeout, maxBuffer: 1024 * 1024, encoding: "utf8",
+        // A fresh macOS boot and disk verification have a longer stage deadline.
+        timeout: backend === "macos-vm" && args.includes("--sandbox-backend") ? timeout * 12 : timeout, maxBuffer: 1024 * 1024, encoding: "utf8",
         signal: AbortSignal.any([signal, shutdown.signal]),
         env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, GIT_TERMINAL_PROMPT: "0" },
       }, (error, stdout) => {
@@ -644,7 +652,7 @@ server.registerTool("alchemi_explain_finding", {
 
 server.registerTool("alchemi_verify_patch", {
   description: sandboxEnabled
-    ? "Test a single-file src change in disposable offline containers using the configured project's npm scripts. Never applies the change to the checkout."
+    ? "Test a single-file src change in disposable offline sandboxes using the configured project's npm scripts. Never applies the change to the checkout."
     : "Preview a single-file unified diff in memory. Rechecks syntax and built-in rules only. No edits, builds or tests. Always returns verified=false.",
   annotations: { ...annotations, readOnlyHint: !sandboxEnabled },
   inputSchema: z.strictObject({
@@ -666,7 +674,7 @@ server.registerTool("alchemi_verify_patch", {
         return failure("Invalid static verification result.");
       }
     } else {
-      if (!sandboxEnabled || result.imageId !== sandboxImage || !result.sandboxId ||
+      if (!sandboxEnabled || result.scope !== backend + "-npm" || result.imageId !== sandboxImage || !result.sandboxId ||
           !result.snapshotId || !result.diffId || result.durationMs === undefined || result.typecheckPassed === undefined ||
           result.buildPassed === null || result.findingId !== findingId || result.file !== entry.finding.location.file ||
           result.verified !== (result.buildPassed && result.testsPassed === true && result.typecheckPassed !== false &&
