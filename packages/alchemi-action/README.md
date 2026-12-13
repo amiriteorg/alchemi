@@ -8,6 +8,12 @@ operation, model or paid service requirement.
 
 ## Install
 
+Copy [example.yml](example.yml) to `.github/workflows/alchemi.yml` in
+the project. The example uses read-only permissions. It checks PRs, runs
+a daily inventory at 03:17 UTC, accepts manual runs and retains reports
+for seven days. The optional `ALCHEMI_PAUSED` Actions variable stops
+future reviews when set to `true`.
+
 Use a fresh Linux runner with Git, Node 22 or later, rustup and a C
 compiler. Check out the project at the workspace root with full history
 and credential persistence disabled. Pin this action to a reviewed commit
