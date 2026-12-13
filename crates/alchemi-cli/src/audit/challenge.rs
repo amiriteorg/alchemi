@@ -17,7 +17,7 @@ use std::{
 };
 
 #[derive(clap::Args)]
-pub struct Args {
+pub(super) struct Selection {
     #[arg(default_value = ".")]
     path: PathBuf,
     /// Optional independent JSON acceptance contract.
@@ -44,6 +44,12 @@ pub struct Args {
     /// Absolute path to a local Docker socket.
     #[arg(long)]
     docker_socket: PathBuf,
+}
+
+#[derive(clap::Args)]
+pub struct Args {
+    #[command(flatten)]
+    selection: Selection,
     #[arg(long, value_enum, default_value = "text")]
     format: Format,
 }
@@ -98,86 +104,138 @@ fn evaluate(project: &Project, original: &Files, files: &Files) -> Result<Audit>
     Ok(result)
 }
 
-fn challenge(
-    project: &Project,
-    original: &Files,
-    scope: Option<&BTreeSet<String>>,
+pub(super) struct Experiment {
+    pub project: Project,
+    pub original: Files,
+    scope: Option<BTreeSet<String>>,
+    diff: Option<String>,
     limit: usize,
-) -> Result<Report> {
-    let mut first = evaluate(project, original, original)?;
-    let mut report = Report {
-        version: 1,
-        snapshot_id: first.snapshot_id.clone(),
-        image: first.image.clone().context("missing image")?,
-        contract: first.contract,
-        python_tests: project.spec.python_tests,
-        baseline: vec![Evidence::collect(&first)],
-        summary: Summary::default(),
-        trials: vec![],
-        verdict: "incomplete",
-        reason: "",
-    };
-    if report.baseline[0].ready() {
-        report
-            .baseline
-            .push(Evidence::collect(&evaluate(project, original, original)?));
+}
+
+impl Experiment {
+    pub fn check_fresh(&self) -> Result<()> {
+        self.project.check_fresh(&self.original)?;
+        ensure!(
+            self.scope == scope(&self.project, self.diff.as_deref())?,
+            "changed file selection is stale"
+        );
+        Ok(())
     }
-    if !report.ready() {
-        report.finish();
-        return Ok(report);
-    }
-    let graph = graph::Graph::new(&mut first.modules, first.runtime == Runtime::Python);
-    let (available, selected) = sample(original, scope, first.runtime, limit)?;
-    report.summary.available = available;
-    for (file, site) in selected {
-        let related_tests = graph.affected(BTreeSet::from([file.clone()])).tests;
-        let mut files = original.clone();
-        let id = fingerprint([
-            "mutation/v1",
-            &file,
-            &original[&file],
-            &site.span.start.to_string(),
-            site.replacement,
-        ]);
+
+    // Reconstruct from the same deterministic sample, without trusting a report as patch input.
+    pub fn replay(&self, base: &Files, trial: &Trial) -> Result<Files> {
+        let (_, selected) = sample(
+            base,
+            self.scope.as_ref(),
+            self.project.spec.runtime,
+            self.limit,
+        )?;
+        let (file, site) = selected
+            .into_iter()
+            .find(|(file, site)| {
+                file == &trial.file && site.line == trial.line && site.column == trial.column
+            })
+            .context("mutation site missing")?;
+        let mut files = base.clone();
         files
             .get_mut(&file)
             .context("missing target")?
             .replace_range(site.span, site.replacement);
-        let snapshot_id = project.snapshot_id(&files)?;
-        let mut runs = vec![];
-        for _ in 0..2 {
-            let audit = evaluate(project, original, &files)?;
-            ensure!(
-                audit.snapshot_id == snapshot_id,
-                "mutation snapshot mismatch"
-            );
-            let mut evidence = Evidence::collect(&audit);
-            if evidence.suite_id != report.baseline[0].suite_id {
-                evidence.complete = false;
-            }
-            let stop = !evidence.complete || !evidence.prerequisites;
-            runs.push(evidence);
-            if stop {
-                break;
-            }
-        }
-        let (result, witnesses) = classify(&runs);
-        report.trials.push(Trial {
-            id,
-            file,
-            line: site.line,
-            column: site.column,
-            kind: site.kind,
-            guidance: site.guidance,
-            related_tests,
-            snapshot_id,
-            runs,
-            result,
-            witnesses,
-        });
+        ensure!(
+            self.project.snapshot_id(&files)? == trial.snapshot_id,
+            "replay snapshot mismatch"
+        );
+        Ok(files)
     }
-    report.finish();
-    Ok(report)
+
+    // The baseline may include candidate tests. Freshness always refers to the unmodified checkout.
+    pub fn measure(&self, base: &Files, strict: bool) -> Result<(Report, Option<u32>)> {
+        let project = &self.project;
+        let original = &self.original;
+        let mut first = evaluate(project, original, base)?;
+        let count = first.test_suite().map(|s| s.collected);
+        if strict {
+            ensure!(
+                first.verdict == "passed",
+                "strengthen requires a passing audit"
+            );
+        }
+        let mut report = Report {
+            version: 1,
+            snapshot_id: first.snapshot_id.clone(),
+            image: first.image.clone().context("missing image")?,
+            contract: first.contract,
+            python_tests: project.spec.python_tests,
+            baseline: vec![Evidence::collect(&first)],
+            summary: Summary::default(),
+            trials: vec![],
+            verdict: "incomplete",
+            reason: "",
+        };
+        if report.baseline[0].ready() {
+            let second = evaluate(project, original, base)?;
+            if strict {
+                ensure!(second.verdict == "passed", "second baseline did not pass");
+            }
+            report.baseline.push(Evidence::collect(&second));
+        }
+        if !report.ready() {
+            report.finish();
+            return Ok((report, count));
+        }
+        let graph = graph::Graph::new(&mut first.modules, first.runtime == Runtime::Python);
+        let (available, selected) = sample(base, self.scope.as_ref(), first.runtime, self.limit)?;
+        report.summary.available = available;
+        for (file, site) in selected {
+            let related_tests = graph.affected(BTreeSet::from([file.clone()])).tests;
+            let mut files = base.clone();
+            let id = fingerprint([
+                "mutation/v1",
+                &file,
+                &base[&file],
+                &site.span.start.to_string(),
+                site.replacement,
+            ]);
+            files
+                .get_mut(&file)
+                .context("missing target")?
+                .replace_range(site.span, site.replacement);
+            let snapshot_id = project.snapshot_id(&files)?;
+            let mut runs = vec![];
+            for _ in 0..2 {
+                let audit = evaluate(project, original, &files)?;
+                ensure!(
+                    audit.snapshot_id == snapshot_id,
+                    "mutation snapshot mismatch"
+                );
+                let mut evidence = Evidence::collect(&audit);
+                if evidence.suite_id != report.baseline[0].suite_id {
+                    evidence.complete = false;
+                }
+                let stop = !evidence.complete || !evidence.prerequisites;
+                runs.push(evidence);
+                if stop {
+                    break;
+                }
+            }
+            let (result, witnesses) = classify(&runs);
+            report.trials.push(Trial {
+                id,
+                file,
+                line: site.line,
+                column: site.column,
+                kind: site.kind,
+                guidance: site.guidance,
+                related_tests,
+                snapshot_id,
+                runs,
+                result,
+                witnesses,
+            });
+        }
+        report.finish();
+        Ok((report, count))
+    }
 }
 
 fn print(report: &Report, format: Format) -> Result<()> {
@@ -234,7 +292,13 @@ fn print(report: &Report, format: Format) -> Result<()> {
     Ok(())
 }
 
-pub fn run(args: Args) -> Result<ExitCode> {
+fn scope(project: &Project, diff: Option<&str>) -> Result<Option<BTreeSet<String>>> {
+    diff.map(|base| sources::changed(&project.root, base))
+        .transpose()
+        .map(|set| set.map(|s| s.into_iter().collect()))
+}
+
+pub(super) fn prepare(args: Selection) -> Result<Experiment> {
     let root = args
         .path
         .canonicalize()
@@ -282,16 +346,19 @@ pub fn run(args: Args) -> Result<ExitCode> {
             "stale audit snapshot, run audit again"
         );
     }
-    let changed = || {
-        args.diff
-            .as_deref()
-            .map(|base| sources::changed(&project.root, base))
-            .transpose()
-            .map(|set| set.map(|s| s.into_iter().collect::<BTreeSet<_>>()))
-    };
-    let scope = changed()?;
-    let report = challenge(&project, &files, scope.as_ref(), args.limit.into())?;
-    ensure!(scope == changed()?, "changed file selection is stale");
+    Ok(Experiment {
+        scope: scope(&project, args.diff.as_deref())?,
+        project,
+        original: files,
+        diff: args.diff,
+        limit: args.limit.into(),
+    })
+}
+
+pub fn run(args: Args) -> Result<ExitCode> {
+    let experiment = prepare(args.selection)?;
+    let (report, _) = experiment.measure(&experiment.original, false)?;
+    experiment.check_fresh()?;
     print(&report, args.format)?;
     Ok(ExitCode::from(match report.verdict {
         "detected" => 0,

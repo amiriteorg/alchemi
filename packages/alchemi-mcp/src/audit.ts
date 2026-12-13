@@ -7,11 +7,11 @@ import { z } from "zod";
 const count = z.number().int().nonnegative();
 const path = z.string().min(1).max(4096);
 const status = z.enum(["passed", "failed", "unverified"]);
-const suite = z.strictObject({
+export const suiteSchema = z.strictObject({
   id: z.string().regex(/^[a-f0-9]{64}$/), framework: z.enum(["unittest", "pytest"]),
   collected: count, passed: count, failed: count, skipped: count,
 });
-export type Suite = z.infer<typeof suite>;
+export type Suite = z.infer<typeof suiteSchema>;
 
 const observation = z.object({
   module: path, export: z.string(), status, evidence: z.string(), samples: count,
@@ -64,7 +64,7 @@ export const auditReport = z.object({
     api: z.array(scenario).min(1).max(32).optional(),
     id: z.string(), status, cases: z.array(observation).max(32), journeys: z.array(journey).max(32).optional(),
   })).max(100),
-  checks: z.array(z.object({ name: z.enum(["build", "typecheck", "test"]), status, evidence: z.string(), suite: suite.optional() })).max(3),
+  checks: z.array(z.object({ name: z.enum(["build", "typecheck", "test"]), status, evidence: z.string(), suite: suiteSchema.optional() })).max(3),
   issues: z.array(z.object({
     priority: z.enum(["review", "blocker"]), file: path, line: count, rule: z.string(),
     title: z.string(), evidence: z.string(), action: z.string(),

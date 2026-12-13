@@ -7,6 +7,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
+import { consistentStrength, strengthReport } from "./strengthen.js";
 import { challengeLimit, challengeReport, consistentChallenge } from "./challenge.js";
 import type { Measurements } from "./scaling.js";
 import { consistentRepair, repairReport } from "./repair.js";
@@ -14,6 +15,7 @@ import { apiOutcomes, auditReport, consistentChecks, type Suite } from "./audit.
 
 const { values } = parseArgs({
   options: { root: { type: "string" }, binary: { type: "string" },
+    "enable-strengthening": { type: "boolean" },
     "enable-challenges": { type: "boolean" },
     "enable-repairs": { type: "boolean" },
     "audit-checklist": { type: "string" },
@@ -68,8 +70,9 @@ if (auditSpec !== undefined) {
 
 const repairs = values["enable-repairs"];
 const challenges = values["enable-challenges"];
-if ((repairs || challenges) && !(auditSpec && sandboxImage && dockerSocket)) {
-  console.error("Enabling repairs or challenges requires --audit-spec, --sandbox-image and --docker-socket.");
+const strengthening = values["enable-strengthening"];
+if ((repairs || challenges || strengthening) && !(auditSpec && sandboxImage && dockerSocket)) {
+  console.error("Enabling repairs, challenges or strengthening requires --audit-spec, --sandbox-image and --docker-socket.");
   process.exit(2);
 }
 
@@ -108,11 +111,11 @@ function success(data: Record<string, unknown>): CallToolResult {
 }
 
 // Arguments come from launch configuration and the last validated audit. Diffs go through stdin.
-let latestAudit: { snapshot: string; verdict: "passed" | "failed"; suite?: Suite; scaling: Measurements; api: Map<string, string> } | undefined;
+let latestAudit: { snapshot: string; verdict: "passed" | "failed"; suite?: Suite; scaling: Measurements; api: Map<string, string>; eligible: Set<string> } | undefined;
 type Request =
   | { operation: "audit" }
   | { operation: "repair"; diff: string; snapshot: string }
-  | { operation: "challenge"; snapshot: string }
+  | { operation: "challenge" | "strengthen"; snapshot: string }
   | { operation: "check"; paths: string[] }
   | { operation: "preview"; file: string; findingId: string; snapshot: string; unifiedDiff: string };
 
@@ -121,6 +124,7 @@ function invocation(input: Request) {
     case "audit":
       return { args: auditArgs, timeout: auditSpec && sandboxEnabled ? 450_000 : sandboxEnabled ? 45_000 : 30_000, allowReport: true };
     case "repair":
+    case "strengthen":
     case "challenge": {
       if (!auditSpec || !dockerSocket || !sandboxImage) throw new ToolError("Missing runtime configuration.");
       const args = [input.operation, root, "--spec", auditSpec, ...documentArgs, "--sandbox-image", sandboxImage, "--docker-socket", dockerSocket,
@@ -128,7 +132,9 @@ function invocation(input: Request) {
       if (input.operation === "repair") {
         return { args: [...args, "--patch", "-"], timeout: 1_350_000, stdin: input.diff, allowReport: true };
       }
-      return { args: [...args, "--limit", String(challengeLimit)], timeout: 450_000 * (2 + 2 * challengeLimit), allowReport: true };
+      const timeout = 450_000 * (2 + 2 * challengeLimit);
+      return { args: [...args, "--limit", String(challengeLimit)],
+        timeout: input.operation === "strengthen" ? 2 * timeout + 600_000 : timeout, allowReport: true };
     }
     default:
       return { args: bridgeArgs, timeout: sandboxEnabled ? 45_000 : 30_000, stdin: JSON.stringify(input), allowReport: false };
@@ -198,12 +204,15 @@ server.registerTool("alchemi_audit", {
   }
   const suite = result.checks[0]?.suite;
   if ((repairs && result.verdict === "failed" && result.summary.failed > 0) ||
-      (challenges && result.verdict === "passed" && (result.runtime === "node" || suite))) {
+      ((challenges || strengthening) && result.verdict === "passed" && (result.runtime === "node" || suite))) {
+    const api = apiOutcomes(result);
+    const eligible = new Set(api.keys());
     const scaling: Measurements = {};
     for (const r of result.requirements) r.cases.forEach((c, i) => {
+      if (!c.scaling) eligible.add(r.id + " case " + (i + 1));
       if (c.scaling) scaling[r.id + " case " + (i + 1)] = c.scaling;
     });
-    latestAudit = { snapshot: result.snapshotId, verdict: result.verdict, suite, scaling, api: apiOutcomes(result) };
+    latestAudit = { snapshot: result.snapshotId, verdict: result.verdict, suite, scaling, api, eligible };
   }
   return success(result);
 }));
@@ -223,6 +232,27 @@ if (challenges && sandboxImage) server.registerTool("alchemi_challenge_tests", {
     const report = challengeReport.parse(raw);
     if (!consistentChallenge(report, code, snapshotId, sandboxImage, suite, api)) {
       return failure("Inconsistent challenge evidence. Check the Alchemi binary.");
+    }
+    return success(report);
+  });
+});
+
+if (strengthening && sandboxImage) server.registerTool("alchemi_strengthen_tests", {
+  description: "After a passing audit, generate regression tests in memory for confirmed gaps. " +
+    "Compare up to three mutations before and after, then invert assertions to check discovery. " +
+    "Returns evidence only. Use the local strengthen command to export a patch.",
+  annotations: { ...annotations, readOnlyHint: false },
+  inputSchema: z.strictObject({snapshotId: id}),
+  outputSchema: strengthReport,
+}, async ({snapshotId}, {signal}) => {
+  if (latestAudit?.verdict !== "passed" || snapshotId !== latestAudit.snapshot) {
+    return failure("Run alchemi_audit first and use its latest passing snapshot with npm or Python tests.");
+  }
+  const {suite, eligible, api} = latestAudit;
+  return request({operation:"strengthen", snapshot:snapshotId}, signal, (raw, code) => {
+    const report = strengthReport.parse(raw);
+    if (!consistentStrength(report, code, snapshotId, sandboxImage, eligible, api, suite)) {
+      return failure("Inconsistent test verification evidence. Check the Alchemi binary.");
     }
     return success(report);
   });

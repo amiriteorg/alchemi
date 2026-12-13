@@ -6,7 +6,7 @@ Alchemi checks local code changes and returns findings that a developer, coding 
 
 The default scan checks JavaScript, TypeScript, JSX, and TSX locally with Tree-sitter. It needs no API key, model, or project dependencies. You can also run the TypeScript compiler explicitly or import existing analyzer reports.
 
-Use [audit](#audit-a-generated-project) to check product requirements against [documented calls](#check-readme-examples) and [the original checklist](#audit-the-original-checklist), exercise [HTTP APIs](#check-an-http-api) and [browser journeys](#check-behavior-in-a-browser), find gaps in project tests and [check performance as input grows](#check-performance-as-input-grows). Use [challenge](#challenge-a-passing-test-suite) to discover regressions a passing test suite would miss. Use [repair](#verify-a-repair) to generate a targeted fix or test an agent’s proposed diff against the same requirements.
+Use [audit](#audit-a-generated-project) to check product requirements against [documented calls](#check-readme-examples) and [the original checklist](#audit-the-original-checklist), exercise [HTTP APIs](#check-an-http-api) and [browser journeys](#check-behavior-in-a-browser), find gaps in project tests and [check performance as input grows](#check-performance-as-input-grows). Use [challenge](#challenge-a-passing-test-suite) to discover regressions a passing test suite would miss. Use [strengthen](#generate-regression-tests) to generate and verify tests that catch them. Use [repair](#verify-a-repair) to generate a targeted fix or test an agent’s proposed diff against the same requirements.
 
 ## Try it
 
@@ -433,7 +433,7 @@ Alchemi runs the original twice, then changes one operator at a time in memory.
 It replays the full test command and any configured acceptance examples in fresh
 offline containers. The checkout stays unchanged. A change that survives may be
 equivalent. A **confirmed gap** requires a repeated output mismatch in a function
-example or browser journey while the project tests stay green.
+example, HTTP step or browser journey while the project tests stay green.
 
 | Exit | Result | Interpretation |
 | --- | --- | --- |
@@ -452,6 +452,87 @@ example or browser journey while the project tests stay green.
   IDs for comparing test changes. These results cover a sample of JavaScript,
   TypeScript and Python operators. A nonzero test exit may reflect a runtime error. See
   [test challenge design](docs/decisions/0008-test-challenges.md) for limitations.
+
+## Generate regression tests
+
+Use `strengthen` when a project passes its requirements but its tests miss a
+change that breaks one. Alchemi generates up to four new test files in memory
+and runs the same mutation sample before and after. The [pricing
+example](fixtures/challenge-discount) goes from two detections to three out of
+three. Review the offline report, then try the patch on a temporary copy.
+
+```sh
+project=fixtures/challenge-discount
+sample=$(mktemp -d)
+cp -R "$project" "$sample/project"
+patch="$sample/tests.patch"
+./target/release/alchemi strengthen "$project" \
+  --docker-socket "$ALCHEMI_DOCKER_SOCKET" --sandbox-image "$ALCHEMI_SANDBOX_IMAGE" \
+  --format html > strength.html
+./target/release/alchemi strengthen "$project" \
+  --docker-socket "$ALCHEMI_DOCKER_SOCKET" --sandbox-image "$ALCHEMI_SANDBOX_IMAGE" \
+  --format patch > "$patch"
+(cd "$sample/project" && git apply --check "$patch" && git apply "$patch")
+./target/release/alchemi challenge "$sample/project" \
+  --docker-socket "$ALCHEMI_DOCKER_SOCKET" --sandbox-image "$ALCHEMI_SANDBOX_IMAGE"
+```
+
+The project needs a root npm test script that discovers `*.test.mjs` files
+using `node:test`, or a Python contract with `pythonTests` set to `unittest`
+or `pytest` that discovers `test_alchemi_*.py`. Use `--spec`, `--checklist`
+and `--examples` to supply independent examples. The generator supports
+function calls and ordered HTTP scenarios. Browser journeys and scaling
+checks still participate in the audit but cannot supply a generated test.
+
+- Alchemi runs the original audit twice. It records only passing behavior
+  and checks that observation against the acceptance example. The generated
+  test compares a SHA-256 digest of the result on each run.
+- Reversing each assertion must fail the original suite twice. This catches
+  scripts that skip new files. On each previously missed change, reversing
+  the relevant assertions must restore two passing runs. Python also checks
+  that the expanded collection retains every original test ID.
+- Every confirmed gap must close and previous detections must hold. A change
+  can still survive if no example demonstrates incorrect behavior. Inspect
+  those survivors for missing requirements.
+
+| Exit | Result |
+| --- | --- |
+| 0 | Verified test patch for this sample. Review before applying. |
+| 1 | No patch. No confirmed gaps, no supported plan or insufficient improvement. |
+| 2 | Incomplete evidence, unavailable runtime, stale inputs or invalid invocation. |
+
+Text is the default. `--format json` includes the before and after trials,
+controls and `diffId`, the Alchemi fingerprint of the exact verified patch.
+Each invocation reruns verification. Use `--snapshot ID` to reject changes
+to the original inputs and `--limit N` to bound the sample. Only `--format
+patch` emits source, and only on success. **Keep the patch private.** It
+can include raw arguments, paths and request bodies. Small sets of possible
+answers can be guessed from hashes. Review the [verification limits](docs/decisions/0014-regression-tests.md)
+before relying on a generated test.
+
+### Find a missing requirement
+
+Start with `cart.patch` from [the HTTP example](#check-an-http-api). Apply
+that repair to a copy, then compare the same eight mutations with and without
+a [one-seat requirement](fixtures/checklists/minimum.md).
+
+```sh
+sample=$(mktemp -d)
+cp -R fixtures/audit-api "$sample/cart"
+repair="$PWD/cart.patch"
+(cd "$sample/cart" && git apply --check "$repair" && git apply "$repair")
+./target/release/alchemi strengthen "$sample/cart" --limit 8 \
+  --docker-socket "$ALCHEMI_DOCKER_SOCKET" --sandbox-image "$ALCHEMI_SANDBOX_IMAGE"
+./target/release/alchemi strengthen "$sample/cart" --limit 8 \
+  --checklist fixtures/checklists/minimum.md \
+  --docker-socket "$ALCHEMI_DOCKER_SOCKET" --sandbox-image "$ALCHEMI_SANDBOX_IMAGE" \
+  --format html > cart-tests.html
+```
+
+The original suite catches **3 of 8** changes. One generated HTTP test
+raises that to **7 of 8**. Changing `n >= 1` to `n > 1` still survives.
+The checklist says a single seat is valid. With that requirement Alchemi
+adds a second test and the suite catches **8 of 8**.
 
 ## Verify a repair
 
@@ -554,6 +635,7 @@ The client starts the process. It communicates over stdin and stdout. There is n
 | `alchemi_explain_finding` | `findingId` from the last check | Evidence, impact and guidance for that finding |
 | `alchemi_verify_patch` | `findingId` and `unifiedDiff` for the same file | Static comparison by default, plus optional isolated npm checks |
 | `alchemi_challenge_tests` (opt-in) | Latest passing audit’s `snapshotId` | [Test strength](#challenge-a-passing-test-suite) and repeated examples the suite missed |
+| `alchemi_strengthen_tests` (opt-in) | Latest passing audit’s `snapshotId` | [Regression test evidence](#generate-regression-tests), including before and after trials and a patch ID on success |
 | `alchemi_verify_repair` (opt-in) | Latest failed audit’s `snapshotId` and a `unifiedDiff` | [Repair evidence](#verify-a-repair) for the submitted change |
 
 Ask your agent to **audit the project, explain which requirements lack evidence and identify the tests affected by my changes**. The audit reads the whole checkout and leaves the diff cache intact. By default it runs statically, even when patch verification uses Docker. Append `--audit-spec` and an absolute path to a trusted JSON contract to select independent requirements. With that option **and** both Docker options below, calling the audit tool runs the configured examples and eligible project scripts in isolation. Keep this contract outside the checkout. The client cannot choose a path, command, runtime image or expected answer.
@@ -573,6 +655,16 @@ titles, example arguments and expected values stay out of MCP evidence.
 The same checklist applies to repairs and mutation challenges.
 
 To enable `alchemi_challenge_tests`, append `--enable-challenges` alongside `--audit-spec`, `--sandbox-image` and `--docker-socket`. Ask the agent to **audit the project, challenge its tests if the audit passes, and explain which regression test would close each confirmed gap**. Use a root npm test script or a Python contract with `pythonTests`. This samples up to three changes and can run eight complete audits. Allow enough time in the client.
+
+Enable `alchemi_strengthen_tests` separately with `--enable-strengthening`,
+`--audit-spec`, `--sandbox-image` and `--docker-socket`. The server also uses
+configured `--audit-checklist` and `--audit-examples` files. Ask the agent to
+**audit the project, generate tests for any confirmed gaps and explain which
+changes still survive**. Allow several minutes for repeated sandbox runs.
+The tool samples up to three changes and returns evidence without test
+source or arguments. To export locally, run `alchemi strengthen` with the
+same project, contract, inputs, image and socket, plus `--limit 3 --snapshot
+ID --format patch`. Use the original audit’s snapshot ID.
 
 To enable `alchemi_verify_repair`, append `--enable-repairs` alongside `--audit-spec`, `--sandbox-image` and `--docker-socket`. Ask the agent to **audit the project, propose a fix for a failed requirement, and verify the diff before editing files**. A new audit or server restart invalidates the previous result. This tool runs up to three complete audits and returns no patch text. Allow enough time in your MCP client.
 
@@ -674,6 +766,7 @@ make check-scaling      # requires Node and Python images, the socket and locked
 make check-python       # also requires ALCHEMI_PYTEST_IMAGE and locked MCP dependencies
 make check-browser      # with ALCHEMI_BROWSER_IMAGE and locked MCP dependencies installed
 make check-challenge    # requires Node and browser images, the socket and locked MCP dependencies
+make check-strengthen   # requires Node, Python and pytest images, the socket and locked MCP dependencies
 make check-repair       # requires all three images, the socket and locked MCP dependencies
 ```
 

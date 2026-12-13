@@ -124,43 +124,14 @@ fn observe(
     result
 }
 
-pub fn run(
+pub(super) fn checks(
     spec: &Contract,
-    all: &Files,
+    files: &BTreeMap<&str, &str>,
     runner: Option<&Runner>,
-    issues: &mut Vec<alchemi_core::audit::Issue>,
-) -> Result<(Vec<Check>, Vec<Claim>)> {
-    let selected: BTreeMap<_, _> = all
-        .iter()
-        .filter(|(path, _)| {
-            !path.split('/').any(|p| p.starts_with('.'))
-                && path.ends_with(".py") == (spec.runtime == Runtime::Python)
-        })
-        .map(|(k, v)| (k.as_str(), v.as_str()))
-        .collect();
-    if runner.is_some() {
-        ensure!(
-            selected.len() <= 1000
-                && selected
-                    .iter()
-                    .map(|(k, v)| k.len() + v.len())
-                    .sum::<usize>()
-                    <= 8 * 1024 * 1024,
-            "sandbox limit exceeded (1000 files or 8 MiB)"
-        );
-    }
-    let assets = selected
-        .iter()
-        .filter(|(k, _)| browser::available(k))
-        .map(|(&k, &v)| (k, v))
-        .collect();
-    let files: BTreeMap<_, _> = selected
-        .into_iter()
-        .filter(|(k, _)| !browser::asset(k))
-        .collect();
+) -> Result<Vec<Check>> {
     let mut checks = vec![];
     if let Some(framework) = spec.python_tests {
-        checks.push(super::suite::check(framework, &files, runner));
+        checks.push(super::suite::check(framework, files, runner));
     }
     if let Some(manifest) = files.get("package.json") {
         let package: Value = serde_json::from_str(manifest)
@@ -209,6 +180,61 @@ pub fn run(
             });
         }
     }
+    Ok(checks)
+}
+
+fn select<'a>(
+    spec: &Contract,
+    all: &'a Files,
+    bounded: bool,
+) -> Result<BTreeMap<&'a str, &'a str>> {
+    let selected: BTreeMap<_, _> = all
+        .iter()
+        .filter(|(path, _)| {
+            !path.split('/').any(|p| p.starts_with('.'))
+                && path.ends_with(".py") == (spec.runtime == Runtime::Python)
+        })
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .collect();
+    if bounded {
+        ensure!(
+            selected.len() <= 1000
+                && selected
+                    .iter()
+                    .map(|(k, v)| k.len() + v.len())
+                    .sum::<usize>()
+                    <= 8 * 1024 * 1024,
+            "sandbox limit exceeded (1000 files or 8 MiB)"
+        );
+    }
+    Ok(selected)
+}
+
+pub(super) fn runtime_files<'a>(
+    spec: &Contract,
+    all: &'a Files,
+) -> Result<BTreeMap<&'a str, &'a str>> {
+    Ok(select(spec, all, true)?
+        .into_iter()
+        .filter(|(k, _)| !browser::asset(k))
+        .collect())
+}
+
+pub fn run(
+    spec: &Contract,
+    all: &Files,
+    runner: Option<&Runner>,
+    issues: &mut Vec<alchemi_core::audit::Issue>,
+) -> Result<(Vec<Check>, Vec<Claim>)> {
+    let selected = select(spec, all, runner.is_some())?;
+    let assets = selected
+        .iter()
+        .filter(|(k, _)| browser::available(k))
+        .map(|(&k, &v)| (k, v))
+        .collect();
+    let mut files = selected;
+    files.retain(|k, _| !browser::asset(k));
+    let checks = checks(spec, &files, runner)?;
     let mut requirements = vec![];
     for req in &spec.requirements {
         let cases: Vec<_> = req

@@ -76,9 +76,8 @@ fn json_type(media: &str) -> bool {
 }
 
 // Explicitly project request inputs. Never serialize the scenario or expected answers to Docker.
-fn request_data(s: &Scenario<Value>, files: &BTreeMap<&str, &str>) -> String {
-    let requests: Vec<_> = s
-        .steps
+pub(super) fn inputs(s: &Scenario<Value>) -> Vec<Value> {
+    s.steps
         .iter()
         .map(|step| {
             json!({
@@ -87,7 +86,11 @@ fn request_data(s: &Scenario<Value>, files: &BTreeMap<&str, &str>) -> String {
                 "body": step.json.as_ref().map(Value::to_string)
             })
         })
-        .collect();
+        .collect()
+}
+
+fn request_data(s: &Scenario<Value>, files: &BTreeMap<&str, &str>) -> String {
+    let requests = inputs(s);
     json!({"module": s.module, "export": s.export, "files": files, "requests": requests})
         .to_string()
 }

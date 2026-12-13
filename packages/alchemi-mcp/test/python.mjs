@@ -9,6 +9,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { consistentChecks } from "../dist/audit.js";
 import { consistentChallenge } from "../dist/challenge.js";
+import { consistentStrength } from "../dist/strengthen.js";
 import { consistentRepair } from "../dist/repair.js";
 
 test("an agent can challenge and verify Python changes only against the audited test suite", async t => {
@@ -30,7 +31,7 @@ test("an agent can challenge and verify Python changes only against the audited 
     command:process.execPath, stderr:"pipe",
     args:[fileURLToPath(new URL("../dist/server.js",import.meta.url)),"--root",root,
       "--audit-spec",spec,"--sandbox-image",image,"--docker-socket",process.env.ALCHEMI_DOCKER_SOCKET,
-      "--enable-challenges","--enable-repairs"],
+      "--enable-challenges","--enable-repairs","--enable-strengthening"],
   });
   const client = new Client({name:"python-test",version:"1.0.0"});
   t.after(() => client.close());
@@ -48,6 +49,14 @@ test("an agent can challenge and verify Python changes only against the audited 
   const challenge = await call("alchemi_challenge_tests",{snapshotId:audit.snapshotId});
   assert.equal(challenge.summary.confirmedGaps,1);
   assert.equal(challenge.trials[0].runs[1].suiteId,suite.id);
+  const generated = await call("alchemi_strengthen_tests",{snapshotId:audit.snapshotId});
+  assert.equal(generated.verified,true);
+  assert.equal(generated.retainedSuiteId,suite.id);
+  assert.equal(generated.candidateCount,suite.collected + 1);
+  const check = r => consistentStrength(r,0,audit.snapshotId,image,new Set(["LOAN case 1"]),new Map(),suite);
+  assert.equal(check(generated),true);
+  assert.equal(check({...generated,retainedSuiteId:generated.after.baseline[0].suiteId}),false);
+  assert.equal(check({...generated,candidateCount:suite.collected}),false);
   const path = join(root,"library/rates.py");
   const broken = readFileSync(path,"utf8").replace("<=","<");
   writeFileSync(path,broken);

@@ -117,6 +117,19 @@ else:
     sys.exit(125)
 if len(set(names)) != len(names):
     sys.exit(125)
-digest = hashlib.sha256(json.dumps([request["framework"], sorted(names)]).encode()).hexdigest()
+
+
+
+def digest(ids):
+    return hashlib.sha256(json.dumps([request["framework"], sorted(ids)]).encode()).hexdigest()
+
+
+reply = dict(id=digest(names), collected=len(names), failed=failed, skipped=skipped)
+if "added" in request:
+    # Remove only the exact generated test IDs. A same-size replacement must change the digest.
+    added = set(request["added"])
+    if not added.issubset(names) or len(added) != len(request["added"]):
+        sys.exit(125)
+    reply["retained"] = digest(set(names) - added)
 with os.fdopen(channel, "w") as stream:
-    json.dump(dict(id=digest, collected=len(names), failed=failed, skipped=skipped), stream)
+    json.dump(reply, stream)

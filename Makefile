@@ -69,3 +69,8 @@ check-api: build-mcp
 check-examples: build-mcp
 	"$(CARGO)" test --locked -p alchemi-cli --test examples -- --ignored --test-threads=1
 	node --test packages/alchemi-mcp/test/examples.mjs
+
+.PHONY: check-strengthen
+check-strengthen: build-mcp
+	"$(CARGO)" test --locked -p alchemi-cli --test strengthen -- --ignored --test-threads=1
+	node --test packages/alchemi-mcp/test/strengthen.mjs

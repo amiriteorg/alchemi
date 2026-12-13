@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-@NONCE@'; style-src 'nonce-@NONCE@'; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Alchemi · Regression tests</title>
+<style nonce="@NONCE@">
+@STYLE@
+.hero{grid-template-columns:1fr 1fr}
+#comparison{display:grid;gap:14px}
+.bar{display:flex;gap:4px;margin-top:6px}
+.bar i{height:15px;flex:1;border:1px solid #aeb8b3;border-radius:3px}
+.bar .caught{background:var(--gold);border-color:var(--gold)}
+.bar .uncertain{border:2px dashed white}
+.row h2{margin:0}
+.row.head{margin:28px 0 12px}
+.results{display:grid;gap:10px}
+.results article{margin:0}
+#tests .mono{margin-top:5px}
+summary.item{align-items:center}
+summary.item,button,select{min-height:44px}
+details{padding-block:10px}
+details[open]{padding-bottom:18px}
+#trials .tag{min-width:105px;text-align:center}
+.route{font-size:13px;font-weight:600}
+#selection{margin:16px 0}
+#facts{margin-top:28px}
+#facts p{font-size:13px}
+@media(max-width:820px){
+  .hero{grid-template-columns:1fr}
+  summary.item{display:grid;grid-template-columns:1fr auto}
+  .item>:nth-child(2){grid-column:1;grid-row:2}
+  .item:after{grid-column:2;grid-row:1 / 3}
+  .item .tag{justify-self:start}
+}
+@media print{select{display:none}}
+</style>
+</head>
+<body>
+<header><b class="brand">Alchemi</b><small id="snapshot"></small><button id="print">Print report</button></header>
+<main>
+<section class="hero">
+<div><div class="eyebrow" id="verdict"></div><h1 id="headline"></h1><p id="reason"></p></div>
+<div id="comparison"></div>
+</section>
+<noscript>Enable local JavaScript or request text output.</noscript>
+<section id="generated" hidden>
+<h2 id="testTitle"></h2>
+<div id="tests" class="results"></div>
+</section>
+<div class="row head">
+<h2 id="sample">Mutation sample</h2>
+<select id="filter" aria-label="Filter changes">
+<option value="all">All changes</option>
+<option value="new">New detections</option>
+<option value="missed">Still missed</option>
+<option value="kept">Already detected</option>
+<option value="uncertain">Inconclusive</option>
+</select>
+</div>
+<p class="muted" id="selection" aria-live="polite"></p>
+<div id="trials"></div>
+<details id="facts">
+<summary class="row">Verification details</summary>
+<p>Each completed mutation ran twice. An example that failed both times while the original tests passed identifies a confirmed gap. A surviving change without such an example needs review.</p>
+<p id="controls">To check that the project runs each new test, Alchemi reversed one assertion at a time. Each reversal should fail twice on the original code. On a changed version, reversing its affected assertions should restore two passing runs.</p>
+</details>
+</main>
+<footer><span>Results cover only this sample. Review test inputs before sharing a patch.</span><code id="origin"></code></footer>
+<script type="application/json" id="report" nonce="@NONCE@">@DATA@</script>
+<script nonce="@NONCE@">
+"use strict";
+const byId=id=>document.getElementById(id);
+const {before,after,tests,replays,verified,reason,diffId,originalCount,candidateCount,retainedSuiteId}=JSON.parse(byId("report").textContent);
+function el(tag,text,cls) {
+  const x=document.createElement(tag);
+  if(text!==undefined)x.textContent=text;
+  if(cls)x.className=cls;
+  return x;
+}
+const count=(n,label)=>n+" "+label+(n===1?"":"s");
+const last=after||before;
+byId("snapshot").textContent="ORIGINAL  /  "+before.snapshotId.slice(0,12);
+byId("verdict").textContent=verified?"Regression tests verified":"No patch verified";
+byId("headline").textContent=last.trials.length?last.summary.detected+" of "+count(last.trials.length,"change")+" detected":"No sample available";
+byId("reason").textContent=reason;
+byId("origin").textContent=(before.pythonTests||"npm test")+" / "+before.contract;
+function bar(report,name) {
+  const box=el("div"),top=el("div",undefined,"row"),track=el("div",undefined,"bar");
+  track.setAttribute("aria-hidden","true");
+  top.append(el("span",name),el("code",report.summary.detected+" / "+report.trials.length));
+  report.trials.forEach(t=>track.append(el("i",undefined,t.result==="detected"?"caught":t.result==="inconclusive"?"uncertain":"")));
+  box.append(top,track);
+  byId("comparison").append(box);
+}
+if(before.trials.length)bar(before,"Original suite");
+if(after)bar(after,"With generated tests");
+const matches=(test,t)=>test.witnesses.some(w=>t.witnesses.includes(w));
+byId("controls").hidden=!tests.length;
+if(tests.length) {
+  byId("generated").hidden=false;
+  byId("testTitle").textContent=count(tests.length,"generated test");
+  for(const test of tests) {
+    const row=el("article"), top=el("div",undefined,"row");
+    const observed=test.controls.filter(c=>c.status==="failed").length;
+    top.append(el("code",test.file),el("span",observed===2?"Discovery confirmed":"Check discovery","tag "+(observed===2?"passed":"failed")));
+    const affected=before.trials.filter(t=>matches(test,t)).length;
+    row.append(top,el("p",count(affected,"confirmed gap")+" · "+observed+" of 2 inverted runs failed as expected","muted"),el("div",test.witnesses.join("  ·  "),"mono"));
+    byId("tests").append(row);
+  }
+}
+function detail(label,value){
+  if(value)byId("facts").append(el("p",label+"  /  "+value,"mono"));
+}
+detail("Original",before.snapshotId);
+detail("Candidate",after?.snapshotId);
+detail("Patch ID",diffId);
+detail("Image",before.image);
+if(retainedSuiteId)detail("Python tests",originalCount+" retained, "+candidateCount+" total");
+const changes=before.trials.map((trial,i)=>{
+  const updated=after?.trials[i], result=updated?.result||trial.result;
+  const state=result==="inconclusive"?"uncertain":result==="survived"?"missed":trial.result==="detected"?"kept":"new";
+  const label={new:"Newly detected",missed:"Missed",kept:"Detected",uncertain:"Unclear"}[state];
+  const box=el("details"), top=el("summary",undefined,"item"), title=el("div");
+  title.append(el("h3",trial.file+" · "+trial.line+":"+trial.column),el("small",trial.kind+"  /  "+trial.result+(updated?" → "+result:"")));
+  top.append(el("span",label,"tag "+(state==="missed"?"failed":state==="uncertain"?"":"passed")),title);
+  box.append(top);
+  if(trial.witnesses.length)box.append(el("p","Missed examples · "+trial.witnesses.join(", "),"mono"));
+  if(state==="missed" || state==="uncertain")box.append(el("p",trial.guidance));
+  for(const test of tests.filter(t=>matches(t,trial)))box.append(el("p",test.file,"route"));
+  for(const [name,run] of [["Original",trial],["Candidate",updated]]) {
+    if(run)box.append(el("p",name+" test results · "+run.runs.map(r=>r.test).join(" / ")));
+  }
+  const replay=replays.find(r=>r.trialId===trial.id);
+  if(replay)box.append(el("p","Changed code with assertions reversed · "+replay.controls.map(c=>c.status).join(" / ")));
+  box.append(el("small","Trial  /  "+trial.id));
+  return {state,box};
+});
+function draw(){
+  const filter=byId("filter").value;
+  const rows=changes.filter(c=>filter==="all"||filter===c.state);
+  byId("selection").textContent=rows.length?"Showing "+rows.length+" of "+changes.length+" sampled changes · "+count(before.summary.available,"eligible site"):"No matching changes.";
+  byId("trials").replaceChildren(...rows.map(c=>c.box));
+}
+byId("filter").onchange=draw;
+byId("filter").disabled=!changes.length;
+draw();
+byId("print").onclick=()=>window.print();
+let restore;
+window.onbeforeprint=()=>{
+  const opened=[...document.querySelectorAll("details[open]")],filter=byId("filter").value;
+  byId("filter").value="all";draw();
+  document.querySelectorAll("details").forEach(d=>d.open=true);
+  restore=()=>{document.querySelectorAll("details").forEach(d=>d.open=opened.includes(d));byId("filter").value=filter;draw();};
+};
+window.onafterprint=()=>restore?.();
+</script>
+</body>
+</html>

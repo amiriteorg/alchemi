@@ -31,6 +31,8 @@ enum Command {
     Audit(Box<audit::Args>),
     /// Challenge project tests with isolated, repeatable changes to implementation logic.
     Challenge(audit::challenge::Args),
+    /// Generate regression tests and prove they catch previously missed changes.
+    Strengthen(audit::strengthen::Args),
     /// Generate or verify an in-memory repair against a failing audit. Never edit the checkout.
     Repair(audit::repair::Args),
     /// Internal, single-request bridge for the stdio MCP server.
@@ -67,6 +69,7 @@ fn run() -> Result<ExitCode> {
     match Cli::parse().command {
         Command::Audit(args) => audit::run(*args),
         Command::Challenge(args) => audit::challenge::run(args),
+        Command::Strengthen(args) => audit::strengthen::run(args),
         Command::Repair(args) => audit::repair::run(args),
         Command::McpRequest {
             root,

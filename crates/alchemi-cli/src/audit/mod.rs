@@ -9,6 +9,7 @@ mod render;
 pub mod repair;
 mod scaling;
 mod spec;
+pub mod strengthen;
 mod suite;
 
 use crate::{analyzers::Analyzers, sandbox::Runner, sources};
