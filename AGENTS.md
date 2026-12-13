@@ -57,6 +57,8 @@ For [acceptance checklist](docs/decisions/0011-acceptance-checklists.md) changes
 `make check-checklist` with the same dependencies as scaling. Keep checklist examples additive.
 For [HTTP scenario](docs/decisions/0012-http-scenarios.md) changes, run `make check-api` with
 the same dependencies as scaling. Keep the listener and client on disposable container loopback.
+For [documented calls](docs/decisions/0013-documented-examples.md), run `make check-examples`
+with the same dependencies as scaling. Never evaluate Markdown snippets.
 CI, broader performance budgets, localization and design system are TBD.
 
 ## Security and operations

@@ -26,6 +26,9 @@ pub struct Args {
     /// Require every Markdown checklist item and run its additional examples.
     #[arg(long)]
     checklist: Option<PathBuf>,
+    /// Check literal calls documented in JavaScript, TypeScript or Python Markdown fences.
+    #[arg(long)]
+    examples: Option<PathBuf>,
     /// Require the snapshot ID from the last audit.
     #[arg(long)]
     snapshot: Option<String>,
@@ -238,11 +241,17 @@ pub fn run(args: Args) -> Result<ExitCode> {
         .context("cannot open challenge root")?;
     ensure!(root.is_dir(), "challenge path must be a directory");
     validate_spec_path(&root, args.spec.as_deref())?;
-    let (spec, contract, checklist) = spec::load(
+    let spec::Loaded {
+        spec,
+        contract,
+        checklist,
+        examples,
+    } = spec::load(
         &root,
         args.spec.as_deref(),
         None,
         args.checklist.as_deref(),
+        args.examples.as_deref(),
         false,
     )?;
     ensure!(
@@ -256,6 +265,8 @@ pub fn run(args: Args) -> Result<ExitCode> {
         contract,
         runner: Some(Runner::new(args.sandbox_image, args.docker_socket)?),
         spec_path: args.spec,
+        examples_path: args.examples,
+        examples,
         checklist_path: args.checklist,
         checklist,
         brief_path: None,

@@ -1,19 +1,28 @@
 use crate::sources;
-use alchemi_core::audit::{Checklist, Requirement, Runtime, Spec};
+use alchemi_core::audit::{Checklist, ExampleBlock, Examples, Requirement, Runtime, Spec};
 use anyhow::{Context, Result, ensure};
 use serde_json::Value;
 use std::{collections::HashSet, path::Path};
 
 pub type Contract = Spec<Value>;
 
+pub struct Loaded {
+    pub spec: Contract,
+    pub contract: &'static str,
+    pub checklist: Option<Checklist>,
+    pub examples: Option<Examples>,
+}
+
 pub fn load(
     root: &Path,
     spec: Option<&Path>,
     brief: Option<&Path>,
     checklist: Option<&Path>,
+    examples: Option<&Path>,
     draft: bool,
-) -> Result<(Contract, &'static str, Option<Checklist>)> {
+) -> Result<Loaded> {
     super::validate_spec_path(root, checklist)?;
+    super::validate_spec_path(root, examples)?;
     let default = root.join("alchemi.audit.json");
     let (mut contract, origin) = if let Some(path) =
         spec.or((!draft && brief.is_none() && default.try_exists()?).then_some(default.as_path()))
@@ -36,6 +45,8 @@ pub fn load(
         )
     } else if checklist.is_some() {
         (extract(""), "checklist")
+    } else if examples.is_some() {
+        (extract(""), "examples")
     } else {
         let readme = root.join("README.md");
         let text = if brief.is_some() || readme.try_exists()? {
@@ -54,7 +65,74 @@ pub fn load(
     } else {
         None
     };
-    Ok((contract, origin, trace))
+    let examples = examples
+        .map(|path| {
+            let text = sources::read(path).context("cannot read Markdown examples")?;
+            let infer = origin == "examples"
+                || (origin == "checklist"
+                    && contract.requirements.iter().all(|r| r.cases.is_empty()));
+            merge_examples(&mut contract, &text, infer)
+        })
+        .transpose()?;
+    validate(&contract)?;
+    Ok(Loaded {
+        spec: contract,
+        contract: origin,
+        checklist: trace,
+        examples,
+    })
+}
+
+fn merge_examples(contract: &mut Contract, text: &str, infer: bool) -> Result<Examples> {
+    let blocks = alchemi_adapters::examples::extract(text)?;
+    if infer {
+        contract.runtime = blocks[0].runtime;
+    }
+    let mut entries = Vec::new();
+    for block in blocks {
+        let line = block.line;
+        ensure!(
+            block.runtime == contract.runtime,
+            "example runtime differs at line {line}. Use one runtime per audit"
+        );
+        let id = format!("DOC-L{line}");
+        let mut entry = ExampleBlock {
+            line,
+            requirement_id: id.clone(),
+            example_lines: vec![],
+            unsupported_line: None,
+        };
+        let (title, cases) = match block.cases {
+            Ok(items) => {
+                let (_, first) = items.first().context("missing documentation example")?;
+                let title = format!("{} returns the documented results", first.export);
+                let (lines, cases) = items.into_iter().unzip();
+                entry.example_lines = lines;
+                (title, cases)
+            }
+            Err(n) => {
+                entry.unsupported_line = Some(n);
+                (
+                    format!(
+                        "Unsupported example on line {n}. Use one local import and literal calls with expected results."
+                    ),
+                    vec![],
+                )
+            }
+        };
+        entries.push(entry);
+        contract.requirements.push(Requirement {
+            id,
+            title,
+            cases,
+            api: vec![],
+            journeys: vec![],
+        });
+    }
+    Ok(Examples {
+        id: alchemi_core::fingerprint(["examples-v1", text]),
+        entries,
+    })
 }
 
 fn extract(text: &str) -> Contract {

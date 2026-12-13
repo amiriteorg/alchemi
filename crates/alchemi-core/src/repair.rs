@@ -302,6 +302,7 @@ mod tests {
                 image: Some("runtime".into()),
                 external_analyzers: vec![],
                 checklist: None,
+                examples: None,
                 contract: "external",
                 verdict: if passed { "passed" } else { "failed" },
                 summary: Summary {

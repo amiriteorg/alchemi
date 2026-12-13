@@ -17,6 +17,7 @@ const { values } = parseArgs({
     "enable-challenges": { type: "boolean" },
     "enable-repairs": { type: "boolean" },
     "audit-checklist": { type: "string" },
+    "audit-examples": { type: "string" },
     "audit-spec": { type: "string" }, "sandbox-image": { type: "string" }, "docker-socket": { type: "string" } },
 });
 const root = values.root ?? "";
@@ -45,14 +46,22 @@ if (auditChecklist !== undefined && (!isAbsolute(auditChecklist) || !auditSpec))
   console.error("Supply --audit-spec and an absolute path for --audit-checklist.");
   process.exit(2);
 }
-const checklistArgs = auditChecklist ? ["--checklist", auditChecklist] : [];
+const auditExamples = values["audit-examples"];
+if (auditExamples !== undefined && (!isAbsolute(auditExamples) || !auditSpec)) {
+  console.error("Supply --audit-spec and an absolute path for --audit-examples.");
+  process.exit(2);
+}
+const documentArgs = [
+  ...(auditChecklist ? ["--checklist", auditChecklist] : []),
+  ...(auditExamples ? ["--examples", auditExamples] : []),
+];
 const auditArgs = ["audit", root, "--diff", "HEAD", "--format", "json"];
 if (auditSpec !== undefined) {
   if (!isAbsolute(auditSpec)) {
     console.error("Supply an absolute path for --audit-spec.");
     process.exit(2);
   }
-  auditArgs.push("--spec", auditSpec, ...checklistArgs);
+  auditArgs.push("--spec", auditSpec, ...documentArgs);
   // Existing patch verification permissions alone never enable audit execution.
   if (sandboxImage && dockerSocket) auditArgs.push("--sandbox-image", sandboxImage, "--docker-socket", dockerSocket);
 }
@@ -114,7 +123,7 @@ function invocation(input: Request) {
     case "repair":
     case "challenge": {
       if (!auditSpec || !dockerSocket || !sandboxImage) throw new ToolError("Missing runtime configuration.");
-      const args = [input.operation, root, "--spec", auditSpec, ...checklistArgs, "--sandbox-image", sandboxImage, "--docker-socket", dockerSocket,
+      const args = [input.operation, root, "--spec", auditSpec, ...documentArgs, "--sandbox-image", sandboxImage, "--docker-socket", dockerSocket,
         "--format", "json", "--snapshot", input.snapshot];
       if (input.operation === "repair") {
         return { args: [...args, "--patch", "-"], timeout: 1_350_000, stdin: input.diff, allowReport: true };
@@ -170,6 +179,7 @@ const unknownFinding = "Unknown or expired finding. Run alchemi_check_diff first
 
 server.registerTool("alchemi_audit", {
   description: "Review repository requirements, tests, findings and change impact against HEAD. " +
+    (auditExamples ? "Checks documented calls and identifies unsupported examples by line. " : "") +
     (auditChecklist ? "Includes the operator’s acceptance checklist and source line references. " : "") +
     (auditSpec && sandboxEnabled
       ? "Runs isolated project checks and the operator's configured examples."
@@ -181,7 +191,8 @@ server.registerTool("alchemi_audit", {
   const result = auditReport.parse(raw);
   const expectedCode = { passed: 0, failed: 1, incomplete: 2 }[result.verdict];
   const expectedImage = auditSpec ? sandboxImage ?? null : null;
-  if (Boolean(result.checklist) !== Boolean(auditChecklist) || !consistentChecks(result) || code !== expectedCode || result.image !== expectedImage ||
+  if (Boolean(result.examples) !== Boolean(auditExamples) ||
+      Boolean(result.checklist) !== Boolean(auditChecklist) || !consistentChecks(result) || code !== expectedCode || result.image !== expectedImage ||
       (auditSpec && result.contract !== "external") || (!expectedImage && result.verdict === "passed")) {
     return failure("Inconsistent audit response. Check the Alchemi binary.");
   }

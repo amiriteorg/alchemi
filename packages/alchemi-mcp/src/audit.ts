@@ -42,6 +42,13 @@ const checklist = z.strictObject({
   })).min(1).max(100),
 });
 
+const examples = z.strictObject({
+  id: z.string().regex(/^[a-f0-9]{64}$/),
+  entries: z.array(z.strictObject({
+    requirementId, line, exampleLines: z.array(line).max(32), unsupportedLine: line.optional(),
+  })).min(1).max(100),
+});
+
 export const auditReport = z.object({
   version: z.literal(1),
   snapshotId: z.string().regex(/^[a-f0-9]{64}$/),
@@ -50,6 +57,7 @@ export const auditReport = z.object({
   image: z.string().regex(/^sha256:[a-f0-9]{64}$/).nullable(),
   contract: z.enum(["draft", "repository", "external"]),
   checklist: checklist.optional(),
+  examples: examples.optional(),
   summary: z.object({ sourceFiles: count, testFiles: count, browserAssets: count.optional(), passed: count, failed: count,
     unverified: count, blockers: count }),
   requirements: z.array(z.object({
@@ -91,8 +99,36 @@ function consistentChecklist(report: Audit): boolean {
   return true;
 }
 
+function consistentExamples(report: Audit): boolean {
+  if (!report.examples) return true;
+  const { entries } = report.examples;
+  const ids = new Set(report.requirements.map(r => r.id));
+  const links = new Set(report.checklist?.entries.map(e => e.requirementId));
+  if (report.contract !== "external" || ids.size !== report.requirements.length) return false;
+  const tail = report.requirements.slice(-entries.length);
+  let last = 0;
+  return entries.every((e, i) => {
+    const r = tail[i];
+    if (!r || r.id !== e.requirementId || r.id !== "DOC-L" + e.line || links.has(r.id) ||
+        e.line <= last || r.journeys?.length || r.api?.length || e.exampleLines.length !== r.cases.length ||
+        r.cases.some(c => c.scaling || c.maxMedianMs !== null)) return false;
+    last = e.line;
+    if (e.unsupportedLine !== undefined) {
+      if (e.unsupportedLine < last || r.cases.length || r.status !== "unverified") return false;
+      last = e.unsupportedLine;
+      return true;
+    }
+    if (!r.cases.length) return false;
+    for (const n of e.exampleLines) {
+      if (n <= last) return false;
+      last = n;
+    }
+    return true;
+  });
+}
+
 export function consistentChecks(report: z.infer<typeof auditReport>): boolean {
-  if (!consistentChecklist(report)) return false;
+  if (!consistentChecklist(report) || !consistentExamples(report)) return false;
   const counts = { passed: 0, failed: 0, unverified: 0 };
   let slots = 0;
   for (const r of report.requirements) {

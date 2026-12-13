@@ -6,7 +6,7 @@ Alchemi checks local code changes and returns findings that a developer, coding 
 
 The default scan checks JavaScript, TypeScript, JSX, and TSX locally with Tree-sitter. It needs no API key, model, or project dependencies. You can also run the TypeScript compiler explicitly or import existing analyzer reports.
 
-Use [audit](#audit-a-generated-project) to check product requirements against [the original checklist](#audit-the-original-checklist), exercise [HTTP APIs](#check-an-http-api) and [browser journeys](#check-behavior-in-a-browser), find gaps in project tests and [check performance as input grows](#check-performance-as-input-grows). Use [challenge](#challenge-a-passing-test-suite) to discover regressions a passing test suite would miss. Use [repair](#verify-a-repair) to generate a targeted fix or test an agent’s proposed diff against the same requirements.
+Use [audit](#audit-a-generated-project) to check product requirements against [documented calls](#check-readme-examples) and [the original checklist](#audit-the-original-checklist), exercise [HTTP APIs](#check-an-http-api) and [browser journeys](#check-behavior-in-a-browser), find gaps in project tests and [check performance as input grows](#check-performance-as-input-grows). Use [challenge](#challenge-a-passing-test-suite) to discover regressions a passing test suite would miss. Use [repair](#verify-a-repair) to generate a targeted fix or test an agent’s proposed diff against the same requirements.
 
 ## Try it
 
@@ -63,6 +63,61 @@ export ALCHEMI_SANDBOX_IMAGE="$(docker image inspect --format '{{.Id}}' node:24-
 ```
 
 The audit intentionally exits **1**. The project build and tests pass. Finding `testing.missed-case` connects the failure to a suggested regression test in [cart.test.mjs](fixtures/audit-store/test/cart.test.mjs). To try your own project, replace the directory and add `--spec acceptance.json`. Both execution flags are required. No contract, environment variable or README can turn on execution.
+
+### Check README examples
+
+Start here if a generated library has usage examples and no Alchemi contract.
+[Studio pricing](fixtures/documented-pricing/README.md) quotes 40 credits for
+ten people. The project tests cover three and twenty people. Both pass.
+Alchemi checks the documented calls at nine, ten and eleven.
+
+```sh
+project=fixtures/documented-pricing
+./target/release/alchemi audit "$project" --examples "$project/README.md" --draft
+```
+
+Review the three extracted cases. To run them with the [local Node image and
+socket](#run-examples), omit `--draft` and supply the execution options.
+
+```sh
+./target/release/alchemi audit "$project" --examples "$project/README.md" \
+  --docker-socket "$ALCHEMI_DOCKER_SOCKET" --sandbox-image "$ALCHEMI_SANDBOX_IMAGE" \
+  --format html > pricing.html
+```
+
+This audit exits **1**. Open `pricing.html` and inspect the second call in
+`DOC-L6`. The implementation charges 50 credits at the exact threshold on
+[line 10](fixtures/documented-pricing/README.md#L10). Pass the same
+`--examples` file to `repair` or `challenge` to keep these checks in scope.
+Editing any part of the Markdown invalidates the previous snapshot.
+
+Alchemi reads data from labeled Markdown fences. These examples show two
+supported formats. Use one runtime per document.
+
+```js
+import { price } from "./src/price.mjs";
+price(10); // => 40
+```
+
+```pycon
+>>> from library.checkout import quote
+>>> quote(8)
+{'fee': 2}
+```
+
+- Use one local import per block. Start each example with a fresh call
+  using literal arguments. Simple equality assertions also work. See the
+  [supported syntax and limits](docs/decisions/0013-documented-examples.md).
+- With `--examples`, the selected fences define the documentation checks.
+  Prose and unrelated languages stay outside their scope. Unsupported code
+  in a selected block leaves that entire block unverified. Snippets never run.
+- Existing JSON requirements and `--checklist` items still apply. Keep
+  independent examples outside the checkout when checking a generated
+  implementation against an original brief. A project's own README can
+  demonstrate an inconsistency, but it can also repeat the same mistake.
+- With `--draft`, Alchemi converts the selected Markdown inputs to editable
+  JSON, including literal inputs and answers. Store that file privately.
+  Normal example reports contain call locations and outcomes.
 
 ### Audit the original checklist
 
@@ -137,7 +192,7 @@ with the box checked. The audit then exits **2**.
 }
 ```
 
-- Supply `--spec` to override the root `alchemi.audit.json`. Without either file or a checklist, the audit drafts unverified claims from `README.md`. Use `--brief` to select a different Markdown document. Both formats are data only.
+- Supply `--spec` to override the root `alchemi.audit.json`. Without either file, a checklist or an examples document, the audit drafts unverified claims from `README.md`. Use `--brief` to select a different Markdown document. Both formats are data only.
 - Each unique ID needs a title. Every case calls one exported function using positional JSON arguments. Expected values are required, including explicit `null`. Nested objects and arrays are compared by value. Async functions are supported. Use exact, representable JSON numbers.
 - `node` is the default. Use JS or TypeScript directly loadable by the pinned Node version. Declared root npm `build`, `typecheck` and `test` scripts run separately in fresh containers. The status measures the exit code. Recognized no-op scripts such as `exit 0` stay unverified. For Python, set `"runtime": "python"`, supply an importable module like `shop/cart.py`, use a Python image and name a module-level function. Select a [Python test framework](#check-python-projects) to run the project suite too.
 - Optional `maxMedianMs` runs five calls in one container with fresh arguments. Every result must match and the median call time must meet the budget. This excludes module load and container startup. Expect machine noise and shared module state. Without this budget the seed case runs once.
@@ -505,6 +560,12 @@ Ask your agent to **audit the project, explain which requirements lack evidence 
 
 The audit tool returns IDs in place of free-form requirement titles. Paths, export names, numeric mismatches and diagnostic metadata may reach your coding client. The server rejects reports over 1 MiB or 200 findings. Use the CLI for larger reports.
 
+Use `--audit-examples /absolute/path/to/usage.md` alongside `--audit-spec`
+to include [documented calls](#check-readme-examples) in audits, repair
+verification and test challenges. The client receives source line numbers,
+module and export names and outcomes. Example arguments and answers stay
+local.
+
 Add `--audit-checklist /absolute/path/to/acceptance.md` alongside `--audit-spec`
 to include [independent acceptance examples](#audit-the-original-checklist).
 The agent receives requirement IDs and checklist line numbers. Checklist
@@ -606,6 +667,7 @@ make check-mcp          # build and exercise the server with an SDK client
 docker pull python:3.13-alpine
 export ALCHEMI_PYTHON_IMAGE="$(docker image inspect --format '{{.Id}}' python:3.13-alpine)"
 make check-audit        # exercise Node and Python examples in Docker
+make check-examples     # requires Node and Python images, the socket and locked MCP dependencies
 make check-api          # requires Node and Python images, the socket and locked MCP dependencies
 make check-checklist    # requires Node and Python images, the socket and locked MCP dependencies
 make check-scaling      # requires Node and Python images, the socket and locked MCP dependencies

@@ -74,7 +74,7 @@ fn text(out: &mut impl Write, a: &Audit) -> io::Result<()> {
     if a.requirements.is_empty() {
         writeln!(
             out,
-            "\nNo requirements. Add cases to alchemi.audit.json or supply --spec."
+            "\nNo requirements. Try --examples README.md for documented calls, add cases to alchemi.audit.json or supply --spec."
         )?;
     }
     if let Some(list) = &a.checklist {
@@ -94,13 +94,25 @@ fn text(out: &mut impl Write, a: &Audit) -> io::Result<()> {
             &list.id[..12]
         )?;
     }
+    if let Some(docs) = &a.examples {
+        writeln!(
+            out,
+            "\nDocumentation   {}   {}",
+            count(docs.entries.len(), "block"),
+            &docs.id[..12]
+        )?;
+    }
     for r in &a.requirements {
         writeln!(out, "\n{:?}  {}  {}", r.status, r.id, r.title)?;
         let entry = a
             .checklist
             .as_ref()
             .and_then(|list| list.entries.iter().find(|e| e.requirement_id == r.id));
-        let mut lines = &[][..];
+        let block = a
+            .examples
+            .as_ref()
+            .and_then(|docs| docs.entries.iter().find(|e| e.requirement_id == r.id));
+        let mut lines = block.map_or(&[][..], |b| b.example_lines.as_slice());
         if let Some(e) = entry {
             use alchemi_core::audit::Link;
             let source = match e.kind {
@@ -138,7 +150,12 @@ fn text(out: &mut impl Write, a: &Audit) -> io::Result<()> {
                 c.evidence
             )?;
             if let Some(index) = i.checked_sub(r.cases.len() - lines.len()) {
-                write!(out, "  [checklist line {}]", lines[index])?;
+                let origin = if block.is_some() {
+                    "documentation"
+                } else {
+                    "checklist"
+                };
+                write!(out, "  [{origin} line {}]", lines[index])?;
             }
             if let Some(ms) = c.median_ms {
                 write!(out, "  {ms:.3} ms (n={})", c.samples)?;

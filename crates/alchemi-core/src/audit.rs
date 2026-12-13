@@ -224,6 +224,22 @@ pub struct Checklist {
     pub entries: Vec<ChecklistEntry>,
 }
 
+#[derive(Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExampleBlock {
+    pub line: usize,
+    pub requirement_id: String,
+    pub example_lines: Vec<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unsupported_line: Option<usize>,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize)]
+pub struct Examples {
+    pub id: String,
+    pub entries: Vec<ExampleBlock>,
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Audit {
@@ -236,6 +252,8 @@ pub struct Audit {
     pub contract: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub checklist: Option<Checklist>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub examples: Option<Examples>,
     pub verdict: &'static str,
     pub summary: Summary,
     pub checks: Vec<Check>,

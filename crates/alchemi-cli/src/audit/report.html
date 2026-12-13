@@ -124,6 +124,7 @@ function scalingView(m) {
     hint("Growth compares the largest and smallest workloads with a "+m.floorMs+" ms floor on the smallest time. Parentheses show the middle range of paired ratios."));
   return panel;
 }
+const examples=new Map(report.examples?.entries.map(e=>[e.requirementId,e]));
 const links=new Map(report.checklist?.entries.map(e=>[e.requirementId,e]));
 function checklistView() {
   if(!report.checklist) return;
@@ -189,10 +190,11 @@ function claim(r) {
   const box=el("details");
   box.id="claim-"+r.id;
   box.open = r.status !== "passed";
-  const entry=links.get(r.id), lines=entry?.exampleLines||[];
+  const entry=links.get(r.id), block=examples.get(r.id), lines=entry?.exampleLines||block?.exampleLines||[];
   const journeys=r.journeys||[], api=r.api||[];
   const totals=[r.id];
   if(entry) totals.push("Checklist line "+entry.line);
+  if(block) totals.push("Documentation line "+block.line);
   if(r.cases.length) totals.push(count(r.cases.length,"example"));
   if(api.length) totals.push(count(api.length,"API scenario"));
   if(journeys.length) totals.push(count(journeys.length,"browser journey"));
@@ -202,7 +204,7 @@ function claim(r) {
     const row=el("div",undefined,"case "+c.status);
     const top=el("div",null,"row");
     const source=lines[i-r.cases.length+lines.length];
-    top.append(el("code","#"+(i+1)+"  "+c.module+" / "+c.export+(source?"  ·  Checklist line "+source:"")),tag(c.status));
+    top.append(el("code","#"+(i+1)+"  "+c.module+" / "+c.export+(source?(block?"  ·  Documentation line ":"  ·  Checklist line ")+source:"")),tag(c.status));
     row.append(top,el("p",c.evidence));
     if(c.samples) row.append(el("small",(c.scaling?"Seed · ":"")+c.medianMs.toFixed(3)+" ms median · "+count(c.samples,"sample")+(c.maxMedianMs ? " · limit "+c.maxMedianMs+" ms" : "")));
     if(c.scaling) row.append(scalingView(c.scaling));
@@ -262,7 +264,7 @@ function draw(all=false) {
       for(const field of ["changed","dependents","tests"])area.append(el("h3",field),hint(impact[field].join(", ")||"None detected"));
       content.append(area);
     }
-    if(!visible.length)content.append(hint(list.length?"No matching results.": ["Add an alchemi.audit.json contract or supply --spec to verify requirements.","No findings from the selected checks.","No supported modules found."][n]));
+    if(!visible.length)content.append(hint(list.length?"No matching results.": ["Try --examples README.md for documented calls, add an alchemi.audit.json contract or supply --spec.","No findings from the selected checks.","No supported modules found."][n]));
     for(const item of visible)content.append(render(item));
     if(n===0){
       content.append(el("h2","Project checks"));
