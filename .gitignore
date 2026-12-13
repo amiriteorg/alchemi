@@ -1,0 +1,10 @@
+.agents/evidence/
+.eng-evidence/
+.worktrees/
+.agents/**/__pycache__/
+/target/
+node_modules/
+.DS_Store
+.env
+.env.*
+!.env.example

@@ -1,0 +1,15 @@
+[package]
+name = "alchemi-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+sha2 = "0.10"
+toml = "1"
+
+[dev-dependencies]
+serde_json.workspace = true

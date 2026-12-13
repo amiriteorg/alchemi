@@ -1,0 +1,23 @@
+[package]
+name = "alchemi-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+alchemi-core.workspace = true
+alchemi-adapters.workspace = true
+anyhow.workspace = true
+clap = { version = "4", features = ["derive"] }
+ignore = "0.4"
+percent-encoding = "2"
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile = "3"
+
+[[bin]]
+name = "alchemi"
+path = "src/main.rs"

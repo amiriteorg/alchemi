@@ -1,0 +1,148 @@
+use alchemi_adapters::{AnalyzerAdapter, RULES};
+use alchemi_core::Config;
+use anyhow::{Context, Result, bail, ensure};
+use ignore::WalkBuilder;
+use std::{
+    collections::HashSet,
+    fs,
+    io::{ErrorKind, Read},
+    path::Path,
+    process::Command,
+};
+
+const MAX_BYTES: u64 = 2 * 1024 * 1024;
+
+pub fn read(path: &Path) -> Result<String> {
+    ensure!(
+        fs::symlink_metadata(path)?.is_file(),
+        "expected a regular file"
+    );
+    let mut source = String::new();
+    fs::File::open(path)?
+        .take(MAX_BYTES + 1)
+        .read_to_string(&mut source)?;
+    ensure!(source.len() as u64 <= MAX_BYTES, "file exceeds 2 MiB limit");
+    Ok(source)
+}
+
+pub fn config(root: &Path) -> Result<Config> {
+    let path = root.join(".alchemi.toml");
+    match fs::symlink_metadata(&path) {
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(Config::default()),
+        Err(err) => return Err(err.into()),
+        Ok(_) => {}
+    }
+    let text = read(&path).context("cannot read .alchemi.toml")?;
+    let config = Config::parse(&text)
+        .map_err(|err| anyhow::anyhow!("invalid .alchemi.toml: {}", err.message()))?;
+    for rule in &config.disabled_rules {
+        ensure!(
+            RULES.contains(&rule.as_str()),
+            "unknown rule in .alchemi.toml: {rule:?}"
+        );
+    }
+    Ok(config)
+}
+
+fn git(root: &Path, args: &[&str]) -> Result<Vec<u8>> {
+    let output = Command::new("git")
+        .current_dir(root)
+        .args(["-c", "core.fsmonitor=false", "--no-pager"])
+        .args(args)
+        .output()
+        .context("could not run Git")?;
+    ensure!(
+        output.status.success(),
+        "git {} failed: {}",
+        args[0],
+        String::from_utf8_lossy(&output.stderr).trim()
+    );
+    Ok(output.stdout)
+}
+
+fn changed(root: &Path, revision: &str) -> Result<HashSet<String>> {
+    ensure!(
+        !revision.starts_with('-') && !revision.is_empty(),
+        "expected a Git revision"
+    );
+    ensure!(
+        git(root, &["rev-parse", "--show-prefix"])? == b"\n",
+        "--diff requires the repository root"
+    );
+    let commit = git(
+        root,
+        &[
+            "rev-parse",
+            "--verify",
+            "--end-of-options",
+            &format!("{revision}^{{commit}}"),
+        ],
+    )?;
+    let base = std::str::from_utf8(&commit)?.trim();
+    let tracked = git(
+        root,
+        &[
+            "diff",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-renames",
+            "--ignore-submodules=all",
+            "--name-only",
+            "--diff-filter=ACMT",
+            "-z",
+            base,
+            "--",
+        ],
+    )?;
+    let new = git(root, &["ls-files", "--others", "--exclude-standard", "-z"])?;
+    let mut paths = HashSet::new();
+    for output in [tracked, new] {
+        for name in std::str::from_utf8(&output)?.split_terminator('\0') {
+            paths.insert(name.to_owned());
+        }
+    }
+    Ok(paths)
+}
+
+pub fn files(
+    root: &Path,
+    diff: Option<&str>,
+    adapter: &impl AnalyzerAdapter,
+) -> Result<Vec<String>> {
+    let selected = diff.map(|r| changed(root, r)).transpose()?;
+    let walker = WalkBuilder::new(root)
+        .hidden(false)
+        .follow_links(false)
+        .parents(false)
+        .git_global(false)
+        .require_git(false)
+        .filter_entry(|e| {
+            e.depth() == 0
+                || !matches!(
+                    e.file_name().to_str(),
+                    Some(".git" | "node_modules" | "target" | "dist" | "coverage")
+                )
+        })
+        .build();
+    let mut paths = Vec::new();
+    for item in walker {
+        let entry = item?;
+        if let Some(err) = entry.error() {
+            bail!("invalid ignore file: {err}");
+        }
+        if !entry.file_type().is_some_and(|kind| kind.is_file()) {
+            continue;
+        }
+        let path = entry
+            .path()
+            .strip_prefix(root)?
+            .to_str()
+            .context("path is not UTF-8")?
+            .replace(std::path::MAIN_SEPARATOR, "/");
+        if adapter.supports(&path) && selected.as_ref().is_none_or(|set| set.contains(&path)) {
+            paths.push(path);
+        }
+    }
+    paths.sort_unstable();
+    Ok(paths)
+}
