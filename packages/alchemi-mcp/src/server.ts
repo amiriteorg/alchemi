@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { consistentDependencies } from "./dependency.js";
 import { execFile } from "node:child_process";
 import { isAbsolute } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -23,6 +24,9 @@ const { values } = parseArgs({
     "enable-review-challenges": { type: "boolean" },
     "enable-challenges": { type: "boolean" },
     "enable-repairs": { type: "boolean" },
+    "audit-snyk": { type: "string" },
+    "audit-snyk-scope": { type: "string" },
+    "audit-snyk-id": { type: "string" },
     "audit-sarif-integrity": { type: "string" },
     "audit-sarif": { type: "string", multiple: true },
     "audit-review-id": { type: "string" },
@@ -108,6 +112,23 @@ const strengthening = values["enable-strengthening"];
 if ((repairs || challenges || strengthening) && !(auditSpec && sandboxImage && dockerSocket)) {
   console.error("Enabling repairs, challenges or strengthening requires --audit-spec, --sandbox-image and --docker-socket.");
   process.exit(2);
+}
+
+const snyk = values["audit-snyk"];
+const snykScope = values["audit-snyk-scope"] ?? "listed";
+const snykId = values["audit-snyk-id"];
+if (snyk !== undefined || values["audit-snyk-scope"] !== undefined || snykId !== undefined) {
+  if (!snyk || !isAbsolute(snyk) || !["listed","all"].includes(snykScope) ||
+      (snykId !== undefined && !/^[a-f0-9]{64}$/.test(snykId))) {
+    console.error("Supply an absolute --audit-snyk path, optional listed or all scope and optional lowercase 64-digit hex ID.");
+    process.exit(2);
+  }
+  if (repairs || reference || challenges || strengthening) {
+    console.error("Use a separate session for follow-up tools when importing Snyk dependencies.");
+    process.exit(2);
+  }
+  auditArgs.push("--snyk-report",snyk,"--snyk-scope",snykScope);
+  if (snykId) auditArgs.push("--snyk-id",snykId);
 }
 
 const sarif = values["audit-sarif"] ?? [];
@@ -292,6 +313,7 @@ server.registerTool("alchemi_audit", {
     (imports ? "Includes operator-supplied review evidence and lines flagged by multiple sources. " : "") +
     (auditSpec ? "Checks declared rejection classes without exposing exception messages. " : "") +
     (auditPromises ? "Requires examples for each recognized feature bullet. " : "") +
+    (snyk ? "Includes offline Snyk npm findings and lockfile coverage. " : "") +
     (auditExamples ? "Checks documented calls and identifies unsupported examples by line. " : "") +
     (auditChecklist ? "Includes the operator’s acceptance checklist and source line references. " : "") +
     (auditSpec && sandboxEnabled
@@ -305,6 +327,7 @@ server.registerTool("alchemi_audit", {
   const expectedCode = { passed: 0, failed: 1, incomplete: 2 }[result.verdict];
   const expectedImage = auditSpec ? sandboxImage ?? null : null;
   if ((reviewId && result.reviewInputs?.id !== reviewId) ||
+      !consistentDependencies(result, snyk ? snykScope : undefined, snykId) ||
       !consistentReviews(result, sarif.length, github !== undefined, integrity) ||
       Boolean(result.examples) !== Boolean(auditExamples) ||
       Boolean(result.examples?.entries.some(e => e.promiseLine !== undefined)) !== auditPromises ||

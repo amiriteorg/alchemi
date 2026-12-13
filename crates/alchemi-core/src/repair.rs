@@ -309,6 +309,7 @@ mod tests {
                 runtime: Runtime::Node,
                 image: Some("runtime".into()),
                 review_inputs: None,
+                snyk_inputs: None,
                 external_analyzers: vec![],
                 checklist: None,
                 examples: None,

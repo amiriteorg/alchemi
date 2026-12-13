@@ -114,3 +114,8 @@ check-invariants: build-mcp
 check-rejections: build-mcp
 	"$(CARGO)" test --locked -p alchemi-cli --test rejections -- --ignored --test-threads=1
 	node --test packages/alchemi-mcp/test/rejections.mjs
+
+.PHONY: check-dependencies
+check-dependencies: build-mcp
+	"$(CARGO)" test --locked -p alchemi-cli --test dependencies -- --ignored --test-threads=1
+	node --test packages/alchemi-mcp/test/dependencies.mjs

@@ -1,3 +1,4 @@
+mod dependency;
 mod imports;
 use crate::sources;
 use alchemi_adapters::reports::Reports;
@@ -25,6 +26,15 @@ pub struct Analyzers {
     /// Merge a previously generated OSV-Scanner JSON report.
     #[arg(long, value_name = "JSON")]
     osv_report: Option<PathBuf>,
+    /// Import an offline Snyk Open Source JSON export for npm lockfiles.
+    #[arg(long, value_name = "JSON")]
+    snyk_report: Option<PathBuf>,
+    /// Require the listed lockfiles (default) or all npm lockfiles in the inventory.
+    #[arg(long, value_enum, requires = "snyk_report")]
+    snyk_scope: Option<dependency::Scope>,
+    /// Require a previous audit's snykInputs.id with the same report, files and scope.
+    #[arg(long, value_name = "ID", requires = "snyk_report")]
+    snyk_id: Option<String>,
     #[command(flatten)]
     pub reviews: Reviews,
 }
@@ -53,6 +63,12 @@ pub struct Reviews {
     review_id: Option<String>,
 }
 
+pub struct Loaded {
+    pub reports: Reports,
+    pub reviews: Option<alchemi_core::audit::ReviewInputs>,
+    pub dependencies: Option<alchemi_core::dependency::SnykInputs>,
+}
+
 impl Analyzers {
     pub fn selected(&self) -> Vec<&'static str> {
         [
@@ -60,6 +76,7 @@ impl Analyzers {
             ("gitleaks", self.gitleaks_report.is_some()),
             ("semgrep", self.semgrep_report.is_some()),
             ("osv", self.osv_report.is_some()),
+            ("snyk", self.snyk_report.is_some()),
             ("sarif", !self.reviews.sarif_report.is_empty()),
             ("github", self.reviews.github_reviews.is_some()),
         ]
@@ -68,10 +85,7 @@ impl Analyzers {
         .collect()
     }
 
-    pub fn load(
-        &self,
-        root: &Path,
-    ) -> Result<(Reports, Option<alchemi_core::audit::ReviewInputs>)> {
+    pub fn load(&self, root: &Path) -> Result<Loaded> {
         let mut reports = Reports::default();
         let normalize = |path: &str| relative(root, path);
         if let Some(path) = &self.gitleaks_report {
@@ -104,8 +118,13 @@ impl Analyzers {
                 .typescript(&output, normalize)
                 .context("invalid TypeScript diagnostics")?;
         }
-        let inputs = self.reviews.load(root, &mut reports)?;
-        Ok((reports, inputs))
+        let dependencies = self.dependencies(root, &mut reports)?;
+        let reviews = self.reviews.load(root, &mut reports)?;
+        Ok(Loaded {
+            reports,
+            reviews,
+            dependencies,
+        })
     }
 }
 

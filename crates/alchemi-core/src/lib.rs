@@ -3,6 +3,7 @@ pub mod api;
 pub mod audit;
 pub mod challenge;
 pub mod compare;
+pub mod dependency;
 pub mod explore;
 pub mod invariant;
 pub mod journey;
@@ -44,7 +45,7 @@ pub enum Category {
     Accessibility,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum Severity {
     Critical,
@@ -68,6 +69,8 @@ pub struct Location {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Finding {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dependency: Option<crate::dependency::Dependency>,
     pub id: String,
     pub rule_id: String,
     pub layer: Layer,

@@ -1,5 +1,6 @@
 //! Translate existing tool output without retaining snippets, messages or matched secrets.
 mod imports;
+mod snyk;
 use alchemi_core::{Category, Finding, Layer, Location, Severity, fingerprint};
 use anyhow::{Result, bail, ensure};
 use serde::{Deserialize, de::DeserializeOwned};
@@ -19,6 +20,24 @@ fn valid_id(id: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
 }
 
+// Fail closed even when a producer emits a partial or empty result list.
+#[derive(Deserialize)]
+struct Failures {
+    error: Option<serde::de::IgnoredAny>,
+    #[serde(default)]
+    errors: Vec<serde::de::IgnoredAny>,
+}
+
+impl Failures {
+    fn check(&self) -> Result<()> {
+        ensure!(
+            self.error.is_none() && self.errors.is_empty(),
+            "report includes an error"
+        );
+        Ok(())
+    }
+}
+
 #[derive(Default)]
 pub struct Reports {
     by_file: BTreeMap<String, Vec<Finding>>,
@@ -26,6 +45,7 @@ pub struct Reports {
 }
 
 struct Match {
+    dependency: Option<alchemi_core::dependency::Dependency>,
     path: String,
     start: usize,
     end: usize,
@@ -52,6 +72,7 @@ impl Reports {
         self.total += 1;
         let rows = self.by_file.entry(file.clone()).or_default();
         rows.push(Finding {
+            dependency: hit.dependency,
             id: String::new(),
             rule_id: hit.rule,
             layer: Layer::Deterministic,
@@ -125,6 +146,7 @@ impl Reports {
             ensure!(valid_id(&item.rule_id), "invalid Gitleaks rule ID");
             self.add(
                 Match {
+                    dependency: None,
                     path: item.file,
                     start: item.start_line,
                     end: item.end_line,
@@ -197,6 +219,7 @@ impl Reports {
             };
             self.add(
                 Match {
+                    dependency: None,
                     path: item.path,
                     start: item.start.line,
                     end: item.end.line,
@@ -216,10 +239,14 @@ impl Reports {
     pub fn osv(&mut self, data: &str, normalize: impl Fn(&str) -> Result<String>) -> Result<()> {
         #[derive(Deserialize)]
         struct Report {
+            #[serde(flatten)]
+            failures: Failures,
             results: Vec<SourceResult>,
         }
         #[derive(Deserialize)]
         struct SourceResult {
+            #[serde(flatten)]
+            failures: Failures,
             source: Source,
             packages: Vec<PackageResult>,
         }
@@ -229,6 +256,8 @@ impl Reports {
         }
         #[derive(Deserialize)]
         struct PackageResult {
+            #[serde(flatten)]
+            failures: Failures,
             package: Package,
             #[serde(default)]
             vulnerabilities: Vec<Advisory>,
@@ -242,13 +271,17 @@ impl Reports {
         struct Advisory {
             id: String,
         }
-        for source in decode::<Report>(data)?.results {
+        let report = decode::<Report>(data)?;
+        report.failures.check()?;
+        for source in report.results {
+            source.failures.check()?;
             // This path is repeated for every advisory. Bound it before cloning.
             ensure!(
                 source.source.path.len() <= 4096,
                 "OSV source path is too long"
             );
             for result in source.packages {
+                result.failures.check()?;
                 let package = result.package;
                 for advisory in result.vulnerabilities {
                     ensure!(valid_id(&advisory.id), "invalid advisory ID");
@@ -264,6 +297,7 @@ impl Reports {
                     }
                     self.add(
                         Match {
+                            dependency: None,
                             path: source.source.path.clone(),
                             start: 1,
                             end: 1,
@@ -311,6 +345,7 @@ impl Reports {
             };
             self.add(
                 Match {
+                    dependency: None,
                     path: d.file,
                     start: d.line,
                     end: d.end,

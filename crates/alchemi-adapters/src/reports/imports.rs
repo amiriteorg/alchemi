@@ -393,6 +393,7 @@ impl Reports {
                     let (severity, detail) = priority(level, score)?;
                     self.add(
                         Match {
+                            dependency: None,
                             path,
                             start: loc.region.start_line,
                             end: loc.region.end_line.unwrap_or(loc.region.start_line),
@@ -465,6 +466,7 @@ impl Reports {
             let end = c.line;
             self.add(
                 Match {
+                    dependency: None,
                     path: c.path,
                     start,
                     end,

@@ -455,3 +455,38 @@ fn rejection_filter_distinguishes_unexecuted_cases_from_real_errors() {
         assert_eq!(journey["blockedRequests"], 0);
     }
 }
+
+#[test]
+#[ignore = "reviews offline dependency evidence in isolated Chromium"]
+fn dependency_review_resets_filters_and_searches_introducing_packages() {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures");
+    let output = Command::new(env!("CARGO_BIN_EXE_alchemi"))
+        .arg("audit")
+        .arg(fixtures.join("dependency-demo"))
+        .arg("--snyk-report")
+        .arg(fixtures.join("reports/snyk-npm.json"))
+        .args(["--format", "html"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert!(!String::from_utf8_lossy(&output.stdout).contains("PRIVATE_"));
+    let dir = tempdir().unwrap();
+    fs::write(dir.path().join("index.html"), output.stdout).unwrap();
+    save(
+        dir.path(),
+        &json!({"version":1,"requirements":[{"id":"DEPENDENCIES","title":"Review npm evidence","journeys":[
+            {"page":"index.html","viewport":"mobile",
+             "steps":[{"action":"fill","id":"query","value":"no matches"},{"action":"click","id":"review-dependencies"}],
+             "expect":[{"id":"results-1","text":"Findings (2)"}]},
+            {"page":"index.html","viewport":"desktop",
+             "steps":[{"action":"click","id":"review-dependencies"},{"action":"fill","id":"query","value":"@demo/printer"}],
+             "expect":[{"id":"results-1","text":"Findings (1)"}]}
+        ]}]}),
+    );
+    let result = audit(dir.path(), true, 0);
+    for journey in result["requirements"][0]["journeys"].as_array().unwrap() {
+        assert_eq!(journey["accessibility"], json!([]));
+        assert_eq!(journey["overflowPx"], 0);
+        assert_eq!(journey["blockedRequests"], 0);
+    }
+}

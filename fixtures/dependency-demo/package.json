@@ -1,0 +1,8 @@
+{
+  "name": "receipt-demo",
+  "version": "1.0.0",
+  "dependencies": {
+    "@demo/cart": "2.1.0",
+    "@demo/printer": "3.0.0"
+  }
+}

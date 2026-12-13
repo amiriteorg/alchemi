@@ -28,6 +28,21 @@
   .rejection div+div{padding:9px 0 0;border:0;border-top:1px solid var(--line)}
 }
 @media print{.rejection{break-inside:avoid}}
+#dependencies:not([hidden]){grid-column:1/-1;border-top:1px solid var(--rim);padding-top:16px;display:flex;align-items:center;gap:8px 18px;flex-wrap:wrap}
+#dependencies strong{font-size:15px;letter-spacing:-.02em}
+#dependencies span{flex:1 1 235px;font-size:14px;color:var(--quiet)}
+#dependencies button{min-height:44px;font-size:14px;border-radius:22px}
+#dependencies button:hover{border-color:var(--gold)}
+#dependencies .partial{color:var(--gold)}
+.packages{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-top:12px}
+.packages code{padding:4px 9px;border-radius:8px;background:var(--well);border:1px solid var(--line);font-size:13px}
+.packages strong{font-size:14px;margin-right:4px}
+#lockfiles p{font-size:14px}
+#lockfiles summary{display:flex;align-items:center;justify-content:space-between;font-weight:550;gap:12px}
+#lockfiles .missing{color:var(--gold)}
+#lockfiles code{user-select:all}
+@media(max-width:500px){#dependencies button{width:100%;margin-top:4px}}
+@media print{#dependencies button{display:none}}
 #coverage{grid-column:1/-1;border-top:1px solid var(--rim);padding-top:18px;display:flex;align-items:center;gap:14px 20px;flex-wrap:wrap}
 #coverage[hidden]{display:none}
 #coverage h2{margin:0;font-size:16px;letter-spacing:-.02em}
@@ -143,6 +158,7 @@ details.imported{padding-block:12px}
 <section class="hero">
 <div><div class="eyebrow" id="verdict"></div><h1 id="project"></h1><p id="scope"></p></div>
 <div class="stats" id="stats"><div class="eyebrow">Requirements</div></div>
+<div id="dependencies" hidden></div>
 <section id="coverage" aria-label="Promise coverage" hidden></section>
 </section>
 <section id="checklist" aria-label="Acceptance checklist" hidden></section>
@@ -497,6 +513,7 @@ function sourceLabel(rule){
     case "typescript":return "TypeScript";
     case "gitleaks":return "Gitleaks";
     case "semgrep":return "Semgrep";
+    case "snyk":return "Snyk Open Source";
     case "osv":return "OSV";
     default:return "Alchemi";
   }
@@ -505,6 +522,62 @@ const issueSources=new Map(issues.map(issue=>[issue,sourceLabel(issue.rule)]));
 const totalsBySource=new Map();
 for(const name of issueSources.values())totalsBySource.set(name,(totalsBySource.get(name)||0)+1);
 const reviews=report.reviewInputs;
+const npm=report.snykInputs, dependencySource="Snyk Open Source";
+const dependencyFilter="from:"+dependencySource;
+if(npm){
+  const area=byId("dependencies"),button=el("button");
+  const total=totalsBySource.get(dependencySource)||0;
+  totalsBySource.set(dependencySource,total);
+  const paths=npm.projects.reduce((sum,p)=>sum+p.paths,0);
+  const coverage=npm.projects.length+" of "+count(npm.lockfiles,"npm lockfile");
+  const label=coverage+" · "+count(paths,"matched path");
+  area.hidden=false;
+  button.id="review-dependencies";
+  button.textContent=total?"Review "+total+(total===1?" advisory":" advisories"):"View coverage";
+  button.setAttribute("aria-controls","content");
+  button.onclick=()=>{
+    select(1,dependencyFilter);
+    statusFilter.focus({preventScroll:true});
+    byId("toolbar").scrollIntoView({block:"start"});
+  };
+  area.append(el("strong",dependencySource),el("span",label,npm.projects.length<npm.lockfiles?"partial":""),button);
+}
+function lockfileSummary(focused){
+  const box=el("details",null,"imports");
+  box.id="lockfiles";
+  box.open=focused && (!!npm.unlisted || !totalsBySource.get(dependencySource));
+  const scope=npm.scope==="all"?"All lockfiles required":"Listed lockfiles only";
+  box.append(el("summary","npm coverage · "+scope));
+  for(const file of npm.unlisted??[])box.append(el("p","No report for "+file,"missing"));
+  const remaining=npm.lockfiles-npm.projects.length-(npm.unlisted?.length||0);
+  if(remaining)box.append(hint(count(remaining,"more lockfile")+" without reports."));
+  for(const p of npm.projects){
+    const row=el("div",null,"scope");
+    row.append(el("strong",p.lockfile),el("span",p.reportedDependencies+(p.reportedDependencies===1?" dependency":" dependencies")+" reported · "+count(p.paths,"matched path"),"muted"));
+    box.append(row);
+  }
+  const id=el("small","SNYK INPUTS  /  ");
+  id.append(el("code",npm.id));
+  box.append(hint("Report age and coverage of unreported packages are unverified."),id);
+  return box;
+}
+function advisory(i){
+  const box=el("article"),d=i.dependency, title=d.package+"@"+d.version;
+  const caption=d.severity+" severity · "+i.rule.slice(5)+" · "+i.file;
+  box.append(line("div",i.priority,title,caption));
+  function packages(label,values){
+    const row=el("div",null,"packages");
+    row.append(el("strong",label));
+    for(const value of values)row.append(el("code",value));
+    box.append(row);
+  }
+  if(d.paths===1 && d.via[0]===title)box.append(hint("Direct dependency"));
+  else packages(count(d.paths,"matched path")+" via",d.via);
+  if(d.fixedIn.length)packages("Reported fixes",d.fixedIn);
+  else box.append(hint("No fixed version listed."));
+  box.append(hint(i.action));
+  return box;
+}
 const shared=new Map();
 for(const [n,group] of (reviews?.overlaps??[]).entries()) {
   for(const index of group) shared.set(issues[index],n);
@@ -539,6 +612,7 @@ function inputSummary(){
   return box;
 }
 function finding(i) {
+  if(i.dependency)return advisory(i);
   const location=i.file+":"+i.line+(i.endLine>i.line?"–"+i.endLine:"");
   if(i.rule.startsWith("github.") || i.rule.startsWith("sarif.")){
     const box=el("details",null,"imported");
@@ -585,16 +659,19 @@ function draw(all=false) {
     heading.id="results-"+n;
     content.append(heading);
     if(n===1){
-      const analyzers=report.externalAnalyzers.filter(name=>!reviews || !["github","sarif"].includes(name));
-      if(analyzers.length || !reviews)content.append(hint("External analyzers selected · "+(analyzers.join(", ")||"None")));
+      const analyzers=report.externalAnalyzers.filter(name=>name!=="snyk" && (!reviews || !["github","sarif"].includes(name)));
+      if(analyzers.length || (!reviews && !npm))content.append(hint("External analyzers selected · "+(analyzers.join(", ")||"None")));
     }
-    if(n===1 && reviews)content.append(inputSummary());
+    const dependenciesOnly=n===1 && !all && filter===dependencyFilter;
+    if(n===1 && reviews && !dependenciesOnly)content.append(inputSummary());
+    if(n===1 && npm && (all || !filter || dependenciesOnly || visible.some(i=>i.dependency)))content.append(lockfileSummary(dependenciesOnly));
     if(n===2 && impact) {
       const area=el("article");
       for(const field of ["changed","dependents","tests"])area.append(el("h3",field),hint(impact[field].join(", ")||"None detected"));
       content.append(area);
     }
-    if(!visible.length)content.append(hint(list.length?"No matching results.": ["Try --examples README.md for documented calls, add an alchemi.audit.json contract or supply --spec.","No findings from the selected checks.","No supported modules found."][n]));
+    if(dependenciesOnly && !visible.length && !term)content.append(hint("The imported report lists no advisories for these lockfiles."));
+    else if(!visible.length)content.append(hint(list.length?"No matching results.": ["Try --examples README.md for documented calls, add an alchemi.audit.json contract or supply --spec.","No findings from the selected checks.","No supported modules found."][n]));
     for(const item of visible)content.append(render(item));
     if(n===0){
       content.append(el("h2","Project checks"));
@@ -626,11 +703,12 @@ function select(n,filter=""){
   if(n===0 && promises.size)statusFilter.add(new Option("Promises","promises"));
   if(n===0 && gaps.size)statusFilter.add(new Option("Missing examples","gaps"));
   if(n===1 && shared.size)statusFilter.add(new Option("Shared lines","shared"));
-  if(n===1 && totalsBySource.size>1){
+  if(n===1 && (npm || totalsBySource.size>1)){
     const group=el("optgroup");
     group.label="Source";
     for(const name of [...totalsBySource.keys()].sort()){
-      group.append(new Option(name+" ("+totalsBySource.get(name)+")","from:"+name));
+      const label=name===dependencySource?"Snyk":name;
+      group.append(new Option(label+" ("+totalsBySource.get(name)+")","from:"+name));
     }
     statusFilter.append(group);
   }

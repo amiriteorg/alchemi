@@ -1,3 +1,4 @@
+import { dependency, snykInputs } from "./dependency.js";
 import { consistentScenario, scenario } from "./api.js";
 import { consistentMeasurement, measurement } from "./scaling.js";
 import { z } from "zod";
@@ -78,6 +79,7 @@ export const auditReport = z.object({
   runtime: z.enum(["node", "python"]),
   image: z.string().regex(/^sha256:[a-f0-9]{64}$/).nullable(),
   contract: z.enum(["draft", "repository", "external"]),
+  snykInputs: snykInputs.optional(),
   reviewInputs: z.strictObject({
     id: z.string().regex(/^[a-f0-9]{64}$/),
     revision: z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/).nullable(),
@@ -95,6 +97,7 @@ export const auditReport = z.object({
   })).max(100),
   checks: z.array(z.object({ name: z.enum(["build", "typecheck", "test", "node:test"]), status, evidence: z.string(), suite: suiteSchema.optional() })).max(4),
   issues: z.array(z.object({
+    dependency: dependency.optional(),
     priority: z.enum(["review", "blocker"]), file: path, line: count, endLine: line.optional(), rule: z.string(),
     title: z.string(), evidence: z.string(), action: z.string(),
   })).max(200),

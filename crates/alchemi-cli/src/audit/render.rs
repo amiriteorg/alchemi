@@ -94,6 +94,33 @@ fn text(out: &mut impl Write, a: &Audit) -> io::Result<()> {
         a.external_analyzers.join(", ")
     };
     writeln!(out, "External analyzers   {tools}")?;
+    if let Some(inputs) = &a.snyk_inputs {
+        writeln!(
+            out,
+            "Snyk Open Source   {} of {} npm lockfiles   scope {}   {}",
+            inputs.projects.len(),
+            inputs.lockfiles,
+            inputs.scope,
+            inputs.id
+        )?;
+        for path in &inputs.unlisted {
+            writeln!(out, "  No report for {path:?}")?;
+        }
+        for p in &inputs.projects {
+            writeln!(
+                out,
+                "  {:?}   {} dependencies reported   {} advisories   {}",
+                p.lockfile,
+                p.reported_dependencies,
+                p.advisories,
+                count(p.paths, "matched path")
+            )?;
+        }
+        writeln!(
+            out,
+            "  Report age and coverage of unreported packages are unverified."
+        )?;
+    }
     if let Some(inputs) = &a.review_inputs {
         writeln!(
             out,
@@ -395,6 +422,15 @@ fn text(out: &mut impl Write, a: &Audit) -> io::Result<()> {
             "\n{:?}  {:?}:{}  {}  {}\n  {} {}",
             i.priority, i.file, i.line, i.rule, i.title, i.evidence, i.action
         )?;
+        if let Some(d) = &i.dependency {
+            writeln!(
+                out,
+                "  {:?} severity   {} via {}",
+                d.severity,
+                count(d.paths, "matched path"),
+                d.via.join(", ")
+            )?;
+        }
     }
     writeln!(
         out,

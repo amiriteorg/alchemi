@@ -9,6 +9,7 @@ The default scan checks JavaScript, TypeScript, JSX, and TSX locally with Tree-s
 | What you have | Where to start |
 | --- | --- |
 | Source code or a Git diff | [Scan local changes](#try-it) and [combine existing reports](#combine-existing-reports). |
+| A Snyk Open Source npm export | [Check dependency paths](#check-snyk-dependency-paths), see missing lockfiles and review reported fixes. |
 | SARIF or GitHub review comments | [Match source files](#match-sarif-to-the-checkout), [group findings by line](#review-sarif-and-github-comments-together) and [challenge tests at the reviewed lines](#challenge-tests-at-review-locations). |
 | A generated site with no test plan | [Explore pages and controls](#explore-a-site-without-a-contract) on phone and desktop. |
 | A product brief, checklist or README | [Audit](#audit-a-generated-project) the [README promises](#check-readme-promises), [checklist](#audit-the-original-checklist) and [documented calls](#check-readme-examples). |
@@ -1183,6 +1184,13 @@ Ask your agent to **audit the project, explain which requirements lack evidence 
 
 The audit tool returns IDs in place of free-form requirement titles. Paths, export names, numeric mismatches and diagnostic metadata may reach your coding client. The server rejects reports over 1 MiB or 200 findings. Use the CLI for larger reports.
 
+For [npm dependency evidence](#check-snyk-dependency-paths), use
+`--audit-snyk /absolute/path/to/export.json`. Add `--audit-snyk-scope all` for
+every inventoried npm lockfile or keep the default `listed`. An optional
+`--audit-snyk-id ID` pins the inputs. These startup settings apply only to
+`alchemi_audit`. The client receives package names, versions, advisory IDs and
+relative paths. Use a separate session for repairs, comparisons and test tools.
+
 For imported [review evidence](#review-sarif-and-github-comments-together),
 start the server with `--audit-sarif /absolute/path/to/code.sarif`
 (repeat up to eight times), `--audit-github-reviews /absolute/path/to/comments.json`
@@ -1319,11 +1327,45 @@ These flags import existing JSON files offline. They do not launch the scanners.
 | --- | --- | --- |
 | `--semgrep-report` | JSON with `results` and empty `errors` | Rule ID, line range and mapped severity |
 | `--gitleaks-report` | JSON array of current-file matches | High priority, no matched text, secret value or author |
-| `--osv-report` | OSV-Scanner JSON with package vulnerabilities | One result per package advisory at line 1 of the manifest. Medium is the default triage priority for every advisory. |
+| `--osv-report` | OSV-Scanner JSON with package vulnerabilities | One result per package advisory at line 1 of the manifest. Medium is the default triage priority for every advisory. Exports with explicit errors at report, result or package level exit 2. |
+| `--snyk-report` | [Snyk Open Source npm JSON](#check-snyk-dependency-paths) | One finding per lockfile, advisory, package and version. Includes the introducing packages and reported fixes. |
 
-Report arguments are relative to the calling directory. Paths **inside** reports must be relative to the scan root or absolute paths under it. Regenerate reports for the current checkout. These three formats do not establish report freshness. Missing, ignored, or symlinked targets cause exit 2. Diff mode keeps only selected files. The `disabled_rules` setting applies only to built-in checks.
+Report arguments are relative to the calling directory. Paths **inside** reports must be relative to the scan root or absolute paths under it. Regenerate reports for the current checkout. Report freshness depends on the producer. Missing, ignored, or symlinked targets cause exit 2. Diff mode keeps only selected files. The `disabled_rules` setting applies only to built-in checks.
 
 Inputs are limited to 2 MiB per report and 10,000 external findings in total. Output can include filenames, rule IDs, package names, and versions. Review it before sharing. External IDs use path, rule ID, sanitized evidence and occurrence order. The same issue reported by two tools stays visible under both rules.
+
+### Check Snyk dependency paths
+
+Use an existing [Snyk Open Source JSON export](https://docs.snyk.io/developer-tools/snyk-cli/commands/test)
+with `scan` or `audit`. Try the [synthetic example](fixtures/reports/snyk-npm.json)
+offline. It exits **1**. Open `dependencies.html` and choose **Review 2 advisories**.
+Search for `@demo/printer` to see which version of `@demo/round` it brings in.
+
+```sh
+./target/release/alchemi audit fixtures/dependency-demo \
+  --snyk-report fixtures/reports/snyk-npm.json --snyk-scope all \
+  --format html > dependencies.html
+```
+
+Alchemi follows each reported path through a v2 or v3 npm lockfile. Two
+packages bring in the same high-severity finding here. It blocks the audit
+once. Medium and low findings prompt review. Critical findings also block.
+Behavior stays unverified until the requirements run in the sandbox. Reported
+fix versions are suggestions. Verify compatibility before updating a project.
+
+- Supply one export or an array of up to 16 projects. Each `targetFile` must
+  point to a local `package.json` or `package-lock.json` with its partner beside
+  it. Use complete npm results without severity filtering or license issues.
+  Missing files, conflicting versions, explicit errors and unsupported paths
+  exit **2** without a partial report.
+- The default `--snyk-scope listed` shows coverage for the supplied lockfiles.
+  The audit lists up to 16 missing paths. Use `--snyk-scope all` to require every
+  inventoried `package-lock.json`, including projects with zero findings.
+  Ignored files and symlinks are outside that inventory.
+- Read `snykInputs.id` from `audit --format json`. Reuse it with `--snyk-id ID`
+  and the same scope to reject changes to the report, lockfile inventory or
+  covered files. The first import cannot prove how recently the export was
+  produced or whether it omitted advisories. See [limitations and accepted fields](docs/decisions/0027-snyk-dependencies.md).
 
 ### Review SARIF and GitHub comments together
 
@@ -1513,6 +1555,8 @@ make check-mcp          # build and exercise the server with an SDK client
 docker pull python:3.13-alpine
 export ALCHEMI_PYTHON_IMAGE="$(docker image inspect --format '{{.Id}}' python:3.13-alpine)"
 make check-audit        # exercise Node and Python examples in Docker
+make check-dependencies # requires the Node image, socket and locked MCP dependencies
+make check-rejections   # requires Node and Python images, socket and locked MCP dependencies
 make check-invariants   # requires Node and Python images, the socket and locked MCP dependencies
 make check-inputs       # requires Node and Python images, the socket and locked MCP dependencies
 make check-examples     # requires Node and Python images, the socket and locked MCP dependencies

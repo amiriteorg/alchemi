@@ -1,0 +1,52 @@
+{
+  "ok": false,
+  "packageManager": "npm",
+  "targetFile": "package.json",
+  "dependencyCount": 3,
+  "uniqueCount": 2,
+  "summary": "PRIVATE_SUMMARY",
+  "vulnerabilities": [
+    {
+      "id": "TEST-NPM-ROUND-01",
+      "severity": "high",
+      "packageName": "@demo/round",
+      "version": "1.0.0",
+      "from": [
+        "receipt-demo@1.0.0",
+        "@demo/cart@2.1.0",
+        "@demo/round@1.0.0"
+      ],
+      "fixedIn": [
+        "1.0.1"
+      ],
+      "description": "PRIVATE_DESCRIPTION"
+    },
+    {
+      "id": "TEST-NPM-ROUND-01",
+      "severity": "high",
+      "packageName": "@demo/round",
+      "version": "1.0.0",
+      "from": [
+        "receipt-demo@1.0.0",
+        "@demo/printer@3.0.0",
+        "@demo/round@1.0.0"
+      ],
+      "fixedIn": [
+        "1.0.1"
+      ],
+      "description": "PRIVATE_DESCRIPTION"
+    },
+    {
+      "id": "TEST-NPM-CART-02",
+      "severity": "medium",
+      "packageName": "@demo/cart",
+      "version": "2.1.0",
+      "from": [
+        "receipt-demo@1.0.0",
+        "@demo/cart@2.1.0"
+      ],
+      "fixedIn": [],
+      "title": "PRIVATE_TITLE"
+    }
+  ]
+}

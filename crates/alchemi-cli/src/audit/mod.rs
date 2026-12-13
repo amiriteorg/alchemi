@@ -105,6 +105,7 @@ fn diagnostic(f: Finding) -> Issue {
         _ => Priority::Review,
     };
     Issue {
+        dependency: f.dependency,
         end_line: (f.rule_id.starts_with("sarif.") || f.rule_id.starts_with("github."))
             .then_some(f.location.end_line),
         priority,
@@ -136,6 +137,7 @@ fn review(
         .collect();
     for file in &config.disabled_rules {
         issues.push(Issue {
+            dependency: None,
             end_line: None,
             priority: Priority::Review,
             file: ".alchemi.toml".into(),
@@ -164,6 +166,7 @@ fn review(
             && text.len() > max
         {
             issues.push(Issue {
+                dependency: None,
                 end_line: None,
                 priority: Priority::Blocker,
                 file: file.clone(),
@@ -206,6 +209,7 @@ fn review(
                     issues.extend(result.findings.into_iter().map(diagnostic));
                 }
                 Err(_) => issues.push(Issue {
+                    dependency: None,
                     end_line: None,
                     priority: Priority::Blocker,
                     file: file.clone(),
@@ -228,6 +232,7 @@ fn review(
     for module in &modules {
         if module.reached_by_test == Some(false) {
             issues.push(Issue {
+                dependency: None,
                 end_line: None,
                 priority: Priority::Review,
                 file: module.file.clone(),
@@ -367,6 +372,7 @@ impl Project {
             && let Some(module) = modules.iter().find(|m| m.test && m.file.ends_with(".py"))
         {
             issues.push(Issue {
+                dependency: None,
                 end_line: None,
                 priority: Priority::Review,
                 rule:"testing.python-not-selected".into(),
@@ -458,6 +464,7 @@ impl Project {
                     ("api.response", "API response differed from the contract")
                 };
                 issues.push(Issue {
+                    dependency: None,
                     end_line: None,
                     priority: Priority::Blocker,
                     rule: rule.into(),
@@ -481,6 +488,7 @@ impl Project {
                         .collect::<Vec<_>>()
                         .join(" / ");
                     issues.push(Issue {
+                        dependency: None,
                         end_line: None,
                         priority: Priority::Blocker,
                         rule: "performance.scaling".into(),
@@ -525,6 +533,7 @@ impl Project {
                         }
                     };
                     issues.push(Issue {
+                        dependency: None,
                         end_line: None,
                         priority: Priority::Blocker,
                         rule: "testing.missed-case".into(),
@@ -588,6 +597,7 @@ impl Project {
             checklist: self.checklist.clone(),
             examples: self.examples.clone(),
             review_inputs: None,
+            snyk_inputs: None,
             external_analyzers,
             verdict,
             summary,
@@ -653,7 +663,11 @@ pub fn run(args: Args) -> Result<ExitCode> {
         .transpose()?
         .map(|paths| paths.into_iter().collect());
     let external_analyzers = args.analyzers.selected();
-    let (mut reports, inputs) = args.analyzers.load(root)?;
+    let crate::analyzers::Loaded {
+        mut reports,
+        reviews: inputs,
+        dependencies,
+    } = args.analyzers.load(root)?;
     let mut issues = vec![];
     for file in paths {
         issues.extend(reports.take(&file).into_iter().map(diagnostic));
@@ -667,6 +681,8 @@ pub fn run(args: Args) -> Result<ExitCode> {
         project.check_fresh(&files)?;
     }
     args.analyzers.reviews.check_imports(root, &inputs)?;
+    args.analyzers.check_dependencies(root, &dependencies)?;
+    report.snyk_inputs = dependencies;
     report.review_inputs = inputs.map(|mut input| {
         input.group(&report.issues);
         input

@@ -147,6 +147,7 @@ pub(super) fn observe(
             failures.push(detail.clone());
         }
         issues.push(Issue {
+            dependency: None,
             end_line: None,
             priority,
             rule: rule.into(),

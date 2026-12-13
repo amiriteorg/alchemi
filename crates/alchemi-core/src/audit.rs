@@ -320,6 +320,8 @@ pub enum Priority {
 
 #[derive(Serialize)]
 pub struct Issue {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dependency: Option<crate::dependency::Dependency>,
     #[serde(rename = "endLine", skip_serializing_if = "Option::is_none")]
     pub end_line: Option<usize>,
     pub priority: Priority,
@@ -417,6 +419,8 @@ pub struct Audit {
     pub image: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub review_inputs: Option<ReviewInputs>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub snyk_inputs: Option<crate::dependency::SnykInputs>,
     pub external_analyzers: Vec<&'static str>,
     pub contract: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]

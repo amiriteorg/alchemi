@@ -121,7 +121,11 @@ fn scan(
     let config = sources::config(&root)?;
     let mut adapter = WebSyntax::default();
     let mut findings = Vec::new();
-    let (reports, inputs) = analyzers.load(&root)?;
+    let analyzers::Loaded {
+        reports,
+        reviews: inputs,
+        dependencies,
+    } = analyzers.load(&root)?;
     let files = sources::files(&root, diff.as_deref(), &adapter, reports)?;
     if files.is_empty() {
         eprintln!("alchemi: no supported files selected");
@@ -146,6 +150,7 @@ fn scan(
         (&a.location.file, a.location.start_line).cmp(&(&b.location.file, b.location.start_line))
     });
     analyzers.reviews.check_imports(&root, &inputs)?;
+    analyzers.check_dependencies(&root, &dependencies)?;
     let mut stdout = io::stdout().lock();
     match format {
         Format::Json => serde_json::to_writer_pretty(&mut stdout, &findings)?,

@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "requirements": [
+    {
+      "id": "TOTAL",
+      "title": "A pair of seats costs ten credits",
+      "cases": [
+        {
+          "module": "src/receipt.mjs",
+          "export": "total",
+          "args": [
+            2
+          ],
+          "expect": 10
+        }
+      ]
+    }
+  ]
+}

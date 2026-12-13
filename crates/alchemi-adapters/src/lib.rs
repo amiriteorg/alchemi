@@ -185,6 +185,7 @@ impl WebSyntax {
             let id = fingerprint([key.as_str(), &count.to_string()]);
             *count += 1;
             findings.push(Finding {
+                dependency: None,
                 id,
                 rule_id: rule.id.into(),
                 layer: Layer::Deterministic,

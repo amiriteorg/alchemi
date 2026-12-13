@@ -57,6 +57,9 @@ with Node and Python images, socket and locked MCP dependencies. Keep expected a
 the host and reject partial expansion. Preserve generated cases during repair verification.
 For [decision tables](docs/decisions/0018-decision-tables.md), run `make check-tables`
 with the Node and Python images, socket and locked MCP dependencies. Keep rule answers on the host.
+For [Snyk npm imports](docs/decisions/0027-snyk-dependencies.md), run
+`cargo test --locked -p alchemi-cli --test dependencies` and `make check-dependencies`
+with the Node image, socket and locked MCP dependencies. Validate reports with zero findings too.
 For [SARIF and review imports](docs/decisions/0017-review-inputs.md), run
 `cargo test --locked -p alchemi-cli --test imports` and `make check-mcp`.
 Keep imported review comments separate from verified behavior.
