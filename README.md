@@ -2226,9 +2226,15 @@ changed inputs. Regenerate reports for new revisions.
 
 ## Development
 
+[Pull request checks](.github/workflows/check.yml) run the locked Rust workspace checks
+and test an unsigned CLI package on Ubuntu. The [draft threat model](docs/decisions/0040-ci-and-trust-boundaries.md)
+describes what runs on the host and in isolated containers. See the [release plan](docs/release.md)
+for the candidate platform matrix, verification steps and pending approvals.
+
 ```sh
 make check   # formatting, Clippy, unit and end-to-end tests
 make build   # optimized binary
+make check-package  # build, unpack and smoke-test the CLI with Python 3.9+
 make check-typescript   # optional, requires Node and TYPESCRIPT as above
 make check-mcp          # build and exercise the server with an SDK client
 # With the Node image and socket configured as above

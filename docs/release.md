@@ -1,0 +1,93 @@
+# CLI release plan
+
+**Draft for human review.** The workspace version in [Cargo.toml](../Cargo.toml)
+is a development version. A successful PR job produces no public download.
+This repository currently builds from source.
+
+## Candidate matrix
+
+| Platform | Intended check | Distribution status |
+| --- | --- | --- |
+| Linux x86-64 on Ubuntu 24.04 | Hosted Rust and package checks | Candidate only |
+| macOS on Apple silicon | Native Rust and package checks on a trusted Mac | Candidate only |
+| Other architectures and operating systems | No release gate defined | Unverified |
+
+This matrix describes the CLI host. It does not imply support for analyzing
+native Apple projects or running iOS simulators. The stdio MCP adapter, GitHub
+adapter, optional compilers and Docker images have separate installation and
+trust requirements. They are outside the CLI archive.
+
+## Before cutting a candidate
+
+1. A human must approve the [threat model](decisions/0040-ci-and-trust-boundaries.md),
+   assign source and evidence owners, designate release approvers and name a
+   security contact. Record support, retention and rollback responsibilities.
+2. Agree on the distribution channel, public signing identity, verification
+   policy and revocation path. The proposal is GitHub Releases with versioned
+   archives, SHA-256 checksums, signed provenance and a dependency SBOM for
+   each target. None of these publication permissions belong to PR jobs.
+3. Choose a reviewed commit on main. Match the workspace version, lockfile,
+   [changelog](../CHANGELOG.md) and release notes. Document report and CLI
+   compatibility, required adapters and migration or rollback steps. Verify
+   the actual PR checks and review dependency and license changes.
+
+## Rehearse locally
+
+Use a fresh trusted native clone, the pinned Rust toolchain, Git, Make, a C
+compiler and Python 3.9 or later. Run the full profile and the affected
+integration suites listed in [AGENTS.md](../AGENTS.md). For example, on an
+unchanged checkout, the following commands retain a local unsigned candidate
+in a new directory. The default `make check-package` discards its temporary
+archive.
+
+```sh
+./.agents/bin/eng verify --profile full --ci
+./.agents/bin/eng evidence verify
+python3 tools/package_cli.py --output target/candidate
+(cd target/candidate && shasum -a 256 -c SHA256SUMS)
+```
+
+[The rehearsal](../tools/package_cli.py) builds the native locked workspace,
+checks the Cargo executable path and packages the CLI with both license files.
+It compares every extracted byte against its input and runs the unpacked CLI
+in a temporary directory. Version, clean scan, intentional finding and invalid
+syntax must produce their documented results. The output directory must be
+new. Archive metadata is normalized. Different toolchains and hosts can still
+produce different binaries.
+
+Record the exact revision, host, toolchain, image IDs, test results and
+artifact digest together. Recheck that the checkout stayed clean. Use
+`eng release-check` with the actual candidate, reviewed notes and rollback
+plan. For example, for the current development version, from a shell with
+exactly one archive in the candidate directory:
+
+```sh
+./.agents/bin/eng release-check --version 0.1.0 \
+  --artifact target/candidate/*.tar.gz --notes CHANGELOG.md --rollback docs/release.md
+```
+
+A local check can pass without authenticating a signature. Before publishing,
+require the SBOM, signature and provenance for the final bytes, validate them
+independently against the approved identity, and record any skipped checks.
+Unsigned checksums only detect mismatches against a trusted reference.
+
+## Promotion and recovery
+
+- Build the approved source in a separate trusted environment. Never promote
+  a PR runner's output. Make any required platform signing and notarization
+  part of the final build before computing release hashes. Rehearse the final
+  signed package. Bind provenance to those same bytes and the reviewed source.
+- Obtain explicit human authorization for the exact revision and digests before
+  tagging or publishing. Verify the downloaded bytes, signer, source revision,
+  SBOM and CLI smoke tests again on each supported target. Stop on any mismatch.
+- Keep the previous verified package and matching adapters. For a bad release,
+  pause rollout and notify owners. Preserve evidence and withdraw affected
+  downloads through the authorized channel. Verify the previous package's
+  identity and digest, restore it in a separate directory, switch the local
+  launcher and restart MCP clients. Recheck version, scans and a representative
+  audit. On first release, fall back to the last reviewed source build.
+- The CLI package installs no database, service or project migration. Retain
+  user configurations and audit contracts separately. A rollback must not
+  rewrite repositories or erase evidence. Rotate compromised credentials
+  through the responsible owner. Publish a corrected version only after a new
+  approval and verification cycle.

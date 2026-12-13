@@ -169,3 +169,7 @@ check-review: build-mcp
 check-github-review: build
 	@test -n "$$ALCHEMI_SANDBOX_IMAGE" && test -n "$$ALCHEMI_DOCKER_SOCKET" || { echo "Set the Node image ID and local Docker socket"; exit 2; }
 	node --test tools/github-review.test.mjs
+
+.PHONY: check-package
+check-package:
+	PATH="$(dir $(CARGO)):$$PATH" python3 tools/package_cli.py
