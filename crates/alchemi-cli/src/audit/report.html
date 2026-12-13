@@ -551,7 +551,11 @@ function transitionRows(t,check){
   return [["Before "+action,"before"],["After "+action,"after"],["Without "+action,"withoutAction"]]
     .map(([label,key])=>({label,key,status:check[key]}));
 }
-const reloadRows=[["New value","distinctStart"],["Before reload","beforeReload"],["After reload","afterReload"]];
+function reloadRows(check){
+  const rows=[["New value","distinctStart"],["Before reload","beforeReload"],["After reload","afterReload"]];
+  if(check.afterRestart)rows.push(["After restart","afterRestart"]);
+  return rows;
+}
 function observationTable(caption,rows) {
   const table=el("table",null,"scenario");
   table.append(el("caption",caption));
@@ -617,7 +621,7 @@ function scenarioView(s,journeys){
   }
   for(const [i,check] of (runs[0].reloadChecks??[]).entries()){
     group(s.steps[check.step-1].line,"Keep edit · Step "+check.step);
-    for(const [label,key] of reloadRows)result(null,label,j=>j.reloadChecks[i][key]);
+    for(const [label,key] of reloadRows(check))result(null,label,j=>j.reloadChecks[i][key]);
   }
   if(runs.some(j=>j.loadMs!==null)){
     const metric=(label,value,unit="",problem="failed")=>result(null,label,
@@ -717,7 +721,7 @@ function claim(r) {
       if(t)row.append(observationTable("Step "+t.step+" · Check the change",
         t.checks.flatMap(c=>transitionRows(t,c).map(r=>[c.assertion+" · "+r.label,r.status]))));
       for(const check of j.reloadChecks??[])row.append(observationTable("Step "+check.step+" · Keep edit",
-        reloadRows.map(([label,key])=>[label,check[key]])));
+        reloadRows(check).map(([label,key])=>[label,check[key]])));
       const kinds=list=>list.map(t=>t.by).join(" → ");
       const steps=j.selectors.steps.length?"Actions · "+kinds(j.selectors.steps)+"   /   ":"";
       row.append(el("small",steps+"Assertions · "+kinds(j.selectors.assertions)));

@@ -95,10 +95,12 @@ preserve original test identities across challenges, repairs and test generation
 For Python changes, run `make check-python` with the Python and pytest images, local socket and MCP dependencies.
 For workload scaling changes, run `make check-scaling` with the Node and Python images,
 local socket and locked MCP dependencies. See [ADR 0010](docs/decisions/0010-workload-scaling.md).
-For [reload checks](docs/decisions/0035-reload-checks.md), run
+For [reload checks](docs/decisions/0035-reload-checks.md) and
+[browser restarts](docs/decisions/0036-browser-restart.md), run
 `cargo test --locked -p alchemi-cli --test persistence`, `make check-persistence`,
 `make check-transitions check-browser check-scenarios check-repair check-mcp`.
-Keep entered values in the isolated runner and exclude reloads from the control.
+Keep entered values and browser profiles inside one disposable container per run.
+Use the same profile mode for the independent control and omit both revisits.
 For [browser transitions](docs/decisions/0034-browser-transitions.md), run
 `cargo test --locked -p alchemi-cli --test transitions`, `make check-transitions`,
 `make check-browser`, `make check-scenarios` and `make check-repair`. Keep both

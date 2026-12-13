@@ -234,16 +234,16 @@ async function explorePage(page, options, stats, size) {
   return {effect:before.digest === after.digest ? "unchanged" : "responded"};
 }
 
-async function run(browser, { files, page: entry, viewport, steps, targets, explore, probe, holdMs }) {
+async function run(openContext, { files, page: entry, viewport, steps, targets, explore, probe, holdMs }) {
   const mobile = viewport === "mobile";
   const size = mobile ? { width:390, height:844 } : { width:1440, height:900 };
-  const context = await browser.newContext({
+  const options = {
     viewport:size, isMobile:mobile, hasTouch:mobile, serviceWorkers:"block", acceptDownloads:false,
-  });
+  };
   const loaded = new Set();
   let missingPage = false;
   let blockedRequests = 0, pageErrors = 0, completedSteps = 0;
-  await context.route("**/*", async route => {
+  async function routeAsset(route) {
     const req = route.request();
     const url = new URL(req.url());
     let file;
@@ -260,17 +260,27 @@ async function run(browser, { files, page: entry, viewport, steps, targets, expl
     const body = type.startsWith("text/") || type === "image/svg+xml"
       ? Buffer.from(files[file]) : Buffer.from(files[file], "hex");
     return route.fulfill({ contentType:type, body });
-  });
-  await context.routeWebSocket("**/*", socket => {
-    blockedRequests++;
-    return socket.close();
-  });
-  const page = await context.newPage();
-  page.setDefaultTimeout(1100);
-  if (explore) page.on("download", () => blockedRequests++);
-  page.on("pageerror", () => pageErrors++);
-  page.on("dialog", dialog => { pageErrors++; return dialog.dismiss(); });
-  context.on("page", popup => { blockedRequests++; return popup.close(); });
+  }
+
+  // Register the same restrictions before visiting any project page in either process.
+  async function openPage() {
+    const context = await openContext(options);
+    await context.route("**/*", routeAsset);
+    await context.routeWebSocket("**/*", socket => {
+      blockedRequests++;
+      return socket.close();
+    });
+    const pages = context.pages();
+    if (pages.length > 1 || (pages.length && pages[0].url() !== "about:blank")) throw Error();
+    const tab = pages[0] ?? await context.newPage();
+    tab.setDefaultTimeout(1100);
+    if (explore) tab.on("download", () => blockedRequests++);
+    tab.on("pageerror", () => pageErrors++);
+    tab.on("dialog", dialog => { pageErrors++; return dialog.dismiss(); });
+    context.on("page", popup => { blockedRequests++; return popup.close(); });
+    return tab;
+  }
+  let page = await openPage();
   function target(selector) {
     if (selector.id !== undefined) return page.locator('css=[id="' + selector.id + '"]');
     if (selector.label !== undefined) return page.getByLabel(selector.label, {exact:true});
@@ -304,7 +314,7 @@ async function run(browser, { files, page: entry, viewport, steps, targets, expl
       switch (step.action) {
         case "fill": {
           const field = target(step);
-          if (step.verifyOnReload) {
+          if (step.verifyOnReload || step.verifyOnRestart) {
             await field.waitFor({state:"visible"});
             checks.push({step:completedSteps+1, distinctStart:await fieldCheck(field,step.value,false)});
           }
@@ -341,22 +351,30 @@ async function run(browser, { files, page: entry, viewport, steps, targets, expl
     async function sample(key) {
       for (const check of checks) {
         const step = steps[check.step-1];
+        if (key === "afterRestart" && !step.verifyOnRestart) continue;
         check[key] = page.url() === entryUrl && await fieldCheck(target(step),step.value,true);
       }
     }
-    await sample("beforeReload");
-    if (page.url() === entryUrl) {
+    async function revisit(key) {
       try {
-        const response = await page.reload({waitUntil:"load",timeout:2200});
-        if (response?.ok() && response.url() === entryUrl) {
-          await settle(page);
-          await sample("afterReload");
-          overflowPx = Math.max(overflowPx, await overflow());
-        }
+        const restart = key === "afterRestart";
+        if (restart) page = await openPage();
+        const navigation = {waitUntil:"load",timeout:2200};
+        const response = restart ? await page.goto(entryUrl,navigation) : await page.reload(navigation);
+        if (!response?.ok() || response.url() !== entryUrl) return false;
+        await settle(page);
+        await sample(key);
+        overflowPx = Math.max(overflowPx, await overflow());
+        return true;
       } catch {
-        // Preserve the main run. Never credit a partial reload.
-        for (const check of checks) delete check.afterReload;
+        // Keep earlier observations but never credit a partial sample.
+        for (const check of checks) delete check[key];
+        return false;
       }
+    }
+    await sample("beforeReload");
+    if (page.url() === entryUrl && await revisit("afterReload") && steps.some(s => s.verifyOnRestart)) {
+      await revisit("afterRestart");
     }
   }
   return { reloadChecks, before, elapsedMs, loadMs, overflowPx, completedSteps, stepProblem, assertionProblems, texts, pageErrors, blockedRequests, loaded:[...loaded], ...measurements };
@@ -364,11 +382,23 @@ async function run(browser, { files, page: entry, viewport, steps, targets, expl
 
 async function main() {
   const request = JSON.parse(fs.readFileSync(0, "utf8"));
-  const browser = await chromium.launch({executablePath:"/usr/bin/chromium", timeout:3500});
+  const launch = {executablePath:"/usr/bin/chromium", timeout:3500};
+  let active;
+  async function openContext(options) {
+    if (request.persistentProfile) {
+      // Closing a persistent context shuts down Chromium. Only the container's
+      // private tmpfs profile survives. Never export or inject storage state.
+      if (active) await active.close();
+      active = await chromium.launchPersistentContext("/work/profile", {...launch, ...options});
+      return active;
+    }
+    active = await chromium.launch(launch);
+    return active.newContext(options);
+  }
   try {
-    const reply = await run(browser, request);
+    const reply = await run(openContext, request);
     fs.writeFileSync(1, JSON.stringify(reply));
-  } finally { await browser.close(); }
+  } finally { await active?.close(); }
 }
 
 setTimeout(() => process.exit(124), 8500).unref();

@@ -21,7 +21,7 @@ header,footer,.row,nav,.stats,.item,.tools{display:flex;align-items:center;gap:1
 header,footer{justify-content:space-between}
 header{height:88px}
 .brand{display:inline-flex;align-items:center;gap:10px;font-size:21px;font-weight:650;letter-spacing:-.85px}
-.brand svg{height:34px;width:34px;filter:drop-shadow(0 3px 5px #0004)}
+.brand svg{height:42px;width:42px;filter:drop-shadow(0 2px 4px #0006)}
 small,.mono,code,.tag{font:12px/1.55 var(--mono);letter-spacing:0}
 small,footer,.muted{color:var(--quiet)}
 header small{margin-right:auto;border-left:1px solid var(--rim);padding-left:17px;margin-left:4px;font-size:11px;letter-spacing:.035em}
@@ -140,7 +140,7 @@ footer{flex-wrap:wrap;margin:34px auto 0;padding-bottom:38px;font-size:13px}
   .stats,#comparison{padding:13px 12px;gap:8px}
   .stat{font-size:12px}
   .brand{font-size:19px;gap:8px}
-  .brand svg{width:31px;height:31px}
+  .brand svg{width:36px;height:36px}
   #print{padding-inline:13px}
   nav button{padding-inline:3px;font-size:12px}
   .tools input{flex-basis:100%}
@@ -160,5 +160,6 @@ footer{flex-wrap:wrap;margin:34px auto 0;padding-bottom:38px;font-size:13px}
   main,header,footer{padding-inline:0}
   header small{display:block}
   header{height:60px}
-  .tag,.bar,.level svg{print-color-adjust:exact}
+  .brand svg{filter:none}
+  .tag,.bar,.level svg,.brand svg{print-color-adjust:exact}
 }

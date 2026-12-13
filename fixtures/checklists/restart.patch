@@ -1,0 +1,5 @@
+--- a/draft.mjs
++++ b/draft.mjs
+@@ -4 +4 @@
+-const drafts = sessionStorage;
++const drafts = localStorage;

@@ -263,3 +263,141 @@ button.onclick=()=>{
     assert_eq!(stopped[0]["distinctStart"], "unverified");
     assert_eq!(stopped[1]["afterReload"], "unverified");
 }
+
+#[test]
+fn restart_is_an_explicit_stronger_contract_with_no_static_credit() {
+    let dir = site();
+    let root = dir.path();
+    let list = fixture("checklists/restart.md");
+    let path = list.to_str().unwrap();
+    let mut draft = parse(run(
+        root,
+        "audit",
+        &["--checklist", path, "--draft"],
+        false,
+        0,
+    ));
+    let fill = &draft["requirements"][0]["journeys"][0]["steps"][0];
+    assert_eq!(fill["verifyOnRestart"], true);
+    assert!(fill.get("verifyOnReload").is_none());
+    let report = parse(run(
+        root,
+        "audit",
+        &["--checklist", path, "--format", "json"],
+        false,
+        2,
+    ));
+    assert_eq!(
+        report["checklist"]["entries"][0]["scenarios"][0]["steps"][0]["verifyOnRestart"],
+        true
+    );
+    for j in report["requirements"][0]["journeys"].as_array().unwrap() {
+        assert_eq!(j["reloadChecks"][0]["afterRestart"], "unverified");
+        assert_eq!(j["status"], "unverified");
+    }
+    let snapshot = parse(audit(root, &draft, false, 2))["snapshotId"].clone();
+    let step = &mut draft["requirements"][0]["journeys"][0]["steps"][0];
+    step["verifyOnReload"] = json!(true);
+    assert!(audit(root, &draft, false, 2).is_empty());
+    draft["requirements"][0]["journeys"][0]["steps"][0]["verifyOnRestart"] = json!(false);
+    assert_ne!(parse(audit(root, &draft, false, 2))["snapshotId"], snapshot);
+    for bad in [Value::Null, json!("true"), json!(0)] {
+        let doc = document(
+            json!([{"action":"fill","id":"title","value":"PRIVATE_input","verifyOnRestart":bad}]),
+            json!([{"id":"message","text":"ok"}]),
+        );
+        assert!(audit(root, &doc, false, 2).is_empty());
+    }
+}
+
+#[test]
+#[ignore = "uses the pinned isolated browser"]
+fn session_storage_passes_reload_but_fails_a_new_browser_visit() {
+    let dir = site();
+    let root = dir.path();
+    fs::copy(fixture("checklists/session.mjs"), root.join("draft.mjs")).unwrap();
+    let list = fixture("checklists/restart.md");
+    let path = list.to_str().unwrap();
+    let text = run(
+        root,
+        "audit",
+        &["--checklist", path, "--format", "text"],
+        true,
+        1,
+    );
+    assert_eq!(
+        text.matches("After reload Passed   After restart Failed")
+            .count(),
+        2
+    );
+    assert_eq!(text.matches("Failed restart check at line 7").count(), 2);
+    assert!(!text.contains("Spring notes"));
+    let html = run(
+        root,
+        "audit",
+        &["--checklist", path, "--format", "html"],
+        true,
+        1,
+    );
+    assert!(html.contains("After restart") && !html.contains("Spring notes"));
+    assert!(html.contains(include_str!("../../../assets/icon.svg").trim()));
+    assert!(!html.contains("<image ") && html.contains("default-src 'none'"));
+}
+
+#[test]
+#[ignore = "uses the pinned isolated browser"]
+fn restart_checks_are_selective_isolated_and_still_offline() {
+    let dir = site();
+    let root = dir.path();
+    let page = fs::read_to_string(root.join("index.html"))
+        .unwrap()
+        .replace(
+            "<button>",
+            "<label>Body<textarea id=\"body\"></textarea></label><button>",
+        );
+    fs::write(root.join("index.html"), page).unwrap();
+    let doc = document(
+        json!([
+            {"action":"fill","label":"Title","value":"PRIVATE_one","verifyOnRestart":true},
+            {"action":"fill","id":"body","value":"PRIVATE_two","verifyOnReload":true},
+            {"action":"click","role":"button","name":"Save draft"}
+        ]),
+        json!([{"role":"status","text":"Saved"}]),
+    );
+    let js = r#"
+const field=document.querySelector("input"), notes=document.querySelector("textarea");
+field.value=localStorage.title??"";
+notes.value=sessionStorage.body??"";
+document.querySelector("button").onclick=()=>{
+  localStorage.title=field.value;
+  sessionStorage.body=notes.value;
+};
+if(field.value && !notes.value) {
+  import("./restart.mjs");
+}
+"#;
+    fs::write(root.join("draft.mjs"), js).unwrap();
+    let check = |script: &str, code| {
+        fs::write(root.join("restart.mjs"), script).unwrap();
+        let reply = parse(audit(root, &doc, true, code));
+        reply["requirements"][0]["journeys"][0].clone()
+    };
+    let good = check("", 0);
+    assert_eq!(good["reloadChecks"][0]["afterRestart"], "passed");
+    assert_eq!(good["reloadChecks"][1]["afterReload"], "passed");
+    assert!(good["reloadChecks"][1].get("afterRestart").is_none());
+    assert!(
+        good["loadedAssets"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("restart.mjs"))
+    );
+    let blocked = check("fetch('/PRIVATE_missing').catch(()=>{});", 2);
+    assert_eq!(blocked["blockedRequests"], 1);
+    assert_eq!(blocked["status"], "unverified");
+    let broken = check("throw Error('PRIVATE_error');", 1);
+    assert_eq!(broken["pageErrors"], 1);
+    assert_eq!(broken["status"], "failed");
+    let moved = check("history.replaceState(null,'','#PRIVATE_route');", 1);
+    assert_eq!(moved["reloadChecks"][0]["afterRestart"], "failed");
+}

@@ -401,6 +401,8 @@ pub struct ChecklistScenario {
 pub struct ChecklistStep {
     #[serde(rename = "verifyOnReload", skip_serializing_if = "std::ops::Not::not")]
     pub verify_on_reload: bool,
+    #[serde(rename = "verifyOnRestart", skip_serializing_if = "std::ops::Not::not")]
+    pub verify_on_restart: bool,
     pub line: usize,
     pub action: &'static str,
 }

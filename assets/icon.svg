@@ -1,13 +1,41 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none" aria-hidden="true">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 144 144" fill="none" aria-hidden="true">
   <defs>
-    <linearGradient id="glass" x2=".8" y2="1">
-      <stop stop-color="#656971"/><stop offset=".46" stop-color="#282b31"/><stop offset="1" stop-color="#14161a"/>
+    <linearGradient id="alchemi-edge" x1="0" x2=".28" y2="1">
+      <stop stop-color="#fff"/><stop offset=".2" stop-color="#7c7e84"/>
+      <stop offset=".38" stop-color="#f8f8fa"/><stop offset=".64" stop-color="#74777e"/>
+      <stop offset=".86" stop-color="#e6e6e8"/><stop offset="1" stop-color="#929398"/>
     </linearGradient>
-    <linearGradient id="metal" x1="0" y1="0" x2=".8" y2="1">
-      <stop stop-color="#fff"/><stop offset=".5" stop-color="#e4e6eb"/><stop offset="1" stop-color="#9298a2"/>
+    <linearGradient id="alchemi-silver" x1=".26" x2=".76" y2="1">
+      <stop stop-color="#b3b3b7"/><stop offset=".15" stop-color="#fafafa"/>
+      <stop offset=".33" stop-color="#dcdcdf"/><stop offset=".62" stop-color="#b5b5b9"/>
+      <stop offset=".88" stop-color="#ececef"/><stop offset="1" stop-color="#bbbcc0"/>
     </linearGradient>
+    <radialGradient id="alchemi-bead" cx=".49" cy=".59" r=".59">
+      <stop stop-color="#f6f6f7"/><stop offset=".58" stop-color="#c5c6ca"/>
+      <stop offset=".8" stop-color="#8f9096"/><stop offset=".93" stop-color="#f9fafb"/>
+      <stop offset="1" stop-color="#9d9ea2"/>
+    </radialGradient>
+    <path id="alchemi-frame" d="M72 10 133 118H11Z"/>
+    <circle id="alchemi-orbit" cx="72" cy="79" r="52.5"/>
   </defs>
-  <rect x="1" y="1" width="62" height="62" rx="18" fill="url(#glass)" stroke="url(#metal)" stroke-opacity=".62" stroke-width="2"/>
-  <path d="M12 49 29 15Q32 9 35 15L52 49H44L32 24 20 49Z" fill="url(#metal)"/>
-  <path d="M32 36 39 49H25Z" fill="#ffda91"/>
+  <g stroke-linejoin="round">
+    <g stroke="#484950" stroke-width="11.9" opacity=".68">
+      <use href="#alchemi-orbit"/><use href="#alchemi-frame"/>
+    </g>
+    <g stroke="url(#alchemi-edge)" stroke-width="11">
+      <use href="#alchemi-orbit"/><use href="#alchemi-frame"/>
+    </g>
+    <use href="#alchemi-orbit" stroke="url(#alchemi-silver)" stroke-width="8.6"/>
+    <circle cx="72" cy="79" r="56.8" stroke="#fff" opacity=".46"/>
+    <circle cx="72" cy="79" r="48.5" stroke="#fff" opacity=".65"/>
+    <use href="#alchemi-frame" stroke="url(#alchemi-silver)" stroke-width="7.6"/>
+    <path d="M68.5 8Q72 2 75.5 8L136 116Q139 122 133 122H11Q5 122 8 116Z" stroke="#fff" opacity=".65"/>
+    <path d="M72 17 127 115H17Z" stroke="#fff" opacity=".62"/>
+  </g>
+  <path d="M46 81Q47 75 49 81C54 101 90 101 95 81Q97 75 98 81C100 117 44 117 46 81Z"
+        fill="url(#alchemi-silver)" stroke="url(#alchemi-edge)" stroke-width="1.5"/>
+  <path d="M47 85C50 113 94 113 97 85" stroke="#fff" opacity=".76"/>
+  <circle cx="72" cy="73" r="15" fill="url(#alchemi-bead)" stroke="url(#alchemi-edge)" stroke-width="1.5"/>
+  <path d="M63 63Q72 55 81 63L77 68Q72 67 67 68Z" fill="#fff" opacity=".53"/>
+  <path d="M60 77Q64 88 77 86" stroke="#fff" stroke-width="1.4" stroke-linecap="round"/>
 </svg>

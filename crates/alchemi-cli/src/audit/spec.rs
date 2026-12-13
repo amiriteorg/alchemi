@@ -501,7 +501,11 @@ fn validate_journey(journey: &alchemi_core::journey::Journey) -> Result<()> {
                 !marked.contains(&fill.target),
                 "cannot overwrite an input marked for reload"
             );
-            if fill.verify_on_reload {
+            ensure!(
+                !(fill.verify_on_reload && fill.verify_on_restart),
+                "restart already includes the reload check"
+            );
+            if step.persistence().is_some() {
                 ensure!(
                     !fill.value.trim().is_empty(),
                     "reload checks require a nonempty value"

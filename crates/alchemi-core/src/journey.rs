@@ -64,6 +64,12 @@ pub struct Fill {
         skip_serializing_if = "std::ops::Not::not"
     )]
     pub verify_on_reload: bool,
+    #[serde(
+        rename = "verifyOnRestart",
+        default,
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub verify_on_restart: bool,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -76,6 +82,13 @@ pub enum Step {
 }
 
 impl Step {
+    pub fn persistence(&self) -> Option<&Fill> {
+        match self {
+            Self::Fill(f) if f.verify_on_reload || f.verify_on_restart => Some(f),
+            _ => None,
+        }
+    }
+
     pub fn target(&self) -> Option<&Target> {
         match self {
             Self::Fill(fill) => Some(&fill.target),
@@ -139,12 +152,15 @@ impl Journey {
         self.steps
             .iter()
             .enumerate()
-            .filter(|(_, s)| matches!(s, Step::Fill(f) if f.verify_on_reload))
-            .map(|(i, _)| ReloadCheck {
-                step: i + 1,
-                distinct_start: Status::Unverified,
-                before_reload: Status::Unverified,
-                after_reload: Status::Unverified,
+            .filter_map(|(i, step)| {
+                let fill = step.persistence()?;
+                Some(ReloadCheck {
+                    step: i + 1,
+                    distinct_start: Status::Unverified,
+                    before_reload: Status::Unverified,
+                    after_reload: Status::Unverified,
+                    after_restart: fill.verify_on_restart.then_some(Status::Unverified),
+                })
             })
             .collect()
     }
@@ -226,10 +242,7 @@ impl Journey {
             .map(|a| selector(a.target.kind()))
             .collect();
         (self.changes()
-            || self
-                .steps
-                .iter()
-                .any(|s| matches!(s, Step::Fill(f) if f.verify_on_reload))
+            || self.steps.iter().any(|s| s.persistence().is_some())
             || steps
                 .iter()
                 .chain(&assertions)
@@ -245,6 +258,8 @@ pub struct ReloadCheck {
     pub distinct_start: Status,
     pub before_reload: Status,
     pub after_reload: Status,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub after_restart: Option<Status>,
 }
 
 #[derive(Serialize)]

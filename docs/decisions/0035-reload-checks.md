@@ -63,6 +63,9 @@ caused the write, that later asynchronous updates preserve the value, or
 that data is durable across sessions. Test several distinct inputs to
 reduce the chance of a hardcoded response.
 
+[ADR 0036](0036-browser-restart.md) adds an optional second observation
+after closing and relaunching Chromium.
+
 ## Verification and rollback
 
 Run `cargo test --locked -p alchemi-cli --test persistence`,

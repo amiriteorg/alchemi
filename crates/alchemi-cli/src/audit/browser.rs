@@ -44,6 +44,7 @@ struct ReloadSample {
     distinct_start: bool,
     before_reload: bool,
     after_reload: Option<bool>,
+    after_restart: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -70,7 +71,12 @@ struct Reply {
 
 type Assets<'a> = BTreeMap<&'a str, &'a str>;
 
-fn request(j: &Journey, files: &Assets) -> serde_json::Value {
+struct Control<'a> {
+    primary: &'a Journey,
+    hold_ms: u32,
+}
+
+fn request(j: &Journey, files: &Assets, control: Option<Control<'_>>) -> serde_json::Value {
     let mut data = serde_json::json!({
         "files":files,"page":j.page,"viewport":j.viewport,"steps":j.steps,
         "targets":j.expect.iter().map(|e|&e.target).collect::<Vec<_>>(),
@@ -78,14 +84,30 @@ fn request(j: &Journey, files: &Assets) -> serde_json::Value {
     if let Some(t) = j.transition() {
         data["probe"] = serde_json::json!({"index":t.step-1,"targets":t.checks.iter().map(|c|c.assertion-1).collect::<Vec<_>>()});
     }
+    // Give the replay the same browser mode, always with an independent, empty profile.
+    let primary = if let Some(control) = control {
+        data["holdMs"] = control.hold_ms.into();
+        control.primary
+    } else {
+        j
+    };
+    if primary
+        .steps
+        .iter()
+        .any(|s| s.persistence().is_some_and(|f| f.verify_on_restart))
+    {
+        data["persistentProfile"] = true.into();
+    }
     data
 }
 
-fn collect(j: &Journey, files: &Assets, runner: &Runner, hold: Option<u32>) -> Option<Reply> {
-    let mut data = request(j, files);
-    if let Some(ms) = hold {
-        data["holdMs"] = ms.into();
-    }
+fn collect(
+    j: &Journey,
+    files: &Assets,
+    runner: &Runner,
+    control: Option<Control<'_>>,
+) -> Option<Reply> {
+    let data = request(j, files, control);
     let bytes = runner.journey(&data.to_string()).ok()?;
     let reply: Reply = serde_json::from_slice(&bytes).ok()?;
     let probe = j
@@ -96,10 +118,16 @@ fn collect(j: &Journey, files: &Assets, runner: &Runner, hold: Option<u32>) -> O
     } else {
         vec![]
     };
+    let restarted = reply
+        .reload_checks
+        .iter()
+        .any(|sample| sample.after_restart.is_some());
     (reply.completed_steps <= j.steps.len()
         && reply.reload_checks.len() == checks.len()
         && reply.reload_checks.iter().zip(checks).all(|(sample, c)| {
             sample.step == c.step
+                && sample.after_restart.is_some() == (restarted && c.after_restart.is_some())
+                && (!restarted || sample.after_reload.is_some())
                 && sample.after_reload.is_some() == reply.reload_checks[0].after_reload.is_some()
         })
         && reply.before.as_ref().map(Vec::len) == probe.as_ref().map(|t| t.checks.len())
@@ -297,6 +325,18 @@ pub(super) fn observe(
         check.before_reload = status(sample.before_reload);
         check.after_reload = sample.after_reload.map_or(Status::Unverified, status);
         let step = check.step;
+        if let Some(ok) = sample.after_restart {
+            check.after_restart = Some(status(ok));
+            if !ok {
+                add(
+                    Priority::Blocker,
+                    "browser.restart",
+                    "The edit was missing after restarting the browser",
+                    format!("Step {step} could not recover the entered value on a new visit."),
+                    "Check for session-only storage and confirm the editor restores saved data on startup.",
+                );
+            }
+        }
         if !sample.distinct_start {
             add(
                 Priority::Blocker,
@@ -454,6 +494,13 @@ pub(super) fn observe(
     {
         result.evidence =
             "No complete reload sample. Check navigation and browser timeouts.".into();
+    } else if result
+        .reload_checks
+        .iter()
+        .any(|c| c.after_restart == Some(Status::Unverified))
+    {
+        result.evidence =
+            "No complete browser restart sample. Check the image, profile and deadline.".into();
     } else if missing_control {
         result.evidence =
             "No usable replay without the action. Check the browser, requests and control duration."
@@ -472,7 +519,13 @@ pub(super) fn observe(
         } else {
             "Visible results matched. No blocking browser findings.".into()
         };
-        if !result.reload_checks.is_empty() {
+        if result
+            .reload_checks
+            .iter()
+            .any(|c| c.after_restart.is_some())
+        {
+            result.evidence.push_str(" All marked edits survived reload. Restart checks passed in a new browser process.");
+        } else if !result.reload_checks.is_empty() {
             result
                 .evidence
                 .push_str(" Entered values survived one reload.");
@@ -491,7 +544,7 @@ mod tests {
             "steps":[{"action":"fill","label":"People","value":"3"}],
             "expect":[{"role":"status","name":"Total","text":"PRIVATE_answer"},{"id":"details","text":"PRIVATE_summary"}]
         })).unwrap();
-        let data = request(&j, &Assets::new());
+        let data = request(&j, &Assets::new(), None);
         assert_eq!(
             data["targets"],
             serde_json::json!([{"role":"status","name":"Total"},{"id":"details"}])

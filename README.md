@@ -1,4 +1,4 @@
-<img src="assets/icon.svg" width="56" height="56" alt="">
+<img src="assets/icon.svg" width="72" height="72" alt="">
 
 # Alchemi
 
@@ -14,7 +14,7 @@ The default scan checks JavaScript, TypeScript, JSX, and TSX locally with Tree-s
 | A suggested edit on a pull request | [Test one inline suggestion](#verify-an-inline-suggestion) and compare the original, edit and repeat. |
 | A web feature with acceptance criteria | [Test the same flow on desktop and mobile](#test-a-browser-flow-from-a-checklist) directly from Markdown. |
 | A button that looks successful even when broken | [Check the result before, after and without the action](#verify-that-an-action-changes-the-result). |
-| A save confirmation | [Check that the edit survives reload](#check-that-a-saved-edit-survives-reload). |
+| A save confirmation | Check the edit after a [reload](#check-that-a-saved-edit-survives-reload) or a [browser restart](#check-a-new-visit-after-restarting-the-browser). |
 | A form with no stable element IDs | [Check labels, buttons and displayed results](#check-a-page-without-html-ids) on both screens. |
 | A generated site with no test plan | [Explore pages and controls](#explore-a-site-without-a-contract) on phone and desktop. |
 | A product brief, checklist or README | [Audit](#audit-a-generated-project) the [README promises](#check-readme-promises), [checklist](#audit-the-original-checklist) and [documented calls](#check-readme-examples). |
@@ -1029,6 +1029,53 @@ and again after a single reload. Reports show the results without
 the field contents. The same check works for autosave. It establishes
 [one reload in the same tab](docs/decisions/0035-reload-checks.md).
 A new session or a server write needs separate evidence.
+
+### Check a new visit after restarting the browser
+
+An editor can keep a draft in the current tab and lose it as soon as the
+user closes the browser. Use `and verify on restart` on the fill step in a
+[checklist](fixtures/checklists/restart.md), or `"verifyOnRestart":true`
+in JSON. This includes the reload check.
+
+```text
+When I fill label "Title" with "Spring notes" and verify on restart
+And I click button "Save draft"
+Then status "Draft state" changes from "Unsaved" to "Saved"
+```
+
+With the [browser image and socket](#check-behavior-in-a-browser), try the
+[session-only editor](fixtures/checklists/session.mjs) on a disposable copy.
+
+```sh
+sample=$(mktemp -d)
+cp -R fixtures/save-draft "$sample/editor"
+cp fixtures/checklists/session.mjs "$sample/editor/draft.mjs"
+check_visit() {
+  operation=$1
+  shift
+  ./target/release/alchemi "$operation" "$sample/editor" \
+    --sandbox-image "$ALCHEMI_BROWSER_IMAGE" --docker-socket "$ALCHEMI_DOCKER_SOCKET" "$@"
+}
+check_visit audit --checklist fixtures/checklists/restore.md
+check_visit audit --checklist fixtures/checklists/restart.md --format html > "$sample/failed.html" || test $? = 1
+check_visit repair --checklist fixtures/checklists/restart.md \
+  --patch fixtures/checklists/restart.patch --format patch > "$sample/fix.patch"
+git -C "$sample/editor" apply "$sample/fix.patch"
+check_visit audit --checklist fixtures/checklists/restart.md --format html > "$sample/passed.html"
+echo "$sample"
+```
+
+The first audit passes. Open `failed.html` in the printed folder and select
+**View checks**. Both screens pass **After reload** and fail **After restart**.
+In `passed.html` the editor recovers the draft on both screens. The proposed
+fix uses local storage for this example. Choose storage appropriate for
+the data in your own application.
+
+Alchemi closes Chromium, launches a new process with the same temporary
+profile and opens the entry page without replaying the input. The profile
+stays inside one offline container. This checks [one new visit](docs/decisions/0036-browser-restart.md)
+on the same device. Cross-device sync, server persistence and long-term
+retention need separate evidence.
 
 ### Explore a site without a contract
 

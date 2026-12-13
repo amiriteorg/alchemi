@@ -53,10 +53,12 @@ fn one_target(text: &str) -> Option<Target> {
 fn step(text: &str) -> Option<Step> {
     if let Some(s) = text.strip_prefix("fill ") {
         let (target, rest) = target(s)?;
-        let stripped = rest.strip_suffix(" and verify on reload");
-        let rest = stripped.unwrap_or(rest);
+        let reload = rest.strip_suffix(" and verify on reload");
+        let restart = rest.strip_suffix(" and verify on restart");
+        let rest = reload.or(restart).unwrap_or(rest);
         Some(Step::Fill(Fill {
-            verify_on_reload: stripped.is_some(),
+            verify_on_reload: reload.is_some(),
+            verify_on_restart: restart.is_some(),
             target,
             value: literal(rest.strip_prefix(" with ")?)?,
         }))
@@ -138,6 +140,7 @@ pub(super) fn parse<'a>(
             ensure!(journey.steps.len() < 16, "too many actions at line {n}");
             trace.steps.push(ChecklistStep {
                 verify_on_reload: matches!(&action, Step::Fill(f) if f.verify_on_reload),
+                verify_on_restart: matches!(&action, Step::Fill(f) if f.verify_on_restart),
                 line: n,
                 action: match action {
                     Step::Fill(_) => "fill",
