@@ -1,0 +1,46 @@
+{
+  "schema": "eng-config/v1",
+  "project": "alchemi",
+  "commands": {
+    "fast": [
+      {
+        "name": "format, lint and test",
+        "run": "make check"
+      }
+    ],
+    "full": [
+      {
+        "name": "format, lint and test",
+        "run": "make check"
+      },
+      {
+        "name": "release build",
+        "run": "make build"
+      }
+    ]
+  },
+  "security": {
+    "required": [
+      "gitleaks",
+      "semgrep"
+    ],
+    "optional": [
+      "osv-scanner",
+      "actionlint"
+    ],
+    "gitleaks_config": ".agents/config/gitleaks.toml",
+    "semgrep_config": ".agents/config/semgrep.yml",
+    "gitleaks_history": false,
+    "timeout": 600
+  },
+  "budgets": {
+    "fast_seconds": 300,
+    "full_seconds": 1800
+  },
+  "parallel": {
+    "max_worktrees": 4
+  },
+  "impact": {
+    "base": "origin/main"
+  }
+}
