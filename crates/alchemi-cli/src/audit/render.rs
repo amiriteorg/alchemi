@@ -7,19 +7,28 @@ pub(super) fn print(a: &Audit, format: Format) -> Result<()> {
     match format {
         Format::Json => serde_json::to_writer_pretty(&mut out, a)?,
         Format::Text => text(&mut out, a)?,
-        Format::Html => {
-            // A fresh token keeps the two inline assets independent of repository data.
-            let temp = tempfile::Builder::new()
-                .prefix("")
-                .rand_bytes(32)
-                .tempdir()?;
-            let nonce = temp.path().file_name().unwrap().to_string_lossy();
-            let page = include_str!("report.html").replace("@NONCE@", &nonce);
-            let data = serde_json::to_string(a)?.replace('<', "\\u003c");
-            out.write_all(page.replace("@DATA@", &data).as_bytes())?;
-        }
+        Format::Html => html(&mut out, include_str!("report.html"), a)?,
     }
     writeln!(out)?;
+    Ok(())
+}
+
+pub(super) fn html(
+    out: &mut impl Write,
+    template: &str,
+    data: &impl serde::Serialize,
+) -> Result<()> {
+    let temp = tempfile::Builder::new()
+        .prefix("")
+        .rand_bytes(32)
+        .tempdir()?;
+    let nonce = temp.path().file_name().unwrap().to_string_lossy();
+    let page = template
+        .replace("@NONCE@", &nonce)
+        .replace("@STYLE@", include_str!("report.css"));
+    // Repository data is inserted last, as inert JSON. Never interpolate in executable script.
+    let encoded = serde_json::to_string(data)?.replace('<', "\\u003c");
+    out.write_all(page.replace("@DATA@", &encoded).as_bytes())?;
     Ok(())
 }
 
