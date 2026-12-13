@@ -52,7 +52,10 @@ def build(tmp, args):
              f"osv-scanner_linux_{arch}", context / "osv-scanner", osv_hash)
     recipe = "Swift.Dockerfile" if args.swift else "Dockerfile"
     shutil.copyfile(HERE / recipe, context / "Dockerfile")
-    if not args.swift:
+    if args.swift:
+        for helper in ("apple.swift", "apple.py"):
+            shutil.copyfile(HERE / helper, context / helper)
+    else:
         policy = FIXTURES if args.fixture else HERE
         shutil.copyfile(args.rules or policy / "semgrep.yml", context / "semgrep.yml")
         shutil.copyfile(policy / "gitleaks.toml", context / "gitleaks.toml")
@@ -84,7 +87,7 @@ if __name__ == "__main__":
     source.add_argument("--fixture", action="store_true", help="use synthetic test policy only")
     source.add_argument("--database", type=Path, help="trusted local OSV cache directory")
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--swift", action="store_true", help="build a SwiftLint and OSV image")
+    mode.add_argument("--swift", action="store_true", help="build an Apple static, SwiftLint and OSV image")
     mode.add_argument("--rules", type=Path,
                         help="trusted local Semgrep rules file")
     with tempfile.TemporaryDirectory() as work:

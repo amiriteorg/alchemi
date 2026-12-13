@@ -81,6 +81,7 @@ impl Analyzers {
     pub fn selected(&self) -> Vec<&'static str> {
         [
             ("typescript", self.typescript.is_some()),
+            ("apple", self.local.has(Tool::Apple)),
             (
                 "gitleaks",
                 self.gitleaks_report.is_some() || self.local.has(Tool::Gitleaks),
