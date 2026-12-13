@@ -31,6 +31,7 @@ version = "0.1.0"
 dependencies = [
  "alchemi-adapters",
  "alchemi-core",
+ "alchemi-graph",
  "anyhow",
  "clap",
  "ignore",
@@ -48,6 +49,13 @@ dependencies = [
  "serde_json",
  "sha2",
  "toml",
+]
+
+[[package]]
+name = "alchemi-graph"
+version = "0.1.0"
+dependencies = [
+ "alchemi-core",
 ]
 
 [[package]]
