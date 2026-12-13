@@ -42,20 +42,20 @@ details[open]{padding-bottom:18px}
 </style>
 </head>
 <body>
-<header><b class="brand">@MARK@Alchemi</b><small id="snapshot"></small><button id="print">@PRINT_ICON@Print report</button></header>
+<header><b class="brand">@MARK@Alchemi</b><small id="snapshot"></small>@REPORT_ACTIONS@</header>
 <main>
-<section class="hero">
+<section class="hero" id="report-top" data-jump="Summary">
 <div><div class="eyebrow" id="verdict"></div><h1 id="headline"></h1><p id="reason"></p></div>
 <div id="comparison"></div>
 </section>
 <noscript>Enable local JavaScript or request text output.</noscript>
-<section id="locations" aria-label="Review locations" hidden></section>
-<section id="generated" hidden>
+<section id="locations" data-jump="Locations" aria-label="Review locations" hidden></section>
+<section id="generated" data-jump="Tests" hidden>
 <h2 id="testTitle"></h2>
 <div id="tests" class="results"></div>
 </section>
 <div class="row head">
-<h2 id="sample">Mutation sample</h2>
+<h2 id="sample" data-jump="Trials">Mutation sample</h2>
 <select id="filter" aria-label="Filter changes">
 <option value="all">All changes</option>
 <option value="new">New detections</option>
@@ -66,7 +66,7 @@ details[open]{padding-bottom:18px}
 </div>
 <p class="muted" id="selection" aria-live="polite"></p>
 <div id="trials"></div>
-<details id="facts">
+<details id="facts" data-jump="Evidence">
 <summary class="row">Verification details</summary>
 <p>Each completed mutation ran twice. An example that failed both times while the original tests passed identifies a confirmed gap. A surviving change without such an example needs review.</p>
 <p id="controls">To check that the project runs each new test, Alchemi reversed one assertion at a time. Each reversal should fail twice on the original code. On a changed version, reversing its affected assertions should restore two passing runs.</p>
@@ -170,5 +170,6 @@ window.onbeforeprint=()=>{
 };
 window.onafterprint=()=>restore?.();
 </script>
+<script nonce="@NONCE@">@NAVIGATION@</script>
 </body>
 </html>

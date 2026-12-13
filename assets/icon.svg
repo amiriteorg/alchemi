@@ -1,25 +1,25 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 144 144" fill="none" aria-hidden="true">
   <defs>
     <linearGradient id="alchemi-edge" x1="0" x2=".28" y2="1">
-      <stop stop-color="#fff"/><stop offset=".2" stop-color="#7c7e84"/>
-      <stop offset=".38" stop-color="#f8f8fa"/><stop offset=".64" stop-color="#74777e"/>
-      <stop offset=".86" stop-color="#e6e6e8"/><stop offset="1" stop-color="#929398"/>
+      <stop stop-color="#fff"/><stop offset=".2" stop-color="#6a8895"/>
+      <stop offset=".38" stop-color="#f2fdff"/><stop offset=".64" stop-color="#577887"/>
+      <stop offset=".86" stop-color="#e2f6fe"/><stop offset="1" stop-color="#789aa8"/>
     </linearGradient>
     <linearGradient id="alchemi-silver" x1=".26" x2=".76" y2="1">
-      <stop stop-color="#b3b3b7"/><stop offset=".15" stop-color="#fafafa"/>
-      <stop offset=".33" stop-color="#dcdcdf"/><stop offset=".62" stop-color="#b5b5b9"/>
-      <stop offset=".88" stop-color="#ececef"/><stop offset="1" stop-color="#bbbcc0"/>
+      <stop stop-color="#a5beca"/><stop offset=".15" stop-color="#f6fcff"/>
+      <stop offset=".33" stop-color="#dbeaf0"/><stop offset=".62" stop-color="#a4bdca"/>
+      <stop offset=".88" stop-color="#edf7fa"/><stop offset="1" stop-color="#b1c8d1"/>
     </linearGradient>
     <radialGradient id="alchemi-bead" cx=".49" cy=".59" r=".59">
-      <stop stop-color="#f6f6f7"/><stop offset=".58" stop-color="#c5c6ca"/>
-      <stop offset=".8" stop-color="#8f9096"/><stop offset=".93" stop-color="#f9fafb"/>
-      <stop offset="1" stop-color="#9d9ea2"/>
+      <stop stop-color="#f2fcff"/><stop offset=".58" stop-color="#bfd5de"/>
+      <stop offset=".8" stop-color="#7899aa"/><stop offset=".93" stop-color="#f8fdff"/>
+      <stop offset="1" stop-color="#8ca5b0"/>
     </radialGradient>
     <path id="alchemi-frame" d="M72 10 133 118H11Z"/>
     <circle id="alchemi-orbit" cx="72" cy="79" r="52.5"/>
   </defs>
   <g stroke-linejoin="round">
-    <g stroke="#484950" stroke-width="11.9" opacity=".68">
+    <g stroke="#3d5a67" stroke-width="11.9" opacity=".68">
       <use href="#alchemi-orbit"/><use href="#alchemi-frame"/>
     </g>
     <g stroke="url(#alchemi-edge)" stroke-width="11">

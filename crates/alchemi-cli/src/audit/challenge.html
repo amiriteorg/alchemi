@@ -42,16 +42,16 @@ summary .mono{font-size:13px}
 </style>
 </head>
 <body>
-<header><b class="brand">@MARK@Alchemi</b><small id="snapshot"></small><button id="print">@PRINT_ICON@Print report</button></header>
+<header><b class="brand">@MARK@Alchemi</b><small id="snapshot"></small>@REPORT_ACTIONS@</header>
 <main>
-<section class="hero">
+<section class="hero" id="report-top" data-jump="Summary">
 <div><div class="eyebrow" id="verdict"></div><h1 id="headline"></h1><p id="scope"></p></div>
 <div class="stats" id="stats"></div>
 </section>
 <noscript>Enable local JavaScript or request text output.</noscript>
-<section id="locations" aria-label="Review locations" hidden></section>
-<section id="baseline" hidden><h2>Original project</h2><div class="runs" id="original"></div></section>
-<div class="tools"><h2 id="sample"></h2>
+<section id="locations" data-jump="Locations" aria-label="Review locations" hidden></section>
+<section id="baseline" data-jump="Original" hidden><h2>Original project</h2><div class="runs" id="original"></div></section>
+<div class="tools"><h2 id="sample" data-jump="Trials"></h2>
 <select id="filter" aria-label="Filter trials">
 <option value="all">All results</option>
 <option value="gap">Confirmed gaps</option>
@@ -165,5 +165,6 @@ window.addEventListener("afterprint",()=>{
 });
 show();
 </script>
+<script nonce="@NONCE@">@NAVIGATION@</script>
 </body>
 </html>

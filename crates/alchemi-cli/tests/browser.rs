@@ -567,3 +567,38 @@ fn response_schema_checks_can_be_found_without_exposing_payloads() {
         assert_eq!(journey["blockedRequests"], 0);
     }
 }
+
+#[test]
+#[ignore = "exercises the report navigation and keyboard in isolated Chromium"]
+fn audit_navigation_recovers_checks_across_tabs_and_closes_the_mobile_menu() {
+    let source = project();
+    let output = Command::new(env!("CARGO_BIN_EXE_alchemi"))
+        .arg("audit")
+        .arg(source.path())
+        .args(["--format", "html"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    let dir = tempdir().unwrap();
+    fs::write(dir.path().join("index.html"), output.stdout).unwrap();
+    save(
+        dir.path(),
+        &json!({"version":1,"requirements":[{"id":"NAV","title":"Navigate the report","journeys":[
+            {"page":"index.html","viewport":"mobile",
+            "steps":[{"action":"click","id":"section-1"},{"action":"click","id":"menu"},
+              {"action":"press","key":"Escape"},{"action":"press","key":"Enter"},
+              {"action":"click","role":"link","name":"Project checks"}],
+            "expect":[{"id":"project-checks","text":"Project checks"},{"id":"results-0","text":"Requirements (1)"}]},
+            {"page":"index.html","viewport":"desktop",
+            "steps":[{"action":"click","id":"section-2"},{"action":"click","role":"link","name":"Project checks"},
+              {"action":"click","role":"link","name":"Summary"}],
+            "expect":[{"id":"results-0","text":"Requirements (1)"}]}
+        ]}]}),
+    );
+    let result = audit(dir.path(), true, 0);
+    for journey in result["requirements"][0]["journeys"].as_array().unwrap() {
+        assert_eq!(journey["blockedRequests"], 0);
+        assert_eq!(journey["accessibility"], json!([]));
+        assert_eq!(journey["overflowPx"], 0);
+    }
+}

@@ -60,9 +60,9 @@ details{padding-block:12px}
 </style>
 </head>
 <body>
-<header><b class="brand">@MARK@Alchemi</b><small id="runtime"></small><button id="print">@PRINT_ICON@Print report</button></header>
+<header><b class="brand">@MARK@Alchemi</b><small id="runtime"></small>@REPORT_ACTIONS@</header>
 <main>
-<section class="hero">
+<section class="hero" id="report-top" data-jump="Summary">
 <div><div id="state" class="eyebrow"></div><h1 id="headline"></h1><p id="reason"></p><button id="review-changes" aria-controls="trials" hidden></button></div>
 <div class="stats">
 <div class="stat passed"><strong id="matched"></strong>Matched</div>
@@ -71,14 +71,14 @@ details{padding-block:12px}
 </div>
 </section>
 <noscript>Enable local JavaScript or request text output.</noscript>
-<section aria-label="Comparison scope" id="scope">
+<section aria-label="Comparison scope" id="scope" data-jump="Projects">
 <div id="overview">
 <article><h2>Reference</h2><p id="seeds"></p><code id="reference"></code></article>
 <article><h2>Candidate</h2><p id="generated"></p><code id="candidate"></code></article>
 </div>
 </section>
-<section id="performance" aria-label="Workload performance" hidden></section>
-<div class="tools"><h2 id="heading">Function calls</h2>
+<section id="performance" data-jump="Performance" aria-label="Workload performance" hidden></section>
+<div class="tools"><h2 id="heading" data-jump="Calls">Function calls</h2>
 <select id="filter" aria-label="Filter calls">
 <option value="all">All calls</option><option value="changed">Changed</option>
 <option value="inconclusive">Unclear</option><option value="matched">Matched</option>
@@ -86,7 +86,7 @@ details{padding-block:12px}
 </select></div>
 <p class="muted" id="selection" aria-live="polite"></p>
 <div id="trials"></div>
-<details id="facts">
+<details id="facts" data-jump="Method">
 <summary class="row">How to read this report</summary>
 <p id="method">Each available function ran twice per input in separate offline containers for each project. A change requires repeatable JSON on both sides. A reference answer that contradicts a supplied example makes that comparison unclear.</p>
 <p id="limits">The sample covers function outputs and any requested input preservation checks. Tests, browser journeys, HTTP scenarios and performance budgets require a separate audit. Review the intended behavior before adopting reference answers.</p>
@@ -302,5 +302,6 @@ window.onbeforeprint=()=>{
 };
 window.onafterprint=()=>restore?.();
 </script>
+<script nonce="@NONCE@">@NAVIGATION@</script>
 </body>
 </html>

@@ -70,6 +70,12 @@ Start with a local review. Project code stays idle by default.
 
 The first command exits **2** with two unverified requirements. Open the HTML file locally to filter requirements, inspect findings, review imports and print the full report. The draft command exits **0** on successful conversion. It reads Markdown list items under headings such as Features, Requirements, User stories or Acceptance criteria. Checked boxes still need examples. Edit the draft and keep it outside the generated project so the implementation cannot redefine your acceptance criteria.
 
+The floating header links directly to the sections in each report. On a
+phone, select **Menu** to see those links. Escape closes the menu and
+returns focus to its button. **Summary** takes you back to the verdict.
+In an audit, **Project checks** also returns you to the Requirements tab
+from Findings or Modules. The print button includes the full report.
+
 ### Run examples
 
 Use a trusted local Docker engine and a trusted image containing the runtime and any offline dependencies. The example uses Docker Desktop on macOS. Substitute the absolute socket path for your engine, often `/var/run/docker.sock` on Linux.

@@ -175,14 +175,14 @@ details.imported{padding-block:12px}
 .search input{padding-left:40px;width:100%;min-width:0}
 .search svg{position:absolute;left:15px;width:16px;height:16px;color:var(--quiet);pointer-events:none}
 @media(min-width:821px){
-  html{scroll-padding-top:98px}
   #toolbar{grid-template-columns:max-content minmax(0,1fr);padding:8px;gap:18px;border:1px solid var(--line);border-radius:23px;background:#1a1c21;box-shadow:var(--shine)}
   #toolbar nav{background:none;border:0;padding:0}
   #toolbar .tools{justify-content:end;gap:9px}
   .search{max-width:290px}
 }
-@media(min-width:821px) and (min-height:540px){
-  #toolbar{position:sticky;top:10px;z-index:2}
+@media(min-width:821px) and (min-height:740px){
+  html{scroll-padding-top:165px}
+  #toolbar{position:sticky;top:82px;z-index:2}
   @supports (backdrop-filter:blur(1px)){
     @media(prefers-reduced-transparency:no-preference) and (prefers-contrast:no-preference){
       #toolbar{background:#1b1d22d9;backdrop-filter:blur(24px) saturate(115%)}
@@ -201,9 +201,9 @@ details.imported{padding-block:12px}
 </style>
 </head>
 <body>
-<header><b class="brand">@MARK@Alchemi</b><small id="snapshot"></small><button id="print">@PRINT_ICON@Print report</button></header>
+<header><b class="brand">@MARK@Alchemi</b><small id="snapshot"></small>@REPORT_ACTIONS@</header>
 <main>
-<section class="hero">
+<section class="hero" id="report-top" data-jump="Summary">
 <div><div class="eyebrow" id="verdict"></div><h1 id="project"></h1><p id="scope"></p></div>
 <div class="stats" id="stats"><div class="eyebrow">Requirements</div></div>
 <div id="dependencies" class="review-strip" hidden></div>
@@ -211,8 +211,8 @@ details.imported{padding-block:12px}
 <div id="suggestions" class="review-strip" hidden></div>
 <section id="coverage" aria-label="Promise coverage" hidden></section>
 </section>
-<section id="checklist" aria-label="Acceptance checklist" hidden></section>
-<div id="toolbar">
+<section id="checklist" data-jump="Checklist" aria-label="Acceptance checklist" hidden></section>
+<div id="toolbar" data-jump="Results">
 <nav aria-label="Report sections"></nav>
 <div class="tools">
 <div class="search"><svg aria-hidden="true" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="8.5" cy="8.5" r="6"/><path d="m13 13 4.5 4.5"/></svg>
@@ -960,7 +960,10 @@ function draw(all=false) {
     else if(!visible.length)content.append(hint(list.length?"No matching results.": ["Try --examples README.md for documented calls, add an alchemi.audit.json contract or supply --spec.","No findings from the selected checks.","No supported modules found."][n]));
     for(const item of visible)content.append(render(item));
     if(n===0){
-      content.append(el("h2","Project checks"));
+      const heading=el("h2","Project checks");
+      heading.id="project-checks";
+      heading.dataset.jump="Project checks";
+      content.append(heading);
       if(!checks.length)content.append(hint(runtime==="python"?"No project test framework selected. Configure pythonTests in the contract.":"No eligible npm scripts for this runtime."));
       const grid=el("div",null,"checks");
       for(const c of checks){
@@ -1021,5 +1024,6 @@ operationCoverage();
 checklistView();
 select(0);
 </script>
+<script nonce="@NONCE@">@NAVIGATION@</script>
 </body>
 </html>

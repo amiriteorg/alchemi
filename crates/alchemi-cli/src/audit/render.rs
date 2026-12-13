@@ -26,6 +26,8 @@ pub(super) fn html(
     let page = template
         .replace("@NONCE@", &nonce)
         .replace("@MARK@", include_str!("../../../../assets/icon.svg").trim())
+        .replace("@REPORT_ACTIONS@", r#"<button id="menu" aria-controls="jump" aria-expanded="false">Menu</button><div id="jump" role="navigation" aria-label="Jump to section"></div><button id="print" aria-label="Print report">@PRINT_ICON@<span>Print report</span></button>"#)
+        .replace("@NAVIGATION@", include_str!("navigation.js"))
         .replace("@PRINT_ICON@", r#"<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M6 9V3h12v6M6 17H3V9h18v8h-3M6 14h12v7H6zM17 11.5h2"/></svg>"#)
         .replace("@STYLE@", include_str!("report.css"))
         .replace("@REVIEW_SCRIPT@", include_str!("challenge/locations.js"));

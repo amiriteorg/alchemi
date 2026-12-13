@@ -56,17 +56,17 @@ article ul{padding-left:20px;font-size:14px}
 </style>
 </head>
 <body>
-<header><b class="brand">@MARK@Alchemi</b><small>REPAIR</small><button id="print">@PRINT_ICON@Print report</button></header>
+<header><b class="brand">@MARK@Alchemi</b><small>REPAIR</small>@REPORT_ACTIONS@</header>
 <main>
-<section class="hero">
+<section class="hero" id="report-top" data-jump="Summary">
 <div><div class="eyebrow" id="source"></div><h1 id="headline"></h1><p id="reason"></p></div>
 <div class="stats" id="stats"></div>
 <div id="context" hidden></div>
 </section>
-<div class="controls"><h2>Verification runs</h2><button id="changes" aria-pressed="false" aria-controls="runs">Show changes</button></div>
+<div class="controls" id="verification" data-jump="Runs"><h2>Verification runs</h2><button id="changes" aria-pressed="false" aria-controls="runs">Show changes</button></div>
 <p class="muted" id="summary" aria-live="polite"></p>
 <div id="runs"></div>
-<details id="evidence"><summary class="row">Verification IDs</summary></details>
+<details id="evidence" data-jump="Evidence"><summary class="row">Verification IDs</summary></details>
 <noscript>Enable local JavaScript or request text output.</noscript>
 </main>
 <footer><span>Checkout unchanged. Verification covers the declared behavior, project checks and local rules.</span></footer>
@@ -162,5 +162,6 @@ window.onbeforeprint=()=>{
 };
 window.onafterprint=()=>restore?.();
 </script>
+<script nonce="@NONCE@">@NAVIGATION@</script>
 </body>
 </html>

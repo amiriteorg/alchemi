@@ -36,9 +36,9 @@ ul{padding-left:20px}
 </style>
 </head>
 <body>
-<header><b class="brand">@MARK@Alchemi</b><small id="snapshot"></small><button id="print">@PRINT_ICON@Print report</button></header>
+<header><b class="brand">@MARK@Alchemi</b><small id="snapshot"></small>@REPORT_ACTIONS@</header>
 <main>
-<section class="hero">
+<section class="hero" id="report-top" data-jump="Summary">
 <div><div class="eyebrow">Site exploration</div><h1 id="headline"></h1><p id="reason"></p></div>
 <div class="stats">
 <div class="stat passed"><strong id="passed"></strong>Clear</div>
@@ -47,7 +47,7 @@ ul{padding-left:20px}
 </div>
 </section>
 <noscript>Enable local JavaScript or request text output.</noscript>
-<section id="scope" aria-label="Exploration scope">
+<section id="scope" data-jump="Pages" aria-label="Exploration scope">
 <div class="row"><h2>Page results</h2><small id="coverage"></small></div>
 <div class="tools" id="controls">
 <div class="row">
@@ -59,7 +59,7 @@ ul{padding-left:20px}
 <p class="muted" id="selection" aria-live="polite"></p>
 <div id="pages"></div>
 </section>
-<details id="facts">
+<details id="facts" data-jump="Method">
 <summary class="row">Scope and reproducibility</summary>
 <p>Mobile uses a 390 × 844 touch viewport. Desktop uses a 1440 × 900 viewport. Each control starts from the original page. Apparent failures and silent clicks get a second attempt. A response can still be wrong. Use an acceptance journey to check the actual outcome.</p>
 <p>Selectors use one-based child positions in the rendered document. No page text or form values appear here. External and download links are outside the sample.</p>
@@ -144,5 +144,6 @@ window.onbeforeprint=()=>{
 };
 window.onafterprint=()=>restore?.();
 </script>
+<script nonce="@NONCE@">@NAVIGATION@</script>
 </body>
 </html>
