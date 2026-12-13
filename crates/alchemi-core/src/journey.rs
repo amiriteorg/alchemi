@@ -16,6 +16,42 @@ pub struct Journey {
     pub max_lcp_ms: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_layout_shift: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub performance: Option<PerformanceLimits>,
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct PerformanceLimits {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_script_ms: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_layout_ms: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_layout_count: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_blocking_resources: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_asset_bytes: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_interaction_ms: Option<u32>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Performance {
+    pub limits: PerformanceLimits,
+    pub sample: Option<PerformanceSample>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PerformanceSample {
+    pub script_ms: Option<u32>,
+    pub layout_ms: Option<u32>,
+    pub layout_count: Option<u32>,
+    pub blocking_resources: Option<u32>,
+    pub asset_bytes: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -242,6 +278,7 @@ impl Journey {
             .map(|a| selector(a.target.kind()))
             .collect();
         (self.changes()
+            || self.performance.is_some()
             || self.steps.iter().any(|s| s.persistence().is_some())
             || steps
                 .iter()
@@ -285,6 +322,8 @@ pub struct JourneyResult {
     pub layout_shift: Option<f64>,
     pub max_layout_shift: Option<f64>,
     pub worst_interaction_ms: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub performance: Option<Performance>,
     pub overflow_px: Option<u32>,
     pub page_errors: Option<u32>,
     pub blocked_requests: Option<u32>,

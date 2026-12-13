@@ -43,6 +43,80 @@ function metrics() {
   };
 }
 
+// Install before navigation in an isolated world. Count resource entries as they
+// arrive, including entries that leave the browser's finite timing buffer.
+function observeWork() {
+  let blocking = "renderBlockingStatus" in PerformanceResourceTiming.prototype ? 0 : null;
+  let worst = null;
+  function consume(entries) {
+    for (const e of entries) {
+      if (e.entryType === "resource" && blocking !== null) {
+        if (e.renderBlockingStatus === "blocking") blocking++;
+        else if (e.renderBlockingStatus !== "non-blocking") blocking = null;
+      }
+      if (e.entryType === "event" && e.interactionId && e.duration > 0) {
+        worst = Math.max(worst ?? 0, e.duration);
+      }
+    }
+  }
+  const observer = new PerformanceObserver(list => consume(list.getEntries()));
+  if (PerformanceObserver.supportedEntryTypes.includes("resource")) {
+    observer.observe({type:"resource", buffered:true});
+  } else blocking = null;
+  if (PerformanceObserver.supportedEntryTypes.includes("event")) {
+    observer.observe({type:"event", buffered:true, durationThreshold:16});
+  }
+  globalThis.finishWork = () => {
+    consume(observer.takeRecords());
+    observer.disconnect();
+    return {blocking, worst};
+  };
+}
+
+async function startProfile(page) {
+  const session = await page.context().newCDPSession(page);
+  const worldName = "alchemi-work";
+  const {frameTree} = await session.send("Page.getFrameTree");
+  let contextId;
+  session.on("Runtime.executionContextCreated", ({context}) => {
+    if (context.name === worldName && context.auxData?.frameId === frameTree.frame.id) {
+      contextId = context.id;
+    }
+  });
+  await session.send("Runtime.enable");
+  await session.send("Page.enable");
+  await session.send("Page.addScriptToEvaluateOnNewDocument", {
+    worldName, source:"(" + observeWork.toString() + ")()",
+  });
+  await session.send("Performance.enable", {timeDomain:"timeTicks"});
+  async function counters() {
+    const {metrics} = await session.send("Performance.getMetrics");
+    return new Map(metrics.map(({name,value}) => [name,value]));
+  }
+  const initial = await counters();
+  return async () => {
+    const final = await counters();
+    function delta(name, scale = 1) {
+      const n = (final.get(name) - initial.get(name)) * scale;
+      return Number.isFinite(n) && n >= 0 ? Math.ceil(n) : null;
+    }
+    const work = contextId === undefined ? null : await session.send("Runtime.evaluate", {
+      contextId, returnByValue:true, expression:"globalThis.finishWork()",
+    });
+    const data = work?.exceptionDetails ? null : work?.result.value;
+    await session.detach();
+    return {
+      profile:{
+        scriptMs:delta("ScriptDuration",1000),
+        layoutMs:delta("LayoutDuration",1000),
+        layoutCount:delta("LayoutCount"),
+        blockingResources:data?.blocking ?? null,
+      },
+      worst:data?.worst ?? null,
+    };
+  };
+}
+
 async function measure(page) {
   // Keep the scanner's globals separate from application scripts.
   const session = await page.context().newCDPSession(page);
@@ -234,7 +308,7 @@ async function explorePage(page, options, stats, size) {
   return {effect:before.digest === after.digest ? "unchanged" : "responded"};
 }
 
-async function run(openContext, { files, page: entry, viewport, steps, targets, explore, probe, holdMs }) {
+async function run(openContext, { files, page: entry, viewport, steps, targets, explore, probe, holdMs, profile }) {
   const mobile = viewport === "mobile";
   const size = mobile ? { width:390, height:844 } : { width:1440, height:900 };
   const options = {
@@ -290,6 +364,7 @@ async function run(openContext, { files, page: entry, viewport, steps, targets, 
     const matches = await locator.count();
     return matches === 0 ? "missing" : matches > 1 ? "ambiguous" : "unavailable";
   }
+  const finishProfile = profile ? await startProfile(page) : null;
   const start = performance.now();
   const entryUrl = origin + "/" + entry.split("/").map(encodeURIComponent).join("/");
   await page.goto(entryUrl, {
@@ -344,7 +419,15 @@ async function run(openContext, { files, page: entry, viewport, steps, targets, 
     assertionProblems.push(stepProblem || text !== null ? null : await problem(locator));
   }
   const elapsedMs = before && !stepProblem ? Math.ceil(performance.now()-triggered) : undefined;
+  // Exclude the accessibility scan and persistence probes from the work counters.
+  const work = await finishProfile?.();
   const measurements = await measure(page);
+  if (work) {
+    measurements.profile = work.profile;
+    if (work.worst !== null) {
+      measurements.worstInteractionMs = Math.max(work.worst,measurements.worstInteractionMs ?? 0);
+    }
+  }
   let reloadChecks;
   if (checks.length && !stepProblem) {
     reloadChecks = checks;

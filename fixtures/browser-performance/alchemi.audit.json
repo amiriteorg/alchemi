@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "requirements": [{
+    "id": "REFRESH",
+    "title": "Refresh the stock count on a phone",
+    "journeys": [{
+      "page": "index.html",
+      "viewport": "mobile",
+      "steps": [
+        {"action": "click", "id": "refresh"},
+        {"action": "waitFor", "id": "ready"}
+      ],
+      "expect": [{"id": "stock", "text": "12 available"}],
+      "performance": {
+        "maxLayoutCount": 18,
+        "maxScriptMs": 100,
+        "maxBlockingResources": 0,
+        "maxAssetBytes": 800
+      }
+    }]
+  }]
+}

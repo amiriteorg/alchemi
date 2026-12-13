@@ -1191,6 +1191,46 @@ For a static site, point `audit` at the directory containing the rendered HTML a
 - Timing budgets are optional. `maxLoadMs` measures entry navigation through load. `maxLcpMs` and `maxLayoutShift` check largest contentful paint and cumulative layout shift observed in the final document. These are brief lab samples. Missing required measurements and blocked requests leave a journey unverified unless a failure already takes precedence.
 - Use only local static resources. Remote services, other origins and arbitrary code in steps are unsupported. A journey with no browser image stays unverified. For MCP, use the same image with the startup `--audit-spec` and `--docker-socket` options. See [browser runtime and trust boundaries](docs/decisions/0006-browser-journeys.md).
 
+### Set performance limits on a browser journey
+
+The [inventory fixture](fixtures/browser-performance) shows the correct stock
+count. It also forces repeated layouts, stalls the click handler and leaves
+the refresh button unnamed. Run both versions with the local browser image
+above and `jq` installed.
+
+```sh
+work="$(mktemp -d)"
+jq '.requirements[0].journeys[0].page = "fixed.html"' \
+  fixtures/browser-performance/alchemi.audit.json > "$work/fixed.json"
+./target/release/alchemi audit fixtures/browser-performance \
+  --docker-socket "$ALCHEMI_DOCKER_SOCKET" --sandbox-image "$ALCHEMI_BROWSER_IMAGE" \
+  --format html > "$work/slow.html"
+./target/release/alchemi audit fixtures/browser-performance --spec "$work/fixed.json" \
+  --docker-socket "$ALCHEMI_DOCKER_SOCKET" --sandbox-image "$ALCHEMI_BROWSER_IMAGE" \
+  --format html > "$work/fixed.html"
+```
+
+Expect exit **1** for the slow version and **0** for the corrected control.
+Expand the requirement to compare observations with limits. To use these
+checks in your own JSON journey, add a `performance` object with one or more
+of the following keys.
+
+| Key | What Alchemi measures |
+| --- | --- |
+| `maxScriptMs` | Script execution through the visible assertions |
+| `maxLayoutMs` | Time Chromium spent laying out the page during the same interval |
+| `maxLayoutCount` | Number of layout passes during that interval |
+| `maxBlockingResources` | Render-blocking resource entries in the final document |
+| `maxAssetBytes` | Total uncompressed bytes of unique local files served, including HTML and revisits |
+| `maxInteractionMs` | Slowest recorded interaction in the final document. Requires a click, fill or key press |
+
+Use whole numbers from zero through 10,000 for milliseconds and through
+4,294,967,295 for other limits. Equality passes. Exceeding a limit fails
+the journey. A missing required sample leaves it unverified unless another
+check fails. Chromium can omit fast interactions. A single lab run cannot
+establish field INP. Repeat measurements on comparable hardware before
+choosing tight timing limits. See [measurement scope](docs/decisions/0051-browser-performance.md).
+
 ### Check a page without HTML IDs
 
 Use form labels and accessible names to test a generated site without

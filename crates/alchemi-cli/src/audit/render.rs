@@ -505,6 +505,41 @@ fn text(out: &mut impl Write, a: &Audit) -> io::Result<()> {
                     }
                 }
             }
+            if let Some(perf) = &j.performance {
+                let l = perf.limits;
+                let s = perf.sample.as_ref();
+                for (name, value, limit) in [
+                    ("Script (ms)", s.and_then(|m| m.script_ms), l.max_script_ms),
+                    ("Layout (ms)", s.and_then(|m| m.layout_ms), l.max_layout_ms),
+                    (
+                        "Layout passes",
+                        s.and_then(|m| m.layout_count),
+                        l.max_layout_count,
+                    ),
+                    (
+                        "Blocking resources",
+                        s.and_then(|m| m.blocking_resources),
+                        l.max_blocking_resources,
+                    ),
+                    (
+                        "Assets (bytes)",
+                        s.map(|m| m.asset_bytes),
+                        l.max_asset_bytes,
+                    ),
+                    (
+                        "Slowest interaction (ms)",
+                        j.worst_interaction_ms,
+                        l.max_interaction_ms,
+                    ),
+                ] {
+                    let observed = value.map_or_else(|| "no sample".to_owned(), |v| v.to_string());
+                    write!(out, "    {name}  {observed}")?;
+                    if let Some(max) = limit {
+                        write!(out, "  (limit {max})")?;
+                    }
+                    writeln!(out)?;
+                }
+            }
             if let (Some(load), Some(overflow), Some(axe)) =
                 (j.load_ms, j.overflow_px, &j.accessibility)
             {
@@ -520,7 +555,9 @@ fn text(out: &mut impl Write, a: &Audit) -> io::Result<()> {
                 if let Some(shift) = j.layout_shift {
                     writeln!(out, "    CLS {shift:.4}")?;
                 }
-                if let Some(ms) = j.worst_interaction_ms {
+                if let Some(ms) = j.worst_interaction_ms
+                    && j.performance.is_none()
+                {
                     writeln!(out, "    Slowest recorded interaction {ms} ms")?;
                 }
                 if let Some(files) = &j.changed_assets

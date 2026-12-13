@@ -452,6 +452,22 @@ fn validate_journey(journey: &alchemi_core::journey::Journey) -> Result<()> {
             && serde_json::to_vec(journey)?.len() <= 16384,
         "invalid journey budget or size"
     );
+    if let Some(limits) = journey.performance {
+        ensure!(
+            limits != Default::default()
+                && [
+                    limits.max_script_ms,
+                    limits.max_layout_ms,
+                    limits.max_interaction_ms
+                ]
+                .into_iter()
+                .flatten()
+                .all(|n| n <= 10000)
+                && (limits.max_interaction_ms.is_none()
+                    || journey.steps.iter().any(|s| !matches!(s, Step::WaitFor(_)))),
+            "expected browser performance limits, time limits up to 10000 ms and an action for interaction timing"
+        );
+    }
     let valid = |id: &str| {
         (1..=128).contains(&id.len())
             && id
