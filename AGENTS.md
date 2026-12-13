@@ -59,7 +59,8 @@ For repair changes, run `make check-repair` with the Node, Python and browser im
 For challenge changes, run `make check-challenge` with the Node and browser images.
 For [regression test generation](docs/decisions/0014-regression-tests.md), run `make check-strengthen`
 with Node, Python and pytest images, socket and MCP dependencies. Require both assertion controls.
-For [behavior comparison](docs/decisions/0015-behavior-comparison.md), run `make check-compare`
+For [behavior comparison](docs/decisions/0015-behavior-comparison.md) and
+[performance comparison](docs/decisions/0019-performance-comparison.md), run `make check-compare`
 with Node and Python images, socket and MCP dependencies. Keep both project snapshots isolated.
 For Python changes, run `make check-python` with the Python and pytest images, local socket and MCP dependencies.
 For workload scaling changes, run `make check-scaling` with the Node and Python images,

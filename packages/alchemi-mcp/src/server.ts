@@ -17,7 +17,7 @@ import { apiOutcomes, tableOutcomes, auditReport, consistentChecks, consistentRe
 
 const { values } = parseArgs({
   options: { root: { type: "string" }, binary: { type: "string" },
-    "compare-against": { type: "string" },
+    "compare-against": { type: "string" }, "compare-performance": { type: "boolean" },
     "enable-exploration": { type: "boolean" },
     "enable-strengthening": { type: "boolean" },
     "enable-challenges": { type: "boolean" },
@@ -82,6 +82,11 @@ if (auditSpec !== undefined) {
 }
 
 const reference = values["compare-against"];
+const comparePerformance = !!values["compare-performance"];
+if (comparePerformance && !reference) {
+  console.error("Supply --compare-against for --compare-performance.");
+  process.exit(2);
+}
 if (reference !== undefined && (!isAbsolute(reference) || !auditSpec || !sandboxImage || !dockerSocket)) {
   console.error("Supply an absolute --compare-against with --audit-spec, --sandbox-image and --docker-socket.");
   process.exit(2);
@@ -180,7 +185,7 @@ function invocation(input: Request) {
         "--format", "json", "--snapshot", input.snapshot];
       if (input.operation === "compare") {
         if (!reference) throw new ToolError("Missing reference project.");
-        return { args: [...args, "--against", reference, "--limit", String(compareLimit)],
+        return { args: [...args, "--against", reference, "--limit", String(compareLimit), ...(comparePerformance ? ["--performance"] : [])],
           timeout: 4 * (32 + compareLimit) * 15_000, allowReport: true };
       }
       if (input.operation === "repair") {
@@ -294,7 +299,8 @@ server.registerTool("alchemi_audit", {
 
 if (reference && sandboxImage) server.registerTool("alchemi_compare_behavior", {
   description: "Compare function outputs with the operator's reference on the last passing audit's examples " +
-    "and up to four additional inputs. Review differences for intended behavior changes.",
+    "and up to four additional inputs. Review differences for intended behavior changes." +
+    (comparePerformance ? " On matching outputs, compare the audited scaling workloads for repeated slowdowns." : ""),
   annotations: { ...annotations, readOnlyHint: false },
   inputSchema: z.strictObject({ snapshotId: id }),
   outputSchema: compareReport,
@@ -303,9 +309,12 @@ if (reference && sandboxImage) server.registerTool("alchemi_compare_behavior", {
   if (!inputs?.calls.length || snapshotId !== inputs.snapshot) {
     return failure("Run alchemi_audit first and use its latest passing snapshot with function examples.");
   }
+  if (comparePerformance && !inputs.workloads.length) {
+    return failure("Performance comparison requires a passing audit with at least one scaling case.");
+  }
   return request({ operation: "compare", snapshot: snapshotId }, signal, (raw, code) => {
     const report = compareReport.parse(raw);
-    if (!consistentComparison(report, code, inputs, sandboxImage)) {
+    if (!consistentComparison(report, code, inputs, sandboxImage, comparePerformance)) {
       return failure("Inconsistent comparison evidence. Check the Alchemi binary.");
     }
     return success(report);

@@ -14,7 +14,7 @@ The default scan checks JavaScript, TypeScript, JSX, and TSX locally with Tree-s
 | A product brief, checklist or README | [Audit](#audit-a-generated-project) the [original promises](#audit-the-original-checklist) and [documented calls](#check-readme-examples). |
 | Pricing, eligibility or delivery rules | [Check every input combination](#check-every-input-combination) in a decision table. |
 | A running behavior to verify | Check [HTTP scenarios](#check-an-http-api), [browser journeys](#check-behavior-in-a-browser) and [performance as input grows](#check-performance-as-input-grows). |
-| An AI rewrite of a working project | [Compare outputs](#compare-a-rewrite-with-a-working-version) on supplied examples and generated edge cases. |
+| An AI rewrite of a working project | [Compare outputs](#compare-a-rewrite-with-a-working-version) on supplied examples and generated edge cases, then [check for slowdowns](#check-for-slowdowns-in-a-rewrite). |
 | Passing tests | [Challenge](#challenge-a-passing-test-suite) the suite and [generate regression tests](#generate-regression-tests) for missed cases. |
 | A failed requirement | [Repair](#verify-a-repair) the failure or verify an agent’s proposed fix. |
 
@@ -606,7 +606,96 @@ The second comparison exits **0** with six matches.
 - A missing module, inconsistent results, failed call or a reference that
   contradicts the supplied answer makes the comparison incomplete.
   Run `audit` separately for project tests, HTTP, journeys, source quality
-  and timing. See [comparison limits](docs/decisions/0015-behavior-comparison.md).
+  and timing budgets. See [comparison limits](docs/decisions/0015-behavior-comparison.md).
+
+### Check for slowdowns in a rewrite
+
+A rewrite can meet the project's time budget and still be much slower than
+the previous implementation. Try this with the [local Node runner](#run-examples).
+The [reference](fixtures/catalog-reference) uses a set of IDs. The
+[rewrite](fixtures/audit-catalog) searches the array again for every ID.
+Both count the same distinct IDs on the sample. Their shared contract
+allows 100 ms at the largest size.
+
+```sh
+old=fixtures/catalog-reference
+new=fixtures/audit-catalog
+spec="$old/alchemi.audit.json"
+
+./target/release/alchemi compare "$new" --against "$old" --spec "$spec" \
+  --sandbox-image "$ALCHEMI_SANDBOX_IMAGE" --docker-socket "$ALCHEMI_DOCKER_SOCKET" \
+  --performance --format html > performance.html
+
+# Reverse the projects and keep the same limits and expected answers.
+./target/release/alchemi compare "$old" --against "$new" --spec "$spec" \
+  --sandbox-image "$ALCHEMI_SANDBOX_IMAGE" --docker-socket "$ALCHEMI_DOCKER_SOCKET" \
+  --performance
+```
+
+Open `performance.html` locally. Look for a slowdown as the array grows.
+The report identifies the first affected size. Expand **Inspect both passes
+and timing intervals** to see how much the timings varied. Use the same
+image, hardware and contract for reruns. Timings depend on the machine.
+
+- `--performance` requires at least one [scaling case](#check-performance-as-input-grows)
+  in a Node or Python contract. Use text, JSON or HTML. Export private
+  acceptance examples separately with `--format spec`.
+- All supplied and generated sample outputs must match before timing starts.
+  For each scaling case, the reference runs first, then the candidate.
+  The second pass reverses this order. Each pass uses a fresh container
+  per project. Alchemi checks 3 warmups and 21 measured calls at each of
+  three sizes in each pass. Any missing or incorrect scaled result withholds
+  speed comparisons for all workloads.
+- Alchemi compares the median intervals across both passes at each size.
+  A slowdown requires the candidate's lower bound to exceed **both**
+  1.25 times the reference's upper bound and that upper bound plus 0.5 ms.
+  The reverse test identifies a speedup. If a slowdown remains possible,
+  the result is unclear. Otherwise the candidate is within tolerance.
+- JSON keeps output counts in `summary`. The optional `performance` array
+  links each workload to a one-based `trial` and includes both measurements,
+  individual samples and a `trends` entry per size. The array is empty
+  when behavior prevented timing. `trends` is null when scaling evidence
+  is incomplete. See the [decision and limits](docs/decisions/0019-performance-comparison.md).
+
+| Exit | Verdict with `--performance` |
+| --- | --- |
+| 0 | `matched` when outputs match, candidate scaling budgets pass and every size is faster or within tolerance. |
+| 1 | `changed` for a behavior difference, `regressed` for a confirmed slowdown or `overBudget` for a repeated candidate budget breach. |
+| 2 | `incomplete` for missing evidence, incorrect scaled answers or unresolved timing uncertainty. Invalid input also exits 2. |
+
+#### Measure a generated repair
+
+The rewrite's own [stricter contract](fixtures/audit-catalog/alchemi.audit.json)
+also limits growth. Use that contract to [verify a repair](#verify-a-repair),
+then measure the patch against the untouched checkout with the same shared
+contract used above. Run this from the repository root with the local Node
+image and socket configured. The commands stop if the failure cannot be
+reproduced or the repair fails verification.
+
+```sh
+(
+  set -e
+  sample=$(mktemp -d)
+  original=fixtures/audit-catalog
+  cp -R "$original" "$sample/candidate"
+  ./target/release/alchemi repair "$sample/candidate" --format patch \
+    --sandbox-image "$ALCHEMI_SANDBOX_IMAGE" --docker-socket "$ALCHEMI_DOCKER_SOCKET" \
+    > "$sample/catalog.patch"
+  git -C "$sample/candidate" apply --check "$sample/catalog.patch"
+  git -C "$sample/candidate" apply "$sample/catalog.patch"
+  ./target/release/alchemi audit "$sample/candidate" \
+    --sandbox-image "$ALCHEMI_SANDBOX_IMAGE" --docker-socket "$ALCHEMI_DOCKER_SOCKET"
+  ./target/release/alchemi compare "$sample/candidate" --against "$original" \
+    --spec fixtures/catalog-reference/alchemi.audit.json --performance \
+    --sandbox-image "$ALCHEMI_SANDBOX_IMAGE" --docker-socket "$ALCHEMI_DOCKER_SOCKET" \
+    --format html > repaired.html
+)
+```
+
+Check `repaired.html` for the matched output count and per-size timings.
+The temporary directory retains the candidate and patch for local review.
+The timing check does not measure memory use or guarantee the same gains
+on different data.
 
 ## Challenge a passing test suite
 
@@ -879,6 +968,11 @@ supplied examples**. The operator selects both directories at startup. The
 agent receives comparison evidence only. Allow time for four container runs
 per input. Use the local CLI with `--limit 4`, the same configuration and
 both snapshot IDs to reproduce that sample.
+
+Add `--compare-performance` at MCP startup to [compare scaling workloads](#check-for-slowdowns-in-a-rewrite)
+after a passing audit. The agent still supplies only the candidate snapshot ID.
+The server verifies the workloads against the audit and recomputes timing
+statistics and decisions. Use `--performance` on the CLI for the same check.
 
 To enable `alchemi_challenge_tests`, append `--enable-challenges` alongside `--audit-spec`, `--sandbox-image` and `--docker-socket`. Ask the agent to **audit the project, challenge its tests if the audit passes, and explain which regression test would close each confirmed gap**. Use a root npm test script or a Python contract with `pythonTests`. This samples up to three changes and can run eight complete audits. Allow enough time in the client.
 

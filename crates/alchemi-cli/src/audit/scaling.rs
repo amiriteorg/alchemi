@@ -90,49 +90,71 @@ pub(super) fn measure(
     files: &BTreeMap<&str, &str>,
     runner: &Runner,
 ) -> Measurement {
-    let mut result = Measurement::new(config);
+    let [result] = measure_sides(runtime, case, config, [files], runner);
+    result
+}
+
+// Reverse project order as well as workload order on the second pass.
+// Each request contains files from just one side of the comparison.
+pub(super) fn measure_sides<const N: usize>(
+    runtime: Runtime,
+    case: &Case<Value>,
+    config: &Scaling<Value>,
+    sides: [&BTreeMap<&str, &str>; N],
+    runner: &Runner,
+) -> [Measurement; N] {
+    let mut results = std::array::from_fn(|_| Measurement::new(config));
     let inputs = config.sizes.map(|size| arguments(case, config, size));
     for trial in 0..RUNS {
         let order = schedule(trial == 1);
-        let request = json!({"files":files,"module":case.module,"export":case.export,
+        for slot in 0..N {
+            let index = if trial == 0 { slot } else { N - 1 - slot };
+            let result = &mut results[index];
+            if result.runs.len() != trial {
+                continue;
+            }
+            let files = sides[index];
+            let request = json!({"files":files,"module":case.module,"export":case.export,
             "batches":inputs,"order":order,"samples":order.len()});
-        let reply = match runner.example(runtime, &request.to_string()) {
-            Ok(Some(bytes)) => serde_json::from_slice::<Reply>(&bytes).ok(),
-            Ok(None) => {
-                result.reason = Reason::CallFailed;
-                result.status = Status::Failed;
-                return result;
+            let reply = match runner.example(runtime, &request.to_string()) {
+                Ok(Some(bytes)) => serde_json::from_slice::<Reply>(&bytes).ok(),
+                Ok(None) => {
+                    result.reason = Reason::CallFailed;
+                    result.status = Status::Failed;
+                    continue;
+                }
+                Err(_) => None,
+            };
+            let Some(reply) = reply.filter(|r| r.valid(order.len())) else {
+                continue;
+            };
+            let mut times = [[0.0; SAMPLES]; LEVELS];
+            for (i, &level) in order.iter().enumerate() {
+                let size = config.sizes[level];
+                if !matches_value(&reply.values[i], &config.expected[level])
+                    && !result.mismatch_sizes.contains(&size)
+                {
+                    result.mismatch_sizes.push(size);
+                }
+                let round = i / LEVELS;
+                if round >= WARMUPS {
+                    times[level][round - WARMUPS] = reply.durations[i];
+                }
             }
-            Err(_) => None,
-        };
-        let Some(reply) = reply.filter(|r| r.valid(order.len())) else {
-            return result;
-        };
-        let mut times = [[0.0; SAMPLES]; LEVELS];
-        for (i, &level) in order.iter().enumerate() {
-            let size = config.sizes[level];
-            if !matches_value(&reply.values[i], &config.expected[level])
-                && !result.mismatch_sizes.contains(&size)
-            {
-                result.mismatch_sizes.push(size);
+            if !result.mismatch_sizes.is_empty() {
+                result.mismatch_sizes.sort_unstable();
+                continue;
             }
-            let round = i / LEVELS;
-            if round >= WARMUPS {
-                times[level][round - WARMUPS] = reply.durations[i];
-            }
+            let Some(run) = Run::from_samples(config.sizes, times) else {
+                continue;
+            };
+            result.runs.push(run);
         }
-        if !result.mismatch_sizes.is_empty() {
-            result.mismatch_sizes.sort_unstable();
-            result.assess();
-            return result;
-        }
-        let Some(run) = Run::from_samples(config.sizes, times) else {
-            return result;
-        };
-        result.runs.push(run);
     }
-    result.assess();
-    result
+    for result in &mut results {
+        result.assess();
+    }
+    results
 }
 
 #[cfg(test)]

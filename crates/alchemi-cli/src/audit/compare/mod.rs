@@ -1,11 +1,11 @@
-//! Run one function input per fresh sandbox. Only the host sees both implementations.
+//! Each sample or scaling pass uses a fresh sandbox. Only the host sees both implementations.
 mod inputs;
 
-use super::{Files, Project, execute, render, snapshot, spec, validate_spec_path};
+use super::{Files, Project, execute, render, scaling, snapshot, spec, validate_spec_path};
 use crate::{sandbox::Runner, sources};
 use alchemi_core::{
     audit::{Case, Requirement},
-    compare::{Comparison, Observation, Outcome, Probe, Report},
+    compare::{Comparison, Observation, Outcome, Probe, Report, Workload},
 };
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
@@ -40,6 +40,9 @@ pub struct Args {
     /// Maximum additional inputs, beyond all function examples.
     #[arg(long, default_value_t=8, value_parser=clap::value_parser!(u8).range(0..=16))]
     limit: u8,
+    /// Compare scaling workloads after outputs match. Requires scaling cases.
+    #[arg(long)]
+    performance: bool,
     /// Full immutable ID of a local Node or Python image.
     #[arg(long)]
     sandbox_image: String,
@@ -178,6 +181,7 @@ fn compare(
     reference: &Side,
     candidate: &Side,
     limit: u8,
+    performance: bool,
 ) -> Result<(Report, Vec<Requirement<Value>>)> {
     let contract = &reference.project.spec;
     ensure!(
@@ -193,6 +197,21 @@ fn compare(
         !calls.is_empty(),
         "comparison requires at least one function case"
     );
+    if performance {
+        let mut workloads = calls
+            .iter()
+            .filter(|c| c.variation.is_none())
+            .filter_map(|c| c.seed.scaling.as_ref())
+            .peekable();
+        ensure!(
+            workloads.peek().is_some(),
+            "--performance requires at least one scaling case"
+        );
+        ensure!(
+            workloads.all(|s| s.expected.iter().all(inputs::representable)),
+            "scaling output outside the safe numeric range"
+        );
+    }
     let mut probes = vec![];
     let mut additions = vec![];
     for (i, call) in calls.iter().enumerate() {
@@ -251,11 +270,99 @@ fn compare(
         runtime: contract.runtime,
         limit,
         trials: vec![],
+        performance: None,
         summary: Default::default(),
         verdict: "incomplete",
     };
     report.finish(probes);
+    if performance {
+        let mut workloads = vec![];
+        if report.verdict == "matched" {
+            let left = execute::runtime_files(contract, &reference.files)?;
+            let right = execute::runtime_files(contract, &candidate.files)?;
+            let runner = reference
+                .project
+                .runner
+                .as_ref()
+                .context("missing comparison runner")?;
+            for (i, call) in calls.iter().take(report.summary.seeds).enumerate() {
+                let Some(config) = &call.seed.scaling else {
+                    continue;
+                };
+                let [reference, candidate] = scaling::measure_sides(
+                    contract.runtime,
+                    call.seed,
+                    config,
+                    [&left, &right],
+                    runner,
+                );
+                workloads.push(Workload {
+                    trial: i + 1,
+                    reference,
+                    candidate,
+                    trends: None,
+                });
+            }
+        }
+        report.assess_performance(workloads);
+    }
     Ok((report, additions))
+}
+
+fn write_performance(out: &mut impl Write, workloads: &[Workload]) -> io::Result<()> {
+    if workloads.is_empty() {
+        return writeln!(
+            out,
+            "Performance comparison skipped until sampled outputs match."
+        );
+    }
+    for w in workloads {
+        writeln!(
+            out,
+            "\nWorkload #{}   Reference {:?}   Candidate {:?}",
+            w.trial, w.reference.reason, w.candidate.reason
+        )?;
+        if let Some(trends) = w.trends {
+            for (i, trend) in trends.iter().enumerate() {
+                let times = |m: &alchemi_core::scaling::Measurement| {
+                    let [a, b] = [0, 1].map(|j| &m.runs[j].levels[i]);
+                    format!(
+                        "{:.3}/{:.3} ms (p95 {:.3}/{:.3})",
+                        a.median_ms, b.median_ms, a.p95_ms, b.p95_ms
+                    )
+                };
+                writeln!(
+                    out,
+                    "  Size {}  {:?}   medians {} → {}",
+                    w.reference.sizes[i],
+                    trend,
+                    times(&w.reference),
+                    times(&w.candidate)
+                )?;
+            }
+        } else {
+            for (side, m) in [("Reference", &w.reference), ("Candidate", &w.candidate)] {
+                if !m.mismatch_sizes.is_empty() {
+                    writeln!(
+                        out,
+                        "  {side} returned incorrect results at sizes {:?}",
+                        m.mismatch_sizes
+                    )?;
+                }
+            }
+        }
+    }
+    if workloads[0].trends.is_none() {
+        writeln!(
+            out,
+            "Timing withheld. Verify every scaled result on both projects."
+        )
+    } else {
+        writeln!(
+            out,
+            "Two passes of 21 samples per size. Material changes exceed both 25% and 0.5 ms."
+        )
+    }
 }
 
 fn print(report: &Report, format: Format) -> Result<()> {
@@ -271,6 +378,9 @@ fn print(report: &Report, format: Format) -> Result<()> {
                 "{} examples   {} generated   {} matched   {} changed   {} inconclusive",
                 s.seeds, s.generated, s.matched, s.changed, s.inconclusive
             )?;
+            if let Some(workloads) = &report.performance {
+                write_performance(&mut out, workloads)?;
+            }
             for (i, t) in report.trials.iter().enumerate() {
                 let p = &t.probe;
                 let origin = p.variation.map_or_else(
@@ -306,10 +416,17 @@ fn print(report: &Report, format: Format) -> Result<()> {
                 "\nReference   {}\nCandidate   {}",
                 report.reference_snapshot_id, report.snapshot_id
             )?;
-            write!(
-                out,
-                "Review changed behavior before adopting reference answers. Only sampled function outputs were compared."
-            )?;
+            if report.performance.is_some() {
+                write!(
+                    out,
+                    "Review scaling budgets and repeat uncertain timings on an idle machine."
+                )?;
+            } else {
+                write!(
+                    out,
+                    "Review changed behavior before adopting reference answers. Only sampled function outputs were compared."
+                )?;
+            }
         }
         Format::Spec => unreachable!(),
     }
@@ -318,6 +435,10 @@ fn print(report: &Report, format: Format) -> Result<()> {
 }
 
 pub fn run(mut args: Args) -> Result<ExitCode> {
+    ensure!(
+        !args.performance || !matches!(args.format, Format::Spec),
+        "--performance cannot export a contract"
+    );
     let root = args.path.canonicalize().context("cannot open candidate")?;
     let base = args
         .against
@@ -341,7 +462,7 @@ pub fn run(mut args: Args) -> Result<ExitCode> {
             && reference.project.checklist == candidate.project.checklist,
         "comparison inputs changed"
     );
-    let (report, additions) = compare(&reference, &candidate, args.limit)?;
+    let (report, additions) = compare(&reference, &candidate, args.limit, args.performance)?;
     for side in [&reference, &candidate] {
         side.project.check_fresh(&side.files)?;
     }
@@ -369,7 +490,7 @@ pub fn run(mut args: Args) -> Result<ExitCode> {
     print(&report, args.format)?;
     Ok(ExitCode::from(match report.verdict {
         "matched" => 0,
-        "changed" => 1,
+        "changed" | "regressed" | "overBudget" => 1,
         _ => 2,
     }))
 }
