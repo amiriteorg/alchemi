@@ -1,0 +1,63 @@
+# Alchemi for GitHub Actions
+
+Review a proposed Git commit against the unique merge base or inspect a
+full snapshot on a schedule. The job reports up to ten annotations, a
+Markdown summary, a verdict and a directory of local CI artifacts. The
+reviewer can update one PR discussion comment. It has no code-writing
+operation, model or paid service requirement.
+
+## Install
+
+Copy [example.yml](example.yml) to `.github/workflows/alchemi.yml` in
+the project. The example uses read-only permissions. It checks PRs, runs
+a daily inventory at 03:17 UTC, accepts manual runs and retains reports
+for seven days. The optional `ALCHEMI_PAUSED` Actions variable stops
+future reviews when set to `true`.
+
+Use a fresh Linux runner with Git, Node 22 or later, rustup and a C
+compiler. Check out the project at the workspace root with full history
+and credential persistence disabled. Pin this action to a reviewed commit
+of `amiriteorg/alchemi/packages/alchemi-action`. The default builds the
+locked release CLI in the trusted action installation. The setup may
+download Rust tools and dependencies. For offline analysis or faster
+startup, supply a preinstalled matching executable with `binary`.
+
+Keep the action, toolchain, Git metadata and workflow under trusted
+control. Do not load a local action from the proposed checkout. Never use
+`pull_request_target` to execute candidate code. Use disposable runners
+without shared credentials for untrusted PRs. Job-level timeouts and
+serialization per PR are required for predictable publication.
+
+## Controls
+
+| Input | Default | Effect |
+| --- | --- | --- |
+| `binary` | Build from pinned source | Absolute executable outside the project |
+| `paused` | `false` | `true` stops before review or publication and fails the check |
+| `publish` | `false` | Update one marked GitHub Actions bot comment for a same-repo PR |
+| `token` | Empty | Supply the job token only for publication on GitHub.com |
+| `max-reviews` | 20 | Allow 1–100 published summaries per PR, counted in the owned comment |
+| `max-minutes` | 15 | Allow 1–30 minutes for the build, review and API calls |
+| `max-annotations` | 10 | Show 1–10 findings on the current revision |
+| `spec`, `sandbox-image`, `sandbox-endpoint` | Empty | Supply all three to run isolated acceptance checks with a local Docker socket and pinned image |
+
+Start with `contents: read`. To enable comments, grant the job
+[`pull-requests: write`](https://docs.github.com/en/rest/issues/comments#create-an-issue-comment),
+set `publish` to `true` and supply `token` from `github.token`. Keep write
+access off for untrusted workflows. Forks, schedules and manual runs never
+publish. Workflow attempts above three, bot triggers, duplicate ownership
+markers, exhausted budgets and stale tips fail closed. Use a protected
+repository or organization variable to control `paused`. Cancel running
+jobs separately. Removing the marked comment resets its counter.
+
+## Results
+
+The job fails when review is needed, a regression blocks the change, or
+evidence is incomplete. Read `verdict` and retain `directory` even on
+failure when available. It contains `digest.md`, `review.json` and
+`review.sarif`. Artifacts may disclose project paths, commit IDs, test
+identifiers and findings. Keep retention short and control reader access.
+
+Only supported web and Python inputs are reviewed. Behavior is unverified
+without an external contract. See [ADR 0050](../../docs/decisions/0050-suggest-only-ci.md)
+for coverage and the difference between nightly and PR runs.

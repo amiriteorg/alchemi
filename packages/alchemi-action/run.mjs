@@ -1,0 +1,212 @@
+// Trusted action installation. Never run a script from the proposed tree.
+import { spawnSync } from "node:child_process";
+import { appendFileSync, mkdtempSync, readFileSync, realpathSync } from "node:fs";
+import { isAbsolute, join, relative, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { actionPublisher } from "../../tools/github-review.mjs";
+
+const source = fileURLToPath(new URL("../../", import.meta.url));
+const sha = /^[0-9a-f]{40}$/;
+const codes = new Map([
+  ["no-new-findings", 0],
+  ["review", 1],
+  ["blocked", 1],
+  ["incomplete", 2],
+]);
+class Stop extends Error {}
+function check(ok, message) {
+  if (!ok) throw new Stop(message);
+}
+function number(value, max) {
+  check(/^[1-9]\d*$/.test(value) && Number(value) <= max, "Invalid or exhausted CI budget.");
+  return Number(value);
+}
+function outside(root, file) {
+  const resolved = realpathSync(file);
+  const path = relative(root, resolved);
+  check(
+    isAbsolute(file) && (path === ".." || path.startsWith("../")),
+    "Expected a trusted path outside the project.",
+  );
+  return resolved;
+}
+
+// Workflow command parameters are parsed separately from message data.
+function escape(value) {
+  return value
+    .replaceAll("%", "%25")
+    .replaceAll("\r", "%0D")
+    .replaceAll("\n", "%0A")
+    .replaceAll(":", "%3A")
+    .replaceAll(",", "%2C");
+}
+export function annotations(report, limit) {
+  return report.findings
+    .filter((f) => !f.rule.startsWith("change.removed-"))
+    .slice(0, limit)
+    .map((f) => {
+      const level = f.priority === "blocker" ? "error" : "warning";
+      return (
+        "::" +
+        level +
+        " file=" +
+        escape(f.file) +
+        ",line=" +
+        f.line +
+        ",title=" +
+        escape(f.rule) +
+        "::" +
+        escape(f.title + ". " + f.action)
+      );
+    });
+}
+
+function event(env) {
+  check(
+    ["pull_request", "schedule", "workflow_dispatch"].includes(env.GITHUB_EVENT_NAME),
+    "Unsupported trigger. No review was published.",
+  );
+  check(
+    !["github-actions[bot]", "alchemi[bot]"].includes(env.GITHUB_ACTOR),
+    "Ignoring a bot-triggered run.",
+  );
+  number(env.GITHUB_RUN_ATTEMPT, 3);
+  if (env.GITHUB_EVENT_NAME !== "pull_request") {
+    check(sha.test(env.GITHUB_SHA), "Missing nightly commit.");
+    return { head: env.GITHUB_SHA };
+  }
+  const payload = JSON.parse(readFileSync(env.GITHUB_EVENT_PATH, "utf8"));
+  const pr = payload.pull_request;
+  check(
+    ["opened", "reopened", "synchronize"].includes(payload.action) &&
+      pr?.state === "open" &&
+      pr.base?.repo?.full_name === env.GITHUB_REPOSITORY &&
+      sha.test(pr.base?.sha) &&
+      sha.test(pr.head?.sha) &&
+      Number.isSafeInteger(pr.number) &&
+      pr.number > 0,
+    "Invalid PR event or missing commit IDs.",
+  );
+  return {
+    head: pr.head.sha,
+    base: pr.base.sha,
+    number: String(pr.number),
+    local: pr.head.repo?.full_name === env.GITHUB_REPOSITORY,
+  };
+}
+
+export async function run(env, request = fetch, log = console.log) {
+  check(env.ALCHEMI_PAUSED === "false", "Alchemi paused or invalid pause setting.");
+  check(["true", "false"].includes(env.ALCHEMI_PUBLISH), "Invalid publication setting.");
+  const job = event(env);
+  const maxReviews = number(env.ALCHEMI_MAX_REVIEWS, 100);
+  const limit = number(env.ALCHEMI_MAX_ANNOTATIONS, 10);
+  const deadline = Date.now() + number(env.ALCHEMI_MAX_MINUTES, 30) * 60000;
+  const root = realpathSync(env.GITHUB_WORKSPACE);
+  const scratch = outside(root, env.RUNNER_TEMP);
+  check(!/[\r\n]/.test(scratch), "Invalid runner temp path.");
+  const publish = job.local && env.ALCHEMI_PUBLISH === "true";
+  if (publish)
+    check(env.GITHUB_SERVER_URL === "https://github.com", "Publication requires GitHub.com.");
+  const boundedRequest = (url, opts) => {
+    const left = deadline - Date.now();
+    check(left > 0, "Review time exhausted before publication.");
+    return request(url, { ...opts, signal: AbortSignal.any([opts.signal, AbortSignal.timeout(left)]) });
+  };
+  const send = publish
+    ? await actionPublisher(
+        [
+          "--root",
+          root,
+          "--repo",
+          env.GITHUB_REPOSITORY,
+          "--pr",
+          job.number,
+          "--base",
+          job.base,
+          "--head",
+          job.head,
+        ],
+        env.ALCHEMI_TOKEN,
+        maxReviews,
+        boundedRequest,
+      )
+    : null;
+
+  const dir = join(mkdtempSync(join(scratch, "alchemi-")), "artifacts");
+  const args = ["ci", root, "--output", dir, "--head", job.head];
+  if (job.base) args.push("--base", job.base, "--merge-base");
+  else args.push("--nightly");
+  const { ALCHEMI_SPEC: spec, ALCHEMI_IMAGE: image, ALCHEMI_ENDPOINT: endpoint } = env;
+  if (spec || image || endpoint) {
+    check(spec && /^sha256:[a-f0-9]{64}$/.test(image) && endpoint, "Incomplete sandbox configuration.");
+    args.push(
+      "--spec",
+      outside(root, spec),
+      "--sandbox-image",
+      image,
+      "--sandbox-endpoint",
+      outside(root, endpoint),
+    );
+  }
+  function execute(command, args, cwd, childEnv) {
+    const timeout = deadline - Date.now();
+    check(timeout > 0, "Build and review time exhausted.");
+    return spawnSync(command, args, {
+      cwd,
+      timeout,
+      killSignal: "SIGKILL",
+      env: childEnv,
+      stdio: "ignore",
+    });
+  }
+  let binary = env.ALCHEMI_BIN;
+  if (!binary) {
+    const trusted = outside(root, source);
+    const build = execute("cargo", ["build", "--locked", "--release", "-p", "alchemi-cli"], trusted, {
+      PATH: env.PATH,
+      HOME: env.HOME,
+      CARGO_HOME: env.CARGO_HOME,
+      RUSTUP_HOME: env.RUSTUP_HOME,
+    });
+    check(build.status === 0, "Trusted CLI build failed or timed out.");
+    binary = join(trusted, "target/release/alchemi");
+  }
+  const result = execute(outside(root, binary), args, scratch, { PATH: env.PATH });
+  check([0, 1, 2].includes(result.status), "CI review failed or timed out.");
+  const report = JSON.parse(readFileSync(join(dir, "review.json"), "utf8"));
+  check(
+    report.version === 1 &&
+      report.headCommit === job.head &&
+      report.targetCommit === job.base &&
+      sha.test(report.baseCommit) &&
+      (job.base
+        ? report.scope === undefined
+        : report.scope === "nightly" && report.baseCommit === job.head) &&
+      codes.get(report.verdict) === result.status &&
+      (spec
+        ? report.comparison?.image === image
+        : !report.comparison && report.behavior === "unverified"),
+    "Unexpected or stale review output.",
+  );
+  appendFileSync(env.GITHUB_OUTPUT, "directory=" + dir + "\nverdict=" + report.verdict + "\n");
+  appendFileSync(env.GITHUB_STEP_SUMMARY, readFileSync(join(dir, "digest.md")));
+  for (const line of annotations(report, limit)) log(line);
+  if (send) await send(report);
+  return result.status;
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  try {
+    process.exitCode = await run(process.env);
+  } catch (error) {
+    // Never echo GitHub responses, credentials or command output.
+    console.error(
+      "::error::" +
+        (error instanceof Stop
+          ? error.message
+          : "Alchemi incomplete. Check history, runner paths, publication budget and token permissions."),
+    );
+    process.exitCode = 2;
+  }
+}

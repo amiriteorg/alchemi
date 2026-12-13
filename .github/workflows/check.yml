@@ -32,3 +32,6 @@ jobs:
 
       - name: Rehearse the CLI package without publishing
         run: make check-package
+
+      - name: Check suggest-only CI on local Git fixtures with a simulated forge
+        run: make check-ci

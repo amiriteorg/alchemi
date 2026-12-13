@@ -2,6 +2,9 @@
 
 ## 0.1.0 (unreleased)
 
+- Run `alchemi ci` for committed reviews or nightly inventories with a
+  Markdown digest, JSON and SARIF. The optional GitHub Action annotates
+  the job and can maintain one PR comment without editing code.
 - Report strict concurrency and other Swift warnings from an isolated
   SwiftPM or Xcode build. Optionally analyze its index with Periphery or
   import a saved JSON report on any platform.

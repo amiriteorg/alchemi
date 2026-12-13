@@ -1,0 +1,57 @@
+name: Alchemi review
+description: Review pinned Git commits, annotate findings and optionally update one PR comment
+inputs:
+  binary:
+    description: Absolute trusted Alchemi binary outside the project. Omit to build the pinned action source.
+    default: ''
+  publish:
+    description: Update the GitHub Actions bot comment for a same-repository pull request
+    default: 'false'
+  token:
+    description: GitHub Actions token with pull-requests write permission for publication
+    default: ''
+  paused:
+    description: Stop before building, reviewing or contacting GitHub
+    default: 'false'
+  max-reviews:
+    description: Maximum published revisions per PR, from 1 to 100
+    default: '20'
+  max-minutes:
+    description: Time budget for build and review, from 1 to 30 minutes
+    default: '15'
+  max-annotations:
+    description: Maximum number of annotated head findings, from 1 to 10
+    default: '10'
+  spec:
+    description: Absolute path to a trusted external acceptance contract
+    default: ''
+  sandbox-image:
+    description: Pinned local image ID required with spec
+    default: ''
+  sandbox-endpoint:
+    description: Absolute Docker socket path required with spec
+    default: ''
+outputs:
+  directory:
+    description: Directory containing review.json, review.sarif and digest.md
+    value: ${{ steps.review.outputs.directory }}
+  verdict:
+    description: Review verdict
+    value: ${{ steps.review.outputs.verdict }}
+runs:
+  using: composite
+  steps:
+    - id: review
+      shell: bash
+      env:
+        ALCHEMI_BIN: ${{ inputs.binary }}
+        ALCHEMI_PUBLISH: ${{ inputs.publish }}
+        ALCHEMI_TOKEN: ${{ inputs.token }}
+        ALCHEMI_PAUSED: ${{ inputs.paused }}
+        ALCHEMI_MAX_REVIEWS: ${{ inputs.max-reviews }}
+        ALCHEMI_MAX_MINUTES: ${{ inputs.max-minutes }}
+        ALCHEMI_MAX_ANNOTATIONS: ${{ inputs.max-annotations }}
+        ALCHEMI_SPEC: ${{ inputs.spec }}
+        ALCHEMI_IMAGE: ${{ inputs.sandbox-image }}
+        ALCHEMI_ENDPOINT: ${{ inputs.sandbox-endpoint }}
+      run: node "$GITHUB_ACTION_PATH/run.mjs"

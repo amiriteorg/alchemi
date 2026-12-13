@@ -46,6 +46,8 @@ enum Command {
         #[arg(long)]
         dry_run: bool,
     },
+    /// Review committed changes or a full nightly snapshot and write a CI bundle.
+    Ci(audit::change::ci::Args),
     /// Review local changes against a Git commit with built-in checks and optional isolated audits.
     Review(audit::change::Args),
     /// Compare declared behavior with isolated examples and review the repository.
@@ -116,6 +118,7 @@ fn run() -> Result<ExitCode> {
             init::run(&path, dry_run)?;
             Ok(ExitCode::SUCCESS)
         }
+        Command::Ci(args) => audit::change::ci::run(args),
         Command::Review(args) => audit::change::run(args),
         Command::Audit(args) => audit::run(*args),
         Command::Explore(args) => audit::explore::run(args),
