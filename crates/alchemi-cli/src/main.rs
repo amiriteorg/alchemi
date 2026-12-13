@@ -1,5 +1,6 @@
 mod agent;
 mod analyzers;
+mod app_store;
 mod arena;
 mod audit;
 mod index;
@@ -33,6 +34,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Review the packaged metadata of a built iOS app or IPA without launching it.
+    AppStoreCheck(app_store::Args),
     /// Repeat XCTest and Swift Testing in disposable macOS guests.
     XcodeTest(xcode_test::Args),
     /// Compile or test local Tree-sitter rules from accepted specialist findings.
@@ -118,6 +121,7 @@ enum Format {
 
 fn run() -> Result<ExitCode> {
     match Cli::parse().command {
+        Command::AppStoreCheck(args) => app_store::run(args),
         Command::XcodeTest(args) => xcode_test::run(args),
         Command::Rules(cmd) => rules::run(cmd),
         Command::Arena(arena::Command::Run { specialists }) => arena::run(specialists),

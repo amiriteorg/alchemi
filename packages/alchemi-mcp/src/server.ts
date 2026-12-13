@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { api, usage, appStoreReport, consistentAppStore } from "./app-store.js";
 import { consistentReview, reviewReport } from "./review.js";
 import { consistentDependencies } from "./dependency.js";
 import { execFile } from "node:child_process";
@@ -21,6 +22,10 @@ const { values } = parseArgs({
   options: { root: { type: "string" }, binary: { type: "string" },
     "compare-against": { type: "string" }, "compare-api": { type: "boolean" }, "compare-performance": { type: "boolean" },
     "review-base": { type: "string" }, "review-spec": { type: "string" },
+    "app-store-artifact": { type: "string" },
+    "app-store-usage": { type: "string", multiple: true },
+    "app-store-api": { type: "string", multiple: true },
+    "app-store-require-manifest": { type: "boolean" },
     "enable-exploration": { type: "boolean" },
     "enable-rule-compiler": { type: "boolean" },
     "enable-strengthening": { type: "boolean" },
@@ -69,6 +74,17 @@ if (sandboxEnabled) {
   if (backend !== "docker") runtimeArgs.push("--sandbox-backend", backend);
 }
 const bridgeArgs = ["mcp-request", root, ...runtimeArgs];
+
+const artifact = values["app-store-artifact"];
+const requiredUsage = [...new Set(values["app-store-usage"])].sort();
+const requiredApis = [...new Set(values["app-store-api"])].sort();
+const requireManifest = values["app-store-require-manifest"] ?? false;
+if ((artifact !== undefined && (!isAbsolute(artifact) || !/\.(ipa|app)$/.test(artifact))) ||
+    (!artifact && (requiredUsage.length || requiredApis.length || requireManifest)) ||
+    !requiredUsage.every(key => usage.safeParse(key).success) || !requiredApis.every(key => api.safeParse(key).success)) {
+  console.error("Supply an absolute --app-store-artifact and valid iOS usage and API checks.");
+  process.exit(2);
+}
 
 const base = values["review-base"];
 const reviewSpec = values["review-spec"];
@@ -257,6 +273,7 @@ function success(data: Record<string, unknown>): CallToolResult {
 let comparison: ReturnType<typeof compareInputs> | undefined;
 let latestAudit: { edits?: { id:string; items:Suggestion[] }; review?: ReviewContext; snapshot: string; verdict: "passed" | "failed"; suite?: Suite; checks: Map<string,string>; scaling: Measurements; protectedOutcomes: Map<string, string>; table: Map<string, string>; eligible: Set<string> } | undefined;
 type Request =
+  | { operation: "appStore" }
   | { operation: "ruleCandidates"; guard?: string | undefined }
   | { operation: "promote"; snapshotId:string; findingIds:string[]; guard?: string | undefined; postmortem?:string | undefined }
   | { operation: "review" }
@@ -271,6 +288,13 @@ type Request =
 
 function invocation(input: Request) {
   switch (input.operation) {
+    case "appStore": {
+      if (!artifact) throw new ToolError("App review disabled.");
+      return { args: ["app-store-check", artifact,
+        ...requiredUsage.flatMap(key => ["--require-usage", key]),
+        ...requiredApis.flatMap(key => ["--require-api", key]),
+        ...(requireManifest ? ["--require-manifest"] : [])], timeout: 35_000, allowReport: true };
+    }
     case "ruleCandidates":
     case "promote": {
       if (!values["enable-rule-compiler"]) throw new ToolError("Rule previews disabled.");
@@ -378,6 +402,17 @@ const server = new McpServer({ name: "alchemi", version: "0.1.0" });
 const annotations = { readOnlyHint: true, destructiveHint: false, openWorldHint: false };
 const latest = new Map<string, { finding: z.infer<typeof finding>; snapshot: string }>();
 const unknownFinding = "Unknown or expired finding. Run alchemi_check_diff first.";
+
+if (artifact) server.registerTool("alchemi_app_store_check", {
+  description: "Inspect the configured iOS app or IPA for usage strings, manifest gaps and signing metadata. Static only. Signature validity and App Store acceptance remain unverified.",
+  annotations, inputSchema: z.strictObject({}), outputSchema: appStoreReport,
+}, async (_, { signal }) => request({ operation: "appStore" }, signal, (raw, code) => {
+  const report = appStoreReport.parse(raw);
+  if (!consistentAppStore(report, code, requiredUsage, requiredApis, requireManifest)) {
+    return failure("Inconsistent app review. Check the Alchemi binary.");
+  }
+  return success(report);
+}));
 
 if (base) server.registerTool("alchemi_review", {
   description:"Review working changes against the configured local Git commit. Identify new findings, dependents and tests. " +

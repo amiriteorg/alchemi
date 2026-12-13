@@ -262,3 +262,26 @@ test("compile and replay local rules without granting the session install rights
   rmSync(join(root,".alchemi","rules",rule.id+".json"));
   assert.equal((await call("verify_patch",edit)).isError,true);
 });
+
+test("app review reads only the startup artifact and never verifies signatures", async t => {
+  const dir = mkdtempSync(join(tmpdir(), "app review "));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const cases = join(dir, "samples");
+  const generator = fileURLToPath(new URL("../../../fixtures/app-store/generate.py", import.meta.url));
+  execFileSync("/usr/bin/python3", ["-I", "-S", "-B", generator, cases]);
+  const artifact = join(cases, "Missing.ipa");
+  const { client, call } = await project(t, ["--app-store-artifact", artifact,
+    "--app-store-api", "user-defaults", "--app-store-usage", "contacts"]);
+  assert.ok((await client.listTools()).tools.some(tool => tool.name === "alchemi_app_store_check"));
+  const result = await call("app_store_check");
+  assert.ok(!result.isError, JSON.stringify(result.content));
+  assert.equal(result.structuredContent.signatureVerified, false);
+  assert.deepEqual(result.structuredContent.findings.map(f => f.ruleId.split(".").at(-1)),
+    ["missing-manifest", "unsigned", "usage-camera", "usage-contacts"]);
+  assert.doesNotMatch(JSON.stringify(result), /PRIVATE|Missing\.ipa/);
+  assert.equal((await call("app_store_check", { path: join(cases, "Control.app") })).isError, true);
+  writeFileSync(artifact, "PRIVATE invalid");
+  assert.equal((await call("app_store_check")).isError, true);
+  const control = await project(t, ["--app-store-artifact", join(cases, "Control.app")]);
+  assert.deepEqual((await control.call("app_store_check")).structuredContent.findings, []);
+});

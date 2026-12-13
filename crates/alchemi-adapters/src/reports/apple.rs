@@ -1,4 +1,5 @@
 //! Map bounded Apple worker signals to host-owned findings. Never trust worker prose.
+pub mod bundle;
 use super::{Match, Reports, decode};
 use alchemi_core::{Category, Severity};
 use anyhow::{Context, Result, ensure};

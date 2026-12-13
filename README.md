@@ -2062,6 +2062,7 @@ The client starts the process. It communicates over stdin and stdout. There is n
 
 | Tool | Arguments | Result |
 | --- | --- | --- |
+| `alchemi_app_store_check` (opt-in) | None | [Packaged iOS app review](#review-an-ios-app-before-submission) with static findings and coverage |
 | `alchemi_review` (opt-in) | None | [Local Git review](#review-a-git-change), affected tests and optional regression evidence |
 | `alchemi_audit` | None | Requirement IDs and evidence, project checks, findings and affected tests against HEAD |
 | `alchemi_explore_site` (opt-in) | Optional relative HTML `page` | [Rendered controls and page health](#explore-a-site-without-a-contract) on mobile and desktop |
@@ -2076,6 +2077,11 @@ The client starts the process. It communicates over stdin and stdout. There is n
 | `alchemi_verify_suggestion` (opt-in) | Latest failed audit’s `snapshotId`, `reviewInputs.id` as `reviewId` and a listed `commentId` string | [Evidence for one imported edit](#verify-an-inline-suggestion) |
 | `alchemi_verify_suggestions` (opt-in) | The same two pinned IDs and two to four listed strings in `commentIds` | [Combined repair and individual omission results](#verify-several-review-suggestions-together) |
 | `alchemi_verify_repair` (opt-in) | Latest failed audit’s `snapshotId` and a `unifiedDiff` | [Repair evidence](#verify-a-repair) for the submitted change |
+
+Append `--app-store-artifact /absolute/path/to/Release.ipa` to enable
+`alchemi_app_store_check`. The operator can add `--app-store-usage camera`,
+`--app-store-api user-defaults` and `--app-store-require-manifest` at startup.
+The agent cannot supply paths or change these requirements.
 
 Append `--enable-rule-compiler` for the two rule authoring tools. Both are
 read-only. Use the CLI to install an approved rule. Python and Swift patch
@@ -2372,6 +2378,42 @@ build, missing index, invalid location or changed source exits **2**.
 The build requires a self-contained offline target and a separate invocation
 from Linux analyzers. See [ADR 0049](docs/decisions/0049-swift-build.md)
 for supported files, limits and coverage.
+
+### Review an iOS app before submission
+
+Inspect the **packaged main app** without launching, signing or uploading it.
+Use a flat device `.app` or a single-app `.ipa`. The command requires
+`/usr/bin/python3` 3.9+ with its standard library on macOS or Linux.
+
+```sh
+./target/release/alchemi app-store-check ./Release.ipa \
+  --require-usage camera --require-usage photos-add \
+  --require-api user-defaults --require-manifest
+```
+
+Alchemi compares executable markers and your requirements against the
+packaged Info.plist and PrivacyInfo.xcprivacy. It checks for missing purpose
+strings, required-reason categories, empty reasons, incomplete data
+declarations, transport exceptions and signing metadata issues. Use
+`--require-usage` and `--require-api` repeatedly for capabilities the app
+must support, including calls through frameworks.
+
+| Flag | Values |
+| --- | --- |
+| `--require-usage` | `camera`, `microphone`, `photos`, `photos-add`, `location`, `location-always`, `contacts`, `tracking` |
+| `--require-api` | `user-defaults`, `active-keyboards`, `disk-space`, `file-timestamp`, `system-boot-time` |
+| `--require-manifest` | Require the main manifest even when no API category was identified |
+
+JSON includes the selected-input snapshot ID, detected and required
+capabilities, declared categories and findings. Add `--format sarif` for
+CI. Exit **0** means no findings for these checks, **1** means findings
+and **2** means incomplete inspection with no report.
+
+This version accepts thin arm64 iOS device executables. Markers can miss
+indirect calls or include unused code. Review nested SDKs, localized text,
+reason codes, certificates and provisioning separately. The command always
+reports `signatureVerified: false`. See [ADR 0054](docs/decisions/0054-app-store-check.md)
+for limits and the remaining manual checklist.
 
 ### Repeat Xcode tests
 
