@@ -13,7 +13,7 @@ import { compareLimit, compareInputs, compareReport, consistentComparison } from
 import { consistentStrength, strengthReport } from "./strengthen.js";
 import { challengeLimit, challengeReport, consistentChallenge, reviewContext, type ReviewContext } from "./challenge.js";
 import type { Measurements } from "./scaling.js";
-import { consistentRepair, repairReport } from "./repair.js";
+import { consistentRepair, repairReport, consistentSuggestion, suggestionReport, type Suggestion } from "./repair.js";
 import { apiOutcomes, tableOutcomes, auditReport, consistentChecks, consistentOpenApi, consistentReviews, type Suite } from "./audit.js";
 
 const { values } = parseArgs({
@@ -23,6 +23,7 @@ const { values } = parseArgs({
     "enable-strengthening": { type: "boolean" },
     "enable-review-challenges": { type: "boolean" },
     "enable-challenges": { type: "boolean" },
+    "enable-review-repairs": { type: "boolean" },
     "enable-repairs": { type: "boolean" },
     "audit-snyk": { type: "string" },
     "audit-snyk-scope": { type: "string" },
@@ -126,10 +127,11 @@ if (reference !== undefined && (!isAbsolute(reference) || !auditSpec || !sandbox
 }
 
 const repairs = values["enable-repairs"];
+const reviewRepairs = !!values["enable-review-repairs"];
 const reviewChallenges = !!values["enable-review-challenges"];
 const challenges = reviewChallenges || values["enable-challenges"];
 const strengthening = values["enable-strengthening"];
-if ((repairs || challenges || strengthening) && !(auditSpec && sandboxImage && dockerSocket)) {
+if ((repairs || reviewRepairs || challenges || strengthening) && !(auditSpec && sandboxImage && dockerSocket)) {
   console.error("Enabling repairs, challenges or strengthening requires --audit-spec, --sandbox-image and --docker-socket.");
   process.exit(2);
 }
@@ -143,7 +145,7 @@ if (snyk !== undefined || values["audit-snyk-scope"] !== undefined || snykId !==
     console.error("Supply an absolute --audit-snyk path, optional listed or all scope and optional lowercase 64-digit hex ID.");
     process.exit(2);
   }
-  if (repairs || reference || challenges || strengthening) {
+  if (repairs || reviewRepairs || reference || challenges || strengthening) {
     console.error("Use a separate session for follow-up tools when importing Snyk dependencies.");
     process.exit(2);
   }
@@ -172,6 +174,13 @@ if (reviewChallenges && (!imports || values["enable-challenges"])) {
 if (reviewId !== undefined && (!imports || !/^[a-f0-9]{64}$/.test(reviewId))) {
   console.error("Supply --audit-review-id with a review input and its 64-character lowercase hex ID.");
   process.exit(2);
+}
+if (reviewRepairs) {
+  if (!github || repairs) {
+    console.error("Supply --audit-github-reviews for --enable-review-repairs and omit --enable-repairs.");
+    process.exit(2);
+  }
+  auditArgs.push("--suggestions");
 }
 if (imports) {
   if (sarif.length > 8 || !sarif.every(isAbsolute) || (github !== undefined && !isAbsolute(github))) {
@@ -222,11 +231,12 @@ function success(data: Record<string, unknown>): CallToolResult {
 
 // Arguments come from launch configuration and the last validated audit. Diffs go through stdin.
 let comparison: ReturnType<typeof compareInputs> | undefined;
-let latestAudit: { review?: ReviewContext; snapshot: string; verdict: "passed" | "failed"; suite?: Suite; checks: Map<string,string>; scaling: Measurements; protectedOutcomes: Map<string, string>; table: Map<string, string>; eligible: Set<string> } | undefined;
+let latestAudit: { edits?: { id:string; items:Suggestion[] }; review?: ReviewContext; snapshot: string; verdict: "passed" | "failed"; suite?: Suite; checks: Map<string,string>; scaling: Measurements; protectedOutcomes: Map<string, string>; table: Map<string, string>; eligible: Set<string> } | undefined;
 type Request =
   | { operation: "explore"; page: string | undefined }
   | { operation: "audit" }
   | { operation: "repair"; diff: string; snapshot: string }
+  | { operation:"repair"; commentId:string; reviewId:string; snapshot:string }
   | { operation: "compare"; snapshot: string }
   | { operation: "challenge" | "strengthen"; snapshot: string; reviewId?: string }
   | { operation: "check"; paths: string[] }
@@ -254,6 +264,11 @@ function invocation(input: Request) {
           timeout: 4 * (32 + compareLimit) * 15_000, allowReport: true };
       }
       if (input.operation === "repair") {
+        if ("commentId" in input) {
+          if (!reviewRepairs) throw new ToolError("Review repairs disabled.");
+          return { args:[...args,...reviewArgs,"--review-id",input.reviewId,"--suggestion",input.commentId],
+            timeout:1_350_000, allowReport:true };
+        }
         return { args: [...args, "--patch", "-"], timeout: 1_350_000, stdin: input.diff, allowReport: true };
       }
       if (reviewChallenges) {
@@ -349,7 +364,7 @@ server.registerTool("alchemi_audit", {
   const expectedImage = auditSpec ? sandboxImage ?? null : null;
   if ((reviewId && result.reviewInputs?.id !== reviewId) ||
       !consistentDependencies(result, snyk ? snykScope : undefined, snykId) ||
-      !consistentReviews(result, sarif.length, github !== undefined, integrity) ||
+      !consistentReviews(result, sarif.length, github !== undefined, integrity, reviewRepairs) ||
       Boolean(result.openapi) !== Boolean(openapi) || !consistentOpenApi(result,handler) ||
       Boolean(result.examples) !== Boolean(auditExamples) ||
       Boolean(result.examples?.entries.some(e => e.promiseLine !== undefined)) !== auditPromises ||
@@ -360,14 +375,14 @@ server.registerTool("alchemi_audit", {
   if (reference && result.verdict === "passed") comparison = compareInputs(result,compareApi);
   const suite = result.checks.find(c=>c.suite)?.suite;
   const review = reviewChallenges ? reviewContext(result) : undefined;
-  if ((review && result.verdict !== "incomplete") || (repairs && result.verdict === "failed" && result.summary.failed > 0) ||
+  if ((review && result.verdict !== "incomplete") || ((repairs || reviewRepairs) && result.verdict === "failed" && result.summary.failed > 0) ||
       (!reviewChallenges && (challenges || strengthening) && result.verdict === "passed" && (result.runtime === "node" || suite))) {
     const protectedOutcomes = apiOutcomes(result);
     const eligible = new Set(protectedOutcomes.keys());
     const scaling: Measurements = {};
     for (const r of result.requirements) r.cases.forEach((c, i) => {
       const key = r.id + " case " + (i + 1);
-      if (c.errorCheck || r.invariants?.some(g=>g.case===i+1 || (g.firstCase<=i+1 && i+1<g.firstCase+g.orders.length))) {
+      if (reviewRepairs || c.errorCheck || r.invariants?.some(g=>g.case===i+1 || (g.firstCase<=i+1 && i+1<g.firstCase+g.orders.length))) {
         protectedOutcomes.set(key,c.status);
       }
       if (c.inputCheck) {
@@ -378,7 +393,13 @@ server.registerTool("alchemi_audit", {
       if (!c.scaling) eligible.add(key);
       if (c.scaling) scaling[key] = c.scaling;
     });
-    latestAudit = { review, snapshot: result.snapshotId, verdict: result.verdict, suite, checks: new Map(result.checks.map(c=>[c.name,c.status])), scaling, protectedOutcomes, table: tableOutcomes(result), eligible };
+    const edits=reviewRepairs && result.reviewInputs?.suggestions ?
+      {id:result.reviewInputs.id,items:result.reviewInputs.suggestions}:undefined;
+    if(edits) for(const r of result.requirements){
+      r.journeys?.forEach((j,i)=>protectedOutcomes.set(r.id+" journey "+(i+1),j.status));
+      if(!r.cases.length && !r.api?.length && !r.journeys?.length)protectedOutcomes.set(r.id,"unverified");
+    }
+    latestAudit = { edits, review, snapshot: result.snapshotId, verdict: result.verdict, suite, checks: new Map(result.checks.map(c=>[c.name,c.status])), scaling, protectedOutcomes, table: tableOutcomes(result), eligible };
   }
   return success(result);
 }));
@@ -462,6 +483,27 @@ if (strengthening && sandboxImage) server.registerTool("alchemi_strengthen_tests
     const report = strengthReport.parse(raw);
     if (!consistentStrength(report, code, snapshotId, sandboxImage, eligible, protectedOutcomes, suite, review)) {
       return failure("Inconsistent test verification evidence. Check the Alchemi binary.");
+    }
+    return success(report);
+  });
+});
+
+if (reviewRepairs && sandboxImage) server.registerTool("alchemi_verify_suggestion", {
+  description:"Test one operator-imported GitHub suggestion in isolation. Use the latest failed audit's snapshotId, reviewInputs.id and a listed commentId. Returns evidence only. Never applies an edit or resolves a comment.",
+  annotations:{...annotations,readOnlyHint:false},
+  inputSchema:z.strictObject({snapshotId:id,reviewId:id,commentId:z.string().regex(/^[1-9][0-9]{0,19}$/)}),
+  outputSchema:suggestionReport,
+}, async ({snapshotId,reviewId,commentId},{signal})=>{
+  const audit=latestAudit;
+  const selected=audit?.edits?.items.find(s=>s.commentId===commentId);
+  if (!selected || !audit || audit.verdict!=="failed" || audit.snapshot!==snapshotId || audit.edits?.id!==reviewId) {
+    return failure("Use a listed suggestion and both IDs from the latest failing audit.");
+  }
+  return request({operation:"repair",snapshot:snapshotId,reviewId,commentId},signal,(raw,code)=>{
+    const report=suggestionReport.parse(raw);
+    if (!consistentSuggestion(report,code,snapshotId,sandboxImage,reviewId,selected,audit.suite?.id,
+        audit.scaling,audit.protectedOutcomes,audit.checks)) {
+      return failure("Inconsistent suggestion evidence. Repeat the audit before retrying.");
     }
     return success(report);
   });

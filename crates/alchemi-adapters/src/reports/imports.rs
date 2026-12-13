@@ -1,5 +1,5 @@
 //! File-backed SARIF 2.1.0 results and current GitHub review comments.
-//! Do not deserialize free-form messages, suggestions, source snippets or patches.
+//! Only a separate, opt-in adapter reads the literal suggestion blocks.
 use super::{Category, Match, Reports, Severity, decode};
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
@@ -456,11 +456,7 @@ impl Reports {
                     && c.in_reply_to_id.is_none(),
                 "expected top-level right-side line comments"
             );
-            let (source, name) = match c.user.login.to_ascii_lowercase().as_str() {
-                "coderabbitai[bot]" => ("coderabbit", "CodeRabbit"),
-                "greptile-apps[bot]" | "greptile[bot]" => ("greptile", "Greptile"),
-                _ => ("other", "GitHub"),
-            };
+            let (source, name) = author(&c.user.login);
             let start = c.start_line.unwrap_or(c.line);
             let id = c.id;
             let end = c.line;
@@ -484,6 +480,17 @@ impl Reports {
                 &normalize,
             )?;
         }
+        if let Some(items) = &mut self.suggestions {
+            *items = super::suggestions::extract(data)?;
+        }
         Ok(ids.len())
+    }
+}
+
+pub(super) fn author(login: &str) -> (&'static str, &'static str) {
+    match login.to_ascii_lowercase().as_str() {
+        "coderabbitai[bot]" => ("coderabbit", "CodeRabbit"),
+        "greptile-apps[bot]" | "greptile[bot]" => ("greptile", "Greptile"),
+        _ => ("other", "GitHub"),
     }
 }

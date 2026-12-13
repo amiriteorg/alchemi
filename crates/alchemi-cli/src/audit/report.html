@@ -98,7 +98,10 @@
 .trials details{margin-bottom:0;padding:8px 12px;font-size:13px}
 .imports{background:linear-gradient(112deg,#ffffff06,transparent),var(--well)}
 .imports .row>div{flex:1 1 270px}
-.imports .scope{display:flex;gap:6px 12px;flex-wrap:wrap;align-items:center;margin-top:12px}
+.imported .scope,.imports .scope{display:flex;gap:6px 12px;flex-wrap:wrap;align-items:center;margin-top:12px}
+.imported .scope{border-top:1px solid var(--line);padding-top:12px}
+.imported .scope strong{font-size:13px;font-weight:550;color:var(--gold)}
+.imported .scope small{margin-left:auto}
 .imports .scope strong{font:550 13px/1.5 var(--mono);color:var(--ink)}
 .imports .scope strong:before{content:"";display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--focus);margin:0 7px 1px 0}
 #status{min-width:0;max-width:48%;overflow:hidden;text-overflow:ellipsis}
@@ -181,6 +184,7 @@ details.imported{padding-block:12px}
 <div class="stats" id="stats"><div class="eyebrow">Requirements</div></div>
 <div id="dependencies" class="review-strip" hidden></div>
 <div id="openapi" class="review-strip" hidden></div>
+<div id="suggestions" class="review-strip" hidden></div>
 <section id="coverage" aria-label="Promise coverage" hidden></section>
 </section>
 <section id="checklist" aria-label="Acceptance checklist" hidden></section>
@@ -629,6 +633,29 @@ const issueSources=new Map(issues.map(issue=>[issue,sourceLabel(issue.rule)]));
 const totalsBySource=new Map();
 for(const name of issueSources.values())totalsBySource.set(name,(totalsBySource.get(name)||0)+1);
 const reviews=report.reviewInputs;
+const proposals=new Map();
+if(reviews?.suggestions){
+  const area=byId("suggestions"),items=reviews.suggestions;
+  for(const item of items){
+    const issue=issues.find(i=>i.rule==="github."+item.source && i.file===item.file &&
+      i.line===item.line && i.endLine===item.endLine && i.evidence.includes(" #"+item.commentId+" "));
+    if(issue)proposals.set(issue,item);
+  }
+  area.hidden=false;
+  area.append(el("strong","Suggested edits"),el("span",items.length?
+    count(items.length,"eligible edit")+" · Not tested":"No supported edits in these comments"));
+  if(items.length){
+    const button=el("button","Inspect edits");
+    button.id="review-suggestions";
+    button.setAttribute("aria-controls","content");
+    button.onclick=()=>{
+      select(1,"suggestions");
+      statusFilter.focus({preventScroll:true});
+      byId("toolbar").scrollIntoView({block:"start"});
+    };
+    area.append(button);
+  }
+}
 const npm=report.snykInputs, dependencySource="Snyk Open Source";
 const dependencyFilter="from:"+dependencySource;
 if(npm){
@@ -715,7 +742,14 @@ function inputSummary(){
     line.append(match,el("span",count(proof.files,"file")+" · "+count(proof.runs,"run")+" · "+scope,"muted"));
     box.append(line);
   }else if(reviews.sarifReports)box.append(hint("SARIF freshness is unverified. Regenerate reports after changes."));
-  box.append(el("small","REVIEW INPUTS  /  "+reviews.id.slice(0,12)));
+  if(proposals.size && statusFilter.value==="suggestions"){
+    const detail=el("details");
+    detail.append(el("summary","Verification inputs","row"),
+      hint("Inspect the original suggestion first. Use these IDs with repair and the same files, contract and image."),
+      el("p","--snapshot "+report.snapshotId,"mono"),el("p","--review-id "+reviews.id,"mono"));
+    if(!image)detail.append(hint("Run an audit with the sandbox enabled to obtain a runtime snapshot."));
+    box.append(detail);
+  }else box.append(el("small","REVIEW INPUTS  /  "+reviews.id.slice(0,12)));
   return box;
 }
 function finding(i) {
@@ -724,8 +758,15 @@ function finding(i) {
   if(i.rule.startsWith("github.") || i.rule.startsWith("sarif.")){
     const box=el("details",null,"imported");
     const group=shared.has(i)?" · Group "+(shared.get(i)+1):"";
-    box.open=i.priority==="blocker";
+    const edit=proposals.get(i);
+    box.open=i.priority==="blocker" || (edit && statusFilter.value==="suggestions");
     box.append(line("summary",i.priority,i.evidence,location+group),el("p",i.action),el("small",i.rule));
+    if(edit){
+      const label=el("div",null,"scope");
+      label.id="suggestion-"+edit.commentId;
+      label.append(el("strong","Not tested"),el("code","--suggestion "+edit.commentId),el("small","DIFF / "+edit.diffId.slice(0,12)));
+      box.append(label);
+    }
     return box;
   }
   const box=el("article");
@@ -760,6 +801,7 @@ function draw(all=false) {
       else if(n===0 && filter==="gaps"){if(!gaps.has(x.id))return false}
       else if(n===0 && filter==="rejections"){if(!hasRejections(x))return false}
       else if(n===0 && filter==="promises"){if(!promises.has(x.id))return false}
+      else if(n===1 && filter==="suggestions"){if(!proposals.has(x))return false}
       else if(byLine){if(!shared.has(x))return false}
       else if(n===1 && filter.startsWith("from:")){if(filter!=="from:"+source)return false}
       else if(filter && filter!==(x.status||x.priority||(x.test?"test":"source")))return false;
@@ -817,6 +859,7 @@ function select(n,filter=""){
   if(n===0 && requirements.some(hasSchema))statusFilter.add(new Option("Schemas","schemas"));
   if(n===0 && requirements.some(schemaFailed))statusFilter.add(new Option("Schema failures","schema-failures"));
   if(n===0 && omissions.size)statusFilter.add(new Option("API gaps","omissions"));
+  if(n===1 && proposals.size)statusFilter.add(new Option("Suggested edits","suggestions"));
   if(n===1 && shared.size)statusFilter.add(new Option("Shared lines","shared"));
   if(n===1 && (npm || totalsBySource.size>1)){
     const group=el("optgroup");

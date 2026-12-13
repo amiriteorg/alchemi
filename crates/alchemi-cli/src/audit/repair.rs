@@ -34,6 +34,11 @@ pub struct Args {
     /// Verify a unified diff from a file or stdin (-). Omit to generate targeted repairs.
     #[arg(long)]
     patch: Option<PathBuf>,
+    /// Verify one explicit GitHub suggestion against a pinned review and audit.
+    #[arg(long, value_name="COMMENT_ID",requires_all=["github_reviews","review_id","snapshot"],conflicts_with="patch")]
+    suggestion: Option<u64>,
+    #[command(flatten)]
+    reviews: crate::analyzers::Reviews,
     /// Require the snapshot ID from a previous audit with the same image and contract.
     #[arg(long)]
     snapshot: Option<String>,
@@ -52,6 +57,7 @@ pub struct Args {
 enum Format {
     Text,
     Json,
+    Html,
     Patch,
 }
 
@@ -254,6 +260,8 @@ fn verify(
         version: 1,
         image: before.image.clone().context("missing image")?,
         submission_id: None,
+        suggestion: None,
+        review_id: None,
         baseline: Run::from_audit(&before),
         mode: if submitted.is_some() {
             "submitted"
@@ -333,6 +341,7 @@ fn verify(
 fn print(report: &Report, proof: Option<VerifiedRepair>, format: Format) -> Result<()> {
     let mut out = io::stdout().lock();
     match format {
+        Format::Html => return super::render::html(&mut out, include_str!("repair.html"), report),
         Format::Patch => {
             if let Some(proof) = proof {
                 out.write_all(proof.as_patch().as_bytes())?;
@@ -356,6 +365,14 @@ fn print(report: &Report, proof: Option<VerifiedRepair>, format: Format) -> Resu
                 "{}\nOriginal snapshot  {}",
                 report.reason, report.baseline.snapshot_id
             )?;
+            if let (Some(item), Some(id)) = (&report.suggestion, &report.review_id) {
+                writeln!(
+                    out,
+                    "Review ID   {id}\nSuggestion   {} #{}   {}:{}–{}",
+                    item.source, item.comment_id, item.file, item.line, item.end_line
+                )?;
+                writeln!(out, "Imported findings still need separate review.")?;
+            }
             for (key, m) in &report.baseline.scaling {
                 writeln!(out, "  Original  {key}")?;
                 super::render::scaling(&mut out, m)?;
@@ -457,7 +474,30 @@ pub fn run(args: Args) -> Result<ExitCode> {
             "stale audit snapshot, run audit again"
         );
     }
-    let input = args.patch.as_deref().map(read_patch).transpose()?;
+    ensure!(
+        args.suggestion.is_some() || !args.reviews.selected(),
+        "review inputs require --suggestion with a pinned review and snapshot"
+    );
+    let mut review = None;
+    let mut suggestion = None;
+    let input = if let Some(id) = args.suggestion {
+        let mut reports = alchemi_adapters::reports::Reports::default();
+        reports.suggestions = Some(Vec::new());
+        review = args.reviews.load(&project.root, &mut reports)?;
+        let key = id.to_string();
+        let selected = reports
+            .suggestions
+            .unwrap_or_default()
+            .into_iter()
+            .find(|s| s.id == key)
+            .context("no supported suggestion for that comment")?;
+        let (item, diff) = super::suggestions::prepare(&original, selected)?;
+        project.check_fresh(&original)?;
+        suggestion = Some(item);
+        Some(diff)
+    } else {
+        args.patch.as_deref().map(read_patch).transpose()?
+    };
     let submitted = input
         .as_deref()
         .map(|text| edits::parse(text, &original))
@@ -466,6 +506,22 @@ pub fn run(args: Args) -> Result<ExitCode> {
     report.submission_id = input
         .as_deref()
         .map(|text| alchemi_core::fingerprint([text]));
+    if let Some(item) = suggestion {
+        args.reviews.check_imports(&project.root, &review)?;
+        project.check_fresh(&original)?;
+        ensure!(
+            report.submission_id.as_ref() == Some(&item.diff_id)
+                && report
+                    .attempts
+                    .iter()
+                    .all(|trial| trial.diff_id == item.diff_id
+                        && trial.files == [item.file.as_str()]),
+            "suggestion does not match the evaluated edit"
+        );
+        report.mode = "suggestion";
+        report.review_id = Some(review.context("missing review input")?.id);
+        report.suggestion = Some(item);
+    }
     let code = match report.verdict {
         "verified" => 0,
         "rejected" => 1,

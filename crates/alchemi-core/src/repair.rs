@@ -260,6 +260,10 @@ pub struct Report {
     pub version: u8,
     pub image: String,
     pub submission_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub review_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub suggestion: Option<crate::audit::Suggestion>,
     pub baseline: Run,
     pub mode: &'static str,
     pub attempts: Vec<Attempt>,

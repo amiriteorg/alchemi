@@ -85,8 +85,9 @@ impl Analyzers {
         .collect()
     }
 
-    pub fn load(&self, root: &Path) -> Result<Loaded> {
+    pub fn load(&self, root: &Path, suggestions: bool) -> Result<Loaded> {
         let mut reports = Reports::default();
+        reports.suggestions = suggestions.then(Vec::new);
         let normalize = |path: &str| relative(root, path);
         if let Some(path) = &self.gitleaks_report {
             reports
@@ -129,6 +130,10 @@ impl Analyzers {
 }
 
 impl Reviews {
+    pub fn selected(&self) -> bool {
+        !self.sarif_report.is_empty() || self.github_reviews.is_some() || self.review_id.is_some()
+    }
+
     pub fn load(
         &self,
         root: &Path,

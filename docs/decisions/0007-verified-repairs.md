@@ -61,3 +61,9 @@ inside its own process or exercise untested paths. Two executions can miss flaky
 failures. Only declared budgets are enforced. Repair does not run host compiler
 plugins or reuse imported diagnostics from a different snapshot. Review the patch,
 add lasting regression tests and rerun relevant external checks before merging.
+
+## Extension
+
+[ADR 0031](0031-review-suggestions.md) adds opt-in verification of one
+inline suggestion and an offline HTML view for all repair modes.
+The normal review import continues to ignore proposed replacements.

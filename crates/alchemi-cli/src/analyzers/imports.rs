@@ -243,6 +243,7 @@ impl Reviews {
             check_blobs(root, head, &reviewed)?
         }
         Ok(Some(ReviewInputs {
+            suggestions: None,
             id: fingerprint(hashes.iter().map(String::as_str)),
             revision: revision_id,
             sarif_integrity,

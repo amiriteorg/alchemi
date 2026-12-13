@@ -125,7 +125,7 @@ fn scan(
         reports,
         reviews: inputs,
         dependencies,
-    } = analyzers.load(&root)?;
+    } = analyzers.load(&root, false)?;
     let files = sources::files(&root, diff.as_deref(), &adapter, reports)?;
     if files.is_empty() {
         eprintln!("alchemi: no supported files selected");

@@ -70,6 +70,10 @@ For browser changes, run `cargo test --locked -p alchemi-cli --test browser` and
 with the local browser image, socket and locked MCP dependencies documented in the README.
 For [site exploration](docs/decisions/0016-site-exploration.md) changes, run `make check-explore`
 with the same browser setup. Report observed effects separately from acceptance checks.
+For [inline suggestions](docs/decisions/0031-review-suggestions.md), run
+`cargo test --locked -p alchemi-cli --test suggestions` and `make check-suggestions`
+with Node, Python and browser images, socket and locked MCP dependencies.
+Bind the edit to the reviewed range and both input IDs. Keep review prose out of evidence.
 For repair changes, run `make check-repair` with the Node, Python and browser images.
 For [review challenges](docs/decisions/0021-review-challenges.md), run `make check-review-challenge`
 with the Node and Python images, socket and locked MCP dependencies. Keep review locations separate

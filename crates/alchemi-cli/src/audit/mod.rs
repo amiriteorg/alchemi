@@ -13,6 +13,7 @@ pub mod repair;
 mod scaling;
 mod spec;
 pub mod strengthen;
+mod suggestions;
 mod suite;
 mod table;
 
@@ -60,6 +61,9 @@ pub struct Args {
     sandbox_image: Option<String>,
     #[arg(long, requires = "sandbox_image")]
     docker_socket: Option<PathBuf>,
+    /// List eligible GitHub suggestion IDs without applying them.
+    #[arg(long, requires="github_reviews",conflicts_with_all=["draft","expand_cases"])]
+    suggestions: bool,
     #[command(flatten)]
     analyzers: Analyzers,
 }
@@ -674,7 +678,12 @@ pub fn run(args: Args) -> Result<ExitCode> {
         mut reports,
         reviews: inputs,
         dependencies,
-    } = args.analyzers.load(root)?;
+    } = args.analyzers.load(root, args.suggestions)?;
+    let previews = reports
+        .suggestions
+        .take()
+        .map(|items| suggestions::previews(&files, items))
+        .transpose()?;
     let mut issues = vec![];
     for file in paths {
         issues.extend(reports.take(&file).into_iter().map(diagnostic));
@@ -685,6 +694,7 @@ pub fn run(args: Args) -> Result<ExitCode> {
     );
     let mut report = project.evaluate(&files, changed, issues, external_analyzers)?;
     if project.runner.is_some()
+        || args.suggestions
         || project.openapi.is_some()
         || inputs.as_ref().is_some_and(|i| i.sarif_integrity.is_some())
     {
@@ -694,6 +704,7 @@ pub fn run(args: Args) -> Result<ExitCode> {
     args.analyzers.check_dependencies(root, &dependencies)?;
     report.snyk_inputs = dependencies;
     report.review_inputs = inputs.map(|mut input| {
+        input.suggestions = previews;
         input.group(&report.issues);
         input
     });

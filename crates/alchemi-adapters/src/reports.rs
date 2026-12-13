@@ -1,10 +1,12 @@
 //! Translate existing tool output without retaining snippets, messages or matched secrets.
 mod imports;
 mod snyk;
+mod suggestions;
 use alchemi_core::{Category, Finding, Layer, Location, Severity, fingerprint};
 use anyhow::{Result, bail, ensure};
 use serde::{Deserialize, de::DeserializeOwned};
 use std::collections::BTreeMap;
+pub use suggestions::Proposal;
 
 fn decode<T: DeserializeOwned>(data: &str) -> Result<T> {
     // Serde's full error can quote attacker-controlled input.
@@ -42,6 +44,7 @@ impl Failures {
 pub struct Reports {
     by_file: BTreeMap<String, Vec<Finding>>,
     total: usize,
+    pub suggestions: Option<Vec<Proposal>>,
 }
 
 struct Match {

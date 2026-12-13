@@ -134,3 +134,8 @@ check-schemas: build-mcp
 check-http-compare: build-mcp
 	"$(CARGO)" test --locked -p alchemi-cli --test http_compare -- --ignored --test-threads=1
 	node --test packages/alchemi-mcp/test/http-compare.mjs
+
+.PHONY: check-suggestions
+check-suggestions: build-mcp
+	"$(CARGO)" test --locked -p alchemi-cli --test suggestions -- --ignored --test-threads=1
+	node --test packages/alchemi-mcp/test/suggestions.mjs

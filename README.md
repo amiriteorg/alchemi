@@ -11,6 +11,7 @@ The default scan checks JavaScript, TypeScript, JSX, and TSX locally with Tree-s
 | Source code or a Git diff | [Scan local changes](#try-it) and [combine existing reports](#combine-existing-reports). |
 | A Snyk Open Source npm export | [Check dependency paths](#check-snyk-dependency-paths), see missing lockfiles and review reported fixes. |
 | SARIF or GitHub review comments | [Match source files](#match-sarif-to-the-checkout), [group findings by line](#review-sarif-and-github-comments-together) and [challenge tests at the reviewed lines](#challenge-tests-at-review-locations). |
+| A suggested edit on a pull request | [Test one inline suggestion](#verify-an-inline-suggestion) and compare the original, edit and repeat. |
 | A generated site with no test plan | [Explore pages and controls](#explore-a-site-without-a-contract) on phone and desktop. |
 | A product brief, checklist or README | [Audit](#audit-a-generated-project) the [README promises](#check-readme-promises), [checklist](#audit-the-original-checklist) and [documented calls](#check-readme-examples). |
 | Invalid inputs accepted by a green test suite | [Check rejected inputs](#check-rejected-inputs) and require the expected error class. |
@@ -1270,7 +1271,7 @@ existing non-test web or Python files connected to the failing behavior.
 | 1 | `rejected` — no failure reproduced, no matching edit, or no acceptable repair. |
 | 2 | `incomplete` or error — missing evidence, invalid patch, stale snapshot or runner error. |
 
-Text and v1 JSON reports identify the attempted files, resolved examples, regressions
+Text, offline HTML and v1 JSON reports identify the attempted files, resolved examples, regressions
 and new findings. JSON includes the submitted diff fingerprint, canonical patch
 fingerprint and run snapshots. Only `--format patch` prints source. Its stdout stays
 empty on rejection or incomplete verification. Check the exit code and review the
@@ -1332,6 +1333,7 @@ The client starts the process. It communicates over stdin and stdout. There is n
 | `alchemi_compare_behavior` (opt-in) | Latest passing audit’s `snapshotId` | [Output differences](#compare-a-rewrite-with-a-working-version) on supplied examples and up to four additional inputs |
 | `alchemi_challenge_tests` (opt-in) | Latest audit’s `snapshotId` and, in review mode, `reviewId` | [Test strength](#challenge-a-passing-test-suite) and repeated examples the suite missed |
 | `alchemi_strengthen_tests` (opt-in) | Latest audit’s `snapshotId` and, in review mode, `reviewId` | [Regression test evidence](#generate-regression-tests), including before and after trials and a patch ID on success |
+| `alchemi_verify_suggestion` (opt-in) | Latest failed audit’s `snapshotId`, `reviewInputs.id` as `reviewId` and a listed `commentId` string | [Evidence for one imported edit](#verify-an-inline-suggestion) |
 | `alchemi_verify_repair` (opt-in) | Latest failed audit’s `snapshotId` and a `unifiedDiff` | [Repair evidence](#verify-a-repair) for the submitted change |
 
 Ask your agent to **audit the project, explain which requirements lack evidence and identify the tests affected by my changes**. The audit reads the whole checkout and leaves the diff cache intact. By default it runs statically, even when patch verification uses Docker. Append `--audit-spec` and an absolute path to a trusted JSON contract to select independent requirements. With that option **and** both Docker options below, calling the audit tool runs the configured examples and eligible project scripts in isolation. Keep this contract outside the checkout. The client cannot choose a path, command, runtime image or expected answer.
@@ -1359,6 +1361,12 @@ or both. With SARIF, set `--audit-sarif-integrity web` or
 To pin the inputs, add `--audit-review-id ID` from the previous audit.
 By default these settings apply only to `alchemi_audit`. Paths stay fixed at
 startup. Keep repair, ordinary challenges and comparison in separate sessions.
+
+For [inline edits](#verify-an-inline-suggestion), set `--enable-review-repairs`
+with `--audit-github-reviews`, `--audit-spec`, the image and socket. Omit
+`--enable-repairs`. Run `alchemi_audit` and choose a decimal comment ID
+from `reviewInputs.suggestions` on a failed requirement. The tool accepts
+only the three IDs above and returns evidence without patch text.
 
 For [reviewed lines](#challenge-tests-at-review-locations), use
 `--enable-review-challenges` with review imports, `--audit-spec`, the image and
@@ -1614,6 +1622,67 @@ Comments, snippets, raw tool messages and suggestions are omitted.
 Paths, tool and rule IDs, comment numbers and Git revisions remain visible.
 See [supported inputs and limits](docs/decisions/0017-review-inputs.md).
 
+### Verify an inline suggestion
+
+Use **Inspect edits** in the audit report to find a proposed replacement,
+then test it without editing the checkout. For real reviews, keep `body`
+in the `jq` projection above and preserve every original commit ID. Keep
+the export private. Only the operator selects the file. The report lists
+comment IDs, ranges and patch fingerprints without displaying review prose
+or replacement text.
+
+This demo uses [two synthetic comments](fixtures/reports/postage-reviews.json)
+and the [local Node runner](#audit-a-generated-project). Both edits fix
+free shipping at $50. One also gives free shipping at $49, which the
+project's own tests miss. The author labels exercise import handling only.
+
+```sh
+sample=$(mktemp -d)
+cp -R fixtures/audit-store "$sample/project"
+git -C "$sample/project" init -q
+git -C "$sample/project" add .
+git -C "$sample/project" -c user.name=Example -c user.email=demo@example.invalid \
+  -c commit.gpgSign=false commit -qm Original
+# Only this synthetic fixture needs its placeholder revision filled in.
+jq --arg head "$(git -C "$sample/project" rev-parse HEAD)" 'map(.commit_id=$head)' \
+  fixtures/reports/postage-reviews.json > "$sample/comments.json"
+
+check_postage() {
+  action=$1
+  shift
+  ./target/release/alchemi "$action" "$sample/project" \
+    --spec fixtures/audit-store/alchemi.audit.json \
+    --github-reviews "$sample/comments.json" --sandbox-image "$ALCHEMI_SANDBOX_IMAGE" \
+    --docker-socket "$ALCHEMI_DOCKER_SOCKET" "$@"
+}
+check_postage audit --suggestions --format json > "$sample/audit.json" || test $? = 1
+check_postage audit --suggestions --format html > suggestions.html || test $? = 1
+
+verify_postage() {
+  check_postage repair --snapshot "$(jq -er .snapshotId "$sample/audit.json")" \
+    --review-id "$(jq -er .reviewInputs.id "$sample/audit.json")" \
+    --suggestion "$1" --format "$2"
+}
+verify_postage 301 html > verified.html
+verify_postage 302 html > rejected.html || test $? = 1
+verify_postage 301 patch > shipping.patch
+```
+
+Open `verified.html` and `rejected.html`. **Show changes** isolates the
+checks that changed. Comment 301 passes twice. Comment 302 regresses
+`POST-1` and cannot produce a patch. Review the patch before applying it.
+
+`audit --suggestions` requires `--github-reviews`. A supported comment has
+one unindented three-backtick `suggestion` block with a nonempty replacement.
+It replaces exactly the reviewed lines in eligible LF web or Python source.
+Unsupported edits stay ordinary findings. Select at most 32 suggestion blocks.
+The [repair limits](#verify-a-repair) apply. Previewing an edit never verifies it.
+
+Use the same review files and SARIF settings for both commands. Changes
+to pinned inputs or an unavailable selection exit 2. External findings
+need a fresh review after any change. Alchemi leaves the checkout and
+review threads untouched. See [suggestion handling](docs/decisions/0031-review-suggestions.md).
+
 ### Match SARIF to the checkout
 
 A review can point to the right line in the wrong version of a file. If the
@@ -1740,6 +1809,7 @@ make check-challenge    # requires Node and browser images, the socket and locke
 make check-strengthen   # requires Node, Python and pytest images, the socket and locked MCP dependencies
 make check-http-compare # requires Node, Python and browser images, the socket and locked MCP dependencies
 make check-compare      # requires Node and Python images, the socket and locked MCP dependencies
+make check-suggestions  # requires Node, Python and browser images, socket and locked MCP dependencies
 make check-repair       # requires all three images, the socket and locked MCP dependencies
 ```
 

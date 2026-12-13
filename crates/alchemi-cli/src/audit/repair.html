@@ -1,0 +1,166 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-@NONCE@'; style-src 'nonce-@NONCE@'; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Alchemi · Repair verification</title>
+<style nonce="@NONCE@">
+@STYLE@
+.hero{grid-template-columns:1.35fr 1fr}
+.hero .stats{gap:10px}
+#context{grid-column:1/-1;border-top:1px solid var(--rim);padding-top:16px;display:flex;flex-wrap:wrap;gap:6px 16px;align-items:baseline}
+#context[hidden]{display:none}
+#context code{font-size:14px}
+#context small{margin-left:auto}
+.controls{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;margin:26px 0 16px}
+.controls h2{margin:0}
+.controls button{border-radius:24px;padding:8px 18px;font-size:14px;min-height:44px}
+.controls button[aria-pressed=true]{color:var(--gold);border-color:currentColor}
+article .row{flex-wrap:wrap;justify-content:space-between;gap:6px 10px}
+article>p,.muted{font-size:14px}
+table{width:100%;margin-top:16px;border-spacing:0;table-layout:fixed;border:1px solid var(--line);border-radius:14px;background:var(--well);overflow:hidden}
+th,td{text-align:left;padding:12px;border-top:1px solid var(--line);font-size:14px;overflow-wrap:anywhere}
+th{font-weight:550}
+thead th{border:0;font-size:13px;color:var(--quiet);font-weight:500}
+th:first-child{width:35%}
+td.passed{color:var(--green)}
+td.failed{color:var(--red)}
+td.unverified{color:var(--gold)}
+td.empty{color:var(--quiet)}
+tr[hidden]{display:none}
+tr.loss{background:var(--bad)}
+#summary{font-size:14px}
+#evidence code{display:block;overflow-wrap:anywhere;margin-top:12px}
+#evidence summary{justify-content:space-between}
+article ul{padding-left:20px;font-size:14px}
+@media(max-width:850px){.hero{grid-template-columns:1fr}#context small{margin-left:0}}
+@media(max-width:620px){
+  .hero .stats{gap:5px}
+  th,td{font-size:13px;padding:9px 5px}
+  th:first-child{width:32%}
+  thead th{font-size:12px}
+  .tag{white-space:normal}
+  #print{padding-inline:13px}
+}
+@media(max-width:420px){
+  table{display:block}
+  thead,tbody{display:block}
+  tr{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));padding:0 10px;border-top:1px solid var(--line)}
+  thead tr{border-top:none}
+  thead th:first-child{position:absolute;width:1px;height:1px;overflow:hidden;padding:0;clip-path:inset(50%)}
+  tbody th:first-child{width:auto;grid-column:1/-1;padding-bottom:0}
+  td,th{border:0;padding:8px 3px}
+}
+@media print{.controls button{display:none}.hero{grid-template-columns:1fr 1fr}article{break-inside:auto}tr{break-inside:avoid}}
+</style>
+</head>
+<body>
+<header><b class="brand">@MARK@Alchemi</b><small>REPAIR</small><button id="print">@PRINT_ICON@Print report</button></header>
+<main>
+<section class="hero">
+<div><div class="eyebrow" id="source"></div><h1 id="headline"></h1><p id="reason"></p></div>
+<div class="stats" id="stats"></div>
+<div id="context" hidden></div>
+</section>
+<div class="controls"><h2>Verification runs</h2><button id="changes" aria-pressed="false" aria-controls="runs">Show changes</button></div>
+<p class="muted" id="summary" aria-live="polite"></p>
+<div id="runs"></div>
+<details id="evidence"><summary class="row">Verification IDs</summary></details>
+<noscript>Enable local JavaScript or request text output.</noscript>
+</main>
+<footer><span>Checkout unchanged. Verification covers the declared behavior, project checks and local rules.</span></footer>
+<script type="application/json" id="report" nonce="@NONCE@">@DATA@</script>
+<script nonce="@NONCE@">
+"use strict";
+const get=id=>document.getElementById(id),r=JSON.parse(get("report").textContent);
+function el(name,text,cls){
+  const node=document.createElement(name);
+  if(text!==undefined)node.textContent=text;
+  if(cls)node.className=cls;
+  return node;
+}
+const item=r.suggestion, baseline=r.baseline, attempts=r.attempts;
+const last=attempts.at(-1), single=attempts.length===1;
+get("source").textContent=item?({coderabbit:"CodeRabbit",greptile:"Greptile",other:"GitHub"}[item.source]+" · Comment #"+item.commentId):r.mode==="automatic"?"Automatic repair":"Submitted patch";
+get("headline").textContent=({verified:"Repair verified",rejected:"Repair rejected",incomplete:"Evidence incomplete"})[r.verdict];
+get("reason").textContent=single && r.verdict==="rejected"?last.reason:r.reason;
+if(item){
+  const area=get("context");
+  area.hidden=false;
+  area.append(el("code",item.file+" · Line "+item.line+(item.line===item.endLine?"":"–"+item.endLine)),el("small","DIFF / "+item.diffId.slice(0,12)));
+}
+const stats=single?[[last.resolved.length,"Resolved","passed"],[last.regressions.length,"Regressed","failed"],[last.newIssues.length,last.newIssues.length===1?"New finding":"New findings","unverified"]]:
+  [[Object.values(baseline.outcomes).filter(x=>x==="failed").length,"Failed","failed"],[attempts.length,"Attempts","unverified"],[Number(r.verified),"Verified","passed"]];
+for(const [n,label,state] of stats){
+  const stat=el("div",undefined,"stat "+state);
+  stat.append(el("strong",n),el("span",label));
+  get("stats").append(stat);
+}
+const evidence=get("evidence");
+for(const [label,value] of [["Snapshot",baseline.snapshotId],["Review",r.reviewId],["Submission",r.submissionId],["Image",r.image]]){
+  if(value)evidence.append(el("code",label+" / "+value));
+}
+const tracked=[];
+for(const [i,t] of (attempts.length?attempts:[null]).entries()){
+  const article=el("article"),heading=el("div",undefined,"row");
+  const prefix=attempts.length>1?"Attempt "+(i+1)+" · ":"";
+  const confirmed=!!(r.verified && t===last);
+  heading.append(el("h3",t?prefix+t.files.join(", "):"Original project"),
+    el("span",!t?"Baseline only":confirmed?"Confirmed twice":t.confirmation?"Unconfirmed":"No repeat","tag "+(confirmed?"passed":"")));
+  article.append(heading);
+  if(t){
+    if(!single || r.verdict==="incomplete")article.append(el("p",t.reason,"muted"));
+    evidence.append(el("code","Attempt "+(i+1)+" / "+t.diffId),el("code","Candidate / "+t.candidate.snapshotId));
+    if(t.confirmation)evidence.append(el("code","Repeat / "+t.confirmation.snapshotId));
+  }
+  const table=el("table"),head=table.createTHead().insertRow(),body=table.createTBody();
+  table.setAttribute("aria-label","Check outcomes for "+heading.firstChild.textContent);
+  for(const name of ["Check","Original","Edit","Repeat"]){
+    const th=el("th",name);th.scope="col";head.append(th);
+  }
+  for(const group of ["outcomes","checks"]){
+    for(const [key,original] of Object.entries(baseline[group])){
+      const values=[original,t?.candidate[group][key],t?.confirmation?.[group][key]];
+      const changed=values.slice(1).some(v=>v!==undefined && v!==original);
+      const row=body.insertRow(),label=el("th",key);
+      if(original==="passed" && changed)row.className="loss";
+      label.scope="row";row.append(label);
+      for(const value of values)row.append(el("td",value||"Not run",value||"empty"));
+      tracked.push({row,changed});
+    }
+  }
+  if(body.rows.length)article.append(table);
+  if(t?.newIssues.length){
+    const list=el("ul");
+    for(const issue of t.newIssues)list.append(el("li",issue.rule+" · "+issue.file+":"+issue.line));
+    article.append(el("p","New findings"),list);
+  }
+  get("runs").append(article);
+}
+if(item)get("runs").append(el("p","No review threads were modified. Recheck external findings after any change.","muted"));
+const toggle=get("changes");
+toggle.hidden=!tracked.some(x=>x.changed);
+function filter(active){
+  let shown=0;
+  for(const {row,changed} of tracked){
+    row.hidden=active&&!changed;
+    if(!row.hidden)shown++;
+  }
+  toggle.textContent=active?"Show all checks":"Show changes";
+  toggle.setAttribute("aria-pressed",String(active));
+  get("summary").textContent=tracked.length?"Showing "+shown+" of "+tracked.length+" checks":"No checks ran.";
+}
+filter(false);
+toggle.onclick=()=>filter(toggle.getAttribute("aria-pressed")!=="true");
+get("print").onclick=()=>window.print();
+let restore;
+window.onbeforeprint=()=>{
+  const active=toggle.getAttribute("aria-pressed")==="true",open=evidence.open;
+  filter(false);evidence.open=true;
+  restore=()=>{filter(active);evidence.open=open};
+};
+window.onafterprint=()=>restore?.();
+</script>
+</body>
+</html>

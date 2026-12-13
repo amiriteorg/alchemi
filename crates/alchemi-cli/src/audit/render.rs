@@ -157,6 +157,17 @@ fn text(out: &mut impl Write, a: &Audit) -> io::Result<()> {
         if let Some(head) = &inputs.revision {
             writeln!(out, "Reviewed revision   {head}")?;
         }
+        if let Some(items) = &inputs.suggestions {
+            writeln!(out, "Review ID   {}", inputs.id)?;
+            writeln!(out, "{} · unverified", count(items.len(), "suggested edit"))?;
+            for item in items {
+                writeln!(
+                    out,
+                    "  #{}  {}  {}:{}–{}  {}",
+                    item.comment_id, item.source, item.file, item.line, item.end_line, item.diff_id
+                )?;
+            }
+        }
         for group in &inputs.overlaps {
             let item = &a.issues[group[0]];
             let rules = group

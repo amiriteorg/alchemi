@@ -1,3 +1,4 @@
+import { suggestion } from "./repair.js";
 import { dependency, snykInputs } from "./dependency.js";
 import { consistentScenario, scenario } from "./api.js";
 import { consistentMeasurement, measurement } from "./scaling.js";
@@ -83,6 +84,7 @@ export const auditReport = z.object({
   reviewInputs: z.strictObject({
     id: z.string().regex(/^[a-f0-9]{64}$/),
     revision: z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/).nullable(),
+    suggestions: z.array(suggestion).max(32).optional(),
     sarifIntegrity: sarifIntegrity.optional(),
     sarifReports: count.max(8), sarifFindings: count.max(200), comments: count.max(200),
     overlaps: z.array(z.array(count.max(199)).min(2).max(200)).max(100),
@@ -331,9 +333,21 @@ export function apiOutcomes(report: Audit): Map<string, string> {
 }
 
 // Rebuild the groups from the projected issues. A shared location is a triage hint only.
-export function consistentReviews(report: Audit, reports: number, github: boolean, integrity?: string): boolean {
+export function consistentReviews(report: Audit, reports: number, github: boolean, integrity?: string, suggestions = false): boolean {
   const inputs = report.reviewInputs;
   if (report.summary.blockers !== report.issues.filter(i=>i.priority==="blocker").length) return false;
+  if ((inputs?.suggestions !== undefined) !== suggestions) return false;
+  const seen=new Set<string>();
+  for (const edit of inputs?.suggestions ?? []) {
+    if (!github || seen.has(edit.commentId) || edit.endLine < edit.line ||
+        BigInt(edit.commentId)>18446744073709551615n) return false;
+    seen.add(edit.commentId);
+    const name={coderabbit:"CodeRabbit",greptile:"Greptile",other:"GitHub"}[edit.source];
+    const location=edit.endLine===edit.line?"line "+edit.line:"lines "+edit.line+"–"+edit.endLine;
+    const evidence=name+" comment #"+edit.commentId+" on "+location+".";
+    if (report.issues.filter(i=>i.rule==="github."+edit.source && i.file===edit.file &&
+        i.line===edit.line && i.endLine===edit.endLine && i.evidence===evidence).length!==1) return false;
+  }
   const proof=inputs?.sarifIntegrity;
   if (proof?.scope !== integrity) return false;
   if (proof && (!reports || proof.runs < reports || proof.webFiles > proof.files ||

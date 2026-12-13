@@ -72,3 +72,9 @@ Run `cargo test --locked -p alchemi-cli --test imports --test scan --test audit`
 `make check-mcp` and `make check-audit`. Exercise the interactive HTML report
 offline. Removing the optional input flags restores the existing contracts.
 No persisted state or migration is involved.
+
+## Extension
+
+[ADR 0031](0031-review-suggestions.md) adds opt-in verification of one
+inline suggestion and an offline HTML view for all repair modes.
+The normal review import continues to ignore proposed replacements.

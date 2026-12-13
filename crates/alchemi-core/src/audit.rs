@@ -458,10 +458,24 @@ pub struct SarifIntegrity {
     pub web_files: usize,
 }
 
+/// A preview of one canonical replacement. No proposed source crosses the report boundary.
+#[derive(Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Suggestion {
+    pub comment_id: String,
+    pub source: &'static str,
+    pub file: String,
+    pub line: usize,
+    pub end_line: usize,
+    pub diff_id: String,
+}
+
 /// Additional evidence attached to a specific set of files, independent of the executable contract.
 #[derive(Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ReviewInputs {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub suggestions: Option<Vec<Suggestion>>,
     pub id: String,
     pub revision: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
