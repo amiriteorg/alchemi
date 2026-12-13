@@ -13,6 +13,7 @@ use std::{
 
 #[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub(super) enum Tool {
+    Apple,
     Semgrep,
     Gitleaks,
     Swiftlint,
@@ -22,6 +23,7 @@ pub(super) enum Tool {
 impl Tool {
     fn stage(self) -> &'static str {
         match self {
+            Self::Apple => "apple",
             Self::Semgrep => "semgrep",
             Self::Gitleaks => "gitleaks",
             Self::Swiftlint => "swiftlint",
@@ -32,6 +34,7 @@ impl Tool {
     fn accepts(self, path: &str) -> bool {
         let name = path.rsplit('/').next().unwrap();
         match self {
+            Self::Apple => alchemi_adapters::reports::apple::supported(path),
             Self::Semgrep => !matches!(name, ".semgrepignore" | ".gitignore" | ".semgrepconfig"),
             Self::Gitleaks => true,
             Self::Swiftlint => name.ends_with(".swift"),
@@ -140,6 +143,7 @@ impl Local {
         }
         for (index, tool) in tools.iter().enumerate() {
             let imported = match tool {
+                Tool::Apple => false,
                 Tool::Gitleaks => args.gitleaks_report.is_some(),
                 Tool::Semgrep => args.semgrep_report.is_some(),
                 Tool::Swiftlint => args.swiftlint_report.is_some(),
@@ -187,6 +191,7 @@ impl Local {
                 Ok(name)
             };
             match tool {
+                Tool::Apple => reports.apple(&data, &files),
                 Tool::Gitleaks => reports.gitleaks(&data, normalize),
                 Tool::Semgrep => reports.semgrep(&data, normalize),
                 Tool::Swiftlint => reports.swiftlint(&data, normalize),

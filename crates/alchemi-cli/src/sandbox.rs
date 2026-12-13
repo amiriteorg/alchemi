@@ -159,7 +159,10 @@ fn wait(child: &mut Child, limit: Duration) -> Result<ExitStatus> {
 }
 
 fn analyzer(stage: &str) -> bool {
-    matches!(stage, "semgrep" | "gitleaks" | "osv" | "swiftlint")
+    matches!(
+        stage,
+        "semgrep" | "gitleaks" | "osv" | "swiftlint" | "apple"
+    )
 }
 
 impl Runner {
@@ -481,6 +484,7 @@ mod tests {
             "osv",
             "gitleaks",
             "swiftlint",
+            "apple",
         ] {
             let cmd = runner.stage_command(&temp, stage);
             let args: Vec<_> = cmd.get_args().map(|s| s.to_str().unwrap()).collect();

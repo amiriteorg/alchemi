@@ -1,4 +1,5 @@
 //! Translate existing tool output without retaining snippets, messages or matched secrets.
+pub mod apple;
 mod imports;
 mod snyk;
 mod suggestions;

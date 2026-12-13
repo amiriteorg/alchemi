@@ -2,6 +2,8 @@
 
 ## 0.1.0 (unreleased)
 
+- Run `--run-analyzer apple` with `scan` or `audit` for ten local checks across
+  Swift syntax, app property lists, entitlements and privacy manifests.
 - Import SwiftLint JSON or run three SwiftLint rules in an isolated container.
   Check SwiftURL package reports against local SwiftPM pins, including clean records.
 - Preview or create a strict project configuration with `alchemi init`. Select

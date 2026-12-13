@@ -1984,9 +1984,9 @@ advisory. This command works without Docker or Xcode and exits **1**.
   --osv-report fixtures/swift-sample/Reports/osv.json
 ```
 
-For live checks, build the separate SwiftLint and OSV image. Use the same
+For live checks, build the separate Swift image. Use the same
 Docker socket setup as [other local analyzers](#run-local-analyzers). The
-default Swift image can run SwiftLint alone.
+default Swift image supports SwiftLint and the Apple checks without an OSV cache.
 
 ```sh
 SWIFT_IMAGE=$(python3 tools/analyzers/build.py --swift)
@@ -2016,6 +2016,33 @@ lockfiles. OSV imports must match the local package names and versions, includin
 packages without advisories. Imports may list a subset. Live runs require every
 pin and reject projects containing a visible `Podfile.lock` because the pinned
 OSV tool cannot read that format. See [ADR 0043](docs/decisions/0043-swift-reports.md).
+
+### Check Swift syntax and Apple metadata
+
+Rebuild the Swift image above to include the Apple analyzer. Run it on the
+[paired fixtures](fixtures/apple) to see eight findings under `Seeded/`
+and none under `Safe/`. This example exits **1**.
+
+```sh
+./target/release/alchemi scan fixtures/apple --report-version 2 \
+  --analyzer-image "$SWIFT_IMAGE" --analyzer-socket "$ALCHEMI_DOCKER_SOCKET" \
+  --run-analyzer apple
+```
+
+Use the same flags with `audit` except for `--report-version 2`. Add
+`--run-analyzer swiftlint` to check both in one invocation.
+
+SwiftSyntax checks for empty catches, legacy minimum TLS settings and
+writes to standard defaults with credential-like keys. The analyzer reads
+XML and binary `Info.plist`, `*.entitlements` and `*.xcprivacy` files.
+It flags broad transport exceptions, missing or blank camera descriptions,
+disabled library validation and incomplete privacy declarations.
+
+Camera requests and defaults writes are matched only against existing files
+in the same directory. Check target membership and generated settings in
+Xcode before acting on a finding. Metadata locations point to line 1.
+An empty selection or a parser failure exits **2** without a partial report.
+See [ADR 0044](docs/decisions/0044-apple-static.md) for rule limits.
 
 ## Combine existing reports
 

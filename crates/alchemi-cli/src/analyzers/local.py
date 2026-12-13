@@ -54,7 +54,9 @@ for name, data in files.items():
         target.write(bytes.fromhex(data))
 
 tool = sys.argv[1]
-if tool == "gitleaks":
+if tool == "apple":
+    command = [sys.executable, "-I", "-B", "/opt/alchemi/apple.py"]
+elif tool == "gitleaks":
     command = ["/usr/local/bin/gitleaks", "dir", "--config", "/opt/alchemi/gitleaks.toml",
                "--ignore-gitleaks-allow", "--gitleaks-ignore-path", "/tmp",
                "--report-format", "json", "--report-path", "-", "--redact",
@@ -87,7 +89,9 @@ child = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, t
                        env={**os.environ, "PYTHONSAFEPATH": "1"})
 require(len(child.stdout) <= 2 * 1024 * 1024)
 report = json.loads(child.stdout)
-if tool == "gitleaks":
+if tool == "apple":
+    require(child.returncode == 0 and not child.stderr and isinstance(report, list))
+elif tool == "gitleaks":
     require(isinstance(report, list) and child.returncode == (23 if report else 0))
     require(not child.stderr)
 elif tool == "swiftlint":
