@@ -1,0 +1,48 @@
+import { createHash } from "node:crypto";
+import { z } from "zod";
+
+const id = z.string().regex(/^[a-f0-9]{64}$/);
+const status = z.enum(["passed", "failed", "unverified"]);
+const run = z.strictObject({
+  snapshotId: id, verdict: z.enum(["passed", "failed", "incomplete"]),
+  outcomes: z.record(z.string(), status), checks: z.record(z.string(), status),
+  blockers: z.number().int().nonnegative(),
+});
+const attempt = z.strictObject({
+  files: z.array(z.string()).min(1).max(4), diffId: id, candidate: run, confirmation: run.nullable(),
+  regressions: z.array(z.string()), resolved: z.array(z.string()),
+  newIssues: z.array(z.strictObject({ rule: z.string(), file: z.string(), line: z.number().int().nonnegative() })),
+  reason: z.string(),
+});
+export const repairReport = z.strictObject({
+  version: z.literal(1), image: z.string(), mode: z.literal("submitted"), submissionId: id, baseline: run,
+  attempts: z.array(attempt).max(1), verdict: z.enum(["verified", "rejected", "incomplete"]),
+  verified: z.boolean(), reason: z.string(),
+});
+
+// Match alchemi_core::fingerprint's length-prefixed UTF-8 bytes.
+function submissionId(diff: string): string {
+  const size = Buffer.alloc(8);
+  size.writeBigUInt64BE(BigInt(Buffer.byteLength(diff)));
+  return createHash("sha256").update(size).update(diff).digest("hex");
+}
+
+export function consistentRepair(
+  report: z.infer<typeof repairReport>, code: number, snapshot: string, image: string, diff: string,
+): boolean {
+  const { baseline, attempts, verdict, verified } = report;
+  if (code !== { verified: 0, rejected: 1, incomplete: 2 }[verdict] || verified !== (verdict === "verified") ||
+      report.image !== image || baseline.snapshotId !== snapshot || report.submissionId !== submissionId(diff)) return false;
+  if (!verified) return true;
+  const trial = attempts[0];
+  if (!trial || !trial.confirmation || trial.regressions.length || trial.newIssues.length ||
+      baseline.verdict !== "failed" || !Object.values(baseline.outcomes).includes("failed") ||
+      [...Object.values(baseline.outcomes), ...Object.values(baseline.checks)].includes("unverified")) return false;
+  const passed = (after: typeof baseline) => after.verdict === "passed" && !after.blockers &&
+    after.snapshotId !== snapshot && (["outcomes", "checks"] as const).every(group =>
+      Object.keys(after[group]).length === Object.keys(baseline[group]).length &&
+      Object.keys(baseline[group]).every(key => after[group][key] === "passed"));
+  return passed(trial.candidate) && passed(trial.confirmation) &&
+    trial.candidate.snapshotId === trial.confirmation.snapshotId &&
+    Object.keys(baseline.outcomes).every(key => (baseline.outcomes[key] === "failed") === trial.resolved.includes(key));
+}

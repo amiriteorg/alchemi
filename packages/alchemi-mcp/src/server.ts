@@ -7,10 +7,12 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
+import { consistentRepair, repairReport } from "./repair.js";
 import { auditReport } from "./audit.js";
 
 const { values } = parseArgs({
   options: { root: { type: "string" }, binary: { type: "string" },
+    "enable-repairs": { type: "boolean" },
     "audit-spec": { type: "string" }, "sandbox-image": { type: "string" }, "docker-socket": { type: "string" } },
 });
 const root = values.root ?? "";
@@ -43,6 +45,12 @@ if (auditSpec !== undefined) {
   auditArgs.push("--spec", auditSpec);
   // Existing patch verification permissions alone never enable audit execution.
   if (sandboxImage && dockerSocket) auditArgs.push("--sandbox-image", sandboxImage, "--docker-socket", dockerSocket);
+}
+
+const repairs = values["enable-repairs"];
+if (repairs && !(auditSpec && sandboxImage && dockerSocket)) {
+  console.error("--enable-repairs requires --audit-spec, --sandbox-image and --docker-socket.");
+  process.exit(2);
 }
 
 const id = z.string().regex(/^[a-f0-9]{64}$/);
@@ -79,34 +87,41 @@ function success(data: Record<string, unknown>): CallToolResult {
   return { structuredContent: data, content: [{ type: "text", text: JSON.stringify(data) }] };
 }
 
-// All subprocess arguments come from launch configuration. Tool data goes through stdin.
+// Arguments come from launch configuration and the last validated audit. Diffs go through stdin.
+let latestAudit: string | undefined;
 class ToolError extends Error {}
 let active = false;
 const shutdown = new AbortController();
 async function request(
-  input: Record<string, unknown> | null, signal: AbortSignal,
+  input: Record<string, unknown> | null | string, signal: AbortSignal,
   handle: (response: unknown, code: number) => CallToolResult,
 ): Promise<CallToolResult> {
   if (active) return failure("A scan is running. Retry after it completes.");
   active = true;
   const audit = input === null;
-  // At most 32 cases and 3 npm stages with separate Docker deadlines.
-  const timeout = audit && auditSpec && sandboxEnabled ? 450_000 : sandboxEnabled ? 45_000 : 30_000;
+  if (audit) latestAudit = undefined;
+  const repair = typeof input === "string";
+  const args = repair
+    ? ["repair", root, "--spec", auditSpec!, "--sandbox-image", sandboxImage!, "--docker-socket", dockerSocket!,
+       "--format", "json", "--patch", "-", "--snapshot", latestAudit!]
+    : audit ? auditArgs : bridgeArgs;
+  // A submitted repair may require three full audits.
+  const timeout = repair ? 1_350_000 : audit && auditSpec && sandboxEnabled ? 450_000 : sandboxEnabled ? 45_000 : 30_000;
   try {
     const { output, code } = await new Promise<{ output: string; code: number }>((resolve, reject) => {
-      const child = execFile(binary, audit ? auditArgs : bridgeArgs, {
+      const child = execFile(binary, args, {
         timeout, maxBuffer: 1024 * 1024, encoding: "utf8",
         signal: AbortSignal.any([signal, shutdown.signal]),
         env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, GIT_TERMINAL_PROMPT: "0" },
       }, (error, stdout) => {
         if (!error) resolve({ output: stdout, code: 0 });
-        else if (audit && (error.code === 1 || error.code === 2) && stdout.trim()) {
+        else if ((audit || repair) && (error.code === 1 || error.code === 2) && stdout.trim()) {
           resolve({ output: stdout, code: error.code });
         } else reject(new ToolError("Alchemi could not finish. Check the binary, project inputs and response size."));
       });
       // A child that exits early may close the pipe before the write completes.
       child.stdin?.on("error", () => reject(new ToolError("Alchemi closed its input pipe.")));
-      child.stdin?.end(audit ? undefined : JSON.stringify(input));
+      child.stdin?.end(audit ? undefined : repair ? input : JSON.stringify(input));
     });
     const data: unknown = JSON.parse(output);
     const error = z.strictObject({ error: z.string() }).safeParse(data);
@@ -140,8 +155,29 @@ server.registerTool("alchemi_audit", {
       (auditSpec && result.contract !== "external") || (!expectedImage && result.verdict === "passed")) {
     return failure("Inconsistent audit response. Check the Alchemi binary.");
   }
+  if (repairs && result.verdict === "failed" && result.summary.failed > 0) latestAudit = result.snapshotId;
   return success(result);
 }));
+
+if (repairs && sandboxImage) server.registerTool("alchemi_verify_repair", {
+  description: "Replay the last failed audit against a proposed diff in disposable containers. " +
+    "Requires two passing candidate runs. Never applies or returns the diff.",
+  annotations: { ...annotations, readOnlyHint: false },
+  inputSchema: z.strictObject({
+    snapshotId: id, unifiedDiff: z.string().min(1).max(65536),
+  }),
+  outputSchema: repairReport,
+}, async ({ snapshotId, unifiedDiff }, { signal }) => {
+  if (snapshotId !== latestAudit) return failure("Run alchemi_audit first and use its latest failed snapshot.");
+  if (Buffer.byteLength(unifiedDiff) > 65536) return failure("Diff exceeds 64 KiB.");
+  return request(unifiedDiff, signal, (raw, code) => {
+    const report = repairReport.parse(raw);
+    if (!consistentRepair(report, code, snapshotId, sandboxImage, unifiedDiff)) {
+      return failure("Inconsistent repair evidence. Check the Alchemi binary.");
+    }
+    return success(report);
+  });
+});
 
 server.registerTool("alchemi_check_diff", {
   description: "Check staged, unstaged and untracked web files against HEAD. Replaces this session's findings.",

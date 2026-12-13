@@ -1,7 +1,9 @@
 mod browser;
+mod edits;
 mod execute;
 mod graph;
 mod render;
+pub mod repair;
 mod spec;
 
 use crate::{analyzers::Analyzers, sandbox::Runner, sources};

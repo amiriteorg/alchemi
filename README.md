@@ -6,7 +6,7 @@ Alchemi checks local code changes and returns findings that a developer, coding 
 
 The default scan checks JavaScript, TypeScript, JSX, and TSX locally with Tree-sitter. It needs no API key, model, or project dependencies. You can also run the TypeScript compiler explicitly or import existing analyzer reports.
 
-Use [audit](#audit-a-generated-project) to check product requirements against independent examples, find gaps in project tests and enforce performance budgets.
+Use [audit](#audit-a-generated-project) to check product requirements against independent examples, find gaps in project tests and enforce performance budgets. Use [repair](#verify-a-repair) to generate a targeted fix or test an agent’s proposed diff against the same requirements.
 
 ## Try it
 
@@ -142,6 +142,54 @@ Text is the default. `--format json` returns a versioned object with `verdict`, 
 
 The runner sends a bounded source snapshot and the example inputs into a disposable container. Expected answers stay in the CLI. Reports may contain paths, requirement text, package metadata and numeric mismatches. Keep sensitive data out of examples. See [audit isolation, limits and failure modes](docs/decisions/0005-repository-audit.md) before enabling execution.
 
+## Verify a repair
+
+Run `repair` with the [local Node image](#audit-a-generated-project) or the
+[browser image](#check-behavior-in-a-browser) above. Alchemi reproduces the failure,
+tries changes in memory and reruns the acceptance contract, declared project checks
+and local rules. A repair must pass twice in fresh containers without new findings.
+**The checkout stays unchanged.**
+
+```sh
+# Generate a patch for the shipping boundary
+./target/release/alchemi repair fixtures/audit-store \
+  --docker-socket "$ALCHEMI_DOCKER_SOCKET" --sandbox-image "$ALCHEMI_SANDBOX_IMAGE" \
+  --format patch > shipping-fix.patch
+
+# Test that patch and inspect the evidence
+./target/release/alchemi repair fixtures/audit-store --patch shipping-fix.patch \
+  --docker-socket "$ALCHEMI_DOCKER_SOCKET" --sandbox-image "$ALCHEMI_SANDBOX_IMAGE" \
+  --format json > shipping-proof.json
+
+# Try a combined fix for the stale quantity and phone overflow
+./target/release/alchemi repair fixtures/audit-browser \
+  --docker-socket "$ALCHEMI_DOCKER_SOCKET" --sandbox-image "$ALCHEMI_BROWSER_IMAGE" \
+  --format patch > ticket-fix.patch
+```
+
+For your own project, use `--spec /path/to/acceptance.json` with an independently
+reviewed contract. Pass `--snapshot ID` from an audit using the same contract and image
+to reject stale inputs. Without `--patch`, Alchemi tries up to six small changes to
+numeric comparisons, form properties and overflowing fixed widths. To verify an
+agent's change, use `--patch file.diff` or `--patch -` for stdin. Use LF unified diffs
+with exact context, `--- a/path` and `+++ b/path` headers and `diff --git` separators
+between files. Both input and reconstructed output must fit 64 KiB. Change up to four
+existing non-test web or Python files connected to the failing behavior.
+
+| Exit | Meaning |
+| --- | --- |
+| 0 | `verified` — the original failure was reproduced and both candidate audits passed. |
+| 1 | `rejected` — no failure reproduced, no matching edit, or no acceptable repair. |
+| 2 | `incomplete` or error — missing evidence, invalid patch, stale snapshot or runner error. |
+
+Text and v1 JSON reports identify the attempted files, resolved examples, regressions
+and new findings. JSON includes the submitted diff fingerprint, canonical patch
+fingerprint and run snapshots. Only `--format patch` prints source. Its stdout stays
+empty on rejection or incomplete verification. Check the exit code and review the
+reconstructed patch, which includes surrounding source lines. Verification only
+covers the configured examples and local checks. Repeat any external analysis
+separately. See [repair design and limits](docs/decisions/0007-verified-repairs.md).
+
 ## Built-in rules
 
 | ID | What it reports |
@@ -192,10 +240,13 @@ The client starts the process. It communicates over stdin and stdout. There is n
 | `alchemi_check_diff` | Optional `paths` array of exact relative file names and optional `depth` of `"fast"` | Number of changed web files scanned and their built-in findings |
 | `alchemi_explain_finding` | `findingId` from the last check | Evidence, impact and guidance for that finding |
 | `alchemi_verify_patch` | `findingId` and `unifiedDiff` for the same file | Static comparison by default, plus optional isolated npm checks |
+| `alchemi_verify_repair` (opt-in) | Latest failed audit’s `snapshotId` and a `unifiedDiff` | [Repair evidence](#verify-a-repair) for the submitted change |
 
 Ask your agent to **audit the project, explain which requirements lack evidence and identify the tests affected by my changes**. The audit reads the whole checkout and leaves the diff cache intact. By default it runs statically, even when patch verification uses Docker. Append `--audit-spec` and an absolute path to a trusted JSON contract to select independent requirements. With that option **and** both Docker options below, calling the audit tool runs the configured examples and eligible project scripts in isolation. Keep this contract outside the checkout. The client cannot choose a path, command, runtime image or expected answer.
 
-The tool returns IDs in place of free-form requirement titles. Paths, export names, numeric mismatches and diagnostic metadata may reach your coding client. The server rejects reports over 1 MiB or 200 findings. Use the CLI for larger reports.
+The audit tool returns IDs in place of free-form requirement titles. Paths, export names, numeric mismatches and diagnostic metadata may reach your coding client. The server rejects reports over 1 MiB or 200 findings. Use the CLI for larger reports.
+
+To enable `alchemi_verify_repair`, append `--enable-repairs` alongside `--audit-spec`, `--sandbox-image` and `--docker-socket`. Ask the agent to **audit the project, propose a fix for a failed requirement, and verify the diff before editing files**. A new audit or server restart invalidates the previous result. This tool runs up to three complete audits and returns no patch text. Allow enough time in your MCP client.
 
 Try asking your agent to **check my changes, explain the first finding, and preview a fix without editing files**. A scan includes staged, unstaged and untracked sources against HEAD. Omitting `paths` or passing an empty array selects all matching changes. Specify up to 100 file paths to narrow a large scan. More than 200 findings returns an error. Start a new check after edits or a server restart.
 
@@ -275,7 +326,7 @@ Inputs are limited to 2 MiB per report and 10,000 external findings in total. Ou
 - `--diff REV` runs at the Git root. It checks whole files changed against a commit, including staged, unstaged, and non-ignored untracked files. Deleted files are excluded. Existing findings elsewhere in a changed file can appear.
 - The scanner respects local ignore files, skips symbolic links, and excludes `.git`, `node_modules`, `target`, `dist`, and `coverage`. Supported extensions are `.js`, `.mjs`, `.cjs`, `.jsx`, `.ts`, `.mts`, `.cts`, and `.tsx`.
 - Supported files and configuration must be UTF-8 and at most 2 MiB each. Unreadable files and unsupported syntax stop the scan. Use Git diff mode only in checkouts whose Git configuration you trust.
-- Reports can contain paths and symbol names. Review them before sharing. Alchemi does not modify the scanned files or generate patches.
+- Reports can contain paths and symbol names. Review them before sharing. `scan` never edits files or generates patches.
 
 ## Development
 
@@ -289,6 +340,7 @@ docker pull python:3.13-alpine
 export ALCHEMI_PYTHON_IMAGE="$(docker image inspect --format '{{.Id}}' python:3.13-alpine)"
 make check-audit        # exercise Node and Python examples in Docker
 make check-browser      # with ALCHEMI_BROWSER_IMAGE and locked MCP dependencies installed
+make check-repair       # requires all three images, the socket and locked MCP dependencies
 ```
 
 See the [architecture decision](docs/decisions/0001-local-scan.md) and [fixture tests](crates/alchemi-cli/tests/scan.rs). The [external diagnostics decision](docs/decisions/0002-external-diagnostics.md) describes the trust boundaries. See [browser journeys](#check-behavior-in-a-browser) for isolated end-to-end testing.

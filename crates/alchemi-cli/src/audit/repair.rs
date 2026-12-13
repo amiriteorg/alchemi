@@ -1,0 +1,372 @@
+//! Evaluate bounded changes in memory. All runtime work goes through the audit runner.
+use super::{Files, Project, edits, graph, snapshot, spec, validate_spec_path};
+use crate::{sandbox::Runner, sources};
+use alchemi_adapters::{
+    AnalyzerAdapter, WebSyntax,
+    repair::{Edit, widths},
+};
+use alchemi_core::{
+    audit::{Audit, Status},
+    journey::{Step, Viewport},
+    repair::{Attempt, Report, Run, VerifiedRepair},
+};
+use anyhow::{Context, Result, ensure};
+use clap::ValueEnum;
+use std::{
+    collections::BTreeMap,
+    io::{self, Read, Write},
+    path::{Path, PathBuf},
+    process::ExitCode,
+};
+
+#[derive(clap::Args)]
+pub struct Args {
+    #[arg(default_value = ".")]
+    path: PathBuf,
+    /// Use an independent audit contract instead of alchemi.audit.json.
+    #[arg(long)]
+    spec: Option<PathBuf>,
+    /// Verify a unified diff from a file or stdin (-). Omit to generate targeted repairs.
+    #[arg(long)]
+    patch: Option<PathBuf>,
+    /// Require the snapshot ID from a previous audit with the same image and contract.
+    #[arg(long)]
+    snapshot: Option<String>,
+    /// Local immutable runtime image ID.
+    #[arg(long)]
+    sandbox_image: String,
+    /// Absolute path to a local Docker socket.
+    #[arg(long)]
+    docker_socket: PathBuf,
+    /// Only patch mode emits source, and only after two passing candidate runs.
+    #[arg(long, value_enum, default_value = "text")]
+    format: Format,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum Format {
+    Text,
+    Json,
+    Patch,
+}
+
+fn read_patch(path: &Path) -> Result<String> {
+    if path == Path::new("-") {
+        let mut input = String::new();
+        io::stdin()
+            .take(edits::MAX_PATCH as u64 + 1)
+            .read_to_string(&mut input)?;
+        Ok(input)
+    } else {
+        sources::read(path).context("cannot read patch")
+    }
+}
+
+#[derive(Default)]
+struct Signals {
+    numbers: Vec<f64>,
+    form: bool,
+    widths: Vec<u32>,
+}
+
+// Restrict changes to the failing behavior's modules and actually requested browser files.
+fn targets(report: &Audit, spec: &spec::Contract, baseline: &Audit) -> BTreeMap<String, Signals> {
+    let graph = report
+        .modules
+        .iter()
+        .map(|m| (m.file.clone(), m.imports.clone()))
+        .collect();
+    let mut files = BTreeMap::<String, Signals>::new();
+    for ((r, req), prior) in report
+        .requirements
+        .iter()
+        .zip(&spec.requirements)
+        .zip(&baseline.requirements)
+    {
+        for ((c, case), old) in r.cases.iter().zip(&req.cases).zip(&prior.cases) {
+            if old.status != Status::Failed {
+                continue;
+            }
+            for file in graph::reach(&graph, vec![c.module.clone()]) {
+                files
+                    .entry(file)
+                    .or_default()
+                    .numbers
+                    .extend(case.args.iter().filter_map(|v| v.as_f64()));
+            }
+        }
+        for ((j, journey), old) in r.journeys.iter().zip(&req.journeys).zip(&prior.journeys) {
+            if old.status != Status::Failed {
+                continue;
+            }
+            for file in j.loaded_assets.iter().flatten() {
+                let signals = files.entry(file.clone()).or_default();
+                signals.form |= !j.mismatches.is_empty()
+                    && journey
+                        .steps
+                        .iter()
+                        .any(|s| matches!(s, Step::Fill { .. } | Step::Click { .. }));
+                if let Some(px) = j.overflow_px
+                    && px > 0
+                {
+                    let width = match j.viewport {
+                        Viewport::Desktop => 1440,
+                        Viewport::Mobile => 390,
+                    };
+                    signals.widths.push(px.saturating_add(width));
+                }
+            }
+        }
+    }
+    files.retain(|file, _| edits::eligible(file));
+    files
+}
+
+const MAX_ATTEMPTS: usize = 6;
+fn suggestions(original: &Files, targets: &BTreeMap<String, Signals>) -> Vec<Files> {
+    let mut syntax = WebSyntax::default();
+    let mut proposals = vec![];
+    for (file, signals) in targets {
+        let Some(source) = original.get(file) else {
+            continue;
+        };
+        let changes = if file.ends_with(".css") {
+            widths(source, &signals.widths)
+        } else if syntax.supports(file) && (signals.form || !signals.numbers.is_empty()) {
+            syntax
+                .candidates(file, source, &signals.numbers, signals.form)
+                .unwrap_or_default()
+        } else {
+            continue;
+        };
+        for Edit { span, replacement } in changes {
+            let mut candidate = source.clone();
+            candidate.replace_range(span, &replacement);
+            proposals.push(Files::from([(file.clone(), candidate)]));
+            if proposals.len() == MAX_ATTEMPTS {
+                return proposals;
+            }
+        }
+    }
+    let singles = proposals.len();
+    for a in 0..singles {
+        for b in a + 1..singles {
+            let mut pair = proposals[a].clone();
+            pair.extend(proposals[b].clone());
+            if pair.len() == 2
+                && pair.keys().any(|f| f.ends_with(".css"))
+                && pair.keys().any(|f| syntax.supports(f))
+            {
+                proposals.push(pair);
+                if proposals.len() == MAX_ATTEMPTS {
+                    return proposals;
+                }
+            }
+        }
+    }
+    proposals
+}
+
+fn evaluate(project: &Project, original: &Files, files: &Files) -> Result<Audit> {
+    let report = project.evaluate(files, None, Vec::new(), Vec::new())?;
+    project.check_fresh(original)?;
+    Ok(report)
+}
+
+fn verify(
+    project: &Project,
+    original: &Files,
+    submitted: Option<Files>,
+) -> Result<(Report, Option<VerifiedRepair>)> {
+    let before = evaluate(project, original, original)?;
+    let mut report = Report {
+        version: 1,
+        image: before.image.clone().context("missing image")?,
+        submission_id: None,
+        baseline: Run::from_audit(&before),
+        mode: if submitted.is_some() {
+            "submitted"
+        } else {
+            "automatic"
+        },
+        attempts: vec![],
+        verdict: "rejected",
+        verified: false,
+        reason: "No candidate satisfied all requirements.",
+    };
+    if report.baseline.incomplete() {
+        report.verdict = "incomplete";
+        report.reason = "The baseline is missing evidence. Complete all examples and checks first.";
+        return Ok((report, None));
+    }
+    if !report.baseline.reproduced() {
+        report.reason = "No failed requirement was reproduced.";
+        return Ok((report, None));
+    }
+    let allowed = targets(&before, &project.spec, &before);
+    let proposals = match submitted {
+        Some(changes) => {
+            ensure!(
+                changes.keys().all(|file| allowed.contains_key(file)),
+                "patch includes files outside the failed behavior"
+            );
+            vec![changes]
+        }
+        None => suggestions(original, &allowed),
+    };
+    if proposals.is_empty() {
+        report.reason =
+            "No automatic edit matched the observed failures. Supply a targeted diff with --patch.";
+    }
+    for changes in proposals {
+        let diff = edits::canonical(original, &changes)?;
+        let mut updated = original.clone();
+        let paths = changes.keys().cloned().collect();
+        updated.extend(changes);
+        let after = evaluate(project, original, &updated)?;
+        let mut attempt = Attempt::compare(&before, &after, &diff, paths);
+        let covered = |audit: &Audit, files: &[String]| {
+            let relevant = targets(audit, &project.spec, &before);
+            files.iter().all(|p| relevant.contains_key(p))
+        };
+        if attempt.can_confirm(&report.baseline) {
+            if !covered(&after, &attempt.files) {
+                attempt.reason = "The candidate lost coverage of a changed file.";
+            } else {
+                let repeat = evaluate(project, original, &updated)?;
+                if !covered(&repeat, &attempt.files) {
+                    attempt.confirmation = Some(Run::from_audit(&repeat));
+                    attempt.reason = "The confirmation lost coverage of a changed file.";
+                } else if let Some(verified) = attempt.confirm(&before, &repeat, diff) {
+                    report.attempts.push(attempt);
+                    report.verified = true;
+                    report.verdict = "verified";
+                    report.reason =
+                        "The failed behavior is fixed and both complete candidate runs passed.";
+                    return Ok((report, Some(verified)));
+                }
+            }
+        }
+        let incomplete = attempt.candidate.incomplete()
+            || attempt.confirmation.as_ref().is_some_and(Run::incomplete);
+        report.attempts.push(attempt);
+        if incomplete {
+            report.verdict = "incomplete";
+            report.reason = "A candidate run is missing evidence.";
+            break;
+        }
+    }
+    Ok((report, None))
+}
+
+fn print(report: &Report, proof: Option<VerifiedRepair>, format: Format) -> Result<()> {
+    let mut out = io::stdout().lock();
+    match format {
+        Format::Patch => {
+            if let Some(proof) = proof {
+                out.write_all(proof.as_patch().as_bytes())?;
+            } else {
+                eprintln!("alchemi: {}", report.reason);
+            }
+        }
+        Format::Json => {
+            serde_json::to_writer_pretty(&mut out, &report)?;
+            writeln!(out)?;
+        }
+        Format::Text => {
+            writeln!(
+                out,
+                "Alchemi repair  /  {}  /  {}",
+                report.verdict.to_uppercase(),
+                report.mode
+            )?;
+            writeln!(
+                out,
+                "{}\nOriginal snapshot  {}",
+                report.reason, report.baseline.snapshot_id
+            )?;
+            for (i, t) in report.attempts.iter().enumerate() {
+                writeln!(
+                    out,
+                    "\nAttempt {}   {}\n  {}",
+                    i + 1,
+                    t.files.join(", "),
+                    t.reason
+                )?;
+                if !t.resolved.is_empty() {
+                    writeln!(out, "  Resolved   {}", t.resolved.join(", "))?;
+                }
+                if !t.regressions.is_empty() {
+                    writeln!(out, "  Regressed  {}", t.regressions.join(", "))?;
+                }
+                for added in &t.new_issues {
+                    writeln!(
+                        out,
+                        "  New finding   {}  {:?}:{}",
+                        added.rule, added.file, added.line
+                    )?;
+                }
+                writeln!(
+                    out,
+                    "  Candidate snapshot  {}\n  Diff ID             {}",
+                    t.candidate.snapshot_id, t.diff_id
+                )?;
+            }
+            writeln!(
+                out,
+                "\nCheckout unchanged. Verification covers the declared examples, project checks and local rules."
+            )?;
+        }
+    }
+    Ok(())
+}
+
+pub fn run(args: Args) -> Result<ExitCode> {
+    let root = args
+        .path
+        .canonicalize()
+        .context("cannot open repair root")?;
+    ensure!(root.is_dir(), "repair path must be a directory");
+    validate_spec_path(&root, args.spec.as_deref())?;
+    let (spec, contract) = spec::load(&root, args.spec.as_deref(), None, false)?;
+    ensure!(
+        contract != "draft",
+        "repair needs a reviewed JSON audit contract"
+    );
+    let project = Project {
+        config: sources::config(&root)?,
+        root,
+        spec,
+        contract,
+        runner: Some(Runner::new(args.sandbox_image, args.docker_socket)?),
+        spec_path: args.spec,
+        brief_path: None,
+    };
+    let original = snapshot(
+        &project.root,
+        &sources::inventory(&project.root)?,
+        project.has_journeys(),
+    )?;
+    if let Some(expected) = args.snapshot {
+        ensure!(
+            expected == project.snapshot_id(&original)?,
+            "stale audit snapshot, run audit again"
+        );
+    }
+    let input = args.patch.as_deref().map(read_patch).transpose()?;
+    let submitted = input
+        .as_deref()
+        .map(|text| edits::parse(text, &original))
+        .transpose()?;
+    let (mut report, proof) = verify(&project, &original, submitted)?;
+    report.submission_id = input
+        .as_deref()
+        .map(|text| alchemi_core::fingerprint([text]));
+    let code = match report.verdict {
+        "verified" => 0,
+        "rejected" => 1,
+        _ => 2,
+    };
+    print(&report, proof, args.format)?;
+    Ok(ExitCode::from(code))
+}

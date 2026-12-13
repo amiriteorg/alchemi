@@ -55,7 +55,7 @@ pub fn resolve(file: &str, import: &str, known: &BTreeSet<String>) -> Option<Str
 
 type Edges = BTreeMap<String, Vec<String>>;
 
-fn reach(graph: &Edges, mut stack: Vec<String>) -> BTreeSet<String> {
+pub(super) fn reach(graph: &Edges, mut stack: Vec<String>) -> BTreeSet<String> {
     let mut seen = BTreeSet::new();
     while let Some(file) = stack.pop() {
         if seen.insert(file.clone())
