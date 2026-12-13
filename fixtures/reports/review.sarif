@@ -1,0 +1,26 @@
+{
+  "version": "2.1.0",
+  "runs": [{
+    "tool": {
+      "driver": {
+        "name": "Snyk Code",
+        "rules": [{
+          "id": "javascript/SyntheticRule",
+          "defaultConfiguration": {"level": "warning"},
+          "properties": {"security-severity": "7.1"},
+          "help": {"text": "PRIVATE_HELP"}
+        }]
+      }
+    },
+    "invocations": [{"executionSuccessful": true}],
+    "results": [{
+      "ruleId": "javascript/SyntheticRule",
+      "ruleIndex": 0,
+      "message": {"text": "PRIVATE_MESSAGE"},
+      "locations": [{"physicalLocation": {
+        "artifactLocation": {"uri": "math/sum.ts", "uriBaseId": "%SRCROOT%"},
+        "region": {"startLine": 3, "snippet": {"text": "PRIVATE_SNIPPET"}}
+      }}]
+    }]
+  }]
+}

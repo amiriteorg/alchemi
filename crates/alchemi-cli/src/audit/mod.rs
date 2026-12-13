@@ -555,6 +555,7 @@ impl Project {
             contract: self.contract,
             checklist: self.checklist.clone(),
             examples: self.examples.clone(),
+            review_inputs: None,
             external_analyzers,
             verdict,
             summary,
@@ -617,7 +618,7 @@ pub fn run(args: Args) -> Result<ExitCode> {
         .transpose()?
         .map(|paths| paths.into_iter().collect());
     let external_analyzers = args.analyzers.selected();
-    let mut reports = args.analyzers.load(root)?;
+    let (mut reports, inputs) = args.analyzers.load(root)?;
     let mut issues = vec![];
     for file in paths {
         issues.extend(reports.take(&file).into_iter().map(diagnostic));
@@ -626,10 +627,15 @@ pub fn run(args: Args) -> Result<ExitCode> {
         reports.is_empty(),
         "diagnostic references a missing, excluded or symlinked file"
     );
-    let report = project.evaluate(&files, changed, issues, external_analyzers)?;
+    let mut report = project.evaluate(&files, changed, issues, external_analyzers)?;
     if project.runner.is_some() {
         project.check_fresh(&files)?;
     }
+    args.analyzers.check_imports(root, &inputs)?;
+    report.review_inputs = inputs.map(|mut input| {
+        input.group(&report.issues);
+        input
+    });
     let code = match report.verdict {
         "passed" => 0,
         "failed" => 1,

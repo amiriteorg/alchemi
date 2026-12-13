@@ -48,7 +48,7 @@ pub fn config(root: &Path) -> Result<Config> {
     Ok(config)
 }
 
-fn git(root: &Path, args: &[&str]) -> Result<Vec<u8>> {
+pub(crate) fn git(root: &Path, args: &[&str]) -> Result<Vec<u8>> {
     let output = Command::new("git")
         .current_dir(root)
         .args(["-c", "core.fsmonitor=false", "--no-pager"])

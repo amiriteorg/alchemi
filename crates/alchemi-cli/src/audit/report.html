@@ -34,6 +34,12 @@
 .trials td,.trials th{padding:5px 2px;border-top:1px solid var(--line)}
 .trials th:first-child{text-align:left}
 .trials details{margin-bottom:0;padding:8px 12px;font-size:13px}
+.imports{border-left:4px solid #bd7211}
+.imports h3{margin-bottom:6px}
+.imports small{display:block;margin-top:8px}
+.imports button{min-height:44px}
+@media(max-width:500px){nav{gap:12px;font-size:14px}.imports button{width:100%}}
+@media print{.imports button{display:none}}
 </style>
 </head>
 <body>
@@ -238,8 +244,35 @@ function claim(r) {
   });
   return box;
 }
+const reviews=report.reviewInputs;
+const shared=new Map();
+for(const [n,group] of (reviews?.overlaps??[]).entries()) {
+  for(const index of group) shared.set(issues[index],n);
+}
+function inputSummary(){
+  const box=el("article",null,"imports"),row=el("div",null,"row"),body=el("div");
+  const totals=[];
+  if(reviews.sarifReports)totals.push(count(reviews.sarifFindings,"SARIF location")+" from "+count(reviews.sarifReports,"report"));
+  if(reviews.revision)totals.push(count(reviews.comments,"inline comment")+" on "+reviews.revision.slice(0,12));
+  body.append(el("h3",totals.join(" · ")));
+  if(shared.size){
+    const show=el("button",statusFilter.value==="shared"?"Show all findings":"Show shared lines");
+    show.onclick=()=>{
+      statusFilter.value=statusFilter.value==="shared"?"":"shared";
+      query.value="";draw();content.querySelector(".imports button").focus();
+    };
+    body.append(el("p",count(reviews.overlaps.length,"line")+" flagged by multiple sources. Check each claim separately."));
+    row.append(body,show);
+  }else row.append(body);
+  box.append(row);
+  if(reviews.comments)box.append(hint("Review comments are suggestions. Check the original threads."));
+  if(reviews.sarifReports)box.append(hint("SARIF freshness is unverified. Regenerate reports after changes."));
+  box.append(el("small","REVIEW INPUTS  /  "+reviews.id.slice(0,12)));
+  return box;
+}
 function finding(i) {
   const box=el("article");
+  if(shared.has(i))box.append(el("small","GROUP  /  "+(shared.get(i)+1)));
   box.append(line("div",i.priority,i.title,i.file+":"+i.line+"  /  "+i.rule),hint(i.evidence),el("p",i.action));
   return box;
 }
@@ -255,10 +288,13 @@ function draw(all=false) {
   content.replaceChildren();
   for(const n of all ? [0,1,2]:[section]) {
     const list=[requirements,issues,modules][n], render=[claim,finding,source][n];
-    const visible=list.filter(x=>all || ((!statusFilter.value || (x.status||x.priority||(x.test?"test":"source"))===statusFilter.value) &&
+    const byLine=n===1 && !all && statusFilter.value==="shared";
+    const visible=list.filter(x=>all || ((byLine ? shared.has(x) : !statusFilter.value || (x.status||x.priority||(x.test?"test":"source"))===statusFilter.value) &&
       JSON.stringify(x).toLowerCase().includes(query.value.toLowerCase())));
+    if(byLine)visible.sort((a,b)=>shared.get(a)-shared.get(b));
     content.append(el("h2",sections[n]+" ("+visible.length+")"));
     if(n===1) content.append(hint("External analyzers selected · "+(report.externalAnalyzers.join(", ")||"None")));
+    if(n===1 && reviews)content.append(inputSummary());
     if(n===2 && impact) {
       const area=el("article");
       for(const field of ["changed","dependents","tests"])area.append(el("h3",field),hint(impact[field].join(", ")||"None detected"));
@@ -290,6 +326,7 @@ function select(n){
   Array.from(nav.children).forEach((b,i)=>b.setAttribute("aria-pressed",String(n===i)));
   statusFilter.replaceChildren(new Option("All results",""));
   for(const value of [["passed","failed","unverified"],["blocker","review"],["source","test"]][n]) statusFilter.add(new Option(value,value));
+  if(n===1 && shared.size)statusFilter.add(new Option("Shared lines","shared"));
   draw();
 }
 sections.forEach((label,i)=>{

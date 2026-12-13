@@ -300,6 +300,7 @@ mod tests {
                 snapshot_id: snapshot.into(),
                 runtime: Runtime::Node,
                 image: Some("runtime".into()),
+                review_inputs: None,
                 external_analyzers: vec![],
                 checklist: None,
                 examples: None,

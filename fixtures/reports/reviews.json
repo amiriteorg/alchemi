@@ -1,0 +1,23 @@
+[
+  {
+    "id": 101,
+    "user": {"login": "coderabbitai[bot]"},
+    "commit_id": "0000000000000000000000000000000000000000",
+    "path": "math/sum.ts",
+    "side": "RIGHT",
+    "line": 3,
+    "body": "PRIVATE_SUGGESTION",
+    "diff_hunk": "PRIVATE_DIFF"
+  },
+  {
+    "id": 102,
+    "user": {"login": "greptile-apps[bot]"},
+    "commit_id": "0000000000000000000000000000000000000000",
+    "path": "math/sum.ts",
+    "side": "RIGHT",
+    "start_side": "RIGHT",
+    "start_line": 3,
+    "line": 4,
+    "body": "PRIVATE_COMMENT"
+  }
+]

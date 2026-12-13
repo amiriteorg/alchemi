@@ -9,6 +9,7 @@ The default scan checks JavaScript, TypeScript, JSX, and TSX locally with Tree-s
 | What you have | Where to start |
 | --- | --- |
 | Source code or a Git diff | [Scan local changes](#try-it) and [combine existing reports](#combine-existing-reports). |
+| SARIF or GitHub review comments | [Group findings by line](#review-sarif-and-github-comments-together) and check the claims against your project. |
 | A generated site with no test plan | [Explore pages and controls](#explore-a-site-without-a-contract) on phone and desktop. |
 | A product brief, checklist or README | [Audit](#audit-a-generated-project) the [original promises](#audit-the-original-checklist) and [documented calls](#check-readme-examples). |
 | A running behavior to verify | Check [HTTP scenarios](#check-an-http-api), [browser journeys](#check-behavior-in-a-browser) and [performance as input grows](#check-performance-as-input-grows). |
@@ -791,6 +792,14 @@ Ask your agent to **audit the project, explain which requirements lack evidence 
 
 The audit tool returns IDs in place of free-form requirement titles. Paths, export names, numeric mismatches and diagnostic metadata may reach your coding client. The server rejects reports over 1 MiB or 200 findings. Use the CLI for larger reports.
 
+For imported [review evidence](#review-sarif-and-github-comments-together),
+start the server with `--audit-sarif /absolute/path/to/code.sarif`
+(repeat up to eight times), `--audit-github-reviews /absolute/path/to/comments.json`
+or both. To pin the inputs, add `--audit-review-id ID` from the previous audit.
+These settings apply to `alchemi_audit` only. Report paths are fixed
+at startup. Use separate sessions for repair, challenge, strengthening and
+comparison tools because they cannot regenerate reports after edits.
+
 For a static site, start the server with `--root` pointing to its built
 directory. Supply `--enable-exploration`, `--sandbox-image` with the local
 browser image ID and `--docker-socket`. No `--audit-spec` is needed for
@@ -902,9 +911,83 @@ These flags import existing JSON files offline. They do not launch the scanners.
 | `--gitleaks-report` | JSON array of current-file matches | High priority, no matched text, secret value or author |
 | `--osv-report` | OSV-Scanner JSON with package vulnerabilities | One result per package advisory at line 1 of the manifest. Medium is the default triage priority for every advisory. |
 
-Report arguments are relative to the calling directory. Paths **inside** reports must be relative to the scan root or absolute paths under it. Regenerate reports for the current checkout. Alchemi does not check report freshness. Missing, ignored, or symlinked targets cause exit 2. Diff mode keeps only selected files. The `disabled_rules` setting applies only to built-in checks.
+Report arguments are relative to the calling directory. Paths **inside** reports must be relative to the scan root or absolute paths under it. Regenerate reports for the current checkout. These three formats do not establish report freshness. Missing, ignored, or symlinked targets cause exit 2. Diff mode keeps only selected files. The `disabled_rules` setting applies only to built-in checks.
 
 Inputs are limited to 2 MiB per report and 10,000 external findings in total. Output can include filenames, rule IDs, package names, and versions. Review it before sharing. External IDs use path, rule ID, sanitized evidence and occurrence order. The same issue reported by two tools stays visible under both rules.
+
+### Review SARIF and GitHub comments together
+
+Bring a [Snyk Code SARIF export](https://docs.snyk.io/developer-tools/snyk-cli/commands/code-test)
+or another self-contained SARIF 2.1.0 report into the same audit as
+[GitHub pull request review comments](https://docs.github.com/en/rest/pulls/comments).
+Alchemi reads local files. It never contacts the reviewers.
+
+Try this with the [synthetic SARIF fixture](fixtures/reports/review.sarif).
+The example exits **1**. The imported rule has a security score of 7.1,
+and a focused test elsewhere also blocks the audit. The local scanner
+flags a debugger on the same line as the imported finding.
+
+```sh
+./target/release/alchemi audit fixtures \
+  --sarif-report fixtures/reports/review.sarif --format html > local.html
+```
+
+For a real pull request, use a trusted checkout of its head commit.
+Start with a flat JSON array of exported inline comments. The following
+example selects current right-side line comments, excluding replies,
+file-level comments and earlier revisions. Keep the original export
+for separate review of excluded threads. Inspect the selection before
+relying on it. Replace the three paths with your own.
+
+```sh
+project=/path/to/checkout
+comments=/path/to/exported-comments.json
+sarif=/path/to/code.sarif
+
+jq --arg head "$(git -C "$project" rev-parse HEAD)" '
+  map(select(.commit_id == $head and .side == "RIGHT" and .line != null
+    and (.start_side // "RIGHT") == "RIGHT" and .in_reply_to_id == null
+    and (.subject_type // "line") == "line"))
+  | map({id, user: {login: .user.login}, commit_id, path, side, line, start_side, start_line})
+' "$comments" > selected-reviews.json
+
+./target/release/alchemi audit "$project" \
+  --sarif-report "$sarif" --github-reviews selected-reviews.json \
+  --format html > review.html
+```
+
+Open **Findings** and choose **Show shared lines** when available.
+The filter groups findings from different sources with the same file and
+starting line. Use the original rule or comment number to investigate
+each claim. A shared location alone cannot confirm a defect. Add a
+[behavior check](#audit-a-generated-project) to reproduce it.
+
+| Input | Scope and effect |
+| --- | --- |
+| `--sarif-report FILE` | Repeat up to eight times. Each physical location needs a local file URI and a one-based start line. Error levels and rule security scores of at least 7 block an audit. Scores of at least 9 are critical. Warning, note and none levels otherwise prompt review. |
+| `--github-reviews FILE` | One array of current, top-level, right-side inline comments. Recognizes CodeRabbit and Greptile bot logins. Other authors share a generic label. Comments always prompt review. |
+
+Both flags also work with `scan`. Scan exits 1 for any finding, including a
+comment. Audit keeps its [usual verdict rules](#interpret-an-audit).
+A static audit cannot verify executable requirements. A mismatch between
+a comment's commit and HEAD, edited reviewed file, missing location,
+failed invocation or unsupported report exits 2 with no partial output.
+The CLI checks real line ranges in UTF-8 files up to 2 MiB each and
+64 MiB total. **Regenerate SARIF after changes.** Valid paths and line
+numbers alone cannot establish that the findings are current.
+
+The optional `reviewInputs` object in audit JSON records the input ID,
+reviewed revision, report and location counts, comment count and
+`overlaps` as groups of zero-based indexes into `issues`. Report or target
+changes affect this ID independently of the executable `snapshotId`.
+On subsequent `audit` or `scan` runs, pass `--review-id ID` with the same
+imports in the same order. A changed input or referenced file exits 2.
+This covers the supplied SARIF and GitHub evidence only. Files with no
+reported location can change undetected, including when a report is empty.
+
+Comments, snippets, raw tool messages and suggestions are omitted.
+Paths, tool and rule IDs, comment numbers and Git revisions remain visible.
+See [supported inputs and limits](docs/decisions/0017-review-inputs.md).
 
 ## Scan boundaries
 

@@ -71,6 +71,32 @@ fn text(out: &mut impl Write, a: &Audit) -> io::Result<()> {
         a.external_analyzers.join(", ")
     };
     writeln!(out, "External analyzers   {tools}")?;
+    if let Some(inputs) = &a.review_inputs {
+        writeln!(
+            out,
+            "Review inputs   {}   {}   {}   {}",
+            &inputs.id[..12],
+            count(inputs.sarif_reports, "SARIF report"),
+            count(inputs.sarif_findings, "SARIF location"),
+            count(inputs.comments, "inline comment")
+        )?;
+        if let Some(head) = &inputs.revision {
+            writeln!(out, "Reviewed revision   {head}")?;
+        }
+        for group in &inputs.overlaps {
+            let item = &a.issues[group[0]];
+            let rules = group
+                .iter()
+                .map(|&i| a.issues[i].rule.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            writeln!(out, "Same line   {:?}:{}  {rules}", item.file, item.line)?;
+        }
+        writeln!(
+            out,
+            "Check the original reports. Overlap alone cannot confirm a defect."
+        )?;
+    }
     if a.requirements.is_empty() {
         writeln!(
             out,

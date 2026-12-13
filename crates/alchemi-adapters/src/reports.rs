@@ -1,4 +1,5 @@
 //! Translate existing tool output without retaining snippets, messages or matched secrets.
+mod imports;
 use alchemi_core::{Category, Finding, Layer, Location, Severity, fingerprint};
 use anyhow::{Result, bail, ensure};
 use serde::{Deserialize, de::DeserializeOwned};

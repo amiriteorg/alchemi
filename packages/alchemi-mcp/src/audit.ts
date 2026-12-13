@@ -56,6 +56,12 @@ export const auditReport = z.object({
   runtime: z.enum(["node", "python"]),
   image: z.string().regex(/^sha256:[a-f0-9]{64}$/).nullable(),
   contract: z.enum(["draft", "repository", "external"]),
+  reviewInputs: z.strictObject({
+    id: z.string().regex(/^[a-f0-9]{64}$/),
+    revision: z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/).nullable(),
+    sarifReports: count.max(8), sarifFindings: count.max(200), comments: count.max(200),
+    overlaps: z.array(z.array(count.max(199)).min(2).max(200)).max(100),
+  }).optional(),
   checklist: checklist.optional(),
   examples: examples.optional(),
   summary: z.object({ sourceFiles: count, testFiles: count, browserAssets: count.optional(), passed: count, failed: count,
@@ -176,4 +182,37 @@ export function apiOutcomes(report: Audit): Map<string, string> {
     }));
   }
   return outcomes;
+}
+
+// Rebuild the groups from the projected issues. A shared location is a triage hint only.
+export function consistentReviews(report: Audit, reports: number, github: boolean): boolean {
+  const inputs = report.reviewInputs;
+  if (report.summary.blockers !== report.issues.filter(i=>i.priority==="blocker").length) return false;
+  if (!inputs) return !reports && !github && !report.issues.some(i=>/^(sarif|github)\./.test(i.rule));
+  if ((!reports && !github) || inputs.sarifReports !== reports || !!inputs.revision !== github) return false;
+  let comments=0, locations=0;
+  const lines=new Map<string, {sources:Set<string>, indices:number[], imported:boolean}>();
+  for (const [i,issue] of report.issues.entries()) {
+    const [tool, label]=issue.rule.split(".");
+    const imported=tool==="sarif" || tool==="github";
+    if (!imported && !["alchemi","semgrep","gitleaks","osv","typescript"].includes(tool!)) continue;
+    if (imported && (!label || !issue.line)) return false;
+    if (tool==="github") {
+      if (!github || issue.priority!=="review" || !/^github\.(coderabbit|greptile|other)$/.test(issue.rule)) return false;
+      comments++;
+    }
+    if (tool==="sarif") {
+      if (!reports || !/^sarif\.[a-zA-Z0-9_%\-]+\.[a-zA-Z0-9._/:@%\-]+$/.test(issue.rule)) return false;
+      locations++;
+    }
+    const key=JSON.stringify([issue.file,issue.line]);
+    const group=lines.get(key) ?? {sources:new Set<string>(),indices:[] as number[],imported:false};
+    group.sources.add((imported?label:tool)!.toLowerCase());
+    group.indices.push(i);
+    group.imported ||= imported;
+    lines.set(key,group);
+  }
+  const groups=[...lines.values()].filter(g=>g.imported && g.sources.size>1).map(g=>g.indices);
+  return comments===inputs.comments && locations===inputs.sarifFindings &&
+    JSON.stringify(groups)===JSON.stringify(inputs.overlaps);
 }

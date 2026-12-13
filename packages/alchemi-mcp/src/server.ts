@@ -13,7 +13,7 @@ import { consistentStrength, strengthReport } from "./strengthen.js";
 import { challengeLimit, challengeReport, consistentChallenge } from "./challenge.js";
 import type { Measurements } from "./scaling.js";
 import { consistentRepair, repairReport } from "./repair.js";
-import { apiOutcomes, auditReport, consistentChecks, type Suite } from "./audit.js";
+import { apiOutcomes, auditReport, consistentChecks, consistentReviews, type Suite } from "./audit.js";
 
 const { values } = parseArgs({
   options: { root: { type: "string" }, binary: { type: "string" },
@@ -22,6 +22,9 @@ const { values } = parseArgs({
     "enable-strengthening": { type: "boolean" },
     "enable-challenges": { type: "boolean" },
     "enable-repairs": { type: "boolean" },
+    "audit-sarif": { type: "string", multiple: true },
+    "audit-review-id": { type: "string" },
+    "audit-github-reviews": { type: "string" },
     "audit-checklist": { type: "string" },
     "audit-examples": { type: "string" },
     "audit-spec": { type: "string" }, "sandbox-image": { type: "string" }, "docker-socket": { type: "string" } },
@@ -90,6 +93,28 @@ const strengthening = values["enable-strengthening"];
 if ((repairs || challenges || strengthening) && !(auditSpec && sandboxImage && dockerSocket)) {
   console.error("Enabling repairs, challenges or strengthening requires --audit-spec, --sandbox-image and --docker-socket.");
   process.exit(2);
+}
+
+const sarif = values["audit-sarif"] ?? [];
+const github = values["audit-github-reviews"];
+const imports = !!sarif.length || github !== undefined;
+const reviewId = values["audit-review-id"];
+if (reviewId !== undefined && (!imports || !/^[a-f0-9]{64}$/.test(reviewId))) {
+  console.error("Supply --audit-review-id with a review input and its 64-character lowercase hex ID.");
+  process.exit(2);
+}
+if (imports) {
+  if (sarif.length > 8 || !sarif.every(isAbsolute) || (github !== undefined && !isAbsolute(github))) {
+    console.error("Supply absolute review input paths and at most eight SARIF files.");
+    process.exit(2);
+  }
+  if (repairs || challenges || strengthening || reference) {
+    console.error("Use a separate session for follow-up tools. Imported reviews apply to one checkout.");
+    process.exit(2);
+  }
+  if (reviewId) auditArgs.push("--review-id", reviewId);
+  for (const file of sarif) auditArgs.push("--sarif-report", file);
+  if (github) auditArgs.push("--github-reviews", github);
 }
 
 const id = z.string().regex(/^[a-f0-9]{64}$/);
@@ -231,6 +256,7 @@ if (explore && sandboxImage) server.registerTool("alchemi_explore_site", {
 
 server.registerTool("alchemi_audit", {
   description: "Review repository requirements, tests, findings and change impact against HEAD. " +
+    (imports ? "Includes operator-supplied review evidence and lines flagged by multiple sources. " : "") +
     (auditExamples ? "Checks documented calls and identifies unsupported examples by line. " : "") +
     (auditChecklist ? "Includes the operator’s acceptance checklist and source line references. " : "") +
     (auditSpec && sandboxEnabled
@@ -243,7 +269,9 @@ server.registerTool("alchemi_audit", {
   const result = auditReport.parse(raw);
   const expectedCode = { passed: 0, failed: 1, incomplete: 2 }[result.verdict];
   const expectedImage = auditSpec ? sandboxImage ?? null : null;
-  if (Boolean(result.examples) !== Boolean(auditExamples) ||
+  if ((reviewId && result.reviewInputs?.id !== reviewId) ||
+      !consistentReviews(result, sarif.length, github !== undefined) ||
+      Boolean(result.examples) !== Boolean(auditExamples) ||
       Boolean(result.checklist) !== Boolean(auditChecklist) || !consistentChecks(result) || code !== expectedCode || result.image !== expectedImage ||
       (auditSpec && result.contract !== "external") || (!expectedImage && result.verdict === "passed")) {
     return failure("Inconsistent audit response. Check the Alchemi binary.");

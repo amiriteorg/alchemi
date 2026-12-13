@@ -248,6 +248,8 @@ pub struct Audit {
     pub snapshot_id: String,
     pub runtime: Runtime,
     pub image: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub review_inputs: Option<ReviewInputs>,
     pub external_analyzers: Vec<&'static str>,
     pub contract: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -270,5 +272,50 @@ impl Audit {
 
     pub fn suite_id(&self) -> Option<String> {
         self.test_suite().map(|suite| suite.id.clone())
+    }
+}
+
+/// Additional evidence attached to a specific set of files, independent of the executable contract.
+#[derive(Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ReviewInputs {
+    pub id: String,
+    pub revision: Option<String>,
+    pub sarif_reports: usize,
+    pub sarif_findings: usize,
+    pub comments: usize,
+    /// Zero-based issue indexes. Each group starts on the same line and spans distinct sources.
+    pub overlaps: Vec<Vec<usize>>,
+}
+
+impl ReviewInputs {
+    pub fn group(&mut self, issues: &[Issue]) {
+        use std::collections::{BTreeMap, BTreeSet};
+        let mut lines = BTreeMap::new();
+        for (i, issue) in issues.iter().enumerate() {
+            let rule = issue.rule.as_str();
+            let Some((tool, tail)) = rule.split_once('.') else {
+                continue;
+            };
+            let source = match tool {
+                "sarif" => tail.split('.').next().unwrap_or(tail),
+                "github" => tail,
+                "alchemi" | "semgrep" | "gitleaks" | "osv" | "typescript" => tool,
+                _ => continue,
+            };
+            let (sources, indices, imported) = lines
+                .entry((&issue.file, issue.line))
+                .or_insert_with(|| (BTreeSet::new(), Vec::new(), false));
+            sources.insert(source.to_ascii_lowercase());
+            indices.push(i);
+            *imported |= matches!(tool, "sarif" | "github");
+        }
+        self.overlaps = lines
+            .into_values()
+            .filter_map(|(sources, indices, imported)| {
+                (imported && sources.len() > 1).then_some(indices)
+            })
+            .collect();
+        self.overlaps.sort();
     }
 }

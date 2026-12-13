@@ -1,3 +1,4 @@
+mod imports;
 use crate::sources;
 use alchemi_adapters::reports::Reports;
 use anyhow::{Context, Result, bail, ensure};
@@ -24,6 +25,15 @@ pub struct Analyzers {
     /// Merge a previously generated OSV-Scanner JSON report.
     #[arg(long, value_name = "JSON")]
     osv_report: Option<PathBuf>,
+    /// Merge up to eight SARIF 2.1.0 exports, one path per option.
+    #[arg(long, value_name = "SARIF")]
+    sarif_report: Vec<PathBuf>,
+    /// Import current GitHub PR inline comments from JSON. Requires a trusted Git root.
+    #[arg(long, value_name = "JSON")]
+    github_reviews: Option<PathBuf>,
+    /// Require the reviewInputs.id from an audit with the same SARIF and GitHub inputs.
+    #[arg(long, value_name = "ID")]
+    review_id: Option<String>,
 }
 
 impl Analyzers {
@@ -33,46 +43,61 @@ impl Analyzers {
             ("gitleaks", self.gitleaks_report.is_some()),
             ("semgrep", self.semgrep_report.is_some()),
             ("osv", self.osv_report.is_some()),
+            ("sarif", !self.sarif_report.is_empty()),
+            ("github", self.github_reviews.is_some()),
         ]
         .into_iter()
         .filter_map(|(name, selected)| selected.then_some(name))
         .collect()
     }
 
-    pub fn load(self, root: &Path) -> Result<Reports> {
+    pub fn load(
+        &self,
+        root: &Path,
+    ) -> Result<(Reports, Option<alchemi_core::audit::ReviewInputs>)> {
         let mut reports = Reports::default();
         let normalize = |path: &str| relative(root, path);
-        if let Some(path) = self.gitleaks_report {
+        if let Some(path) = &self.gitleaks_report {
             reports
                 .gitleaks(
-                    &sources::read(&path).context("cannot read Gitleaks report")?,
+                    &sources::read(path).context("cannot read Gitleaks report")?,
                     normalize,
                 )
                 .context("invalid Gitleaks report")?;
         }
-        if let Some(path) = self.semgrep_report {
+        if let Some(path) = &self.semgrep_report {
             reports
                 .semgrep(
-                    &sources::read(&path).context("cannot read Semgrep report")?,
+                    &sources::read(path).context("cannot read Semgrep report")?,
                     normalize,
                 )
                 .context("invalid Semgrep report")?;
         }
-        if let Some(path) = self.osv_report {
+        if let Some(path) = &self.osv_report {
             reports
                 .osv(
-                    &sources::read(&path).context("cannot read OSV report")?,
+                    &sources::read(path).context("cannot read OSV report")?,
                     normalize,
                 )
                 .context("invalid OSV report")?;
         }
-        if let Some(path) = self.typescript {
-            let output = typecheck(root, &path)?;
+        if let Some(path) = &self.typescript {
+            let output = typecheck(root, path)?;
             reports
                 .typescript(&output, normalize)
                 .context("invalid TypeScript diagnostics")?;
         }
-        Ok(reports)
+        let inputs = self.imports(root, &mut reports)?;
+        if let Some(expected) = &self.review_id {
+            let actual = inputs
+                .as_ref()
+                .context("--review-id requires --sarif-report or --github-reviews")?;
+            ensure!(
+                &actual.id == expected,
+                "review inputs changed since the previous audit"
+            );
+        }
+        Ok((reports, inputs))
     }
 }
 

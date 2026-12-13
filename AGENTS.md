@@ -46,6 +46,9 @@ and run `make check-mcp` for the real stdio client tests. For sandbox changes, u
 `make check-sandbox` with the local socket and immutable image ID documented in the README.
 For audit changes, run `cargo test --locked -p alchemi-cli --test audit` and `make check-audit`
 with the Node and Python images and local engine socket documented in the README.
+For [SARIF and review imports](docs/decisions/0017-review-inputs.md), run
+`cargo test --locked -p alchemi-cli --test imports` and `make check-mcp`.
+Keep imported review comments separate from verified behavior.
 For browser changes, run `cargo test --locked -p alchemi-cli --test browser` and `make check-browser`
 with the local browser image, socket and locked MCP dependencies documented in the README.
 For [site exploration](docs/decisions/0016-site-exploration.md) changes, run `make check-explore`
