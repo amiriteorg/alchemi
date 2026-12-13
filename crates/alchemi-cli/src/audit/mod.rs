@@ -2,6 +2,7 @@ mod api;
 mod browser;
 pub mod challenge;
 mod checklist;
+pub mod compare;
 mod edits;
 mod execute;
 mod graph;

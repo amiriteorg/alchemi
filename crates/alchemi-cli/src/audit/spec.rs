@@ -203,7 +203,7 @@ pub(super) fn valid_id(id: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c))
 }
 
-fn validate(contract: &Contract) -> Result<()> {
+pub(super) fn validate(contract: &Contract) -> Result<()> {
     ensure!(
         contract.python_tests.is_none() || contract.runtime == Runtime::Python,
         "pythonTests requires the Python runtime"

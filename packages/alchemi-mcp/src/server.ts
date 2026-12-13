@@ -7,6 +7,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
+import { compareLimit, compareInputs, compareReport, consistentComparison } from "./compare.js";
 import { consistentStrength, strengthReport } from "./strengthen.js";
 import { challengeLimit, challengeReport, consistentChallenge } from "./challenge.js";
 import type { Measurements } from "./scaling.js";
@@ -15,6 +16,7 @@ import { apiOutcomes, auditReport, consistentChecks, type Suite } from "./audit.
 
 const { values } = parseArgs({
   options: { root: { type: "string" }, binary: { type: "string" },
+    "compare-against": { type: "string" },
     "enable-strengthening": { type: "boolean" },
     "enable-challenges": { type: "boolean" },
     "enable-repairs": { type: "boolean" },
@@ -68,6 +70,12 @@ if (auditSpec !== undefined) {
   if (sandboxImage && dockerSocket) auditArgs.push("--sandbox-image", sandboxImage, "--docker-socket", dockerSocket);
 }
 
+const reference = values["compare-against"];
+if (reference !== undefined && (!isAbsolute(reference) || !auditSpec || !sandboxImage || !dockerSocket)) {
+  console.error("Supply an absolute --compare-against with --audit-spec, --sandbox-image and --docker-socket.");
+  process.exit(2);
+}
+
 const repairs = values["enable-repairs"];
 const challenges = values["enable-challenges"];
 const strengthening = values["enable-strengthening"];
@@ -111,11 +119,12 @@ function success(data: Record<string, unknown>): CallToolResult {
 }
 
 // Arguments come from launch configuration and the last validated audit. Diffs go through stdin.
+let comparison: ReturnType<typeof compareInputs> | undefined;
 let latestAudit: { snapshot: string; verdict: "passed" | "failed"; suite?: Suite; scaling: Measurements; api: Map<string, string>; eligible: Set<string> } | undefined;
 type Request =
   | { operation: "audit" }
   | { operation: "repair"; diff: string; snapshot: string }
-  | { operation: "challenge" | "strengthen"; snapshot: string }
+  | { operation: "compare" | "challenge" | "strengthen"; snapshot: string }
   | { operation: "check"; paths: string[] }
   | { operation: "preview"; file: string; findingId: string; snapshot: string; unifiedDiff: string };
 
@@ -123,12 +132,18 @@ function invocation(input: Request) {
   switch (input.operation) {
     case "audit":
       return { args: auditArgs, timeout: auditSpec && sandboxEnabled ? 450_000 : sandboxEnabled ? 45_000 : 30_000, allowReport: true };
+    case "compare":
     case "repair":
     case "strengthen":
     case "challenge": {
       if (!auditSpec || !dockerSocket || !sandboxImage) throw new ToolError("Missing runtime configuration.");
       const args = [input.operation, root, "--spec", auditSpec, ...documentArgs, "--sandbox-image", sandboxImage, "--docker-socket", dockerSocket,
         "--format", "json", "--snapshot", input.snapshot];
+      if (input.operation === "compare") {
+        if (!reference) throw new ToolError("Missing reference project.");
+        return { args: [...args, "--against", reference, "--limit", String(compareLimit)],
+          timeout: 4 * (32 + compareLimit) * 15_000, allowReport: true };
+      }
       if (input.operation === "repair") {
         return { args: [...args, "--patch", "-"], timeout: 1_350_000, stdin: input.diff, allowReport: true };
       }
@@ -149,7 +164,10 @@ async function request(
 ): Promise<CallToolResult> {
   if (active) return failure("A scan is running. Retry after it completes.");
   active = true;
-  if (input.operation === "audit") latestAudit = undefined;
+  if (input.operation === "audit") {
+    latestAudit = undefined;
+    comparison = undefined;
+  }
   try {
     const { args, timeout, stdin, allowReport } = invocation(input);
     const { output, code } = await new Promise<{ output: string; code: number }>((resolve, reject) => {
@@ -202,6 +220,7 @@ server.registerTool("alchemi_audit", {
       (auditSpec && result.contract !== "external") || (!expectedImage && result.verdict === "passed")) {
     return failure("Inconsistent audit response. Check the Alchemi binary.");
   }
+  if (reference && result.verdict === "passed") comparison = compareInputs(result);
   const suite = result.checks[0]?.suite;
   if ((repairs && result.verdict === "failed" && result.summary.failed > 0) ||
       ((challenges || strengthening) && result.verdict === "passed" && (result.runtime === "node" || suite))) {
@@ -216,6 +235,26 @@ server.registerTool("alchemi_audit", {
   }
   return success(result);
 }));
+
+if (reference && sandboxImage) server.registerTool("alchemi_compare_behavior", {
+  description: "Compare function outputs with the operator's reference on the last passing audit's examples " +
+    "and up to four additional inputs. Review differences for intended behavior changes.",
+  annotations: { ...annotations, readOnlyHint: false },
+  inputSchema: z.strictObject({ snapshotId: id }),
+  outputSchema: compareReport,
+}, async ({ snapshotId }, { signal }) => {
+  const inputs = comparison;
+  if (!inputs?.calls.length || snapshotId !== inputs.snapshot) {
+    return failure("Run alchemi_audit first and use its latest passing snapshot with function examples.");
+  }
+  return request({ operation: "compare", snapshot: snapshotId }, signal, (raw, code) => {
+    const report = compareReport.parse(raw);
+    if (!consistentComparison(report, code, inputs, sandboxImage)) {
+      return failure("Inconsistent comparison evidence. Check the Alchemi binary.");
+    }
+    return success(report);
+  });
+});
 
 if (challenges && sandboxImage) server.registerTool("alchemi_challenge_tests", {
   description: "After a passing audit, check whether project tests detect up to three isolated logic changes. " +

@@ -1,0 +1,396 @@
+//! Run one function input per fresh sandbox. Only the host sees both implementations.
+mod inputs;
+
+use super::{Files, Project, execute, render, snapshot, spec, validate_spec_path};
+use crate::{sandbox::Runner, sources};
+use alchemi_core::{
+    audit::{Case, Requirement},
+    compare::{Comparison, Observation, Outcome, Probe, Report},
+};
+use anyhow::{Context, Result, ensure};
+use serde_json::{Value, json};
+use std::{
+    io::{self, Write},
+    path::PathBuf,
+    process::ExitCode,
+};
+
+#[derive(clap::Args)]
+pub struct Args {
+    #[arg(default_value = ".")]
+    path: PathBuf,
+    /// Separate local directory containing the reference implementation.
+    #[arg(long)]
+    against: PathBuf,
+    /// Shared contract. Defaults to alchemi.audit.json in the reference directory.
+    #[arg(long)]
+    spec: Option<PathBuf>,
+    /// Additional shared acceptance checklist.
+    #[arg(long)]
+    checklist: Option<PathBuf>,
+    /// Additional shared Markdown function examples.
+    #[arg(long)]
+    examples: Option<PathBuf>,
+    /// Require this candidate audit snapshot.
+    #[arg(long)]
+    snapshot: Option<String>,
+    /// Require this reference snapshot.
+    #[arg(long)]
+    reference_snapshot: Option<String>,
+    /// Maximum additional inputs, beyond all function examples.
+    #[arg(long, default_value_t=8, value_parser=clap::value_parser!(u8).range(0..=16))]
+    limit: u8,
+    /// Full immutable ID of a local Node or Python image.
+    #[arg(long)]
+    sandbox_image: String,
+    /// Absolute path to a local Docker socket.
+    #[arg(long)]
+    docker_socket: PathBuf,
+    /// Spec output contains private inputs and reference answers. Review before use.
+    #[arg(long, value_enum, default_value = "text")]
+    format: Format,
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum Format {
+    Text,
+    Json,
+    Html,
+    Spec,
+}
+
+struct Side {
+    project: Project,
+    files: Files,
+    id: String,
+}
+
+impl Side {
+    fn load(root: PathBuf, args: &Args, expected: Option<&str>) -> Result<Self> {
+        validate_spec_path(&root, args.spec.as_deref())?;
+        let loaded = spec::load(
+            &root,
+            args.spec.as_deref(),
+            None,
+            args.checklist.as_deref(),
+            args.examples.as_deref(),
+            false,
+        )?;
+        let project = Project {
+            config: sources::config(&root)?,
+            root,
+            spec: loaded.spec,
+            contract: loaded.contract,
+            runner: Some(Runner::new(
+                args.sandbox_image.clone(),
+                args.docker_socket.clone(),
+            )?),
+            spec_path: args.spec.clone(),
+            brief_path: None,
+            checklist_path: args.checklist.clone(),
+            checklist: loaded.checklist,
+            examples_path: args.examples.clone(),
+            examples: loaded.examples,
+        };
+        let files = snapshot(
+            &project.root,
+            &sources::inventory(&project.root)?,
+            project.has_journeys(),
+        )?;
+        let id = project.snapshot_id(&files)?;
+        ensure!(
+            expected.is_none_or(|s| s == id),
+            "stale comparison snapshot"
+        );
+        Ok(Self { project, files, id })
+    }
+
+    fn observe(
+        &self,
+        call: &inputs::Input,
+        reference: bool,
+    ) -> Result<(Observation, Option<Value>)> {
+        use Observation::*;
+        let project = &self.project;
+        let files = execute::runtime_files(&project.spec, &self.files)?;
+        if !files.contains_key(call.seed.module.as_str()) {
+            return Ok((Missing, None));
+        }
+        let runner = project
+            .runner
+            .as_ref()
+            .context("missing comparison runner")?;
+        let data = json!({
+            "files":files, "module":call.seed.module, "export":call.seed.export,
+            "args":call.args, "samples":1
+        })
+        .to_string();
+        let run = || -> Result<Option<Value>> {
+            let Some(bytes) = runner.example(project.spec.runtime, &data)? else {
+                return Ok(None);
+            };
+            let mut reply: execute::Reply = serde_json::from_slice(&bytes)
+                .ok()
+                .context("invalid comparison response")?;
+            ensure!(reply.valid(1), "invalid comparison samples");
+            ensure!(
+                reply.values.iter().all(inputs::representable),
+                "comparison output outside the safe numeric range"
+            );
+            Ok(reply.values.pop())
+        };
+        let first = run()?;
+        let second = run()?;
+        match (first, second) {
+            (Some(a), Some(b)) if execute::matches_value(&a, &b) => {
+                if reference
+                    && call.variation.is_none()
+                    && !execute::matches_value(&a, &call.seed.expect)
+                {
+                    Ok((Conflict, None))
+                } else {
+                    Ok((Returned, Some(a)))
+                }
+            }
+            (None, None) => Ok((Failed, None)),
+            _ => Ok((Unstable, None)),
+        }
+    }
+}
+
+// Only summarize the top-level change. Never include a field name, length or value.
+fn describe(reference: &Value, candidate: &Value) -> Comparison {
+    if execute::matches_value(reference, candidate) {
+        return Comparison::Same;
+    }
+    match (reference, candidate) {
+        (Value::Number(a), Value::Number(b)) if a.as_f64() < b.as_f64() => Comparison::Higher,
+        (Value::Number(_), Value::Number(_)) => Comparison::Lower,
+        (Value::Array(a), Value::Array(b)) if a.len() < b.len() => Comparison::LongerArray,
+        (Value::Array(a), Value::Array(b)) if a.len() > b.len() => Comparison::ShorterArray,
+        (Value::Object(a), Value::Object(b)) if a.keys().ne(b.keys()) => Comparison::ObjectKeys,
+        (a, b) if std::mem::discriminant(a) != std::mem::discriminant(b) => Comparison::JsonType,
+        _ => Comparison::Value,
+    }
+}
+
+fn compare(
+    reference: &Side,
+    candidate: &Side,
+    limit: u8,
+) -> Result<(Report, Vec<Requirement<Value>>)> {
+    let contract = &reference.project.spec;
+    ensure!(
+        contract
+            .requirements
+            .iter()
+            .flat_map(|r| &r.cases)
+            .all(|c| c.args.iter().all(inputs::representable) && inputs::representable(&c.expect)),
+        "comparison input outside the safe numeric range"
+    );
+    let calls = inputs::sample(contract, limit);
+    ensure!(
+        !calls.is_empty(),
+        "comparison requires at least one function case"
+    );
+    let mut probes = vec![];
+    let mut additions = vec![];
+    for (i, call) in calls.iter().enumerate() {
+        let (left, answer) = reference.observe(call, true)?;
+        let (right, actual) = candidate.observe(call, false)?;
+        let probe = Probe {
+            requirement_id: call.requirement.to_string(),
+            case: call.index,
+            module: call.seed.module.clone(),
+            export: call.seed.export.clone(),
+            variation: call.variation,
+            reference: left,
+            candidate: right,
+            comparison: answer
+                .as_ref()
+                .zip(actual.as_ref())
+                .map(|(a, b)| describe(a, b)),
+        };
+        ensure!(
+            reference.id != candidate.id || probe.outcome() != Outcome::Changed,
+            "identical snapshots returned different results"
+        );
+        if probe.outcome() == Outcome::Changed && call.variation.is_some() {
+            additions.push(Requirement {
+                id: format!("REPLAY-{:03}", i + 1),
+                title: format!(
+                    "Preserve reference behavior near {} case {}",
+                    call.requirement, call.index
+                ),
+                cases: vec![Case {
+                    module: probe.module.clone(),
+                    export: probe.export.clone(),
+                    args: call.args.clone(),
+                    expect: answer.context("missing reference observation")?,
+                    max_median_ms: None,
+                    scaling: None,
+                }],
+                journeys: vec![],
+                api: vec![],
+            });
+        }
+        probes.push(probe);
+    }
+    let mut report = Report {
+        version: 1,
+        snapshot_id: candidate.id.clone(),
+        reference_snapshot_id: reference.id.clone(),
+        image: reference
+            .project
+            .runner
+            .as_ref()
+            .context("missing runner")?
+            .image
+            .clone(),
+        runtime: contract.runtime,
+        limit,
+        trials: vec![],
+        summary: Default::default(),
+        verdict: "incomplete",
+    };
+    report.finish(probes);
+    Ok((report, additions))
+}
+
+fn print(report: &Report, format: Format) -> Result<()> {
+    let mut out = io::stdout().lock();
+    match format {
+        Format::Html => return render::html(&mut out, include_str!("report.html"), report),
+        Format::Json => serde_json::to_writer_pretty(&mut out, report)?,
+        Format::Text => {
+            let s = &report.summary;
+            writeln!(out, "Alchemi compare  /  {}", report.verdict.to_uppercase())?;
+            writeln!(
+                out,
+                "{} examples   {} generated   {} matched   {} changed   {} inconclusive",
+                s.seeds, s.generated, s.matched, s.changed, s.inconclusive
+            )?;
+            for (i, t) in report.trials.iter().enumerate() {
+                let p = &t.probe;
+                let origin = p.variation.map_or_else(
+                    || "Original example".into(),
+                    |v| {
+                        format!(
+                            "{:?} argument {} at depth {}",
+                            v.change, v.argument, v.depth
+                        )
+                    },
+                );
+                writeln!(
+                    out,
+                    "\n#{}  {:?}   {} case {}   {} / {}",
+                    i + 1,
+                    t.result,
+                    p.requirement_id,
+                    p.case,
+                    p.module,
+                    p.export
+                )?;
+                if let Some(comparison) = p.comparison {
+                    writeln!(out, "  Output   {comparison:?}")?;
+                }
+                writeln!(
+                    out,
+                    "  {origin}   Reference {:?}   Candidate {:?}",
+                    p.reference, p.candidate
+                )?;
+            }
+            writeln!(
+                out,
+                "\nReference   {}\nCandidate   {}",
+                report.reference_snapshot_id, report.snapshot_id
+            )?;
+            write!(
+                out,
+                "Review changed behavior before adopting reference answers. Only sampled function outputs were compared."
+            )?;
+        }
+        Format::Spec => unreachable!(),
+    }
+    writeln!(out)?;
+    Ok(())
+}
+
+pub fn run(mut args: Args) -> Result<ExitCode> {
+    let root = args.path.canonicalize().context("cannot open candidate")?;
+    let base = args
+        .against
+        .canonicalize()
+        .context("cannot open reference")?;
+    ensure!(
+        root.is_dir() && base.is_dir() && !root.starts_with(&base) && !base.starts_with(&root),
+        "use two separate, non-overlapping project directories"
+    );
+    if args.spec.is_none() {
+        args.spec = Some(base.join("alchemi.audit.json"));
+    }
+    let mut reference = Side::load(base, &args, args.reference_snapshot.as_deref())?;
+    let candidate = Side::load(root, &args, args.snapshot.as_deref())?;
+    // A concurrent edit between the two reads must never select different contracts.
+    reference.project.check_fresh(&reference.files)?;
+    ensure!(
+        serde_json::to_string(&reference.project.spec)?
+            == serde_json::to_string(&candidate.project.spec)?
+            && reference.project.examples == candidate.project.examples
+            && reference.project.checklist == candidate.project.checklist,
+        "comparison inputs changed"
+    );
+    let (report, additions) = compare(&reference, &candidate, args.limit)?;
+    for side in [&reference, &candidate] {
+        side.project.check_fresh(&side.files)?;
+    }
+    if matches!(args.format, Format::Spec) {
+        ensure!(
+            report.verdict != "incomplete",
+            "cannot export incomplete evidence"
+        );
+        if additions.is_empty() {
+            eprintln!("No new changed inputs to export.");
+            return Ok(ExitCode::from(1));
+        }
+        let contract = &mut reference.project.spec;
+        contract.requirements.extend(additions);
+        spec::validate(contract)?;
+        let text = serde_json::to_string_pretty(contract)?;
+        ensure!(
+            text.len() < 2 * 1024 * 1024,
+            "expanded contract exceeds 2 MiB"
+        );
+        writeln!(io::stdout().lock(), "{text}")?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    print(&report, args.format)?;
+    Ok(ExitCode::from(match report.verdict {
+        "matched" => 0,
+        "changed" => 1,
+        _ => 2,
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn describe_changes_without_values() {
+        for (a, b, kind) in [
+            (json!(2), json!(2.0), Comparison::Same),
+            (json!(3), json!(2.5), Comparison::Lower),
+            (json!([3]), json!([]), Comparison::ShorterArray),
+            (json!([3]), json!([2]), Comparison::Value),
+            (
+                json!({"key":true}),
+                json!({"other":true}),
+                Comparison::ObjectKeys,
+            ),
+            (json!(false), json!(0), Comparison::JsonType),
+            (json!(null), json!(null), Comparison::Same),
+        ] {
+            assert_eq!(describe(&a, &b), kind);
+        }
+    }
+}

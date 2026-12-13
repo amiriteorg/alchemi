@@ -6,7 +6,7 @@ Alchemi checks local code changes and returns findings that a developer, coding 
 
 The default scan checks JavaScript, TypeScript, JSX, and TSX locally with Tree-sitter. It needs no API key, model, or project dependencies. You can also run the TypeScript compiler explicitly or import existing analyzer reports.
 
-Use [audit](#audit-a-generated-project) to check product requirements against [documented calls](#check-readme-examples) and [the original checklist](#audit-the-original-checklist), exercise [HTTP APIs](#check-an-http-api) and [browser journeys](#check-behavior-in-a-browser), find gaps in project tests and [check performance as input grows](#check-performance-as-input-grows). Use [challenge](#challenge-a-passing-test-suite) to discover regressions a passing test suite would miss. Use [strengthen](#generate-regression-tests) to generate and verify tests that catch them. Use [repair](#verify-a-repair) to generate a targeted fix or test an agent’s proposed diff against the same requirements.
+Use [audit](#audit-a-generated-project) to check product requirements against [documented calls](#check-readme-examples) and [the original checklist](#audit-the-original-checklist), exercise [HTTP APIs](#check-an-http-api) and [browser journeys](#check-behavior-in-a-browser), find gaps in project tests and [check performance as input grows](#check-performance-as-input-grows). Use [compare](#compare-a-rewrite-with-a-working-version) to find behavior changes between a rewrite and a working version. Use [challenge](#challenge-a-passing-test-suite) to discover regressions a passing test suite would miss. Use [strengthen](#generate-regression-tests) to generate and verify tests that catch them. Use [repair](#verify-a-repair) to generate a targeted fix or test an agent’s proposed diff against the same requirements.
 
 ## Try it
 
@@ -408,6 +408,89 @@ Text is the default. `--format json` returns a versioned object with `verdict`, 
 
 The runner sends a bounded source snapshot and the example inputs into a disposable container. Expected answers stay in the CLI. Reports may contain paths, requirement text, package metadata and numeric mismatches. Keep sensitive data out of examples. See [audit isolation, limits and failure modes](docs/decisions/0005-repository-audit.md) before enabling execution.
 
+## Compare a rewrite with a working version
+
+The [rewritten pricing module](fixtures/rewrite-price) and the
+[reference](fixtures/challenge-discount) both pass the same examples at nine
+and eleven items. At ten, the rewrite charges $50 and the reference charges
+$40. Use `compare` to look for these changes before accepting an AI rewrite.
+
+With the [local Node image and socket](#run-examples), try this from the
+Alchemi checkout. Use separate, non-overlapping directories for the two
+projects. Both can be ordinary local copies without Git history.
+
+```sh
+new=fixtures/rewrite-price
+old=fixtures/challenge-discount
+spec="$new/alchemi.audit.json"
+./target/release/alchemi audit "$new" --spec "$spec" \
+  --docker-socket "$ALCHEMI_DOCKER_SOCKET" --sandbox-image "$ALCHEMI_SANDBOX_IMAGE"
+./target/release/alchemi compare "$new" --against "$old" --spec "$spec" \
+  --docker-socket "$ALCHEMI_DOCKER_SOCKET" --sandbox-image "$ALCHEMI_SANDBOX_IMAGE" \
+  --format html > comparison.html
+```
+
+The audit passes. The comparison exits **1**. Open the report locally,
+choose **Changed** and expand call 3. Increasing the first argument of
+`BULK` case 1 by one produced a higher price. Both versions ran twice on
+each of six inputs in fresh containers.
+
+### Turn a difference into an acceptance check
+
+First decide whether the rewrite should preserve the old behavior.
+An existing implementation can have bugs and generated inputs can be
+outside the product's intended range. **Keep the exported contract private.**
+It contains the merged requirements, arguments and reference answers.
+Review it before using it as a new source of truth.
+
+```sh
+./target/release/alchemi compare "$new" --against "$old" --spec "$spec" \
+  --docker-socket "$ALCHEMI_DOCKER_SOCKET" --sandbox-image "$ALCHEMI_SANDBOX_IMAGE" \
+  --format spec > replay.json
+./target/release/alchemi audit "$new" --spec replay.json \
+  --docker-socket "$ALCHEMI_DOCKER_SOCKET" --sandbox-image "$ALCHEMI_SANDBOX_IMAGE"
+./target/release/alchemi repair "$new" --spec replay.json \
+  --docker-socket "$ALCHEMI_DOCKER_SOCKET" --sandbox-image "$ALCHEMI_SANDBOX_IMAGE" \
+  --format patch > price.patch
+```
+
+The new `REPLAY-003` check fails while the project tests pass. The verified
+repair changes `items > 10` to `items >= 10`. Apply the patch to a copy and
+repeat the comparison against the same reference.
+
+```sh
+sample=$(mktemp -d)
+cp -R "$new" "$sample/project"
+patch="$PWD/price.patch"
+(cd "$sample/project" && git apply --check "$patch" && git apply "$patch")
+./target/release/alchemi compare "$sample/project" --against "$old" --spec "$spec" \
+  --docker-socket "$ALCHEMI_DOCKER_SOCKET" --sandbox-image "$ALCHEMI_SANDBOX_IMAGE"
+```
+
+The second comparison exits **0** with six matches.
+
+| Exit | Text, JSON and offline HTML | `--format spec` |
+| --- | --- | --- |
+| 0 | All sampled outputs matched. | Wrote an expanded v1 contract with new examples. |
+| 1 | At least one repeatable output change. | No new changed inputs to export. |
+| 2 | Incomplete comparison or invalid inputs. | No output. Incomplete evidence or an invalid expanded contract. |
+
+- Use a reviewed `--spec` for both projects. Omit it to use the reference
+  directory's `alchemi.audit.json`. Add shared `--examples` and `--checklist`
+  documents as needed. Export folds those cases into the contract. Supply
+  just the exported JSON when replaying it.
+- Alchemi compares the output of every function case and up to eight
+  additional inputs. `--limit 0` runs only the supplied cases. The maximum
+  is 16 additional inputs. Variations include adjacent integers, flipped
+  booleans, shorter strings and reversed arrays, including nested values.
+- Use `--snapshot` and `--reference-snapshot` with the two recorded IDs
+  to reject changed inputs on a rerun. Ordinary reports include change
+  categories, module names and positions without raw arguments or outputs.
+- A missing module, inconsistent results, failed call or a reference that
+  contradicts the supplied answer makes the comparison incomplete.
+  Run `audit` separately for project tests, HTTP, journeys, source quality
+  and timing. See [comparison limits](docs/decisions/0015-behavior-comparison.md).
+
 ## Challenge a passing test suite
 
 Would a generated project's tests catch a regression? In the [member pricing
@@ -634,6 +717,7 @@ The client starts the process. It communicates over stdin and stdout. There is n
 | `alchemi_check_diff` | Optional `paths` array of exact relative file names and optional `depth` of `"fast"` | Number of changed web files scanned and their built-in findings |
 | `alchemi_explain_finding` | `findingId` from the last check | Evidence, impact and guidance for that finding |
 | `alchemi_verify_patch` | `findingId` and `unifiedDiff` for the same file | Static comparison by default, plus optional isolated npm checks |
+| `alchemi_compare_behavior` (opt-in) | Latest passing audit’s `snapshotId` | [Output differences](#compare-a-rewrite-with-a-working-version) on supplied examples and up to four additional inputs |
 | `alchemi_challenge_tests` (opt-in) | Latest passing audit’s `snapshotId` | [Test strength](#challenge-a-passing-test-suite) and repeated examples the suite missed |
 | `alchemi_strengthen_tests` (opt-in) | Latest passing audit’s `snapshotId` | [Regression test evidence](#generate-regression-tests), including before and after trials and a patch ID on success |
 | `alchemi_verify_repair` (opt-in) | Latest failed audit’s `snapshotId` and a `unifiedDiff` | [Repair evidence](#verify-a-repair) for the submitted change |
@@ -653,6 +737,14 @@ to include [independent acceptance examples](#audit-the-original-checklist).
 The agent receives requirement IDs and checklist line numbers. Checklist
 titles, example arguments and expected values stay out of MCP evidence.
 The same checklist applies to repairs and mutation challenges.
+
+Pass `--compare-against /absolute/path/to/reference` with `--audit-spec`,
+`--sandbox-image` and `--docker-socket` to enable `alchemi_compare_behavior`.
+Ask the agent to **audit the rewrite and check for changed outputs near the
+supplied examples**. The operator selects both directories at startup. The
+agent receives comparison evidence only. Allow time for four container runs
+per input. Use the local CLI with `--limit 4`, the same configuration and
+both snapshot IDs to reproduce that sample.
 
 To enable `alchemi_challenge_tests`, append `--enable-challenges` alongside `--audit-spec`, `--sandbox-image` and `--docker-socket`. Ask the agent to **audit the project, challenge its tests if the audit passes, and explain which regression test would close each confirmed gap**. Use a root npm test script or a Python contract with `pythonTests`. This samples up to three changes and can run eight complete audits. Allow enough time in the client.
 
@@ -767,6 +859,7 @@ make check-python       # also requires ALCHEMI_PYTEST_IMAGE and locked MCP depe
 make check-browser      # with ALCHEMI_BROWSER_IMAGE and locked MCP dependencies installed
 make check-challenge    # requires Node and browser images, the socket and locked MCP dependencies
 make check-strengthen   # requires Node, Python and pytest images, the socket and locked MCP dependencies
+make check-compare      # requires Node and Python images, the socket and locked MCP dependencies
 make check-repair       # requires all three images, the socket and locked MCP dependencies
 ```
 
