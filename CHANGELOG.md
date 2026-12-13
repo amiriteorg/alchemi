@@ -2,6 +2,9 @@
 
 ## 0.1.0 (unreleased)
 
+- Inspect a built iOS app or IPA with `alchemi app-store-check` or the
+  opt-in `alchemi_app_store_check` MCP tool. Review packaged purpose strings,
+  privacy declarations and structural signing metadata in JSON or CLI SARIF.
 - Repeat XCTest and Swift Testing suites in fresh macOS guests with
   `alchemi xcode-test`. Compare outcomes across simulators and enforce
   test counts, UI coverage and duration limits. Rebuild and pin the

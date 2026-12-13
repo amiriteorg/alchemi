@@ -58,7 +58,10 @@ def validate_xml(data):
 
 
 def read_plist(path):
-    data = path.read_bytes()
+    return decode_plist(path.read_bytes())
+
+
+def decode_plist(data):
     if not data.startswith(b"bplist00"):
         validate_xml(data)
     obj = plistlib.loads(data, dict_type=Dictionary)

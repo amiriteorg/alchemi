@@ -53,6 +53,10 @@ MIT OR Apache-2.0. Reviewers, work tracker, supported platform matrix and privac
   Run `cargo test --locked -p alchemi-cli --test swift_build`, `make check-macos-vm` with
   the trusted test binary and `make check-swift-build` on a provisioned Mac. Keep project
   builds in the disposable VM. Never send compiler prose or declaration names to the host.
+- [ADR 0054](docs/decisions/0054-app-store-check.md) covers static iOS app review.
+  Run `cargo test --locked -p alchemi-cli --test app_store`, `make check-mcp` and
+  `make check-app-store` on a Mac with the iPhoneOS SDK. Never extract, execute,
+  sign or upload the artifact. Keep signature validity explicitly unverified.
 - [ADR 0053](docs/decisions/0053-xcode-tests.md) covers Xcode test evidence.
   Run `cargo test --locked -p alchemi-cli --test xcode_test`, `make check-macos-vm`
   with `ALCHEMI_TEST_IOS=1` and `make check-xcode-test` on a provisioned Mac.

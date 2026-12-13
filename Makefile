@@ -211,3 +211,7 @@ check-ci: build
 check-xcode-test:
 	@test -n "$$ALCHEMI_MACOS_BUNDLE" && test -n "$$ALCHEMI_MACOS_IMAGE" || { echo "Set ALCHEMI_MACOS_BUNDLE and ALCHEMI_MACOS_IMAGE"; exit 2; }
 	"$(CARGO)" test --locked --release -p alchemi-cli --test xcode_test -- --include-ignored --test-threads=1
+
+.PHONY: check-app-store
+check-app-store:
+	"$(CARGO)" test --locked -p alchemi-cli --test app_store -- --include-ignored
