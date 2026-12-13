@@ -32,7 +32,7 @@ pub struct Args {
     /// Maximum sampled changes, cycling through files in path order.
     #[arg(long,default_value_t=6,value_parser=clap::value_parser!(u8).range(1..=16))]
     limit: u8,
-    /// Local immutable Node image ID.
+    /// Local immutable Node or Python image ID.
     #[arg(long)]
     sandbox_image: String,
     /// Absolute path to a local Docker socket.
@@ -45,14 +45,17 @@ pub struct Args {
 fn sample(
     files: &Files,
     scope: Option<&BTreeSet<String>>,
+    runtime: Runtime,
     limit: usize,
 ) -> Result<(usize, Vec<(String, Mutation)>)> {
     let mut syntax = WebSyntax::default();
+    let mut py = alchemi_adapters::python::PythonSyntax::default();
     let mut groups = Vec::new();
     let mut available = 0;
     for (name, source) in files {
         if !edits::eligible(name)
-            || !syntax.supports(name)
+            || (runtime == Runtime::Node && !syntax.supports(name))
+            || (runtime == Runtime::Python && !name.ends_with(".py"))
             || scope.is_some_and(|s| !s.contains(name))
             || [".d.ts", ".d.mts", ".d.cts"]
                 .iter()
@@ -60,7 +63,10 @@ fn sample(
         {
             continue;
         }
-        let (count, sites) = syntax.mutations(name, source, limit)?;
+        let (count, sites) = match runtime {
+            Runtime::Node => syntax.mutations(name, source, limit)?,
+            Runtime::Python => py.mutations(source, limit)?,
+        };
         available += count;
         if count > 0 && groups.len() < limit {
             groups.push((name, sites.into_iter()));
@@ -98,6 +104,7 @@ fn challenge(
         snapshot_id: first.snapshot_id.clone(),
         image: first.image.clone().context("missing image")?,
         contract: first.contract,
+        python_tests: project.spec.python_tests,
         baseline: vec![Evidence::collect(&first)],
         summary: Summary::default(),
         trials: vec![],
@@ -109,12 +116,12 @@ fn challenge(
             .baseline
             .push(Evidence::collect(&evaluate(project, original, original)?));
     }
-    if report.baseline.len() != 2 || !report.baseline[1].ready() {
+    if !report.ready() {
         report.finish();
         return Ok(report);
     }
-    let graph = graph::Graph::new(&mut first.modules);
-    let (available, selected) = sample(original, scope, limit)?;
+    let graph = graph::Graph::new(&mut first.modules, first.runtime == Runtime::Python);
+    let (available, selected) = sample(original, scope, first.runtime, limit)?;
     report.summary.available = available;
     for (file, site) in selected {
         let related_tests = graph.affected(BTreeSet::from([file.clone()])).tests;
@@ -138,7 +145,10 @@ fn challenge(
                 audit.snapshot_id == snapshot_id,
                 "mutation snapshot mismatch"
             );
-            let evidence = Evidence::collect(&audit);
+            let mut evidence = Evidence::collect(&audit);
+            if evidence.suite_id != report.baseline[0].suite_id {
+                evidence.complete = false;
+            }
             let stop = !evidence.complete || !evidence.prerequisites;
             runs.push(evidence);
             if stop {
@@ -198,7 +208,14 @@ fn print(report: &Report, format: Format) -> Result<()> {
             trial.result, trial.file, trial.line, trial.column, trial.kind
         )?;
         if !trial.witnesses.is_empty() {
-            writeln!(out, "  Missed by npm test   {}", trial.witnesses.join(", "))?;
+            writeln!(
+                out,
+                "  Missed by {}   {}",
+                report
+                    .python_tests
+                    .map_or("npm test", |framework| framework.label()),
+                trial.witnesses.join(", ")
+            )?;
         }
         if trial.result == alchemi_core::challenge::Outcome::Survived {
             writeln!(out, "  {}", trial.guidance)?;
@@ -220,8 +237,8 @@ pub fn run(args: Args) -> Result<ExitCode> {
     validate_spec_path(&root, args.spec.as_deref())?;
     let (spec, contract) = spec::load(&root, args.spec.as_deref(), None, false)?;
     ensure!(
-        spec.runtime == Runtime::Node,
-        "challenge requires an npm project and Node runtime"
+        spec.runtime == Runtime::Node || spec.python_tests.is_some(),
+        "Python challenges require pythonTests in the audit contract"
     );
     let project = Project {
         config: sources::config(&root)?,
@@ -277,7 +294,7 @@ mod tests {
         .map(|path| (path.to_string(), "const x = a+b*c;".to_string()))
         .into_iter()
         .collect();
-        let (available, sites) = sample(&files, None, 3).unwrap();
+        let (available, sites) = sample(&files, None, Runtime::Node, 3).unwrap();
         assert_eq!(available, 4);
         assert_eq!(
             sites.iter().map(|(f, _)| f.as_str()).collect::<Vec<_>>(),

@@ -85,10 +85,51 @@ The audit intentionally exits **1**. The project build and tests pass. Finding `
 
 - Supply `--spec` to override the root `alchemi.audit.json`. Without either, the audit drafts unverified claims from `README.md`. Use `--brief` to select a different Markdown document. Both formats are data only.
 - Each unique ID needs a title. Every case calls one exported function using positional JSON arguments. Expected values are required, including explicit `null`. Nested objects and arrays are compared by value. Async functions are supported. Use exact, representable JSON numbers.
-- `node` is the default. Use JS or TypeScript directly loadable by the pinned Node version. Declared root npm `build`, `typecheck` and `test` scripts run separately in fresh containers. The status measures the exit code. Recognized no-op scripts such as `exit 0` stay unverified. For Python, set `"runtime": "python"`, supply an importable module like `shop/cart.py`, use a Python image and name a module-level function. Python runs examples only.
+- `node` is the default. Use JS or TypeScript directly loadable by the pinned Node version. Declared root npm `build`, `typecheck` and `test` scripts run separately in fresh containers. The status measures the exit code. Recognized no-op scripts such as `exit 0` stay unverified. For Python, set `"runtime": "python"`, supply an importable module like `shop/cart.py`, use a Python image and name a module-level function. Select a [Python test framework](#check-python-projects) to run the project suite too.
 - Optional `maxMedianMs` runs five calls in one container with fresh arguments. Every result must match and the median call time must meet the budget. This excludes module load and container startup. Expect machine noise and shared module state. Without a budget Alchemi calls once.
-- Optional source budgets apply to non-test modules. Bytes cover web and Python sources. Function line limits and syntax review cover web sources only. Import paths from tests indicate potential coverage. Aliases, computed imports and dynamic execution can escape this analysis. `--diff REV` adds changed files, dependent modules and affected tests to the full audit, including references to deleted files.
+- Optional source budgets apply to non-test modules. Bytes cover web and Python sources. Python contracts also enable Python syntax, function line limits and local import analysis. Import paths from tests indicate potential coverage. Aliases, computed imports and dynamic execution can escape this analysis. `--diff REV` adds changed files, dependent modules and affected tests to the full audit, including references to deleted files.
 - Combine audit with the same [report imports](#combine-existing-reports) and [trusted TypeScript compiler](#typescript-diagnostics) as scan. Review which external tools were selected. Imported results can be stale.
+
+### Check Python projects
+
+The [library example](fixtures/python-library) has two passing unittest cases.
+They check loans of two and eight days. Its independent example also verifies
+that day seven is free. Run both the suite and the independent example, then
+check whether the tests would catch a one-day change to the threshold.
+
+```sh
+docker pull python:3.13-alpine
+export ALCHEMI_PYTHON_IMAGE="$(docker image inspect --format '{{.Id}}' python:3.13-alpine)"
+./target/release/alchemi audit fixtures/python-library \
+  --docker-socket "$ALCHEMI_DOCKER_SOCKET" --sandbox-image "$ALCHEMI_PYTHON_IMAGE"
+./target/release/alchemi challenge fixtures/python-library \
+  --docker-socket "$ALCHEMI_DOCKER_SOCKET" --sandbox-image "$ALCHEMI_PYTHON_IMAGE" \
+  --format html > library-tests.html
+```
+
+The audit passes. The challenge exits **1** because both tests still pass when
+a simulated change makes day seven overdue. The report points to the comparison
+in [rates.py](fixtures/python-library/library/rates.py) and the related
+[tests](fixtures/python-library/tests/test_checkout.py).
+
+Set `"runtime": "python"` and `"pythonTests": "unittest"` in your JSON contract.
+Use `"pythonTests": "pytest"` for pytest projects. Omit `pythonTests` to run only
+the acceptance examples. The runner needs an image containing all dependencies.
+Build the optional pytest image with an empty context and pass its ID to
+`--sandbox-image` for pytest contracts.
+
+```sh
+docker build -t alchemi-pytest:local - < tools/pytest.Dockerfile
+export ALCHEMI_PYTEST_IMAGE="$(docker image inspect --format '{{.Id}}' alchemi-pytest:local)"
+```
+
+Only Python source files go to these containers. Use root-importable modules.
+Unittest looks for `test*.py` and `*_test.py`. Pytest uses its default discovery
+patterns with third-party plugin autoload disabled. Check the collected count.
+Empty, skipped and interrupted suites cannot pass. Reports include counts and
+a fingerprint of the collected test IDs. A changed collection invalidates a
+challenge or repair. See [Python project verification](docs/decisions/0009-python-projects.md)
+for execution limits and compatibility.
 
 ### Check behavior in a browser
 
@@ -167,23 +208,24 @@ Alchemi runs the original twice, then changes one operator at a time in memory.
 It replays the full test command and any configured acceptance examples in fresh
 offline containers. The checkout stays unchanged. A change that survives may be
 equivalent. A **confirmed gap** requires a repeated output mismatch in a function
-example or browser journey while npm tests stay green.
+example or browser journey while the project tests stay green.
 
 | Exit | Result | Interpretation |
 | --- | --- | --- |
-| 0 | `detected` | Every sampled change made the npm test command fail twice. |
+| 0 | `detected` | Every sampled change made the project test run fail twice. |
 | 1 | `gaps` | At least one sampled change survived. Review the witnesses and related tests. |
 | 2 | `incomplete` or error | Missing or unstable evidence, failed prerequisites, no eligible sites, stale snapshot or invalid input. |
 
-- Use a Node project with a root npm test script. Supply a reviewed `--spec` or
+- Use a Node project with a root npm test script or a Python contract with
+  `pythonTests`. Supply a reviewed `--spec` or
   root `alchemi.audit.json` for evidence of changed behavior. Without one, the
   tool can measure detection but cannot confirm a gap against a requirement.
 - Use `--diff HEAD` at a Git root to sample changed files. Use `--limit N` to
   sample 1–16 sites, default 6. The report distinguishes sampled and available
   operators. Use `--snapshot ID` to require the same inputs as an earlier audit.
 - Text is the default. Use `--format json` for v1 evidence, including stable trial
-  IDs for comparing test changes. These results cover a sample of JavaScript and
-  TypeScript operators. A nonzero test exit may reflect a runtime error. See
+  IDs for comparing test changes. These results cover a sample of JavaScript,
+  TypeScript and Python operators. A nonzero test exit may reflect a runtime error. See
   [test challenge design](docs/decisions/0008-test-challenges.md) for limitations.
 
 ## Verify a repair
@@ -284,14 +326,14 @@ The client starts the process. It communicates over stdin and stdout. There is n
 | `alchemi_check_diff` | Optional `paths` array of exact relative file names and optional `depth` of `"fast"` | Number of changed web files scanned and their built-in findings |
 | `alchemi_explain_finding` | `findingId` from the last check | Evidence, impact and guidance for that finding |
 | `alchemi_verify_patch` | `findingId` and `unifiedDiff` for the same file | Static comparison by default, plus optional isolated npm checks |
-| `alchemi_challenge_tests` (opt-in) | Latest passing Node audit’s `snapshotId` | [Test strength](#challenge-a-passing-test-suite) and repeated examples the suite missed |
+| `alchemi_challenge_tests` (opt-in) | Latest passing audit’s `snapshotId` | [Test strength](#challenge-a-passing-test-suite) and repeated examples the suite missed |
 | `alchemi_verify_repair` (opt-in) | Latest failed audit’s `snapshotId` and a `unifiedDiff` | [Repair evidence](#verify-a-repair) for the submitted change |
 
 Ask your agent to **audit the project, explain which requirements lack evidence and identify the tests affected by my changes**. The audit reads the whole checkout and leaves the diff cache intact. By default it runs statically, even when patch verification uses Docker. Append `--audit-spec` and an absolute path to a trusted JSON contract to select independent requirements. With that option **and** both Docker options below, calling the audit tool runs the configured examples and eligible project scripts in isolation. Keep this contract outside the checkout. The client cannot choose a path, command, runtime image or expected answer.
 
 The audit tool returns IDs in place of free-form requirement titles. Paths, export names, numeric mismatches and diagnostic metadata may reach your coding client. The server rejects reports over 1 MiB or 200 findings. Use the CLI for larger reports.
 
-To enable `alchemi_challenge_tests`, append `--enable-challenges` alongside `--audit-spec`, `--sandbox-image` and `--docker-socket`. Ask the agent to **audit the project, challenge its tests if the audit passes, and explain which regression test would close each confirmed gap**. This samples up to three changes and can run eight complete audits. Allow enough time in the client.
+To enable `alchemi_challenge_tests`, append `--enable-challenges` alongside `--audit-spec`, `--sandbox-image` and `--docker-socket`. Ask the agent to **audit the project, challenge its tests if the audit passes, and explain which regression test would close each confirmed gap**. Use a root npm test script or a Python contract with `pythonTests`. This samples up to three changes and can run eight complete audits. Allow enough time in the client.
 
 To enable `alchemi_verify_repair`, append `--enable-repairs` alongside `--audit-spec`, `--sandbox-image` and `--docker-socket`. Ask the agent to **audit the project, propose a fix for a failed requirement, and verify the diff before editing files**. A new audit or server restart invalidates the previous result. This tool runs up to three complete audits and returns no patch text. Allow enough time in your MCP client.
 
@@ -386,6 +428,7 @@ make check-mcp          # build and exercise the server with an SDK client
 docker pull python:3.13-alpine
 export ALCHEMI_PYTHON_IMAGE="$(docker image inspect --format '{{.Id}}' python:3.13-alpine)"
 make check-audit        # exercise Node and Python examples in Docker
+make check-python       # also requires ALCHEMI_PYTEST_IMAGE and locked MCP dependencies
 make check-browser      # with ALCHEMI_BROWSER_IMAGE and locked MCP dependencies installed
 make check-challenge    # requires Node and browser images, the socket and locked MCP dependencies
 make check-repair       # requires all three images, the socket and locked MCP dependencies

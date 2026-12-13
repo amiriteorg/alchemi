@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import type { Suite } from "./audit.js";
 import { z } from "zod";
 
 export const challengeLimit = 3;
@@ -6,7 +7,7 @@ const id = z.string().regex(/^[a-f0-9]{64}$/);
 const count = z.number().int().nonnegative();
 const examples = z.array(z.string().regex(/^[A-Za-z0-9._-]{1,64} (case|journey) [1-9][0-9]?$/)).max(32);
 const run = z.strictObject({
-  test: z.enum(["passed", "failed", "unverified"]), prerequisites: z.boolean(), complete: z.boolean(),
+  suiteId: id.optional(), test: z.enum(["passed", "failed", "unverified"]), prerequisites: z.boolean(), complete: z.boolean(),
   failures: examples, mismatches: examples,
 });
 const trial = z.strictObject({
@@ -17,6 +18,7 @@ const trial = z.strictObject({
 });
 export const challengeReport = z.strictObject({
   version: z.literal(1), image: z.string(), snapshotId: id, contract: z.literal("external"),
+  pythonTests: z.enum(["unittest", "pytest"]).optional(),
   baseline: z.array(run).min(1).max(2), trials: z.array(trial).max(challengeLimit),
   summary: z.strictObject({ available: count, detected: count, survived: count, confirmedGaps: count, inconclusive: count }),
   verdict: z.enum(["detected", "gaps", "incomplete"]), reason: z.string(),
@@ -24,12 +26,15 @@ export const challengeReport = z.strictObject({
 
 // Check the evidence before an agent can present a sample as fully detected.
 export function consistentChallenge(
-  report: z.infer<typeof challengeReport>, code: number, snapshot: string, image: string,
+  report: z.infer<typeof challengeReport>, code: number, snapshot: string, image: string, suite?: Suite,
 ): boolean {
   const { baseline, trials, summary } = report;
   if (report.snapshotId !== snapshot || report.image !== image) return false;
-  const ready = baseline.length === 2 && baseline.every(r =>
+  if (report.pythonTests !== suite?.framework) return false;
+  const ready = baseline.length === 2 && baseline[0]?.suiteId === baseline[1]?.suiteId &&
+    !!suite === !!baseline[0]?.suiteId && baseline.every(r =>
     r.test === "passed" && r.prerequisites && r.complete && !r.failures.length && !r.mismatches.length);
+  if (ready && baseline[0]?.suiteId !== suite?.id) return false;
   if (trials.length !== (ready ? Math.min(challengeLimit, summary.available) : 0)) return false;
   const counts = { available: summary.available, detected: 0, survived: 0, confirmedGaps: 0, inconclusive: 0 };
   const ids = new Set<string>();
@@ -37,7 +42,7 @@ export function consistentChallenge(
     if (t.snapshotId === snapshot || ids.has(t.id)) return false;
     ids.add(t.id);
     const [a, b] = t.runs;
-    const valid = a && b && isDeepStrictEqual(a, b) && a.prerequisites && a.complete && a.test !== "unverified";
+    const valid = a && b && isDeepStrictEqual(a, b) && a.prerequisites && a.complete && a.suiteId === suite?.id && a.test !== "unverified";
     const outcome = valid ? (a.test === "passed" ? "survived" : "detected") : "inconclusive";
     if (outcome !== t.result || !isDeepStrictEqual(t.witnesses, outcome === "survived" ? a!.mismatches : []) ||
         t.witnesses.some(w => !a?.failures.includes(w))) return false;

@@ -10,6 +10,8 @@ pub fn test_path(path: &str) -> bool {
         || name.starts_with("test.")
         || name.starts_with("test_")
         || name.ends_with("_test.py")
+        || (name.ends_with(".py") && name.starts_with("test"))
+        || name == "conftest.py"
 }
 
 pub fn resolve(file: &str, import: &str, known: &BTreeSet<String>) -> Option<String> {
@@ -73,7 +75,7 @@ pub struct Graph {
 }
 
 impl Graph {
-    pub fn new(modules: &mut [Module]) -> Self {
+    pub fn new(modules: &mut [Module], python: bool) -> Self {
         let mut forward = Edges::new();
         let mut reverse = Edges::new();
         let mut tests = vec![];
@@ -88,7 +90,7 @@ impl Graph {
         }
         let reached = reach(&forward, tests);
         for m in modules {
-            if !m.test && !m.file.ends_with(".py") {
+            if !m.test && (python || !m.file.ends_with(".py")) {
                 m.reached_by_test = Some(reached.contains(&m.file));
             }
         }
@@ -111,6 +113,45 @@ impl Graph {
             changed: changed.into_iter().collect(),
             dependents,
             tests,
+        }
+    }
+}
+
+// Resolve dotted imports against the snapshot only. Never invoke Python's import machinery.
+pub fn resolve_python(file: &str, import: &str, known: &BTreeSet<String>) -> Option<String> {
+    let levels = import.bytes().take_while(|&b| b == b'.').count();
+    let mut parts = vec![];
+    if levels > 0 {
+        parts.extend(file.split('/'));
+        for _ in 0..levels {
+            parts.pop()?;
+        }
+    }
+    parts.extend(import[levels..].split('.').filter(|s| !s.is_empty()));
+    if parts.is_empty() {
+        return None;
+    }
+    let path = parts.join("/");
+    [format!("{path}.py"), format!("{path}/__init__.py")]
+        .into_iter()
+        .find(|p| known.contains(p))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn resolves_relative_modules_packages_and_absolute_python_imports() {
+        let known = BTreeSet::from(["shop/__init__.py".to_owned(), "shop/rates.py".to_owned()]);
+        for (path, name, expected) in [
+            ("tests/test_cart.py", "shop.rates", Some("shop/rates.py")),
+            ("shop/cart.py", ".rates", Some("shop/rates.py")),
+            ("shop/v2/cart.py", "..rates", Some("shop/rates.py")),
+            ("app.py", "shop", Some("shop/__init__.py")),
+            ("app.py", "..shop", None),
+            ("app.py", "decimal", None),
+        ] {
+            assert_eq!(resolve_python(path, name, &known).as_deref(), expected);
         }
     }
 }

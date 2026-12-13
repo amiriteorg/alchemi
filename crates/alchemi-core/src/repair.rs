@@ -9,6 +9,10 @@ use std::collections::BTreeMap;
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Run {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub suite_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub skipped_tests: Option<u32>,
     pub snapshot_id: String,
     pub verdict: &'static str,
     pub outcomes: BTreeMap<String, Status>,
@@ -31,6 +35,8 @@ impl Run {
             }
         }
         Self {
+            suite_id: a.suite_id(),
+            skipped_tests: a.test_suite().map(|s| s.skipped),
             snapshot_id: a.snapshot_id.clone(),
             verdict: a.verdict,
             outcomes,
@@ -40,7 +46,8 @@ impl Run {
     }
 
     pub fn incomplete(&self) -> bool {
-        self.outcomes.is_empty()
+        self.skipped_tests.is_some_and(|s| s > 0)
+            || self.outcomes.is_empty()
             || self
                 .outcomes
                 .values()
@@ -60,6 +67,7 @@ impl Run {
             && self.snapshot_id != before.snapshot_id
             && self.outcomes.keys().eq(before.outcomes.keys())
             && self.checks.keys().eq(before.checks.keys())
+            && self.suite_id == before.suite_id
             && self
                 .outcomes
                 .values()
@@ -133,8 +141,15 @@ impl Attempt {
         }
         for (name, old) in &baseline.checks {
             if *old == Status::Passed && run.checks.get(name) != Some(&Status::Passed) {
-                regressions.push(format!("npm run {name}"));
+                regressions.push(if before.runtime == crate::audit::Runtime::Python {
+                    "Python project tests".into()
+                } else {
+                    format!("npm run {name}")
+                });
             }
+        }
+        if baseline.suite_id != run.suite_id {
+            regressions.push("Python test collection changed".into());
         }
         let new_issues = additions(before, candidate);
         let reason = if run.incomplete() {
@@ -227,6 +242,8 @@ mod tests {
     #[test]
     fn green_requires_identical_suite_and_fresh_input() {
         let make = |snapshot: &str| Run {
+            suite_id: None,
+            skipped_tests: None,
             snapshot_id: snapshot.into(),
             verdict: "passed",
             outcomes: BTreeMap::from([("A".into(), Status::Passed)]),

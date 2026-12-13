@@ -29,7 +29,7 @@ struct Cli {
 enum Command {
     /// Compare declared behavior with isolated examples and review the repository.
     Audit(Box<audit::Args>),
-    /// Challenge npm tests with isolated, repeatable changes to implementation logic.
+    /// Challenge project tests with isolated, repeatable changes to implementation logic.
     Challenge(audit::challenge::Args),
     /// Generate or verify an in-memory repair against a failing audit. Never edit the checkout.
     Repair(audit::repair::Args),

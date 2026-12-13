@@ -137,11 +137,23 @@ fn text(out: &mut impl Write, a: &Audit) -> io::Result<()> {
         }
     }
     for check in &a.checks {
-        writeln!(
-            out,
-            "\nnpm run {}   {:?}   {}",
-            check.name, check.status, check.evidence
-        )?;
+        let label = if a.runtime == alchemi_core::audit::Runtime::Python {
+            check
+                .suite
+                .as_ref()
+                .map_or("Python tests", |s| s.framework.label())
+                .to_owned()
+        } else {
+            format!("npm run {}", check.name)
+        };
+        writeln!(out, "\n{label}   {:?}   {}", check.status, check.evidence)?;
+        if let Some(s) = &check.suite {
+            writeln!(
+                out,
+                "  {} collected   {} passed   {} failed   {} skipped",
+                s.collected, s.passed, s.failed, s.skipped
+            )?;
+        }
     }
     if let Some(impact) = &a.impact {
         writeln!(

@@ -125,6 +125,7 @@ fn targets(report: &Audit, spec: &spec::Contract, baseline: &Audit) -> BTreeMap<
 const MAX_ATTEMPTS: usize = 6;
 fn suggestions(original: &Files, targets: &BTreeMap<String, Signals>) -> Vec<Files> {
     let mut syntax = WebSyntax::default();
+    let mut py = alchemi_adapters::python::PythonSyntax::default();
     let mut proposals = vec![];
     for (file, signals) in targets {
         let Some(source) = original.get(file) else {
@@ -132,6 +133,8 @@ fn suggestions(original: &Files, targets: &BTreeMap<String, Signals>) -> Vec<Fil
         };
         let changes = if file.ends_with(".css") {
             widths(source, &signals.widths)
+        } else if file.ends_with(".py") && !signals.numbers.is_empty() {
+            py.candidates(source, &signals.numbers).unwrap_or_default()
         } else if syntax.supports(file) && (signals.form || !signals.numbers.is_empty()) {
             syntax
                 .candidates(file, source, &signals.numbers, signals.form)

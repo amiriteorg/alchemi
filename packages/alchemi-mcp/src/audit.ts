@@ -5,6 +5,12 @@ import { z } from "zod";
 const count = z.number().int().nonnegative();
 const path = z.string().min(1).max(4096);
 const status = z.enum(["passed", "failed", "unverified"]);
+const suite = z.strictObject({
+  id: z.string().regex(/^[a-f0-9]{64}$/), framework: z.enum(["unittest", "pytest"]),
+  collected: count, passed: count, failed: count, skipped: count,
+});
+export type Suite = z.infer<typeof suite>;
+
 const observation = z.object({
   module: path, export: z.string(), status, evidence: z.string(), samples: count,
   medianMs: z.number().nullable(), maxMedianMs: z.number().nullable(),
@@ -35,10 +41,22 @@ export const auditReport = z.object({
   requirements: z.array(z.object({
     id: z.string(), status, cases: z.array(observation).max(32), journeys: z.array(journey).max(32).optional(),
   })).max(100),
-  checks: z.array(z.object({ name: z.enum(["build", "typecheck", "test"]), status, evidence: z.string() })).max(3),
+  checks: z.array(z.object({ name: z.enum(["build", "typecheck", "test"]), status, evidence: z.string(), suite: suite.optional() })).max(3),
   issues: z.array(z.object({
     priority: z.enum(["review", "blocker"]), file: path, line: count, rule: z.string(),
     title: z.string(), evidence: z.string(), action: z.string(),
   })).max(200),
   impact: z.object({ changed: z.array(path), dependents: z.array(path), tests: z.array(path) }),
 });
+
+export function consistentChecks(report: z.infer<typeof auditReport>): boolean {
+  if (report.runtime === "node") return report.checks.every(c => !c.suite);
+  if (!report.checks.length) return true;
+  const [check] = report.checks;
+  if (report.checks.length !== 1 || check?.name !== "test") return false;
+  const s = check.suite;
+  if (!s) return check.status === "unverified" && report.verdict !== "passed";
+  const expected = s.failed ? "failed" : s.skipped || !s.collected ? "unverified" : "passed";
+  return s.collected === s.passed + s.failed + s.skipped && check.status === expected &&
+    (report.verdict !== "passed" || expected === "passed");
+}

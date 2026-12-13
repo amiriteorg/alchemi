@@ -99,12 +99,17 @@ fn extract(text: &str) -> Contract {
     Spec {
         version: 1,
         runtime: Runtime::Node,
+        python_tests: None,
         requirements,
         budgets: Default::default(),
     }
 }
 
 fn validate(contract: &Contract) -> Result<()> {
+    ensure!(
+        contract.python_tests.is_none() || contract.runtime == Runtime::Python,
+        "pythonTests requires the Python runtime"
+    );
     ensure!(contract.version == 1, "unsupported audit contract version");
     ensure!(
         contract.requirements.len() <= 100,

@@ -1,5 +1,6 @@
 //! Local syntax checks. No target code, packages or configuration scripts are run.
 pub mod challenge;
+pub mod python;
 pub mod repair;
 pub mod reports;
 pub mod review;

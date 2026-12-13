@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "runtime": "python",
+  "pythonTests": "unittest",
+  "requirements": [
+    {
+      "id": "LOAN",
+      "title": "The seventh day is still free",
+      "cases": [
+        {"module":"library/checkout.py","export":"quote","args":[7],"expect":{"fee":0}}
+      ]
+    }
+  ]
+}

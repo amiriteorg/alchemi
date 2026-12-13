@@ -25,6 +25,8 @@ MIT OR Apache-2.0. Reviewers, work tracker, supported platform matrix and privac
   failure and two passing candidate audits before returning a patch. Never edit the checkout.
 - [ADR 0008](docs/decisions/0008-test-challenges.md) covers mutation testing. Keep changes in memory
   and require repeated output mismatches before reporting a confirmed test gap.
+- [ADR 0009](docs/decisions/0009-python-projects.md) covers Python verification. Keep test discovery
+  in the sandbox and require stable collected test IDs across challenges and repairs.
 - `fixtures/` contains intentional findings. Update CLI contract tests with changes to
   [documented output and exit codes](README.md). Never emit an unverified patch.
 - `assets/icon.svg` is used by the README. Keep that relative link valid.
@@ -48,6 +50,7 @@ For browser changes, run `cargo test --locked -p alchemi-cli --test browser` and
 with the local browser image, socket and locked MCP dependencies documented in the README.
 For repair changes, run `make check-repair` with the Node, Python and browser images.
 For challenge changes, run `make check-challenge` with the Node and browser images.
+For Python changes, run `make check-python` with the Python and pytest images, local socket and MCP dependencies.
 CI, broader performance budgets, localization and design system are TBD.
 
 ## Security and operations

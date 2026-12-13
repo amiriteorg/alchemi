@@ -217,7 +217,7 @@ impl Runner {
                 "--label=io.alchemi.sandbox=1",
                 "--tmpfs=/work:rw,nosuid,nodev,size=64m,mode=0700,uid=1000,gid=1000",
                 "--tmpfs=/tmp:rw,noexec,nosuid,nodev,size=32m,mode=1777",
-                if stage == "python" {
+                if matches!(stage, "python" | "python-tests") {
                     "--entrypoint=python3"
                 } else {
                     "--entrypoint=node"
@@ -229,6 +229,7 @@ impl Runner {
         match stage {
             "browser" => command.args(["-e", include_str!("audit/browser.cjs")]),
             "node" => command.args(["-e", include_str!("audit/case.cjs")]),
+            "python-tests" => command.args(["-I", "-B", "-c", include_str!("audit/suite.py")]),
             "python" => command.args(["-I", "-B", "-c", include_str!("audit/case.py")]),
             _ => command.args(["-e", include_str!("sandbox.cjs"), stage]),
         };
@@ -253,6 +254,12 @@ impl Runner {
         }
         let temp = tempdir().map_err(|_| Failure::Runtime)?;
         self.stage(&temp, data, stage)
+    }
+
+    pub fn python_suite(&self, data: &str) -> Result<Vec<u8>> {
+        let (status, bytes) = self.execute(&tempdir()?, data, "python-tests")?;
+        ensure!(status.success(), "Python suite unavailable");
+        Ok(bytes)
     }
 
     pub fn journey(&self, data: &str) -> Result<Vec<u8>> {
@@ -284,7 +291,7 @@ impl Runner {
         stdin.write_all(data.as_bytes())?;
         stdin.rewind()?;
         let mut command = self.stage_command(temp, stage);
-        if matches!(stage, "node" | "python" | "browser") {
+        if matches!(stage, "node" | "python" | "python-tests" | "browser") {
             command.stdout(Stdio::piped());
         }
         let mut child = command.stdin(stdin).spawn()?;
@@ -389,7 +396,7 @@ mod tests {
         let image = format!("sha256:{}", "b".repeat(64));
         let runner = Runner::new(image.clone(), "/tmp/test.sock".into()).unwrap();
         let temp = tempdir().unwrap();
-        for stage in ["test", "node", "python", "browser"] {
+        for stage in ["test", "node", "python", "python-tests", "browser"] {
             let cmd = runner.stage_command(&temp, stage);
             let args: Vec<_> = cmd.get_args().map(|s| s.to_str().unwrap()).collect();
             for required in [

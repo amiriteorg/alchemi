@@ -9,12 +9,44 @@ pub enum Runtime {
     Python,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PythonTests {
+    Unittest,
+    Pytest,
+}
+
+impl PythonTests {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Unittest => "unittest",
+            Self::Pytest => "pytest",
+        }
+    }
+}
+
+#[derive(Serialize)]
+pub struct TestSuite {
+    pub framework: PythonTests,
+    pub id: String,
+    pub collected: u32,
+    pub passed: u32,
+    pub failed: u32,
+    pub skipped: u32,
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Spec<T> {
     pub version: u8,
     #[serde(default)]
     pub runtime: Runtime,
+    #[serde(
+        default,
+        rename = "pythonTests",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub python_tests: Option<PythonTests>,
     pub requirements: Vec<Requirement<T>>,
     #[serde(default)]
     pub budgets: Budgets,
@@ -102,6 +134,8 @@ pub struct Check {
     pub name: &'static str,
     pub status: Status,
     pub evidence: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub suite: Option<TestSuite>,
 }
 
 #[derive(Debug, Serialize, PartialEq, Eq, PartialOrd, Ord)]
@@ -170,4 +204,14 @@ pub struct Audit {
     pub issues: Vec<Issue>,
     pub impact: Option<Impact>,
     pub modules: Vec<Module>,
+}
+
+impl Audit {
+    pub fn test_suite(&self) -> Option<&TestSuite> {
+        self.checks.iter().find_map(|check| check.suite.as_ref())
+    }
+
+    pub fn suite_id(&self) -> Option<String> {
+        self.test_suite().map(|suite| suite.id.clone())
+    }
 }

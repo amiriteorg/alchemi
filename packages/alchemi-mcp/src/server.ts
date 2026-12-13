@@ -9,7 +9,7 @@ import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import { challengeLimit, challengeReport, consistentChallenge } from "./challenge.js";
 import { consistentRepair, repairReport } from "./repair.js";
-import { auditReport } from "./audit.js";
+import { auditReport, consistentChecks, type Suite } from "./audit.js";
 
 const { values } = parseArgs({
   options: { root: { type: "string" }, binary: { type: "string" },
@@ -91,7 +91,7 @@ function success(data: Record<string, unknown>): CallToolResult {
 }
 
 // Arguments come from launch configuration and the last validated audit. Diffs go through stdin.
-let latestAudit: { snapshot: string; verdict: "passed" | "failed" } | undefined;
+let latestAudit: { snapshot: string; verdict: "passed" | "failed"; suite?: Suite } | undefined;
 type Request =
   | { operation: "audit" }
   | { operation: "repair"; diff: string; snapshot: string }
@@ -172,30 +172,32 @@ server.registerTool("alchemi_audit", {
   const result = auditReport.parse(raw);
   const expectedCode = { passed: 0, failed: 1, incomplete: 2 }[result.verdict];
   const expectedImage = auditSpec ? sandboxImage ?? null : null;
-  if (code !== expectedCode || result.image !== expectedImage ||
+  if (!consistentChecks(result) || code !== expectedCode || result.image !== expectedImage ||
       (auditSpec && result.contract !== "external") || (!expectedImage && result.verdict === "passed")) {
     return failure("Inconsistent audit response. Check the Alchemi binary.");
   }
+  const suite = result.checks[0]?.suite;
   if ((repairs && result.verdict === "failed" && result.summary.failed > 0) ||
-      (challenges && result.verdict === "passed" && result.runtime === "node")) {
-    latestAudit = { snapshot: result.snapshotId, verdict: result.verdict };
+      (challenges && result.verdict === "passed" && (result.runtime === "node" || suite))) {
+    latestAudit = { snapshot: result.snapshotId, verdict: result.verdict, suite };
   }
   return success(result);
 }));
 
 if (challenges && sandboxImage) server.registerTool("alchemi_challenge_tests", {
-  description: "After a passing Node audit, check whether npm tests detect up to three isolated logic changes. " +
+  description: "After a passing audit, check whether project tests detect up to three isolated logic changes. " +
     "Witnesses identify acceptance examples missed twice by the tests. Never writes to the checkout.",
   annotations: { ...annotations, readOnlyHint: false },
   inputSchema: z.strictObject({ snapshotId: id }),
   outputSchema: challengeReport,
 }, async ({ snapshotId }, { signal }) => {
   if (latestAudit?.verdict !== "passed" || snapshotId !== latestAudit.snapshot) {
-    return failure("Run alchemi_audit first and use its latest passing Node snapshot.");
+    return failure("Run alchemi_audit first and use its latest passing snapshot with npm or Python tests.");
   }
+  const suite = latestAudit.suite;
   return request({ operation: "challenge", snapshot: latestAudit.snapshot }, signal, (raw, code) => {
     const report = challengeReport.parse(raw);
-    if (!consistentChallenge(report, code, snapshotId, sandboxImage)) {
+    if (!consistentChallenge(report, code, snapshotId, sandboxImage, suite)) {
       return failure("Inconsistent challenge evidence. Check the Alchemi binary.");
     }
     return success(report);
@@ -213,9 +215,10 @@ if (repairs && sandboxImage) server.registerTool("alchemi_verify_repair", {
 }, async ({ snapshotId, unifiedDiff }, { signal }) => {
   if (latestAudit?.verdict !== "failed" || snapshotId !== latestAudit.snapshot) return failure("Run alchemi_audit first and use its latest failed snapshot.");
   if (Buffer.byteLength(unifiedDiff) > 65536) return failure("Diff exceeds 64 KiB.");
+  const suiteId = latestAudit.suite?.id;
   return request({ operation: "repair", diff: unifiedDiff, snapshot: latestAudit.snapshot }, signal, (raw, code) => {
     const report = repairReport.parse(raw);
-    if (!consistentRepair(report, code, snapshotId, sandboxImage, unifiedDiff)) {
+    if (!consistentRepair(report, code, snapshotId, sandboxImage, unifiedDiff, suiteId)) {
       return failure("Inconsistent repair evidence. Check the Alchemi binary.");
     }
     return success(report);

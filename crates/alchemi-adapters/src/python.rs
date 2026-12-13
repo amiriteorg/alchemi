@@ -1,0 +1,170 @@
+//! Syntax-only Python review, mutation selection and numeric boundary edits.
+use super::{Node, Parser, Result, challenge::Mutation, repair::Edit, review::Review, visit};
+use anyhow::{Context, ensure};
+
+#[derive(Default)]
+pub struct PythonSyntax {
+    parser: Parser,
+}
+
+fn name(node: Node, source: &str) -> String {
+    let n = node.child_by_field_name("name").unwrap_or(node);
+    source[n.byte_range()].split_whitespace().collect()
+}
+
+fn imports(node: Node, source: &str, out: &mut Vec<String>, remaining: &mut usize) {
+    // Limit expansion of a shared module prefix across a long list of imported names.
+    let mut push = |value: String| {
+        if let Some(size) = remaining.checked_sub(value.len() + 1) {
+            *remaining = size;
+            out.push(value);
+            true
+        } else {
+            *remaining = 0;
+            false
+        }
+    };
+    let base = node
+        .child_by_field_name("module_name")
+        .map(|n| name(n, source))
+        .unwrap_or_default();
+    if !base.is_empty() && !push(base.clone()) {
+        return;
+    }
+    for item in node.children_by_field_name("name", &mut node.walk()) {
+        let part = name(item, source);
+        let sep = if base.is_empty() || base.ends_with('.') {
+            ""
+        } else {
+            "."
+        };
+        if !push(format!("{base}{sep}{part}")) {
+            break;
+        }
+    }
+}
+
+impl PythonSyntax {
+    fn inspect(&mut self, source: &str, observe: impl FnMut(Node)) -> Result<()> {
+        self.parser
+            .set_language(&tree_sitter_python::LANGUAGE.into())?;
+        let tree = self
+            .parser
+            .parse(source, None)
+            .context("Python parse cancelled")?;
+        ensure!(
+            !tree.root_node().has_error(),
+            "invalid or unsupported Python syntax"
+        );
+        visit(tree.root_node(), observe);
+        Ok(())
+    }
+
+    pub fn review(&mut self, file: &str, source: &str, max_lines: Option<usize>) -> Result<Review> {
+        let mut review = Review::default();
+        let mut remaining = 2 * 1024 * 1024;
+        self.inspect(source, |node| {
+            if matches!(node.kind(), "import_statement" | "import_from_statement") {
+                imports(node, source, &mut review.imports, &mut remaining);
+            }
+            review.observe(node, file, source, max_lines);
+        })?;
+        ensure!(remaining > 0, "Python import graph exceeds size limit");
+        Ok(review)
+    }
+
+    pub fn mutations(&mut self, source: &str, limit: usize) -> Result<(usize, Vec<Mutation>)> {
+        let mut count = 0;
+        let mut sites = vec![];
+        self.inspect(source, |n| {
+            if !n.is_named()
+                && n.parent().is_some_and(|p| {
+                    matches!(
+                        p.kind(),
+                        "comparison_operator" | "binary_operator" | "boolean_operator"
+                    )
+                })
+                && let Some(site) = Mutation::at(n, source)
+            {
+                count += 1;
+                if sites.len() < limit {
+                    sites.push(site);
+                }
+            }
+        })?;
+        Ok((count, sites))
+    }
+
+    pub fn candidates(&mut self, source: &str, numbers: &[f64]) -> Result<Vec<Edit>> {
+        let mut edits = vec![];
+        self.inspect(source, |n| {
+            if edits.len() >= 6
+                || n.is_named()
+                || !n
+                    .parent()
+                    .is_some_and(|p| p.kind() == "comparison_operator")
+            {
+                return;
+            }
+            if let Some(site) = Mutation::at(n, source)
+                && site.kind == "boundary"
+                && [n.prev_named_sibling(), n.next_named_sibling()]
+                    .into_iter()
+                    .flatten()
+                    .any(|operand| {
+                        matches!(operand.kind(), "integer" | "float")
+                            && source[operand.byte_range()]
+                                .replace('_', "")
+                                .parse::<f64>()
+                                .is_ok_and(|v| numbers.contains(&v))
+                    })
+            {
+                edits.push(Edit {
+                    span: site.span,
+                    replacement: site.replacement.into(),
+                });
+            }
+        })?;
+        Ok(edits)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn imports_risk_flags_and_edits_are_syntax_aware() {
+        let src = "import os, shop.cart as c\nfrom ..prices import rate as cost\n# x <= 10\ndef f(x):\n    try:\n        if 1 <= x < 10 and x != 3:\n            return x*2\n    except ValueError:\n        pass\n    raise NotImplementedError()\n";
+        let mut py = PythonSyntax::default();
+        let review = py.review("a.py", src, Some(3)).unwrap();
+        assert_eq!(review.functions, 1);
+        assert_eq!(
+            review.imports,
+            ["os", "shop.cart", "..prices", "..prices.rate"]
+        );
+        assert_eq!(
+            review
+                .issues
+                .iter()
+                .map(|i| i.rule.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "budget.function-lines",
+                "quality.empty-catch",
+                "quality.stub"
+            ]
+        );
+        let (count, sites) = py.mutations(src, 3).unwrap();
+        assert_eq!(count, 5);
+        assert_eq!(
+            sites
+                .iter()
+                .map(|s| &src[s.span.clone()])
+                .collect::<Vec<_>>(),
+            ["<=", "<", "and"]
+        );
+        let candidates = py.candidates(src, &[10.0]).unwrap();
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(candidates[0].replacement, "<=");
+    }
+}

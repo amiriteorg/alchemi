@@ -145,6 +145,9 @@ pub fn run(
         .filter(|(k, _)| !browser::asset(k))
         .collect();
     let mut checks = vec![];
+    if let Some(framework) = spec.python_tests {
+        checks.push(super::suite::check(framework, &files, runner));
+    }
     if let Some(manifest) = files.get("package.json") {
         let package: Value = serde_json::from_str(manifest)
             .map_err(|_| anyhow::anyhow!("invalid root package.json"))?;
@@ -186,6 +189,7 @@ pub fn run(
             };
             checks.push(Check {
                 name,
+                suite: None,
                 status,
                 evidence,
             });

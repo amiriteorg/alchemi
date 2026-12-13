@@ -117,7 +117,7 @@ function finding(i) {
 function source(m) {
   const box=el("article");
   const kind=m.test?"test":"source";
-  box.append(line("div",kind,m.file,m.bytes+" bytes"+(m.file.endsWith(".py") ? "":"  /  "+m.functions+" functions")));
+  box.append(line("div",kind,m.file,m.bytes+" bytes"+(m.file.endsWith(".py")&&runtime!=="python" ? "":"  /  "+m.functions+" functions")));
   if (m.imports.length) box.append(el("p","Imports  ·  "+m.imports.join(", "),"mono"));
   if(m.reachedByTest!==null) box.append(hint(m.reachedByTest?"Reachable from a test import":"No test import path found"));
   return box;
@@ -139,12 +139,18 @@ function draw(all=false) {
     for(const item of visible)content.append(render(item));
     if(n===0){
       content.append(el("h2","Project checks"));
-      if(!checks.length)content.append(hint("No eligible npm scripts for this runtime."));
+      if(!checks.length)content.append(hint(runtime==="python"?"No project test framework selected. Configure pythonTests in the contract.":"No eligible npm scripts for this runtime."));
       const grid=el("div",null,"checks");
       for(const c of checks){
         const box=el("article"), head=el("div",null,"row");
-        head.append(el("code","npm run "+c.name),tag(c.status));
-        box.append(head,hint(c.evidence)); grid.append(box);
+        head.append(el("code",runtime==="python"?(c.suite?.framework||"Python tests"):"npm run "+c.name),tag(c.status));
+        box.append(head,hint(c.evidence));
+        if(c.suite){
+          const {collected,passed,failed,skipped,id}=c.suite;
+          box.append(el("p",collected+" collected · "+passed+" passed · "+failed+" failed · "+skipped+" skipped"),
+            el("small","SUITE  /  "+id.slice(0,12)));
+        }
+        grid.append(box);
       }
       content.append(grid);
     }

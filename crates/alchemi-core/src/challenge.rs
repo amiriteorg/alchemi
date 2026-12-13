@@ -5,6 +5,8 @@ use serde::Serialize;
 #[derive(Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Evidence {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub suite_id: Option<String>,
     pub test: Status,
     pub prerequisites: bool,
     pub complete: bool,
@@ -28,9 +30,13 @@ impl Evidence {
                 .iter()
                 .any(|issue| issue.rule == "syntax.parse");
         let mut result = Self {
+            suite_id: audit.suite_id(),
             test,
             prerequisites,
-            complete: test != Status::Unverified,
+            complete: test != Status::Unverified
+                && audit
+                    .test_suite()
+                    .is_none_or(|s| s.skipped == 0 && s.collected > 0),
             failures: vec![],
             mismatches: vec![],
         };
@@ -135,6 +141,8 @@ pub struct Report {
     pub snapshot_id: String,
     pub image: String,
     pub contract: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub python_tests: Option<crate::audit::PythonTests>,
     pub baseline: Vec<Evidence>,
     pub summary: Summary,
     pub trials: Vec<Trial>,
@@ -143,6 +151,13 @@ pub struct Report {
 }
 
 impl Report {
+    pub fn ready(&self) -> bool {
+        self.baseline.len() == 2
+            && self.baseline.iter().all(Evidence::ready)
+            && self.baseline[0].suite_id == self.baseline[1].suite_id
+            && self.python_tests.is_some() == self.baseline[0].suite_id.is_some()
+    }
+
     pub fn finish(&mut self) {
         let mut summary = Summary {
             available: self.summary.available,
@@ -161,12 +176,10 @@ impl Report {
             }
         }
         self.summary = summary;
-        (self.verdict, self.reason) = if self.baseline.len() != 2
-            || !self.baseline.iter().all(Evidence::ready)
-        {
+        (self.verdict, self.reason) = if !self.ready() {
             (
                 "incomplete",
-                "Require two passing baselines. Check npm test, build, typecheck, syntax and acceptance examples.",
+                "Require two passing baselines. Check test discovery, suite identity, syntax, project checks and acceptance examples.",
             )
         } else if self.trials.is_empty() {
             (
@@ -197,6 +210,7 @@ mod tests {
     use super::*;
     fn run(test: Status) -> Evidence {
         Evidence {
+            suite_id: None,
             test,
             prerequisites: true,
             complete: true,

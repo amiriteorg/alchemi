@@ -64,6 +64,7 @@ summary .mono{font-size:13px}
 const byId=id=>document.getElementById(id);
 const report=JSON.parse(byId("report").textContent);
 const {summary:s,trials,verdict,baseline}=report;
+const suite=report.pythonTests||"npm test";
 const count=(n,label)=>n+" "+label+(n===1?"":"s");
 function el(tag,text,cls){
   const node=document.createElement(tag);
@@ -86,9 +87,9 @@ for(const [n,label,cls] of [[s.detected,"Detected","passed"],[s.survived,"Surviv
 function runs(evidence){
   return evidence.map((r,i)=>{
     const row=el("div","","run");
-    row.append(el("small","Run "+(i+1)),el("p","npm test · "+r.test));
-    if(!r.prerequisites)row.append(el("p","Check syntax, build and typecheck."));
-    if(!r.complete)row.append(el("p","Missing execution evidence."));
+    row.append(el("small","Run "+(i+1)),el("p",suite+" · "+r.test));
+    if(!r.prerequisites)row.append(el("p","Check syntax and project prerequisites."));
+    if(!r.complete)row.append(el("p","Missing evidence or changed test collection."));
     if(r.failures.length)row.append(el("p","Failed · "+r.failures.join(", ")));
     else if(r.complete)row.append(el("p","No failed acceptance examples."));
     return row;
@@ -100,7 +101,7 @@ byId("filter").disabled=!trials.length;
 byId("sample").textContent=trials.length?"Sampled "+trials.length+" of "+s.available+" operators":"No trials completed";
 byId("origin").textContent=(report.contract==="draft"?"No executable contract":report.contract+" contract")+" · "+baseline.length+" baseline runs";
 byId("image").textContent="IMAGE  /  "+report.image.slice(7,19);
-byId("limits").textContent="A survivor may behave identically. A confirmed gap requires a repeated output mismatch. Detection means the npm test command failed on both runs.";
+byId("limits").textContent="A survivor may behave identically. A confirmed gap requires a repeated output mismatch. Detection means the test run failed on both runs.";
 function card(t){
   const gap=t.witnesses.length>0;
   const item=el("details","",gap?"gap":"");
@@ -109,7 +110,7 @@ function card(t){
   heading.append(el("span",gap?"Missed":t.result,"tag "+cls),
     el("span",t.file+":"+t.line+":"+t.column+"  ·  "+t.kind,"mono"));
   const body=el("div","","case");
-  if(gap)body.append(el("strong","Missed by npm test · "+t.witnesses.join(", ")));
+  if(gap)body.append(el("strong","Missed by "+suite+" · "+t.witnesses.join(", ")));
   if(t.result==="survived")body.append(el("p",t.guidance));
   if(t.result==="inconclusive")body.append(el("p","Check for missing evidence or inconsistent results."));
   if(t.relatedTests.length)body.append(el("p","Related tests · "+t.relatedTests.join(", "),"mono"));

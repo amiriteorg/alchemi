@@ -6,6 +6,7 @@ mod graph;
 mod render;
 pub mod repair;
 mod spec;
+mod suite;
 
 use crate::{analyzers::Analyzers, sandbox::Runner, sources};
 use alchemi_adapters::{AnalyzerAdapter, WebSyntax};
@@ -101,15 +102,17 @@ fn review(
     files: &Files,
     config: &Config,
     budgets: &Budgets,
+    python: bool,
     changed: &Option<BTreeSet<String>>,
     issues: &mut Vec<Issue>,
 ) -> (Vec<Module>, graph::Graph) {
     let mut adapter = WebSyntax::default();
+    let mut py = alchemi_adapters::python::PythonSyntax::default();
     let mut modules = vec![];
     let known = files
         .keys()
         .chain(changed.iter().flatten())
-        .filter(|p| adapter.supports(p))
+        .filter(|p| adapter.supports(p) || (python && p.ends_with(".py")))
         .cloned()
         .collect();
     for file in &config.disabled_rules {
@@ -150,23 +153,31 @@ fn review(
                 action: "Split independent responsibilities or remove unused code.".into(),
             });
         }
-        if adapter.supports(file) {
-            match adapter.review(
-                file,
-                text,
-                config,
-                if test {
-                    None
-                } else {
-                    budgets.max_function_lines
-                },
-            ) {
+        let python_file = python && file.ends_with(".py");
+        if adapter.supports(file) || python_file {
+            let limit = if test {
+                None
+            } else {
+                budgets.max_function_lines
+            };
+            let result = if python_file {
+                py.review(file, text, limit)
+            } else {
+                adapter.review(file, text, config, limit)
+            };
+            match result {
                 Ok(result) => {
                     module.functions = result.functions;
                     module.imports = result
                         .imports
                         .iter()
-                        .filter_map(|s| graph::resolve(file, s, &known))
+                        .filter_map(|s| {
+                            if python_file {
+                                graph::resolve_python(file, s, &known)
+                            } else {
+                                graph::resolve(file, s, &known)
+                            }
+                        })
                         .collect();
                     module.imports.sort();
                     module.imports.dedup();
@@ -179,14 +190,19 @@ fn review(
                     line: 1,
                     rule: "syntax.parse".into(),
                     title: "Source could not be parsed".into(),
-                    evidence: "Invalid or unsupported web syntax.".into(),
+                    evidence: if python_file {
+                        "Invalid or unsupported Python syntax."
+                    } else {
+                        "Invalid or unsupported web syntax."
+                    }
+                    .into(),
                     action: "Check this file with the project compiler.".into(),
                 }),
             }
         }
         modules.push(module);
     }
-    let graph = graph::Graph::new(&mut modules);
+    let graph = graph::Graph::new(&mut modules, python);
     for module in &modules {
         if module.reached_by_test == Some(false) {
             issues.push(Issue {
@@ -288,7 +304,28 @@ impl Project {
         let spec = &self.spec;
         let has_journeys = self.has_journeys();
         let snapshot_id = self.snapshot_id(files)?;
-        let (modules, graph) = review(files, &self.config, &spec.budgets, &changed, &mut issues);
+        let (modules, graph) = review(
+            files,
+            &self.config,
+            &spec.budgets,
+            spec.runtime == Runtime::Python,
+            &changed,
+            &mut issues,
+        );
+        if spec.runtime == Runtime::Python
+            && spec.python_tests.is_none()
+            && let Some(module) = modules.iter().find(|m| m.test && m.file.ends_with(".py"))
+        {
+            issues.push(Issue {
+                priority: Priority::Review,
+                rule:"testing.python-not-selected".into(),
+                file:module.file.clone(),
+                line:1,
+                title:"Python test files found without a selected test framework".into(),
+                evidence:"Only acceptance examples are configured for execution.".into(),
+                action:"Select unittest or pytest in the contract's pythonTests field to check the project suite.".into(),
+            });
+        }
         let impact = changed.map(|set| graph.affected(set));
         let (checks, mut requirements) =
             execute::run(spec, files, self.runner.as_ref(), &mut issues)?;

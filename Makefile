@@ -44,3 +44,8 @@ check-repair: build-mcp
 check-challenge: build-mcp
 	"$(CARGO)" test --locked -p alchemi-cli --test challenge -- --ignored --test-threads=1
 	node --test packages/alchemi-mcp/test/challenge.mjs
+
+.PHONY: check-python
+check-python: build-mcp
+	"$(CARGO)" test --locked -p alchemi-cli --test python -- --ignored --test-threads=1
+	node --test packages/alchemi-mcp/test/python.mjs

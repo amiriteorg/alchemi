@@ -26,6 +26,8 @@ fn operator(token: &str) -> Option<(&'static str, &'static str, &'static str)> {
         "!==" => ("equality", "===", equality),
         "==" => ("equality", "!=", equality),
         "!=" => ("equality", "==", equality),
+        "and" => ("logic", "or", logic),
+        "or" => ("logic", "and", logic),
         "&&" => ("logic", "||", logic),
         "||" => ("logic", "&&", logic),
         "+" => ("arithmetic", " - ", math),
@@ -34,6 +36,21 @@ fn operator(token: &str) -> Option<(&'static str, &'static str, &'static str)> {
         "/" => ("arithmetic", " * ", math),
         _ => return None,
     })
+}
+
+impl Mutation {
+    pub(super) fn at(node: tree_sitter::Node, source: &str) -> Option<Self> {
+        let (kind, replacement, guidance) = operator(&source[node.byte_range()])?;
+        let pos = node.start_position();
+        Some(Self {
+            span: node.byte_range(),
+            line: pos.row + 1,
+            column: pos.column + 1,
+            kind,
+            replacement,
+            guidance,
+        })
+    }
 }
 
 impl WebSyntax {
@@ -55,20 +72,11 @@ impl WebSyntax {
             {
                 return;
             }
-            let Some((kind, replacement, guidance)) = operator(&source[node.byte_range()]) else {
-                return;
-            };
-            count += 1;
-            if sites.len() < limit {
-                let pos = node.start_position();
-                sites.push(Mutation {
-                    span: node.byte_range(),
-                    line: pos.row + 1,
-                    column: pos.column + 1,
-                    kind,
-                    replacement,
-                    guidance,
-                });
+            if let Some(site) = Mutation::at(node, source) {
+                count += 1;
+                if sites.len() < limit {
+                    sites.push(site);
+                }
             }
         })?;
         Ok((count, sites))

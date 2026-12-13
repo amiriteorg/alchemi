@@ -72,7 +72,13 @@ impl WebSyntax {
 }
 
 impl Review {
-    fn observe(&mut self, node: Node, file: &str, source: &str, max_lines: Option<usize>) {
+    pub(super) fn observe(
+        &mut self,
+        node: Node,
+        file: &str,
+        source: &str,
+        max_lines: Option<usize>,
+    ) {
         if let Some(path) = import(node, source) {
             self.imports.push(path);
         }
@@ -89,7 +95,8 @@ impl Review {
             });
         };
         match node.kind() {
-            "function_declaration"
+            "function_definition"
+            | "function_declaration"
             | "generator_function_declaration"
             | "generator_function"
             | "function_expression"
@@ -108,6 +115,37 @@ impl Review {
                         "Extract one responsibility and test the boundary before refactoring.",
                     );
                 }
+            }
+            "except_clause"
+                if node
+                    .named_children(&mut node.walk())
+                    .find(|c| c.kind() == "block")
+                    .is_some_and(|body| {
+                        body.named_children(&mut body.walk())
+                            .all(|n| n.is_extra() || n.kind() == "pass_statement")
+                    }) =>
+            {
+                add(
+                    Priority::Review,
+                    "quality.empty-catch",
+                    "An error disappears silently",
+                    "This exception handler only passes.".into(),
+                    "Handle the failure or rethrow it and add a failure-path test.",
+                );
+            }
+            "raise_statement"
+                if node.named_child(0).is_some_and(|n| {
+                    let name = n.child_by_field_name("function").unwrap_or(n);
+                    &source[name.byte_range()] == "NotImplementedError"
+                }) =>
+            {
+                add(
+                    Priority::Review,
+                    "quality.stub",
+                    "Possible unfinished implementation",
+                    "This branch raises NotImplementedError.".into(),
+                    "Confirm this is an abstract interface or implement the expected result.",
+                );
             }
             "catch_clause"
                 if node.child_by_field_name("body").is_some_and(|body| {
