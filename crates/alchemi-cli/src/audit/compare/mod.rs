@@ -1,4 +1,5 @@
 //! Each sample or scaling pass uses a fresh sandbox. Only the host sees both implementations.
+mod http;
 mod inputs;
 
 use super::{Files, Project, execute, render, scaling, snapshot, spec, validate_spec_path};
@@ -29,7 +30,10 @@ pub struct Args {
     #[arg(long)]
     checklist: Option<PathBuf>,
     #[command(flatten)]
-    documents: spec::Markdown,
+    documents: spec::Documents,
+    /// Compare the shared contract's HTTP scenarios as well as function cases.
+    #[arg(long)]
+    api: bool,
     /// Require this candidate audit snapshot.
     #[arg(long)]
     snapshot: Option<String>,
@@ -70,11 +74,7 @@ struct Side {
 impl Side {
     fn load(root: PathBuf, args: &Args, expected: Option<&str>) -> Result<Self> {
         validate_spec_path(&root, args.spec.as_deref())?;
-        let documents = spec::Documents {
-            markdown: args.documents.clone(),
-            openapi: None,
-            handler: None,
-        };
+        let documents = args.documents.clone();
         let loaded = spec::load(
             &root,
             args.spec.as_deref(),
@@ -209,6 +209,7 @@ fn compare(
     candidate: &Side,
     limit: u8,
     performance: bool,
+    api: bool,
 ) -> Result<(Report, Vec<Requirement<Value>>)> {
     let contract = &reference.project.spec;
     ensure!(
@@ -221,10 +222,35 @@ fn compare(
         "comparison input outside the safe numeric range"
     );
     let calls = inputs::sample(contract, limit);
-    ensure!(
-        !calls.is_empty(),
-        "comparison requires at least one function case"
-    );
+    if api {
+        ensure!(
+            contract.requirements.iter().any(|r| !r.api.is_empty()),
+            "--api requires at least one HTTP scenario"
+        );
+        for step in contract
+            .requirements
+            .iter()
+            .flat_map(|r| &r.api)
+            .flat_map(|s| &s.steps)
+        {
+            use alchemi_core::api::Expected;
+            let answer = match &step.expect {
+                Expected::Schema { json, .. } => json.as_ref(),
+                Expected::Json { json, .. } => Some(json),
+                Expected::Empty { .. } => None,
+            };
+            ensure!(
+                step.json.as_ref().is_none_or(inputs::representable)
+                    && answer.is_none_or(inputs::representable),
+                "HTTP comparison input outside the safe numeric range"
+            );
+        }
+    } else {
+        ensure!(
+            !calls.is_empty(),
+            "comparison requires at least one function case or --api with HTTP scenarios"
+        );
+    }
     if performance {
         let mut workloads = calls
             .iter()
@@ -312,6 +338,11 @@ fn compare(
         runtime: contract.runtime,
         limit,
         trials: vec![],
+        http: if api {
+            http::compare(reference, candidate)?
+        } else {
+            vec![]
+        },
         performance: None,
         summary: Default::default(),
         verdict: "incomplete",
@@ -427,6 +458,34 @@ fn print(report: &Report, format: Format) -> Result<()> {
                 "{} examples   {} generated   {} matched   {} changed   {} inconclusive",
                 s.seeds, s.generated, s.matched, s.changed, s.inconclusive
             )?;
+            if !report.http.is_empty() {
+                writeln!(out, "{} HTTP requests included in the totals", s.requests)?;
+                for row in &report.http {
+                    let status = |r: &alchemi_core::compare::HttpObservation| {
+                        r.status.map_or_else(
+                            || format!("{:?}", r.state),
+                            |code| format!("{code} {:?}", r.state),
+                        )
+                    };
+                    writeln!(
+                        out,
+                        "  {} api {} step {}   {}   {:?}   {} → {}   {}",
+                        row.requirement_id,
+                        row.scenario,
+                        row.step,
+                        row.method.label(),
+                        row.result,
+                        status(&row.reference),
+                        status(&row.candidate),
+                        row.comparison
+                            .map_or_else(|| "unclear".into(), |change| format!("{change:?}"))
+                    )?;
+                }
+                writeln!(
+                    out,
+                    "A change can still satisfy the contract. Review client expectations before accepting it."
+                )?;
+            }
             if let Some(workloads) = &report.performance {
                 write_performance(&mut out, workloads)?;
             }
@@ -472,7 +531,7 @@ fn print(report: &Report, format: Format) -> Result<()> {
                     out,
                     "Review scaling budgets and repeat uncertain timings on an idle machine."
                 )?;
-            } else {
+            } else if report.http.is_empty() {
                 write!(
                     out,
                     "Review changed behavior before adopting reference answers. Results cover sampled function outputs and requested input checks."
@@ -499,11 +558,18 @@ pub fn run(mut args: Args) -> Result<ExitCode> {
         root.is_dir() && base.is_dir() && !root.starts_with(&base) && !base.starts_with(&root),
         "use two separate, non-overlapping project directories"
     );
-    if args.spec.is_none() {
+    let api = args.api || args.documents.openapi.is_some();
+    ensure!(
+        !api || !matches!(args.format, Format::Spec),
+        "HTTP comparisons cannot export a contract"
+    );
+    if args.spec.is_none()
+        && (args.documents.openapi.is_none() || base.join("alchemi.audit.json").try_exists()?)
+    {
         args.spec = Some(base.join("alchemi.audit.json"));
     }
-    if args.documents.promises && args.documents.examples.is_none() {
-        args.documents.examples = Some(base.join("README.md"));
+    if args.documents.markdown.promises && args.documents.markdown.examples.is_none() {
+        args.documents.markdown.examples = Some(base.join("README.md"));
     }
     let mut reference = Side::load(base, &args, args.reference_snapshot.as_deref())?;
     let candidate = Side::load(root, &args, args.snapshot.as_deref())?;
@@ -513,10 +579,11 @@ pub fn run(mut args: Args) -> Result<ExitCode> {
         serde_json::to_string(&reference.project.spec)?
             == serde_json::to_string(&candidate.project.spec)?
             && reference.project.examples == candidate.project.examples
-            && reference.project.checklist == candidate.project.checklist,
+            && reference.project.checklist == candidate.project.checklist
+            && reference.project.openapi == candidate.project.openapi,
         "comparison inputs changed"
     );
-    if args.documents.promises {
+    if args.documents.markdown.promises {
         let docs = reference
             .project
             .examples
@@ -527,7 +594,13 @@ pub fn run(mut args: Args) -> Result<ExitCode> {
             "comparison requires examples for every promise and supported documentation block. Run audit --promises to review gaps"
         );
     }
-    let (report, additions) = compare(&reference, &candidate, args.limit, args.performance)?;
+    if let Some(doc) = &reference.project.openapi {
+        ensure!(
+            doc.entries.iter().all(|op| op.gap.is_none()),
+            "comparison requires complete OpenAPI coverage. Run audit to review gaps"
+        );
+    }
+    let (report, additions) = compare(&reference, &candidate, args.limit, args.performance, api)?;
     for side in [&reference, &candidate] {
         side.project.check_fresh(&side.files)?;
     }

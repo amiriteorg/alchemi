@@ -80,6 +80,11 @@ with Node, Python and pytest images, socket and MCP dependencies. Require both a
 For [behavior comparison](docs/decisions/0015-behavior-comparison.md) and
 [performance comparison](docs/decisions/0019-performance-comparison.md), run `make check-compare`
 with Node and Python images, socket and MCP dependencies. Keep both project snapshots isolated.
+For [HTTP comparison](docs/decisions/0030-http-comparison.md), run
+`cargo test --locked -p alchemi-cli --test http_compare`, `make check-http-compare`,
+`make check-compare`, `make check-api`, `make check-openapi` and `make check-schemas` with
+Node, Python and browser images, the socket and locked MCP dependencies. Repeat the entire
+sequence per project. Keep routes and response bodies out of reports.
 For [native Node collection](docs/decisions/0020-node-test-collection.md), run `make check-node-tests`
 with the Node image, local socket and locked MCP dependencies. Keep npm checks separate and
 preserve original test identities across challenges, repairs and test generation.

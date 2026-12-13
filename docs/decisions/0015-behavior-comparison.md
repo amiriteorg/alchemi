@@ -15,6 +15,8 @@ Add an opt-in `compare` CLI command. Use the existing v1 function contract
 and offline runner. Keep comparison evidence in `alchemi-core` and sampling,
 execution, rendering and export in the CLI. Keep MCP access optional.
 There are no new dependencies or changes to existing command defaults.
+[ADR 0030](0030-http-comparison.md) adds opt-in HTTP comparison to this
+function comparison and covers the combined verdict.
 
 - Require two separate local directories, an operator-selected image and
   socket and one shared specification. By default the reference supplies

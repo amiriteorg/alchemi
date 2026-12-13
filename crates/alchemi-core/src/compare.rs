@@ -100,8 +100,63 @@ pub struct Trial {
     pub result: Outcome,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum HttpState {
+    Passed,
+    Conflict,
+    Unstable,
+    Unavailable,
+}
+
+#[derive(Clone, Copy, Serialize)]
+pub struct HttpObservation {
+    pub state: HttpState,
+    pub status: Option<u16>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum HttpChange {
+    Same,
+    Status,
+    ContentType,
+    FieldsAdded,
+    FieldsRemoved,
+    ObjectKeys,
+    LongerArray,
+    ShorterArray,
+    JsonType,
+    Value,
+    Body,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HttpTrial {
+    pub requirement_id: String,
+    pub scenario: usize,
+    pub step: usize,
+    pub module: String,
+    pub export: String,
+    pub method: crate::api::Method,
+    pub expected_status: u16,
+    pub expects_json: bool,
+    pub reference: HttpObservation,
+    pub candidate: HttpObservation,
+    /// Fixed categories only. No raw routes, headers, response values or hashes.
+    pub comparison: Option<HttpChange>,
+    pub result: Outcome,
+}
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
+}
+
 #[derive(Serialize, Default)]
 pub struct Summary {
+    #[serde(skip_serializing_if = "is_zero")]
+    pub requests: usize,
     pub seeds: usize,
     pub generated: usize,
     pub matched: usize,
@@ -119,6 +174,8 @@ pub struct Report {
     pub runtime: Runtime,
     pub limit: u8,
     pub trials: Vec<Trial>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub http: Vec<HttpTrial>,
     pub summary: Summary,
     /// Absent for output-only comparisons. Empty when behavior prevented timing.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -145,7 +202,15 @@ impl Report {
             }
             self.trials.push(Trial { probe, result });
         }
-        self.verdict = if summary.seeds == 0 || summary.inconclusive > 0 {
+        summary.requests = self.http.len();
+        for row in &self.http {
+            match row.result {
+                Outcome::Matched => summary.matched += 1,
+                Outcome::Changed => summary.changed += 1,
+                Outcome::Inconclusive => summary.inconclusive += 1,
+            }
+        }
+        self.verdict = if summary.seeds + summary.requests == 0 || summary.inconclusive > 0 {
             "incomplete"
         } else if summary.changed > 0 {
             "changed"
@@ -295,6 +360,7 @@ mod tests {
                 runtime: Runtime::Node,
                 limit: 0,
                 trials: vec![],
+                http: vec![],
                 summary: Summary::default(),
                 performance: None,
                 verdict: "matched",

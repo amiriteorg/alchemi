@@ -65,14 +65,14 @@ pub(super) fn validate(scenario: &Scenario<Value>) -> Result<()> {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Response {
-    code: u16,
-    media: String,
-    body: Option<String>,
+pub(super) struct Response {
+    pub code: u16,
+    pub media: String,
+    pub body: Option<String>,
     ms: u32,
 }
 
-fn json_type(media: &str) -> bool {
+pub(super) fn json_type(media: &str) -> bool {
     let mime = media
         .split(';')
         .next()
@@ -121,7 +121,7 @@ fn decode(bytes: &[u8], count: usize) -> Option<Vec<Response>> {
     .then_some(replies)
 }
 
-fn check(result: &mut StepResult, expected: &Expected<Value>, response: Response) {
+fn check(result: &mut StepResult, expected: &Expected<Value>, response: &Response) {
     result.actual_status = Some(response.code);
     result.elapsed_ms = Some(response.ms);
     if response.code != expected.code() {
@@ -137,7 +137,10 @@ fn check(result: &mut StepResult, expected: &Expected<Value>, response: Response
             if !json_type(&response.media) {
                 result.mismatches.push("contentType");
             }
-            let actual = response.body.and_then(|body| unique_json(&body).ok());
+            let actual = response
+                .body
+                .as_deref()
+                .and_then(|body| unique_json(body).ok());
             let exact = match expected {
                 Expected::Json { json, .. } => Some(json),
                 Expected::Schema {
@@ -185,6 +188,17 @@ pub(super) fn observe(
     files: &BTreeMap<&str, &str>,
     runner: Option<&Runner>,
 ) -> ScenarioResult {
+    replay(runtime, s, files, runner).0
+}
+
+// Raw exchanges are host-only. A comparison needs them to distinguish
+// different responses that both satisfy a permissive schema.
+pub(super) fn replay(
+    runtime: Runtime,
+    s: &Scenario<Value>,
+    files: &BTreeMap<&str, &str>,
+    runner: Option<&Runner>,
+) -> (ScenarioResult, Vec<Response>) {
     let mut result = ScenarioResult {
         module: s.module.clone(),
         export: s.export.clone(),
@@ -214,21 +228,23 @@ pub(super) fn observe(
     };
     if !files.contains_key(s.module.as_str()) {
         result.evidence = "Handler module missing from the source snapshot.";
-        return result;
+        return (result, vec![]);
     }
-    let Some(runner) = runner else { return result };
+    let Some(runner) = runner else {
+        return (result, vec![]);
+    };
     let bytes = match runner.api(runtime, &request_data(s, files)) {
         Ok(bytes) => bytes,
         Err(message) => {
             result.evidence = message;
-            return result;
+            return (result, vec![]);
         }
     };
     let Some(replies) = decode(&bytes, s.steps.len()) else {
         result.evidence = "The HTTP scenario returned incomplete or invalid evidence.";
-        return result;
+        return (result, vec![]);
     };
-    for ((step, observed), response) in s.steps.iter().zip(&mut result.steps).zip(replies) {
+    for ((step, observed), response) in s.steps.iter().zip(&mut result.steps).zip(&replies) {
         check(observed, &step.expect, response);
     }
     result.status = Status::combine(result.steps.iter().map(|step| step.status));
@@ -237,7 +253,7 @@ pub(super) fn observe(
     } else {
         "The API response differed from the contract. Replay the requests in order."
     };
-    result
+    (result, replies)
 }
 
 #[cfg(test)]
@@ -307,7 +323,7 @@ mod tests {
                 status: 200,
                 json: Value::Null,
             },
-            reply,
+            &reply,
         );
         assert_eq!(step.mismatches, ["status", "contentType", "json"]);
         assert!(!step.witnessed());

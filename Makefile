@@ -129,3 +129,8 @@ check-openapi: build-mcp
 check-schemas: build-mcp
 	"$(CARGO)" test --locked -p alchemi-cli --test schemas -- --ignored --test-threads=1
 	node --test packages/alchemi-mcp/test/schemas.mjs
+
+.PHONY: check-http-compare
+check-http-compare: build-mcp
+	"$(CARGO)" test --locked -p alchemi-cli --test http_compare -- --ignored --test-threads=1
+	node --test packages/alchemi-mcp/test/http-compare.mjs

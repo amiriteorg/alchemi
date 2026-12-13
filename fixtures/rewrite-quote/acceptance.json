@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "requirements": [
+    {
+      "id": "QUOTE",
+      "title": "Save a quote and retrieve its total",
+      "cases": [{"module": "quote.mjs", "export": "total", "args": [3], "expect": 36}],
+      "api": [{
+        "module": "quote.mjs",
+        "export": "handler",
+        "steps": [
+          {"method": "POST", "path": "/quote", "json": {"quantity": 3},
+           "expect": {"status": 201, "json": {"saved": true}}},
+          {"method": "GET", "path": "/quote", "expect": {
+            "status": 200,
+            "schema": {"type": "object", "required": ["total"], "properties": {
+              "total": {"type": "integer", "const": 36}
+            }}
+          }}
+        ]
+      }]
+    }
+  ]
+}

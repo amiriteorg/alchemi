@@ -19,7 +19,7 @@ The default scan checks JavaScript, TypeScript, JSX, and TSX locally with Tree-s
 | Pricing, eligibility or delivery rules | [Check every input combination](#check-every-input-combination) in a decision table. |
 | An OpenAPI 3 JSON document | [Replay documented requests](#replay-openapi-examples) against a local handler and review operations without usable examples. |
 | A running behavior to verify | Check [HTTP scenarios](#check-an-http-api), [browser journeys](#check-behavior-in-a-browser) and [performance as input grows](#check-performance-as-input-grows). |
-| An AI rewrite of a working project | [Compare outputs](#compare-a-rewrite-with-a-working-version) on supplied examples and generated edge cases, then [check for slowdowns](#check-for-slowdowns-in-a-rewrite). |
+| An AI rewrite of a working project | [Compare outputs](#compare-a-rewrite-with-a-working-version) on supplied examples and generated edge cases, check [HTTP responses](#compare-http-responses-across-rewrites) and [check for slowdowns](#check-for-slowdowns-in-a-rewrite). |
 | An npm test script that exits successfully | [Verify Node test collection](#verify-node-test-collection) and catch skipped or missing tests. |
 | Passing tests | [Challenge](#challenge-a-passing-test-suite) the suite and [generate regression tests](#generate-regression-tests) for missed cases. |
 | A failed requirement | [Repair](#verify-a-repair) the failure or verify an agent’s proposed fix. |
@@ -960,8 +960,54 @@ The second comparison exits **0** with six matches.
   categories, module names and positions without raw arguments or outputs.
 - A missing module, inconsistent results, failed call or a reference that
   contradicts the supplied answer makes the comparison incomplete.
-  Run `audit` separately for project tests, HTTP, journeys, source quality
+  Add `--api` for HTTP scenarios. Run `audit` separately for tests, journeys, source quality
   and timing budgets. See [comparison limits](docs/decisions/0015-behavior-comparison.md).
+
+### Compare HTTP responses across rewrites
+
+A checkout client reads the currency from a saved quote. The
+[reference](fixtures/rewrite-quote/reference/quote.mjs) returns the total and
+currency. The [rewrite](fixtures/rewrite-quote/candidate/quote.mjs) drops the
+currency. Both pass the [contract](fixtures/rewrite-quote/acceptance.json),
+which only requires the correct total. The function also returns the same
+amount in both projects.
+
+Run the shared POST and GET with the [local Node runner](#run-examples).
+
+```sh
+quotes=fixtures/rewrite-quote
+./target/release/alchemi compare "$quotes/candidate" --against "$quotes/reference" \
+  --spec "$quotes/acceptance.json" --api --limit 0 \
+  --sandbox-image "$ALCHEMI_SANDBOX_IMAGE" --docker-socket "$ALCHEMI_DOCKER_SOCKET" \
+  --format html > quote-comparison.html
+```
+
+This exits **1**. Open the file and choose **Review 1 change**. The POST
+matches. The GET returns 200 twice per project, with different sets of
+fields. **Within schema** filters to changes that satisfy the contract on
+both sides. Decide whether clients rely on that field. If they do, add it
+to the schema's `required` list and rerun `audit` on both projects.
+
+- Add `--api` for all HTTP scenarios in the shared contract. Passing
+  [`--openapi FILE --handler MODULE:EXPORT`](#replay-openapi-examples)
+  also enables HTTP comparison. Both modes support HTTP-only projects.
+  Each comparison uses the same runtime for Node handlers or Python WSGI
+  applications. Function cases still run. `--limit` only controls extra
+  function inputs.
+- Each sequence runs twice in separate offline containers per project.
+  Within a run, successive requests share handler state. Alchemi compares
+  status codes, JSON media type acceptance and complete parsed bodies.
+  It ignores JSON object key order. Different valid replies can signal a
+  compatibility change even when no requirement fails.
+- Exit **0** means the sampled behavior matched. Exit **1** flags repeatable
+  changes. Exit **2** covers invalid inputs and incomplete evidence. Inconsistent
+  runs, unavailable handlers, a conflicting reference or an unexpected
+  server error make the sequence inconclusive. Resolve any OpenAPI gaps
+  before comparing. Run the separate audits for project tests and coverage.
+- Use `--format json` for ordered `http` steps. `summary.requests` counts them
+  separately from function seeds. Outcome totals include both. HTTP mode
+  keeps routes and bodies private and disables `--format spec`. See
+  [comparison details and limits](docs/decisions/0030-http-comparison.md).
 
 ### Check for slowdowns in a rewrite
 
@@ -1295,7 +1341,7 @@ The audit tool returns IDs in place of free-form requirement titles. Paths, expo
 To [replay OpenAPI examples](#replay-openapi-examples), supply
 `--audit-openapi /absolute/path/to/api.json --audit-handler src/quote.mjs:handler`
 alongside `--audit-spec`. These startup settings also apply to enabled repair,
-challenge and test generation tools. Use a separate session for function comparisons.
+challenge and test generation tools. Use `--compare-api` when combining them with `--compare-against`.
 
 For [npm dependency evidence](#check-snyk-dependency-paths), use
 `--audit-snyk /absolute/path/to/export.json`. Add `--audit-snyk-scope all` for
@@ -1353,6 +1399,12 @@ supplied examples**. The operator selects both directories at startup. The
 agent receives comparison evidence only. Allow time for four container runs
 per input. Use the local CLI with `--limit 4`, the same configuration and
 both snapshot IDs to reproduce that sample.
+
+Add `--compare-api` at MCP startup to [compare HTTP responses](#compare-http-responses-across-rewrites).
+The operator selects the shared scenarios and any OpenAPI document. The
+agent supplies the latest passing audit snapshot ID. The server verifies
+step order, methods, handlers, expected statuses, outcomes and counts.
+Use `--api` on the CLI for the same check.
 
 Add `--compare-performance` at MCP startup to [compare scaling workloads](#check-for-slowdowns-in-a-rewrite)
 after a passing audit. The agent still supplies only the candidate snapshot ID.
@@ -1686,6 +1738,7 @@ make check-explore      # requires the same browser image, socket and locked MCP
 make check-review-challenge # requires Node and Python images, socket and locked MCP dependencies
 make check-challenge    # requires Node and browser images, the socket and locked MCP dependencies
 make check-strengthen   # requires Node, Python and pytest images, the socket and locked MCP dependencies
+make check-http-compare # requires Node, Python and browser images, the socket and locked MCP dependencies
 make check-compare      # requires Node and Python images, the socket and locked MCP dependencies
 make check-repair       # requires all three images, the socket and locked MCP dependencies
 ```

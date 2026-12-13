@@ -18,7 +18,7 @@ import { apiOutcomes, tableOutcomes, auditReport, consistentChecks, consistentOp
 
 const { values } = parseArgs({
   options: { root: { type: "string" }, binary: { type: "string" },
-    "compare-against": { type: "string" }, "compare-performance": { type: "boolean" },
+    "compare-against": { type: "string" }, "compare-api": { type: "boolean" }, "compare-performance": { type: "boolean" },
     "enable-exploration": { type: "boolean" },
     "enable-strengthening": { type: "boolean" },
     "enable-review-challenges": { type: "boolean" },
@@ -80,6 +80,7 @@ if (auditExamples !== undefined && (!isAbsolute(auditExamples) || !auditSpec)) {
   console.error("Supply --audit-spec and an absolute path for --audit-examples.");
   process.exit(2);
 }
+const compareApi = !!values["compare-api"];
 const openapi = values["audit-openapi"];
 const handler = values["audit-handler"];
 if (openapi !== undefined || handler !== undefined) {
@@ -87,8 +88,8 @@ if (openapi !== undefined || handler !== undefined) {
   if (!auditSpec || !openapi || !isAbsolute(openapi) || !parts || parts.length !== 2 ||
       !parts[0] || parts[0].length > 4096 || parts[0].split("/").some(p=>!p || p.startsWith(".")) ||
       /[\\\x00-\x1f]/.test(parts[0]) || !/\.(?:[cm]?[jt]s|py)$/.test(parts[0]) ||
-      !/^[a-zA-Z0-9_$]{1,128}$/.test(parts[1]!) || values["compare-against"] !== undefined) {
-    console.error("Supply --audit-spec, an absolute --audit-openapi file and --audit-handler MODULE:EXPORT. Keep function comparisons separate.");
+      !/^[a-zA-Z0-9_$]{1,128}$/.test(parts[1]!) || (values["compare-against"] !== undefined && !compareApi)) {
+    console.error("Supply --audit-spec, an absolute --audit-openapi file and --audit-handler MODULE:EXPORT. Add --compare-api when comparing an OpenAPI audit.");
     process.exit(2);
   }
 }
@@ -111,6 +112,10 @@ if (auditSpec !== undefined) {
 
 const reference = values["compare-against"];
 const comparePerformance = !!values["compare-performance"];
+if (compareApi && !reference) {
+  console.error("Supply --compare-against for --compare-api.");
+  process.exit(2);
+}
 if (comparePerformance && !reference) {
   console.error("Supply --compare-against for --compare-performance.");
   process.exit(2);
@@ -245,7 +250,7 @@ function invocation(input: Request) {
         "--format", "json", "--snapshot", input.snapshot];
       if (input.operation === "compare") {
         if (!reference) throw new ToolError("Missing reference project.");
-        return { args: [...args, "--against", reference, "--limit", String(compareLimit), ...(comparePerformance ? ["--performance"] : [])],
+        return { args: [...args, "--against", reference, "--limit", String(compareLimit), ...(compareApi ? ["--api"] : []), ...(comparePerformance ? ["--performance"] : [])],
           timeout: 4 * (32 + compareLimit) * 15_000, allowReport: true };
       }
       if (input.operation === "repair") {
@@ -352,7 +357,7 @@ server.registerTool("alchemi_audit", {
       (auditSpec && result.contract !== "external") || (!expectedImage && result.verdict === "passed")) {
     return failure("Inconsistent audit response. Check the Alchemi binary.");
   }
-  if (reference && result.verdict === "passed") comparison = compareInputs(result);
+  if (reference && result.verdict === "passed") comparison = compareInputs(result,compareApi);
   const suite = result.checks.find(c=>c.suite)?.suite;
   const review = reviewChallenges ? reviewContext(result) : undefined;
   if ((review && result.verdict !== "incomplete") || (repairs && result.verdict === "failed" && result.summary.failed > 0) ||
@@ -381,14 +386,16 @@ server.registerTool("alchemi_audit", {
 if (reference && sandboxImage) server.registerTool("alchemi_compare_behavior", {
   description: "Compare function outputs with the operator's reference on the last passing audit's examples " +
     "and up to four additional inputs. Review differences for intended behavior changes." +
+    (compareApi ? " Compare the same HTTP scenarios twice per project, including changes allowed by the schema." : "") +
     (comparePerformance ? " On matching outputs, compare the audited scaling workloads for repeated slowdowns." : ""),
   annotations: { ...annotations, readOnlyHint: false },
   inputSchema: z.strictObject({ snapshotId: id }),
   outputSchema: compareReport,
 }, async ({ snapshotId }, { signal }) => {
   const inputs = comparison;
-  if (!inputs?.calls.length || snapshotId !== inputs.snapshot) {
-    return failure("Run alchemi_audit first and use its latest passing snapshot with function examples.");
+  if (!inputs || !(compareApi ? inputs.requests.length : inputs.calls.length) || snapshotId !== inputs.snapshot) {
+    return failure(compareApi ? "Use the latest passing audit with HTTP scenarios." :
+      "Run alchemi_audit first and use its latest passing snapshot with function examples.");
   }
   if (comparePerformance && !inputs.workloads.length) {
     return failure("Performance comparison requires a passing audit with at least one scaling case.");

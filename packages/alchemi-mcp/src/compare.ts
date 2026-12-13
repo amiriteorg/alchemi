@@ -18,6 +18,18 @@ const trial = z.strictObject({
   comparison: z.enum(["same","higher","lower","shorterArray","longerArray","objectKeys","jsonType","value","changedArgs","accepted","errorClass"]).nullable(),
   result: z.enum(["matched", "changed", "inconclusive"]),
 });
+const httpObservation = z.strictObject({
+  state:z.enum(["passed","conflict","unstable","unavailable"]),
+  status:z.number().int().min(200).max(599).nullable(),
+});
+const httpTrial = z.strictObject({
+  requirementId:z.string(), scenario:count.positive().max(32), step:count.positive().max(8),
+  module:z.string(), export:z.string(), method:z.enum(["GET","POST","PUT","PATCH","DELETE"]),
+  expectedStatus:z.number().int().min(200).max(599), expectsJson:z.boolean(),
+  reference:httpObservation, candidate:httpObservation,
+  comparison:z.enum(["same","status","contentType","body","objectKeys","fieldsAdded","fieldsRemoved","longerArray","shorterArray","jsonType","value"]).nullable(),
+  result:z.enum(["matched","changed","inconclusive"]),
+});
 const workload = z.strictObject({
   trial: count.positive().max(32), reference: measurement, candidate: measurement,
   trends: z.array(z.enum(["slower","faster","unclear","withinTolerance"])).length(3).nullable(),
@@ -25,20 +37,27 @@ const workload = z.strictObject({
 export const compareReport = z.strictObject({
   version: z.literal(1), snapshotId: id, referenceSnapshotId: id, image: z.string(),
   runtime: z.enum(["node","python"]), limit: z.literal(compareLimit),
-  trials: z.array(trial).min(1).max(32 + compareLimit),
-  summary: z.strictObject({ seeds: count, generated: count, matched: count, changed: count, inconclusive: count }),
+  trials: z.array(trial).max(32 + compareLimit),
+  http: z.array(httpTrial).min(1).max(32).optional(),
+  summary: z.strictObject({ requests:count.positive().max(32).optional(), seeds: count, generated: count, matched: count, changed: count, inconclusive: count }),
   performance: z.array(workload).max(4).optional(),
   verdict: z.enum(["matched","changed","regressed","overBudget","incomplete"]),
 });
 
-export function compareInputs(audit: z.infer<typeof auditReport>) {
+export function compareInputs(audit: z.infer<typeof auditReport>, api = false) {
   const calls = audit.requirements.flatMap(r => r.cases.map((c, i) => ({
     requirementId:r.id, case:i+1, module:c.module, export:c.export, preserveArgs:!!c.inputCheck,
   })));
   const workloads = audit.requirements.flatMap(r => r.cases).flatMap((c,i) =>
     c.scaling ? [{trial:i+1, config:c.scaling}] : []);
   const rejections = audit.requirements.flatMap(r => r.cases.map(c=>!!c.errorCheck));
-  return { snapshot: audit.snapshotId, runtime:audit.runtime, calls, workloads, rejections };
+  const requests = api ? audit.requirements.flatMap(r => (r.api ?? []).flatMap((s,i) =>
+    s.steps.map((step,j) => ({
+      source:{ requirementId:r.id, scenario:i+1, step:j+1, method:step.method, module:s.module,
+        export:s.export, expectedStatus:step.expectedStatus, expectsJson:step.expectsJson },
+      flexible:step.schemaCheck?.exact === false,
+    })))) : [];
+  return { snapshot: audit.snapshotId, runtime:audit.runtime, calls, workloads, rejections, api, requests };
 }
 
 type Measurement = z.infer<typeof measurement>;
@@ -75,12 +94,46 @@ function performanceVerdict(report: z.infer<typeof compareReport>, inputs: Retur
   return "matched";
 }
 
+function consistentHttp(report: z.infer<typeof compareReport>, inputs: ReturnType<typeof compareInputs>) {
+  const { requests, api } = inputs;
+  const rows = report.http;
+  if (!api) return !rows && report.summary.requests === undefined;
+  if (!requests.length || rows?.length !== requests.length || report.summary.requests !== requests.length) return false;
+  for (const [i,row] of rows.entries()) {
+    const { reference, candidate, comparison, result, ...source } = row;
+    const expected = requests[i]!;
+    if (!isDeepStrictEqual(source,expected.source)) return false;
+    const group = rows.filter(t => t.requirementId === row.requirementId && t.scenario === row.scenario);
+    for (const key of ["reference","candidate"] as const) {
+      const { state, status } = row[key];
+      if ((status === null) !== (state === "unavailable" || state === "unstable")) return false;
+      if (status === null && group.some(t => t[key].state !== state)) return false;
+      if (state === "passed" && status !== row.expectedStatus) return false;
+    }
+    const unclear = group.some(t => t.reference.state !== "passed" || t.candidate.status === null ||
+      (t.candidate.state === "conflict" && t.candidate.status >= 500));
+    if (unclear !== (comparison === null)) return false;
+    if (comparison !== null) {
+      if ((comparison === "status") !== (reference.status !== candidate.status)) return false;
+      if (comparison === "same" && candidate.state !== "passed") return false;
+      if (!row.expectsJson && !["status","body","same"].includes(comparison)) return false;
+      if (comparison !== "same" && candidate.state === "passed" &&
+          (!expected.flexible || ["contentType","body"].includes(comparison))) return false;
+    }
+    if (result !== (unclear ? "inconclusive" : comparison === "same" ? "matched" : "changed") ||
+        (result === "changed" && report.snapshotId === report.referenceSnapshotId)) return false;
+  }
+  return true;
+}
+
 export function consistentComparison(
   report: z.infer<typeof compareReport>, code: number, inputs: ReturnType<typeof compareInputs>, image: string, performance = false,
 ): boolean {
   const { snapshot, runtime, calls } = inputs;
-  if (!calls.length || report.snapshotId !== snapshot || report.image !== image || report.runtime !== runtime) return false;
-  const summary = {seeds:0, generated:0, matched:0, changed:0, inconclusive:0};
+  if ((!calls.length && !inputs.requests.length) || !consistentHttp(report,inputs) || report.snapshotId !== snapshot || report.image !== image || report.runtime !== runtime) return false;
+  const summary = {seeds:0, generated:0, matched:0, changed:0, inconclusive:0,
+    ...(report.http ? {requests:report.http.length} : {})};
+  for (const step of report.http ?? []) summary[step.result]++;
   for (const [i,t] of report.trials.entries()) {
     const seed = t.variation === null;
     if (seed !== (i < calls.length)) return false;

@@ -70,7 +70,7 @@ MCP pins paths and the handler at startup alongside an external audit contract.
 It validates the ordered operation links, handler, sample counts, methods,
 outcomes and gaps. Repair, challenge and test generation use the merged
 requirements and existing evidence gates. A gap prevents patch verification.
-Function comparison does not offer these flags.
+[HTTP comparison](0030-http-comparison.md) supports these inputs and requires every operation to have checks.
 
 Use `--draft` to inspect concrete requests privately. This exports a standalone
 contract and drops the document link. Keep it, expanded contracts and generated

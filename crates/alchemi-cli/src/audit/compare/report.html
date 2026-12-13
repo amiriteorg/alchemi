@@ -40,6 +40,22 @@ details{padding-block:12px}
   .item:after{grid-column:2;grid-row:1 / 3}
   .item .tag{justify-self:start}
 }
+.response{padding:14px 16px;border:1px solid var(--line);border-radius:14px;background:var(--well);box-shadow:var(--shine)}
+.response>div+div{padding-left:16px;border-left:1px solid var(--line)}
+.response p{font-size:14px;font-variant-numeric:tabular-nums}
+.response small{display:block;margin-bottom:4px}
+.http .muted{margin:8px 0 4px;font-size:14px}
+#review-changes{margin:15px 0 0;padding:9px 18px;font-size:14px;border-radius:22px}
+#review-changes[hidden]{display:none}
+#overview code{overflow-wrap:anywhere}
+#scope.compact{margin-top:16px}
+.compact #overview{gap:8px}
+.compact #overview article{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:12px 16px}
+.compact #overview h2{font-size:15px;letter-spacing:-.02em}
+.compact #overview p{flex-basis:100%;margin:0;color:var(--quiet);font-size:13px}
+.compact #overview code{margin:0;order:0}
+#facts code{overflow-wrap:anywhere;display:block;margin:10px 0}
+@media(max-width:480px){.response{padding:12px;gap:8px}.response>div+div{padding-left:10px}}
 @media print{select,#selection{display:none}}
 </style>
 </head>
@@ -47,7 +63,7 @@ details{padding-block:12px}
 <header><b class="brand">@MARK@Alchemi</b><small id="runtime"></small><button id="print">@PRINT_ICON@Print report</button></header>
 <main>
 <section class="hero">
-<div><div id="state" class="eyebrow"></div><h1 id="headline"></h1><p id="reason"></p></div>
+<div><div id="state" class="eyebrow"></div><h1 id="headline"></h1><p id="reason"></p><button id="review-changes" aria-controls="trials" hidden></button></div>
 <div class="stats">
 <div class="stat passed"><strong id="matched"></strong>Matched</div>
 <div class="stat failed"><strong id="changed"></strong>Changed</div>
@@ -62,7 +78,7 @@ details{padding-block:12px}
 </div>
 </section>
 <section id="performance" aria-label="Workload performance" hidden></section>
-<div class="tools"><h2>Function calls</h2>
+<div class="tools"><h2 id="heading">Function calls</h2>
 <select id="filter" aria-label="Filter calls">
 <option value="all">All calls</option><option value="changed">Changed</option>
 <option value="inconclusive">Unclear</option><option value="matched">Matched</option>
@@ -72,7 +88,7 @@ details{padding-block:12px}
 <div id="trials"></div>
 <details id="facts">
 <summary class="row">How to read this report</summary>
-<p>Each available function ran twice per input in separate offline containers for each project. A change requires repeatable JSON on both sides. A reference answer that contradicts a supplied example makes that comparison unclear.</p>
+<p id="method">Each available function ran twice per input in separate offline containers for each project. A change requires repeatable JSON on both sides. A reference answer that contradicts a supplied example makes that comparison unclear.</p>
 <p id="limits">The sample covers function outputs and any requested input preservation checks. Tests, browser journeys, HTTP scenarios and performance budgets require a separate audit. Review the intended behavior before adopting reference answers.</p>
 <p id="image" class="mono"></p>
 </details>
@@ -183,6 +199,32 @@ const actions={increment:"Add one",decrement:"Subtract one",zero:"Set to zero",t
 const observed={raised:"Raised an error twice",mutated:"Changed caller inputs twice",returned:"Stable JSON",failed:"Call failed twice",missing:"Missing module",unstable:"Inconsistent runs",conflict:"Disagrees with example"};
 const change={accepted:"The candidate accepted a rejected input.",errorClass:"The candidate raised a different error class.",changedArgs:"The candidate changed caller data. The reference preserved it.",higher:"The candidate returned a higher number.",lower:"The candidate returned a lower number.",longerArray:"The candidate returned a longer array.",shorterArray:"The candidate returned a shorter array.",objectKeys:"The returned object has different top-level fields.",jsonType:"The returned JSON type changed.",value:"The returned value changed."};
 const labels={changed:"Changed",matched:"Matched",inconclusive:"Unclear"};
+const httpChanges={
+  same:"Same status and response",status:"HTTP status changed",contentType:"JSON content type changed",
+  objectKeys:"Response fields changed",fieldsRemoved:"Response fields removed",fieldsAdded:"Response fields added",
+  shorterArray:"Fewer array items",longerArray:"More array items",jsonType:"JSON type changed",
+  value:"Response value changed",body:"Response body changed"
+};
+function httpRow(t){
+  const box=el("details",undefined,"http"),top=el("summary",undefined,"item"),title=el("div");
+  box.open=t.result!=="matched";
+  const method=t.method+" · "+(httpChanges[t.comparison]||"Sequence inconclusive");
+  title.append(el("h3",method),el("small",t.requirementId+" / Scenario "+t.scenario+" / Step "+t.step+" · "+t.module+" / "+t.export));
+  top.append(el("span",labels[t.result],"tag "+({changed:"failed",matched:"passed"}[t.result]||"")),title);
+  const runs=el("div",undefined,"case response");
+  const states={passed:"Meets contract",conflict:"Outside contract",unstable:"Runs differed",unavailable:"No usable result"};
+  for(const [name,value] of [["Reference",t.reference],["Candidate",t.candidate]]){
+    const col=el("div");
+    col.append(el("small",name),el("strong",value.status===null?"—":"HTTP "+value.status),el("p",states[value.state]));
+    runs.append(col);
+  }
+  const action=t.result==="inconclusive"?"Check the entire sequence for missing handlers, inconsistent runs, server errors or a reference that violates the contract.":
+    t.result==="matched"?"Both projects agreed across two runs each.":
+    t.candidate.state==="passed"?"Both versions meet the schema. Check which fields clients depend on before accepting the change.":
+    "The candidate violated the shared contract twice. Replay this sequence with audit to inspect the failing rule.";
+  box.append(top,runs,el("p",action,"muted"));
+  return {box,t};
+}
 const rows=r.trials.map((t,i)=>{
   const box=el("details"),top=el("summary",undefined,"item"),title=el("div"),v=t.variation;
   const desc=v?actions[v.change]+" · Argument "+v.argument+(v.depth?" · Depth "+v.depth:""):"Supplied example";
@@ -194,16 +236,57 @@ const rows=r.trials.map((t,i)=>{
     col.append(el("small",name),el("p",t.preserveArgs && value==="returned"?"Stable JSON · inputs preserved":observed[value]));
     runs.append(col);
   }
-  const action=t.reference==="mutated"?"The reference violated the input preservation rule. Check the contract before comparison.":t.result==="inconclusive"?"Check the example, supported input range, dependencies and determinism.":t.result==="matched"?(t.reference==="raised"?"Both implementations raised the required error.":"Both implementations returned equal JSON."):!v?"The candidate disagrees with a supplied example. Run the audit to inspect it.":s.inconclusive?"Review this difference once the unclear calls are resolved.":"Use --format spec to inspect this input and the reference answer in a private contract.";
+  const action=t.reference==="mutated"?"The reference violated the input preservation rule. Check the contract before comparison.":t.result==="inconclusive"?"Check the example, supported input range, dependencies and determinism.":t.result==="matched"?(t.reference==="raised"?"Both implementations raised the required error.":"Both implementations returned equal JSON."):!v?"The candidate disagrees with a supplied example. Run the audit to inspect it.":r.http?"Use a separate function comparison to inspect the generated input.":s.inconclusive?"Review this difference once the unclear calls are resolved.":"Use --format spec to inspect this input and the reference answer in a private contract.";
   box.append(top,runs);
   if(t.result==="changed")box.append(el("p",change[t.comparison],"difference"));
   box.append(el("p",action,"muted"));
   return {box,t};
 });
 const filter=get("filter");
+const review=get("review-changes");
+const allowed=t=>t.method && t.result==="changed" && t.candidate.state==="passed";
+if(r.http){
+  const requests=r.http.map(httpRow);
+  get("scope").className="compact";
+  for(const name of ["reference","candidate"]){
+    const id=get(name),label=id.parentElement.querySelector("h2");
+    get("facts").append(el("code",label.textContent+" / "+id.textContent));
+    id.textContent=id.textContent.slice(0,12);
+    label.after(id);
+  }
+  rows.push(...requests);
+  get("heading").textContent="Behavior checks";
+  if(r.http.some(allowed))filter.add(new Option("Within schema","allowed"));
+  filter.setAttribute("aria-label","Filter checks");
+  filter.options[0].textContent="All checks";
+  filter.add(new Option("HTTP requests","http"));
+  if(!s.generated)filter.querySelector('[value="generated"]').remove();
+  get("seeds").textContent=count(s.requests,"HTTP request")+" · "+count(r.trials.length,"function call");
+  get("generated").textContent="Same inputs · Two runs per project";
+  if(!r.performance?.length){
+    get("headline").textContent=s.changed?count(s.changed,r.http.filter(t=>t.result==="changed").length===s.changed?"response":"check")+" changed":s.inconclusive?"Comparison incomplete":"All sampled checks match";
+    get("reason").textContent=s.inconclusive?"Review unclear sequences before relying on this comparison.":
+      s.changed?(r.http.some(allowed)?"The rewrite changed a response that still meets the schema.":"Check the differences before accepting the rewrite."):
+      "Both projects agreed on the sampled behavior in repeated runs.";
+  }
+  document.querySelector("footer").textContent="Routes, request bodies and response values stay out of this report.";
+  get("method").textContent="Every HTTP sequence uses a fresh offline container per run. Requests within it share state. Only repeatable outcomes count. Status, JSON media type and parsed bodies are compared.";
+  get("limits").textContent="Checks cover the displayed requests and function calls. A change can satisfy the schema and still affect clients. Routes and response values stay private.";
+  if(s.changed || s.inconclusive){
+    const key=s.changed?"changed":"inconclusive";
+    review.hidden=false;
+    review.textContent=s.changed?"Review "+count(s.changed,"change"):"Review unclear checks";
+    review.onclick=()=>{
+      filter.value=key;
+      draw();
+      filter.focus({preventScroll:true});
+      get("heading").scrollIntoView({block:"start"});
+    };
+  }
+}
 function draw(){
-  const show=rows.filter(({t})=>filter.value==="all"||filter.value===t.result||(filter.value==="generated"&&t.variation));
-  get("selection").textContent=show.length?"Showing "+show.length+" of "+count(rows.length,"call"):"No calls match this filter.";
+  const show=rows.filter(({t})=>filter.value==="all"||filter.value===t.result||(filter.value==="generated"&&t.variation)||(filter.value==="http"&&t.method)||(filter.value==="allowed"&&allowed(t)));
+  get("selection").textContent=show.length?"Showing "+show.length+" of "+count(rows.length,r.http?"check":"call"):r.http?"No checks match this filter.":"No calls match this filter.";
   get("trials").replaceChildren(...show.map(x=>x.box));
 }
 filter.onchange=draw;
