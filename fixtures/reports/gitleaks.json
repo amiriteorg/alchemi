@@ -1,0 +1,11 @@
+[
+  {
+    "RuleID": "example-token",
+    "File": "math/sum.ts",
+    "StartLine": 1,
+    "EndLine": 1,
+    "Match": "PRIVATE_MATCH",
+    "Secret": "PRIVATE_VALUE",
+    "Author": "PRIVATE_AUTHOR"
+  }
+]

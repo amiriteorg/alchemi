@@ -14,7 +14,7 @@ pub fn sarif(findings: &[Finding]) -> Value {
     let mut rules = BTreeMap::new();
     let mut results = Vec::new();
     for f in findings {
-        rules.entry(f.rule_id).or_insert_with(|| {
+        rules.entry(&f.rule_id).or_insert_with(|| {
             json!({
                 "id":f.rule_id, "shortDescription":{"text":f.title}, "help":{"text":f.impact}
             })

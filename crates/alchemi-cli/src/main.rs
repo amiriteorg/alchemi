@@ -1,3 +1,4 @@
+mod analyzers;
 mod report;
 mod sources;
 
@@ -32,6 +33,8 @@ enum Command {
         diff: Option<String>,
         #[arg(long, value_enum, default_value = "json")]
         format: Format,
+        #[command(flatten)]
+        analyzers: analyzers::Analyzers,
     },
 }
 
@@ -42,7 +45,12 @@ enum Format {
 }
 
 fn run() -> Result<ExitCode> {
-    let Command::Scan { path, diff, format } = Cli::parse().command;
+    let Command::Scan {
+        path,
+        diff,
+        format,
+        analyzers,
+    } = Cli::parse().command;
     let root = path
         .canonicalize()
         .with_context(|| format!("cannot open {}", path.display()))?;
@@ -50,11 +58,16 @@ fn run() -> Result<ExitCode> {
     let config = sources::config(&root)?;
     let mut adapter = WebSyntax::default();
     let mut findings = Vec::new();
-    let files = sources::files(&root, diff.as_deref(), &adapter)?;
+    let reports = analyzers.load(&root)?;
+    let files = sources::files(&root, diff.as_deref(), &adapter, reports)?;
     if files.is_empty() {
         eprintln!("alchemi: no supported files selected");
     }
-    for file in files {
+    for (file, imported) in files {
+        findings.extend(imported);
+        if !adapter.supports(&file) {
+            continue;
+        }
         let source =
             sources::read(&root.join(&file)).with_context(|| format!("cannot read {file:?}"))?;
         findings.extend(
@@ -63,6 +76,9 @@ fn run() -> Result<ExitCode> {
                 .with_context(|| format!("cannot analyze {file:?}"))?,
         );
     }
+    findings.sort_by(|a, b| {
+        (&a.location.file, a.location.start_line).cmp(&(&b.location.file, b.location.start_line))
+    });
     let mut stdout = io::stdout().lock();
     match format {
         Format::Json => serde_json::to_writer_pretty(&mut stdout, &findings)?,

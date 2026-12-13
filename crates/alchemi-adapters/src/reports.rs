@@ -1,0 +1,328 @@
+//! Translate existing tool output without retaining snippets, messages or matched secrets.
+use alchemi_core::{Category, Finding, Layer, Location, Severity, fingerprint};
+use anyhow::{Result, bail, ensure};
+use serde::{Deserialize, de::DeserializeOwned};
+use std::collections::BTreeMap;
+
+fn decode<T: DeserializeOwned>(data: &str) -> Result<T> {
+    // Serde's full error can quote attacker-controlled input.
+    serde_json::from_str(data)
+        .map_err(|e| anyhow::anyhow!("invalid report at line {}, column {}", e.line(), e.column()))
+}
+
+fn valid_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 256
+        && id
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
+}
+
+#[derive(Default)]
+pub struct Reports {
+    by_file: BTreeMap<String, Vec<Finding>>,
+    total: usize,
+}
+
+struct Match {
+    path: String,
+    start: usize,
+    end: usize,
+    rule: String,
+    category: Category,
+    severity: Severity,
+    title: &'static str,
+    evidence: String,
+    impact: &'static str,
+}
+
+impl Reports {
+    // Paths are normalized by the CLI. This module never opens a reported path.
+    fn add(&mut self, hit: Match, normalize: &impl Fn(&str) -> Result<String>) -> Result<()> {
+        ensure!(
+            hit.start > 0 && hit.end >= hit.start && hit.end <= i32::MAX as usize,
+            "invalid report location"
+        );
+        ensure!(
+            self.total < 10_000,
+            "too many external diagnostics (limit 10000)"
+        );
+        let file = normalize(&hit.path)?;
+        self.total += 1;
+        let rows = self.by_file.entry(file.clone()).or_default();
+        rows.push(Finding {
+            id: String::new(),
+            rule_id: hit.rule,
+            layer: Layer::Deterministic,
+            category: hit.category,
+            severity: hit.severity,
+            confidence: 1.0,
+            location: Location {
+                file,
+                start_line: hit.start,
+                end_line: hit.end,
+                symbol: None,
+                route: None,
+            },
+            title: hit.title,
+            evidence: hit.evidence,
+            impact: hit.impact,
+            patch: None,
+            promotable_to_rule: None,
+        });
+        Ok(())
+    }
+
+    pub fn contains(&self, file: &str) -> bool {
+        self.by_file.contains_key(file)
+    }
+    pub fn is_empty(&self) -> bool {
+        self.by_file.is_empty()
+    }
+
+    pub fn take(&mut self, file: &str) -> Vec<Finding> {
+        let mut rows = self.by_file.remove(file).unwrap_or_default();
+        rows.sort_by(|a, b| {
+            (
+                a.location.start_line,
+                a.location.end_line,
+                &a.rule_id,
+                &a.evidence,
+            )
+                .cmp(&(
+                    b.location.start_line,
+                    b.location.end_line,
+                    &b.rule_id,
+                    &b.evidence,
+                ))
+        });
+        let mut counts = BTreeMap::<String, usize>::new();
+        for row in &mut rows {
+            let key = fingerprint([file, &row.rule_id, &row.evidence]);
+            let n = counts.entry(key.clone()).or_default();
+            row.id = fingerprint([key.as_str(), &n.to_string()]);
+            *n += 1;
+        }
+        rows
+    }
+
+    pub fn gitleaks(
+        &mut self,
+        data: &str,
+        normalize: impl Fn(&str) -> Result<String>,
+    ) -> Result<()> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "PascalCase")]
+        struct Leak {
+            #[serde(rename = "RuleID")]
+            rule_id: String,
+            file: String,
+            start_line: usize,
+            end_line: usize,
+        }
+        for item in decode::<Vec<Leak>>(data)? {
+            ensure!(valid_id(&item.rule_id), "invalid Gitleaks rule ID");
+            self.add(
+                Match {
+                    path: item.file,
+                    start: item.start_line,
+                    end: item.end_line,
+                    rule: format!("gitleaks.{}", item.rule_id),
+                    category: Category::Security,
+                    severity: Severity::High,
+                    title: "Review a possible exposed credential",
+                    evidence: format!(
+                        "Gitleaks matched {}. Matched content is omitted.",
+                        item.rule_id
+                    ),
+                    impact: "A real credential in source requires rotation and removal.",
+                },
+                &normalize,
+            )?;
+        }
+        Ok(())
+    }
+
+    pub fn semgrep(
+        &mut self,
+        data: &str,
+        normalize: impl Fn(&str) -> Result<String>,
+    ) -> Result<()> {
+        #[derive(Deserialize)]
+        struct Report {
+            results: Vec<Hit>,
+            errors: Vec<serde::de::IgnoredAny>,
+        }
+        #[derive(Deserialize)]
+        struct Hit {
+            check_id: String,
+            path: String,
+            start: Position,
+            end: Position,
+            extra: Details,
+        }
+        #[derive(Deserialize)]
+        struct Position {
+            line: usize,
+        }
+        #[derive(Deserialize)]
+        struct Details {
+            severity: String,
+            #[serde(default)]
+            metadata: Metadata,
+        }
+        #[derive(Deserialize, Default)]
+        struct Metadata {
+            category: Option<String>,
+        }
+        let report: Report = decode(data)?;
+        ensure!(
+            report.errors.is_empty(),
+            "Semgrep reported errors, refusing partial results"
+        );
+        for item in report.results {
+            ensure!(valid_id(&item.check_id), "invalid Semgrep check ID");
+            let severity = match item.extra.severity.as_str() {
+                "CRITICAL" => Severity::Critical,
+                "ERROR" | "HIGH" => Severity::High,
+                "WARNING" | "MEDIUM" => Severity::Medium,
+                "INFO" | "LOW" => Severity::Low,
+                _ => bail!("unsupported Semgrep severity"),
+            };
+            let category = match item.extra.metadata.category.as_deref() {
+                Some("security") => Category::Security,
+                Some("performance") => Category::Efficiency,
+                _ => Category::Quality,
+            };
+            self.add(
+                Match {
+                    path: item.path,
+                    start: item.start.line,
+                    end: item.end.line,
+                    rule: format!("semgrep.{}", item.check_id),
+                    category,
+                    severity,
+                    title: "Review a Semgrep match",
+                    evidence: format!("Semgrep reported {}.", item.check_id),
+                    impact: "Check the original rule for its impact on this project.",
+                },
+                &normalize,
+            )?;
+        }
+        Ok(())
+    }
+
+    pub fn osv(&mut self, data: &str, normalize: impl Fn(&str) -> Result<String>) -> Result<()> {
+        #[derive(Deserialize)]
+        struct Report {
+            results: Vec<SourceResult>,
+        }
+        #[derive(Deserialize)]
+        struct SourceResult {
+            source: Source,
+            packages: Vec<PackageResult>,
+        }
+        #[derive(Deserialize)]
+        struct Source {
+            path: String,
+        }
+        #[derive(Deserialize)]
+        struct PackageResult {
+            package: Package,
+            #[serde(default)]
+            vulnerabilities: Vec<Advisory>,
+        }
+        #[derive(Deserialize)]
+        struct Package {
+            name: String,
+            version: String,
+        }
+        #[derive(Deserialize)]
+        struct Advisory {
+            id: String,
+        }
+        for source in decode::<Report>(data)?.results {
+            // This path is repeated for every advisory. Bound it before cloning.
+            ensure!(
+                source.source.path.len() <= 4096,
+                "OSV source path is too long"
+            );
+            for result in source.packages {
+                let package = result.package;
+                for advisory in result.vulnerabilities {
+                    ensure!(valid_id(&advisory.id), "invalid advisory ID");
+                    for part in [&package.name, &package.version] {
+                        ensure!(
+                            !part.is_empty()
+                                && part.len() <= 256
+                                && part
+                                    .bytes()
+                                    .all(|c| c.is_ascii_alphanumeric() || b"@./_:+~-".contains(&c)),
+                            "unsupported package name or version"
+                        );
+                    }
+                    self.add(
+                        Match {
+                            path: source.source.path.clone(),
+                            start: 1,
+                            end: 1,
+                            rule: format!("osv.{}", advisory.id),
+                            category: Category::Security,
+                            severity: Severity::Medium,
+                            title: "Review a dependency advisory",
+                            evidence: format!(
+                                "OSV-Scanner reported {} for {} {}. Location is file-level.",
+                                advisory.id, package.name, package.version
+                            ),
+                            impact: "Check whether this advisory affects your use of the package.",
+                        },
+                        &normalize,
+                    )?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn typescript(
+        &mut self,
+        data: &str,
+        normalize: impl Fn(&str) -> Result<String>,
+    ) -> Result<()> {
+        #[derive(Deserialize)]
+        struct Diagnostic {
+            file: String,
+            line: usize,
+            column: usize,
+            end: usize,
+            code: u32,
+        }
+        for d in decode::<Vec<Diagnostic>>(data)? {
+            ensure!(d.code > 0 && d.column > 0, "invalid TypeScript diagnostic");
+            let title = match d.code {
+                2322 => "Assigned value has an incompatible type",
+                2345 => "Argument has an incompatible type",
+                2339 => "Property does not exist on this type",
+                2304 => "TypeScript cannot resolve a name",
+                2307 => "TypeScript cannot resolve a module",
+                6133 | 6192 | 6196 => "Declaration is unused",
+                _ => "Resolve a TypeScript compiler error",
+            };
+            self.add(
+                Match {
+                    path: d.file,
+                    start: d.line,
+                    end: d.end,
+                    rule: format!("typescript.TS{}", d.code),
+                    category: Category::Quality,
+                    severity: Severity::High,
+                    title,
+                    evidence: format!("TypeScript reported TS{} at column {}.", d.code, d.column),
+                    impact: "The project does not pass its TypeScript compiler checks.",
+                },
+                &normalize,
+            )?;
+        }
+        Ok(())
+    }
+}

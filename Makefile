@@ -9,3 +9,8 @@ check:
 
 build:
 	"$(CARGO)" build --locked --release --workspace
+
+.PHONY: check-typescript
+check-typescript:
+	@test -n "$$TYPESCRIPT" || { echo "Set TYPESCRIPT to the absolute path of lib/typescript.js"; exit 2; }
+	"$(CARGO)" test --locked -p alchemi-cli --test typescript -- --ignored

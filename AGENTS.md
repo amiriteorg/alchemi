@@ -10,8 +10,9 @@ MIT OR Apache-2.0. Reviewers, work tracker, supported platform matrix and privac
 ## Repository map and invariants
 
 - `crates/alchemi-core` owns the report types, fingerprinting and configuration.
-- `crates/alchemi-adapters` implements syntax checks. Keep filesystem and Git access in
-  `crates/alchemi-cli`. See [ADR 0001](docs/decisions/0001-local-scan.md).
+- `crates/alchemi-adapters` implements syntax checks and report normalization. Keep filesystem, Git
+  and compiler execution in `crates/alchemi-cli`. See [ADR 0001](docs/decisions/0001-local-scan.md)
+  and [ADR 0002](docs/decisions/0002-external-diagnostics.md).
 - `fixtures/` contains intentional findings. Update CLI contract tests with changes to
   [documented output and exit codes](README.md). Never emit an unverified patch.
 - `assets/icon.svg` is used by the README. Keep that relative link valid.
@@ -22,7 +23,8 @@ MIT OR Apache-2.0. Reviewers, work tracker, supported platform matrix and privac
 
 Use rustup with [the pinned toolchain](rust-toolchain.toml) and a C compiler.
 Run `make build` for an optimized build, `make check` for formatting, Clippy and tests,
-`cargo test --locked -p alchemi-cli --test scan` for CLI tests and
+`cargo test --locked -p alchemi-cli --test scan` for CLI tests, `make check-typescript` with
+`TYPESCRIPT` set to the trusted compiler module for real compiler tests and
 `./.agents/bin/eng security` for standalone scans. The initial local target is under
 two seconds for the three fixture projects together, excluding compilation.
 CI, broader performance budgets, localization and design system are TBD.

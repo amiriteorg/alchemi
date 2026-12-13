@@ -1,4 +1,6 @@
 //! Local syntax checks. No target code, packages or configuration scripts are run.
+pub mod reports;
+
 use alchemi_core::{Category, Config, Finding, Layer, Location, Severity, fingerprint};
 use anyhow::{Context, Result, ensure};
 use std::collections::HashMap;
@@ -165,7 +167,7 @@ impl AnalyzerAdapter for WebSyntax {
             *count += 1;
             findings.push(Finding {
                 id,
-                rule_id: rule.id,
+                rule_id: rule.id.into(),
                 layer: Layer::Deterministic,
                 category: rule.category,
                 severity: rule.severity,
@@ -178,7 +180,7 @@ impl AnalyzerAdapter for WebSyntax {
                     route: None,
                 },
                 title: rule.title,
-                evidence: rule.evidence,
+                evidence: rule.evidence.into(),
                 impact: rule.impact,
                 patch: None,
                 promotable_to_rule: None,

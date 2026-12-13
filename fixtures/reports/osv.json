@@ -1,0 +1,9 @@
+{
+  "results": [{
+    "source": {"path": "reports/example.lock", "type": "lockfile"},
+    "packages": [{
+      "package": {"name": "example", "version": "0.0.0", "ecosystem": "npm"},
+      "vulnerabilities": [{"id": "TEST-ADVISORY-1", "summary": "PRIVATE_SUMMARY"}]
+    }]
+  }]
+}

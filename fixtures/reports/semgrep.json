@@ -1,0 +1,10 @@
+{
+  "errors": [],
+  "results": [{
+    "check_id": "example.focused-test",
+    "path": "./checkout/checkout.test.js",
+    "start": {"line": 1},
+    "end": {"line": 1},
+    "extra": {"severity": "WARNING", "message": "PRIVATE_MESSAGE", "lines": "PRIVATE_LINES"}
+  }]
+}

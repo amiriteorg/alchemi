@@ -57,14 +57,14 @@ pub struct Location {
 #[serde(rename_all = "camelCase")]
 pub struct Finding {
     pub id: String,
-    pub rule_id: &'static str,
+    pub rule_id: String,
     pub layer: Layer,
     pub category: Category,
     pub severity: Severity,
     pub confidence: f32,
     pub location: Location,
     pub title: &'static str,
-    pub evidence: &'static str,
+    pub evidence: String,
     pub impact: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub patch: Option<VerifiedPatch>,

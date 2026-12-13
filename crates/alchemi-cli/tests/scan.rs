@@ -205,3 +205,169 @@ fn skips_source_links_and_rejects_linked_config() {
     symlink(&file, dir.path().join(".alchemi.toml")).unwrap();
     assert!(run(dir.path(), &[], 2).stdout.is_empty());
 }
+
+#[test]
+fn imports_reports_without_disclosing_raw_fields() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures");
+    let args = [
+        "--gitleaks-report",
+        "reports/gitleaks.json",
+        "--semgrep-report",
+        "reports/semgrep.json",
+        "--osv-report",
+        "reports/osv.json",
+    ];
+    let result = run(&dir, &args, 1);
+    assert!(!String::from_utf8_lossy(&result.stdout).contains("PRIVATE_"));
+    assert!(result.stderr.is_empty());
+    let data: Value = serde_json::from_slice(&result.stdout).unwrap();
+    let rows = data.as_array().unwrap();
+    assert_eq!(rows.len(), 6);
+    let get = |id: &str| rows.iter().find(|f| f["ruleId"] == id).unwrap();
+    assert_eq!(get("gitleaks.example-token")["severity"], "high");
+    assert_eq!(get("semgrep.example.focused-test")["severity"], "medium");
+    assert_eq!(get("osv.TEST-ADVISORY-1")["category"], "security");
+    assert!(
+        rows.windows(2)
+            .all(|p| p[0]["location"]["file"].as_str() <= p[1]["location"]["file"].as_str())
+    );
+    let mut args = args.to_vec();
+    args.extend(["--format", "sarif"]);
+    let report = scan(&dir, &args, 1);
+    assert_eq!(report["runs"][0]["results"].as_array().unwrap().len(), 6);
+    assert!(!report.to_string().contains("PRIVATE_"));
+}
+
+#[test]
+fn rejects_broken_incomplete_and_out_of_scope_reports_without_partial_results() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    fs::write(root.join("app.ts"), "debugger;").unwrap();
+    for (flag, report) in [
+        (
+            "--semgrep-report",
+            r#"{"results":[],"errors":[{"message":"PRIVATE_VALUE"}]}"#,
+        ),
+        ("--semgrep-report", r#"{"results":[]}"#),
+        ("--gitleaks-report", r#"[{"Secret":"PRIVATE_VALUE"}]"#),
+        (
+            "--gitleaks-report",
+            r#"[{"File":"../app.ts","StartLine":1,"EndLine":1,"RuleID":"example"}]"#,
+        ),
+        (
+            "--gitleaks-report",
+            r#"[{"File":"absent.ts","StartLine":1,"EndLine":1,"RuleID":"example"}]"#,
+        ),
+        (
+            "--gitleaks-report",
+            r#"[{"File":"app.ts","StartLine":0,"EndLine":1,"RuleID":"example"}]"#,
+        ),
+        ("--osv-report", r#"{"results":[{}]}"#),
+        ("--osv-report", "PRIVATE_VALUE"),
+    ] {
+        fs::write(root.join("input.json"), report).unwrap();
+        let out = run(root, &[flag, "input.json"], 2);
+        assert!(out.stdout.is_empty());
+        assert!(!String::from_utf8_lossy(&out.stderr).contains("PRIVATE_VALUE"));
+    }
+}
+
+#[test]
+fn diff_filters_imported_results_and_handles_absolute_paths() {
+    let dir = tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let git = |args: &[&str]| {
+        assert!(
+            Command::new("git")
+                .current_dir(&root)
+                .env_remove("GIT_DIR")
+                .env_remove("GIT_WORK_TREE")
+                .env_remove("GIT_INDEX_FILE")
+                .args(args)
+                .output()
+                .unwrap()
+                .status
+                .success()
+        )
+    };
+    git(&["init", "-q"]);
+    fs::write(root.join("unchanged.txt"), "content").unwrap();
+    git(&["add", "unchanged.txt"]);
+    git(&[
+        "-c",
+        "user.name=Tests",
+        "-c",
+        "user.email=test@example.invalid",
+        "-c",
+        "commit.gpgSign=false",
+        "commit",
+        "-qm",
+        "fixture",
+    ]);
+    fs::write(root.join("changed.txt"), "content").unwrap();
+    let input = serde_json::json!([
+        {"File":root.join("changed.txt"),"StartLine":1,"EndLine":1,"RuleID":"example"},
+        {"File":"unchanged.txt","StartLine":1,"EndLine":1,"RuleID":"example"}
+    ]);
+    fs::write(root.join("input.json"), input.to_string()).unwrap();
+    let data = scan(
+        &root,
+        &["--diff", "HEAD", "--gitleaks-report", "input.json"],
+        1,
+    );
+    assert_eq!(data.as_array().unwrap().len(), 1);
+    assert_eq!(data[0]["location"]["file"], "changed.txt");
+}
+
+#[test]
+fn unavailable_compiler_is_not_a_clean_scan() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/typescript");
+    let output = run(&root, &["--typescript", "absent.js"], 2);
+    assert!(output.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("compiler"));
+}
+
+#[test]
+fn report_ids_distinguish_repetitions_and_survive_line_shifts() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    fs::write(root.join("notes.txt"), "one\ntwo\nthree\n").unwrap();
+    let report = |offset: usize| {
+        let hit = |line: usize| serde_json::json!({"File":"notes.txt","RuleID":"example","StartLine":line,"EndLine":line});
+        let data = serde_json::json!([hit(2 + offset), hit(1 + offset)]);
+        fs::write(root.join("report.json"), data.to_string()).unwrap();
+        scan(root, &["--gitleaks-report", "report.json"], 1)
+    };
+    let a = report(0);
+    let b = report(1);
+    assert_ne!(a[0]["id"], a[1]["id"]);
+    assert_eq!(a[0]["location"]["startLine"], 1);
+    for i in 0..2 {
+        assert_eq!(a[i]["id"], b[i]["id"]);
+    }
+}
+
+#[test]
+fn imports_reject_excluded_and_symlinked_targets() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let report = root.join("report.json");
+    fs::write(
+        &report,
+        r#"[{"File":"private.txt","RuleID":"example","StartLine":1,"EndLine":1}]"#,
+    )
+    .unwrap();
+    let args = ["--gitleaks-report", "report.json"];
+    let file = root.join("private.txt");
+    fs::write(&file, "skipped").unwrap();
+    let ignore = root.join(".gitignore");
+    fs::write(&ignore, "private.txt\n").unwrap();
+    assert!(run(root, &args, 2).stdout.is_empty());
+    #[cfg(unix)]
+    {
+        fs::remove_file(file).unwrap();
+        fs::remove_file(ignore).unwrap();
+        std::os::unix::fs::symlink(&report, root.join("private.txt")).unwrap();
+        assert!(run(root, &args, 2).stdout.is_empty());
+    }
+}

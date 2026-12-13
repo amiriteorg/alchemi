@@ -1,5 +1,5 @@
-use alchemi_adapters::{AnalyzerAdapter, RULES};
-use alchemi_core::Config;
+use alchemi_adapters::{AnalyzerAdapter, RULES, reports::Reports};
+use alchemi_core::{Config, Finding};
 use anyhow::{Context, Result, bail, ensure};
 use ignore::WalkBuilder;
 use std::{
@@ -108,7 +108,8 @@ pub fn files(
     root: &Path,
     diff: Option<&str>,
     adapter: &impl AnalyzerAdapter,
-) -> Result<Vec<String>> {
+    mut reports: Reports,
+) -> Result<Vec<(String, Vec<Finding>)>> {
     let selected = diff.map(|r| changed(root, r)).transpose()?;
     let walker = WalkBuilder::new(root)
         .hidden(false)
@@ -139,10 +140,18 @@ pub fn files(
             .to_str()
             .context("path is not UTF-8")?
             .replace(std::path::MAIN_SEPARATOR, "/");
-        if adapter.supports(&path) && selected.as_ref().is_none_or(|set| set.contains(&path)) {
-            paths.push(path);
+        if !adapter.supports(&path) && !reports.contains(&path) {
+            continue;
+        }
+        let imported = reports.take(&path);
+        if selected.as_ref().is_none_or(|set| set.contains(&path)) {
+            paths.push((path, imported));
         }
     }
-    paths.sort_unstable();
+    ensure!(
+        reports.is_empty(),
+        "diagnostic references a missing, excluded or symlinked file"
+    );
+    paths.sort_unstable_by(|a, b| a.0.cmp(&b.0));
     Ok(paths)
 }

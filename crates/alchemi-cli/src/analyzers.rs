@@ -1,0 +1,157 @@
+use crate::sources;
+use alchemi_adapters::reports::Reports;
+use anyhow::{Context, Result, bail, ensure};
+use clap::Args;
+use std::{
+    io::Read,
+    path::{Component, Path, PathBuf},
+    process::{Command, Stdio},
+    thread,
+    time::{Duration, Instant},
+};
+
+#[derive(Args)]
+pub struct Analyzers {
+    /// Run Node with this trusted TypeScript lib/typescript.js and the root tsconfig.json.
+    #[arg(long, value_name = "COMPILER_JS")]
+    typescript: Option<PathBuf>,
+    /// Merge a previously generated Gitleaks JSON report.
+    #[arg(long, value_name = "JSON")]
+    gitleaks_report: Option<PathBuf>,
+    /// Merge a previously generated Semgrep JSON report.
+    #[arg(long, value_name = "JSON")]
+    semgrep_report: Option<PathBuf>,
+    /// Merge a previously generated OSV-Scanner JSON report.
+    #[arg(long, value_name = "JSON")]
+    osv_report: Option<PathBuf>,
+}
+
+impl Analyzers {
+    pub fn load(self, root: &Path) -> Result<Reports> {
+        let mut reports = Reports::default();
+        let normalize = |path: &str| relative(root, path);
+        if let Some(path) = self.gitleaks_report {
+            reports
+                .gitleaks(
+                    &sources::read(&path).context("cannot read Gitleaks report")?,
+                    normalize,
+                )
+                .context("invalid Gitleaks report")?;
+        }
+        if let Some(path) = self.semgrep_report {
+            reports
+                .semgrep(
+                    &sources::read(&path).context("cannot read Semgrep report")?,
+                    normalize,
+                )
+                .context("invalid Semgrep report")?;
+        }
+        if let Some(path) = self.osv_report {
+            reports
+                .osv(
+                    &sources::read(&path).context("cannot read OSV report")?,
+                    normalize,
+                )
+                .context("invalid OSV report")?;
+        }
+        if let Some(path) = self.typescript {
+            let output = typecheck(root, &path)?;
+            reports
+                .typescript(&output, normalize)
+                .context("invalid TypeScript diagnostics")?;
+        }
+        Ok(reports)
+    }
+}
+
+fn relative(root: &Path, raw: &str) -> Result<String> {
+    ensure!(
+        raw.len() <= 4096 && !raw.chars().any(char::is_control),
+        "invalid diagnostic path"
+    );
+    let path = Path::new(raw);
+    let rel = if path.is_absolute() {
+        path.strip_prefix(root)
+            .context("diagnostic outside scan root")?
+    } else {
+        path
+    };
+    let mut parts = Vec::new();
+    for component in rel.components() {
+        match component {
+            Component::CurDir => (),
+            Component::Normal(name) => {
+                parts.push(name.to_str().context("invalid diagnostic path")?)
+            }
+            _ => bail!("diagnostic path must be inside scan root"),
+        }
+    }
+    ensure!(!parts.is_empty(), "empty diagnostic path");
+    Ok(parts.join("/"))
+}
+
+fn typecheck(root: &Path, compiler: &Path) -> Result<String> {
+    let compiler = compiler
+        .canonicalize()
+        .context("cannot locate TypeScript compiler")?;
+    ensure!(
+        compiler.is_file() && compiler.extension().is_some_and(|ext| ext == "js"),
+        "expected a TypeScript compiler file ending in .js"
+    );
+    sources::read(&root.join("tsconfig.json")).context("cannot read tsconfig.json")?;
+    let mut child = Command::new("node")
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .args([
+            "--max-old-space-size=1024",
+            "--input-type=commonjs",
+            "-e",
+            include_str!("typecheck.cjs"),
+            "--",
+        ])
+        .arg(compiler)
+        .arg(root)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .context("cannot start Node for TypeScript checking")?;
+    const LIMIT: u64 = 2 * 1024 * 1024;
+    let stdout = child.stdout.take().expect("piped stdout");
+    let reader = thread::spawn(move || {
+        let mut buf = Vec::new();
+        stdout.take(LIMIT + 1).read_to_end(&mut buf).map(|_| buf)
+    });
+    let started = Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if started.elapsed() >= Duration::from_secs(30) {
+            let _ = child.kill();
+            let _ = child.wait();
+            bail!("TypeScript check exceeded 30 seconds");
+        }
+        thread::sleep(Duration::from_millis(10));
+    };
+    let bytes = reader
+        .join()
+        .map_err(|_| anyhow::anyhow!("could not read compiler output"))??;
+    ensure!(
+        bytes.len() as u64 <= LIMIT,
+        "TypeScript report exceeds 2 MiB limit"
+    );
+    let output = String::from_utf8(bytes).context("invalid compiler output")?;
+    if !status.success() {
+        if output == "references" {
+            bail!("TypeScript project references are unsupported, scan a leaf project");
+        }
+        if let Ok(code) = output.parse::<u32>() {
+            bail!(
+                "TypeScript project error TS{code}, check tsconfig.json and installed dependencies"
+            );
+        }
+        bail!("TypeScript compiler failed, check the compiler file and Node installation");
+    }
+    Ok(output)
+}
