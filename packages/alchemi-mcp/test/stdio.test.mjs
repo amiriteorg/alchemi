@@ -45,7 +45,7 @@ test("SDK handshake, diff selection, explanation and read-only patch preview", a
   const { root, git, client, call } = await project(t);
   const { tools } = await client.listTools();
   assert.deepEqual(tools.map(tool => tool.name).sort(), [
-    "alchemi_check_diff", "alchemi_explain_finding", "alchemi_verify_patch",
+    "alchemi_audit", "alchemi_check_diff", "alchemi_explain_finding", "alchemi_verify_patch",
   ]);
   assert.ok(tools.every(tool => tool.annotations.readOnlyHint));
   const result = await call("check_diff");
@@ -135,4 +135,28 @@ test("rejects oversized requests, excess findings and policy changes", async t =
   assert.equal(tooMany.isError, true);
   assert.match(tooMany.content[0].text, /200/);
   assert.equal(tooMany.structuredContent, undefined);
+});
+
+test("audit checks the full checkout and preserves the diff cache without exposing raw claims", async t => {
+  const { call, root } = await project(t);
+  const findingId = (await call("check_diff")).structuredContent.findings[0].id;
+  writeFileSync(join(root, "README.md"), "## Features\n- PRIVATE_CLAIM\n");
+  const response = await call("audit");
+  assert.ok(!response.isError, JSON.stringify(response.content));
+  const result = response.structuredContent;
+  assert.equal(result.verdict, "failed");
+  assert.equal(result.summary.unverified, 1);
+  assert.equal(result.image, null);
+  assert.equal(result.requirements[0].status, "unverified");
+  assert.ok(result.issues.some(i => i.file === "unchanged.js"));
+  assert.ok(result.impact.changed.includes(file));
+  assert.ok(!JSON.stringify(response).includes("PRIVATE_CLAIM"));
+  assert.equal((await call("explain_finding", { findingId })).structuredContent.finding.id, findingId);
+  assert.equal((await call("audit", { spec: "/tmp/other.json" })).isError, true);
+  rmSync(join(root, "other.test.js"));
+  assert.equal((await call("audit")).structuredContent.verdict, "incomplete");
+  writeFileSync(join(root, "alchemi.audit.json"), "PRIVATE_INVALID");
+  const bad = await call("audit");
+  assert.ok(bad.isError);
+  assert.ok(!JSON.stringify(bad).includes("PRIVATE_INVALID"));
 });

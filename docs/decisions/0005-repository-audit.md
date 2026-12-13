@@ -45,6 +45,19 @@ can suggest where to add a regression test. It cannot establish runtime coverage
   nonce allows the bundled script and style. No external resources are required.
   JSON and text are also available for clients that disable JavaScript.
 
+## MCP integration
+
+The additional `alchemi_audit` tool calls the same Rust command with fixed JSON output,
+the configured root, and HEAD as the change base. It has no client parameters. Only a
+server operator can opt into execution by supplying an absolute `--audit-spec` together
+with the image and socket. Existing patch permissions alone keep the new tool static.
+The server validates verdict against exit code and launch settings, preserves the diff
+cache and selects report fields through an allowlist. It omits free-form claim titles,
+module listings, input arguments and raw logs. Git change paths can include non-source
+files. Treat returned metadata as untrusted. Keep sensitive data out of IDs and examples.
+The server rejects audits above its 1 MiB response limit or 200 issues. The outer timeout
+for a configured runtime audit is 450 seconds. Clients may need a longer request timeout.
+
 ## Consequences
 
 The audit is evidence about specific examples. It cannot certify an arbitrary application,

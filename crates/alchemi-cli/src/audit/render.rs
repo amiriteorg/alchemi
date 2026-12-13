@@ -25,6 +25,7 @@ pub(super) fn print(a: &Audit, format: Format) -> Result<()> {
 
 fn text(out: &mut impl Write, a: &Audit) -> io::Result<()> {
     let s = &a.summary;
+    let count = |n: usize, label: &str| format!("{n} {label}{}", if n == 1 { "" } else { "s" });
     writeln!(
         out,
         "Alchemi  /  {:?}  /  {}  /  {}",
@@ -34,13 +35,19 @@ fn text(out: &mut impl Write, a: &Audit) -> io::Result<()> {
     )?;
     writeln!(
         out,
-        "{} passed   {} failed   {} unverified   {} blocking findings",
-        s.passed, s.failed, s.unverified, s.blockers
+        "{} passed   {} failed   {} unverified   {}",
+        s.passed,
+        s.failed,
+        s.unverified,
+        count(s.blockers, "blocking finding")
     )?;
     writeln!(
         out,
-        "{} source files   {} test files   {} contract   {:?} runtime",
-        s.source_files, s.test_files, a.contract, a.runtime
+        "{}   {}   {} contract   {:?} runtime",
+        count(s.source_files, "source file"),
+        count(s.test_files, "test file"),
+        a.contract,
+        a.runtime
     )?;
     let tools = if a.external_analyzers.is_empty() {
         "none".into()

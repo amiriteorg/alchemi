@@ -7,10 +7,11 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
+import { auditReport } from "./audit.js";
 
 const { values } = parseArgs({
   options: { root: { type: "string" }, binary: { type: "string" },
-    "sandbox-image": { type: "string" }, "docker-socket": { type: "string" } },
+    "audit-spec": { type: "string" }, "sandbox-image": { type: "string" }, "docker-socket": { type: "string" } },
 });
 const root = values.root ?? "";
 const executable = process.platform === "win32" ? "alchemi.exe" : "alchemi";
@@ -30,6 +31,18 @@ if (sandboxEnabled) {
     process.exit(2);
   }
   bridgeArgs.push("--sandbox-image", sandboxImage, "--docker-socket", dockerSocket);
+}
+
+const auditSpec = values["audit-spec"];
+const auditArgs = ["audit", root, "--diff", "HEAD", "--format", "json"];
+if (auditSpec !== undefined) {
+  if (!isAbsolute(auditSpec)) {
+    console.error("Supply an absolute path for --audit-spec.");
+    process.exit(2);
+  }
+  auditArgs.push("--spec", auditSpec);
+  // Existing patch verification permissions alone never enable audit execution.
+  if (sandboxImage && dockerSocket) auditArgs.push("--sandbox-image", sandboxImage, "--docker-socket", dockerSocket);
 }
 
 const id = z.string().regex(/^[a-f0-9]{64}$/);
@@ -71,29 +84,34 @@ class ToolError extends Error {}
 let active = false;
 const shutdown = new AbortController();
 async function request(
-  input: Record<string, unknown>, signal: AbortSignal,
-  handle: (response: unknown) => CallToolResult,
+  input: Record<string, unknown> | null, signal: AbortSignal,
+  handle: (response: unknown, code: number) => CallToolResult,
 ): Promise<CallToolResult> {
   if (active) return failure("A scan is running. Retry after it completes.");
   active = true;
+  const audit = input === null;
+  // At most 32 cases and 3 npm stages with separate Docker deadlines.
+  const timeout = audit && auditSpec && sandboxEnabled ? 450_000 : sandboxEnabled ? 45_000 : 30_000;
   try {
-    const output = await new Promise<string>((resolve, reject) => {
-      const child = execFile(binary, bridgeArgs, {
-        timeout: sandboxEnabled ? 45_000 : 30_000, maxBuffer: 1024 * 1024, encoding: "utf8",
+    const { output, code } = await new Promise<{ output: string; code: number }>((resolve, reject) => {
+      const child = execFile(binary, audit ? auditArgs : bridgeArgs, {
+        timeout, maxBuffer: 1024 * 1024, encoding: "utf8",
         signal: AbortSignal.any([signal, shutdown.signal]),
         env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, GIT_TERMINAL_PROMPT: "0" },
       }, (error, stdout) => {
-        if (error) reject(new ToolError("Alchemi could not finish. Check the binary, narrow paths, or retry."));
-        else resolve(stdout);
+        if (!error) resolve({ output: stdout, code: 0 });
+        else if (audit && (error.code === 1 || error.code === 2) && stdout.trim()) {
+          resolve({ output: stdout, code: error.code });
+        } else reject(new ToolError("Alchemi could not finish. Check the binary, project inputs and response size."));
       });
       // A child that exits early may close the pipe before the write completes.
       child.stdin?.on("error", () => reject(new ToolError("Alchemi closed its input pipe.")));
-      child.stdin?.end(JSON.stringify(input));
+      child.stdin?.end(audit ? undefined : JSON.stringify(input));
     });
     const data: unknown = JSON.parse(output);
     const error = z.strictObject({ error: z.string() }).safeParse(data);
     if (error.success) return failure(error.data.error);
-    return handle(data);
+    return handle(data, code);
   } catch (error) {
     return failure(error instanceof ToolError ? error.message : "Unexpected response from the Alchemi binary.");
   } finally {
@@ -105,6 +123,25 @@ const server = new McpServer({ name: "alchemi", version: "0.1.0" });
 const annotations = { readOnlyHint: true, destructiveHint: false, openWorldHint: false };
 const latest = new Map<string, { finding: z.infer<typeof finding>; snapshot: string }>();
 const unknownFinding = "Unknown or expired finding. Run alchemi_check_diff first.";
+
+server.registerTool("alchemi_audit", {
+  description: "Review repository requirements, tests, findings and change impact against HEAD. " +
+    (auditSpec && sandboxEnabled
+      ? "Runs isolated project checks and the operator's configured examples."
+      : "Static review only. Behavior stays unverified."),
+  annotations,
+  inputSchema: z.strictObject({}),
+  outputSchema: auditReport,
+}, async (_, { signal }) => request(null, signal, (raw, code) => {
+  const result = auditReport.parse(raw);
+  const expectedCode = { passed: 0, failed: 1, incomplete: 2 }[result.verdict];
+  const expectedImage = auditSpec ? sandboxImage ?? null : null;
+  if (code !== expectedCode || result.image !== expectedImage ||
+      (auditSpec && result.contract !== "external") || (!expectedImage && result.verdict === "passed")) {
+    return failure("Inconsistent audit response. Check the Alchemi binary.");
+  }
+  return success(result);
+}));
 
 server.registerTool("alchemi_check_diff", {
   description: "Check staged, unstaged and untracked web files against HEAD. Replaces this session's findings.",

@@ -148,9 +148,14 @@ The client starts the process. It communicates over stdin and stdout. There is n
 
 | Tool | Arguments | Result |
 | --- | --- | --- |
+| `alchemi_audit` | None | Requirement IDs and evidence, project checks, findings and affected tests against HEAD |
 | `alchemi_check_diff` | Optional `paths` array of exact relative file names and optional `depth` of `"fast"` | Number of changed web files scanned and their built-in findings |
 | `alchemi_explain_finding` | `findingId` from the last check | Evidence, impact and guidance for that finding |
 | `alchemi_verify_patch` | `findingId` and `unifiedDiff` for the same file | Static comparison by default, plus optional isolated npm checks |
+
+Ask your agent to **audit the project, explain which requirements lack evidence and identify the tests affected by my changes**. The audit reads the whole checkout and leaves the diff cache intact. By default it runs statically, even when patch verification uses Docker. Append `--audit-spec` and an absolute path to a trusted JSON contract to select independent requirements. With that option **and** both Docker options below, calling the audit tool runs the configured examples and eligible project scripts in isolation. Keep this contract outside the checkout. The client cannot choose a path, command, runtime image or expected answer.
+
+The tool returns IDs in place of free-form requirement titles. Paths, export names, numeric mismatches and diagnostic metadata may reach your coding client. The server rejects reports over 1 MiB or 200 findings. Use the CLI for larger reports.
 
 Try asking your agent to **check my changes, explain the first finding, and preview a fix without editing files**. A scan includes staged, unstaged and untracked sources against HEAD. Omitting `paths` or passing an empty array selects all matching changes. Specify up to 100 file paths to narrow a large scan. More than 200 findings returns an error. Start a new check after edits or a server restart.
 

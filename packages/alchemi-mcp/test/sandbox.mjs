@@ -25,7 +25,7 @@ const diff = (value = "3") => `--- a/src/math.mjs
  }
 `;
 
-async function project(t, dockerSocket = socket) {
+async function project(t, dockerSocket = socket, auditSpec) {
   const root = mkdtempSync(join(tmpdir(), "alchemi sandbox "));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const git = (...args) => execFileSync("git", args, { cwd: root, env: { PATH: process.env.PATH } });
@@ -66,7 +66,8 @@ async function project(t, dockerSocket = socket) {
   write(".env", "PRIVATE_TEST=secret");
   write("private.txt", "not a project source");
   const transport = new StdioClientTransport({
-    command: process.execPath, args: [script, "--root", root, "--sandbox-image", image, "--docker-socket", dockerSocket],
+    command: process.execPath, args: [script, "--root", root, "--sandbox-image", image, "--docker-socket", dockerSocket,
+      ...(auditSpec ? ["--audit-spec", auditSpec] : [])],
     env: { PRIVATE_TEST: "private" }, stderr: "pipe"
   });
   const client = new Client({ name: "sandbox-test", version: "1.0.0" });
@@ -78,7 +79,7 @@ async function project(t, dockerSocket = socket) {
     const findingId = scan.structuredContent.findings.find(f => f.location.file === "src/math.mjs").id;
     return call("verify_patch", { findingId, unifiedDiff, ...extra });
   };
-  return { root, write, git, verify, manifest };
+  return { root, write, git, verify, manifest, call };
 }
 
 test("successful isolated build, type check, tests and re-scan are required", async t => {
@@ -149,4 +150,34 @@ test("static regression prevents all execution, even with an unavailable endpoin
   assert.equal(result.structuredContent.newFindingsIntroduced, 1);
   assert.equal(result.structuredContent.verified, false);
   assert.equal(result.structuredContent.buildPassed, null);
+});
+
+test("an audit needs separate operator opt-in even with patch verification enabled", async t => {
+  const { call, write } = await project(t);
+  write("alchemi.audit.json", JSON.stringify({ version: 1, requirements: [] }));
+  const result = (await call("audit", {})).structuredContent;
+  assert.equal(result.image, null);
+  assert.equal(result.verdict, "incomplete");
+  assert.ok(result.checks.every(check => check.status === "unverified"));
+});
+
+test("a startup contract enables isolated examples and returns only structured evidence", async t => {
+  const dir = mkdtempSync(join(tmpdir(), "alchemi contract "));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const spec = join(dir, "spec.json");
+  writeFileSync(spec, JSON.stringify({ version: 1, requirements: [
+    { id: "PRICE", title: "PRIVATE_CLAIM", cases: [
+      { module: "src/math.mjs", export: "total", args: ["PRIVATE_INPUT"], expect: 3 }
+    ] }
+  ] }));
+  const { call, write, root } = await project(t, socket, spec);
+  write("src/math.mjs", original.replace("  debugger;\n", ""));
+  write("alchemi.audit.json", "INVALID_REPO_SPEC");
+  const result = await call("audit", {});
+  assert.ok(!result.isError, JSON.stringify(result.content));
+  assert.equal(result.structuredContent.verdict, "passed");
+  assert.equal(result.structuredContent.image, image);
+  assert.equal(result.structuredContent.requirements[0].cases[0].samples, 1);
+  assert.ok(!JSON.stringify(result).includes("PRIVATE_"));
+  assert.ok(!existsSync(join(root, "build-output.txt")));
 });
