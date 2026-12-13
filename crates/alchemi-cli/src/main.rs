@@ -1,6 +1,7 @@
 mod agent;
 mod analyzers;
 mod audit;
+mod init;
 mod patch;
 mod report;
 mod sandbox;
@@ -27,6 +28,14 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Detect project markers and create .alchemi.toml without replacing existing files.
+    Init {
+        #[arg(default_value = ".")]
+        path: PathBuf,
+        /// Print the proposed file without writing it.
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// Review local changes against a Git commit with built-in checks and optional isolated audits.
     Review(audit::change::Args),
     /// Compare declared behavior with isolated examples and review the repository.
@@ -60,12 +69,23 @@ enum Command {
         diff: Option<String>,
         #[arg(long, value_enum, default_value = "json")]
         format: Format,
+        /// Select the scan schema. Version 2 includes platform hints.
+        #[arg(long, value_enum, default_value = "1")]
+        report_version: ReportVersion,
         /// Include SHA-256 for all selected sources in a built-in SARIF scan.
         #[arg(long)]
         include_source_hashes: bool,
         #[command(flatten)]
         analyzers: analyzers::Analyzers,
     },
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum ReportVersion {
+    #[value(name = "1")]
+    V1,
+    #[value(name = "2")]
+    V2,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -76,6 +96,10 @@ enum Format {
 
 fn run() -> Result<ExitCode> {
     match Cli::parse().command {
+        Command::Init { path, dry_run } => {
+            init::run(&path, dry_run)?;
+            Ok(ExitCode::SUCCESS)
+        }
         Command::Review(args) => audit::change::run(args),
         Command::Audit(args) => audit::run(*args),
         Command::Explore(args) => audit::explore::run(args),
@@ -98,9 +122,17 @@ fn run() -> Result<ExitCode> {
             path,
             diff,
             format,
+            report_version,
             analyzers,
             include_source_hashes,
-        } => scan(path, diff, format, analyzers, include_source_hashes),
+        } => scan(
+            path,
+            diff,
+            format,
+            report_version,
+            analyzers,
+            include_source_hashes,
+        ),
     }
 }
 
@@ -108,6 +140,7 @@ fn scan(
     path: PathBuf,
     diff: Option<String>,
     format: Format,
+    report_version: ReportVersion,
     analyzers: analyzers::Analyzers,
     include_source_hashes: bool,
 ) -> Result<ExitCode> {
@@ -156,9 +189,15 @@ fn scan(
     analyzers.check_dependencies(&root, &dependencies)?;
     let mut stdout = io::stdout().lock();
     match format {
-        Format::Json => serde_json::to_writer_pretty(&mut stdout, &findings)?,
+        Format::Json => match report_version {
+            ReportVersion::V1 => serde_json::to_writer_pretty(&mut stdout, &findings)?,
+            ReportVersion::V2 => serde_json::to_writer_pretty(
+                &mut stdout,
+                &alchemi_core::report::ReportV2::new(&findings),
+            )?,
+        },
         Format::Sarif => {
-            let mut output = report::sarif(&findings);
+            let mut output = report::sarif(&findings, report_version);
             if let Some(manifest) = artifacts {
                 manifest.attach(&mut output, &root, diff.as_deref(), &adapter)?;
                 // Keep the report importable including its trailing newline.

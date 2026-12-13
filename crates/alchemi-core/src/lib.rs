@@ -8,25 +8,17 @@ pub mod explore;
 pub mod invariant;
 pub mod journey;
 pub mod repair;
+pub mod report;
 pub mod review;
 pub mod scaling;
 pub mod strengthen;
 pub mod table;
 
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use sha2::{Digest, Sha256};
 
-#[derive(Debug, Default, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct Config {
-    pub disabled_rules: Vec<String>,
-}
-
-impl Config {
-    pub fn parse(text: &str) -> Result<Self, toml::de::Error> {
-        toml::from_str(text)
-    }
-}
+mod config;
+pub use config::{Config, Stack};
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -44,6 +36,8 @@ pub enum Category {
     Quality,
     Ux,
     Accessibility,
+    Privacy,
+    Concurrency,
 }
 
 #[derive(Debug, Serialize, Clone, Copy, PartialEq, Eq)]
