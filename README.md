@@ -11,6 +11,7 @@ The built-in reviewer works offline with JavaScript, TypeScript, JSX, TSX and Py
 | A pull request or local changes | [Review a Git change](#review-a-git-change) to find new problems, affected tests and regressions. |
 | A self-hosted GitHub review job | [Preview a PR summary](#review-a-pull-request) or update one comment with links to the reviewed lines. |
 | A call that needs closer review | [Inspect linked functions](#inspect-linked-functions) and see evidence at both ends of a call. |
+| A mistake that keeps coming back | [Compile a local rule](#compile-a-local-rule) from accepted findings and catch repeats in scans and PRs. |
 | A change to a shared function | [Index the project](#index-a-project) and find possible callers and affected tests. |
 | A new Alchemi build | [Run the local Arena benchmark](#benchmark-the-built-in-web-rules) against labeled examples. |
 | Source code without Git history | [Scan local web files](#try-it) or [audit a directory](#audit-a-generated-project). |
@@ -52,6 +53,7 @@ Open `review.html` locally. Omit `--format` for terminal output or use `--format
 
 - **Working changes** use the final file contents on disk, including staged edits, unstaged edits, deletions and nonignored untracked files. `HEAD` is the default base.
 - **Committed changes** use `--head` to read both snapshots from local Git objects. Uncommitted files and local rule overrides stay out of the result. Add `--merge-base` to focus on changes since the branches diverged.
+- **Local rules** come from the comparison base for both sides. A candidate deleting a rule still faces that check. Nightly inventories use the selected commit. Static review includes Swift files when the base has a Swift rule. Reviews with a runtime contract retain their web and Python source scope.
 
 ### Review a pull request
 
@@ -291,6 +293,60 @@ is four attempts per invocation, configurable from zero to eight.
 A failed or skipped request leaves the static findings available in JSON
 with `triageIncomplete: true` and exit **2**. See
 [ADR 0047](docs/decisions/0047-specialist-review.md) for limits and validation.
+
+## Compile a local rule
+
+The [inventory example](fixtures/rule-compiler) has two loops that call the
+same request helper. Once you have confirmed the repeated work matters,
+teach Alchemi to flag similar calls without linking the whole project.
+Try this in a temporary directory with `jq` and the release binary.
+
+```sh
+work="$(mktemp -d)"
+mkdir "$work/site"
+cp fixtures/rule-compiler/inventory.mjs "$work/site/"
+./target/release/alchemi inspect "$work/site" --pass efficiency > "$work/review.json" || test "$?" = 1
+jq '.findings[] | {id, citations}' "$work/review.json"
+```
+
+In this example, both cited calls are intentional examples of the same
+mistake. In a real project, select only IDs you have reviewed. Omit
+`--install` to print the proposed JSON without writing any files.
+
+```sh
+./target/release/alchemi rules compile "$work/site" --install \
+  --snapshot "$(jq -r .snapshotId "$work/review.json")" \
+  --accept "$(jq -r '.findings[0].id' "$work/review.json")" \
+  --accept "$(jq -r '.findings[1].id' "$work/review.json")"
+./target/release/alchemi rules test "$work/site"
+cp fixtures/rule-compiler/repeat.ts.txt "$work/site/inventory.mjs"
+./target/release/alchemi scan "$work/site"
+```
+
+The final scan exits **1**. It finds the direct call inside the loop at
+line 2, skips the single call and the method call, and works even after the
+original helper disappears. Check the current declaration before acting.
+A name match alone cannot establish the cost of the new code.
+
+Use 2–32 distinct sites in a single current snapshot that refer to the
+same declaration and share a pattern. A documented incident can use one
+site with `--postmortem INC-42`. The reference is an operator assertion.
+No incident service is contacted. For a route finding, supply the same
+`--guard NAME` during inspection and compilation. Other passes omit it.
+
+| Accepted finding | Tree-sitter check on later code |
+| --- | --- |
+| Repeated I/O | Direct call to the named helper in a web or Python loop |
+| Forwarding chain | Web or Python wrapper returning the call with its only argument unchanged |
+| Main actor sleep | Direct Swift call to the named helper inside an explicit `@MainActor` function |
+| Missing guard | Literal web route registering the handler without the selected middleware |
+
+Review the generated JSON under `.alchemi/rules/` before committing it.
+Installation only creates new files. Remove the corresponding file to retire
+a rule. `scan` and MCP diff checks use installed rules immediately. Git
+review and CI use committed rules from the base. Running `rules test` or
+`rules compile` exits **0** on success and **2** on invalid or incomplete
+input, including an empty test directory. See [limits and trust model](docs/decisions/0052-rule-compiler.md).
 
 ## Index a project
 
@@ -1948,8 +2004,8 @@ For example, `router.post("/demo", authorize, save)` satisfies this policy.
 The guard must be a direct identifier before the final handler. This
 convention suits projects using literal paths on `app` or `router`. It
 cannot see global middleware, resolve aliases, verify permissions or assess
-the guard's implementation. Git review uses its own fixed defaults on both
-sides and ignores repository overrides.
+the guard's implementation. Git review ignores these TOML overrides and
+applies the base commit's compiled rules alongside its built-in defaults.
 
 The five web security rules raise review items. A match can be deliberate,
 such as a placeholder credential or sanitized markup. Confirm each case
@@ -2009,7 +2065,9 @@ The client starts the process. It communicates over stdin and stdout. There is n
 | `alchemi_review` (opt-in) | None | [Local Git review](#review-a-git-change), affected tests and optional regression evidence |
 | `alchemi_audit` | None | Requirement IDs and evidence, project checks, findings and affected tests against HEAD |
 | `alchemi_explore_site` (opt-in) | Optional relative HTML `page` | [Rendered controls and page health](#explore-a-site-without-a-contract) on mobile and desktop |
-| `alchemi_check_diff` | Optional `paths` array of exact relative file names and optional `depth` of `"fast"` | Number of changed web files scanned and their built-in findings |
+| `alchemi_check_diff` | Optional `paths` array of exact relative file names and optional `depth` of `"fast"` | Changed file count and findings from built-in and installed rules |
+| `alchemi_rule_candidates` (opt-in) | Optional `guard` | Snapshot ID, finding IDs and paired symbol citations |
+| `alchemi_promote_rule` (opt-in) | `target` of `"treesitter"`, `snapshotId`, `findingIds`, optional `guard` or `postmortem` | Read-only preview with rule ID, pattern and test count |
 | `alchemi_explain_finding` | `findingId` from the last check | Evidence, impact and guidance for that finding |
 | `alchemi_verify_patch` | `findingId` and `unifiedDiff` for the same file | Static comparison by default, plus optional isolated npm checks |
 | `alchemi_compare_behavior` (opt-in) | Latest passing audit’s `snapshotId` | [Output differences](#compare-a-rewrite-with-a-working-version) on supplied examples and up to four additional inputs |
@@ -2018,6 +2076,10 @@ The client starts the process. It communicates over stdin and stdout. There is n
 | `alchemi_verify_suggestion` (opt-in) | Latest failed audit’s `snapshotId`, `reviewInputs.id` as `reviewId` and a listed `commentId` string | [Evidence for one imported edit](#verify-an-inline-suggestion) |
 | `alchemi_verify_suggestions` (opt-in) | The same two pinned IDs and two to four listed strings in `commentIds` | [Combined repair and individual omission results](#verify-several-review-suggestions-together) |
 | `alchemi_verify_repair` (opt-in) | Latest failed audit’s `snapshotId` and a `unifiedDiff` | [Repair evidence](#verify-a-repair) for the submitted change |
+
+Append `--enable-rule-compiler` for the two rule authoring tools. Both are
+read-only. Use the CLI to install an approved rule. Python and Swift patch
+previews stay static even when the optional npm runner is configured.
 
 Append `--review-base HEAD` to enable `alchemi_review` for working changes, or supply a full local commit ID for a fixed base. Ask the agent to **review the change, list new findings and explain which tests to run**. Add `--review-spec /absolute/path/to/acceptance.json` with `--sandbox-image` and `--docker-socket` to execute both snapshots. The operator chooses these settings at startup. The audit tool's `--audit-spec` and optional review imports do not enable execution for Git review.
 

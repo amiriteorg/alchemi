@@ -2,6 +2,10 @@
 
 ## 0.1.0 (unreleased)
 
+- Compile accepted specialist findings into local Tree-sitter rules with
+  positive and negative examples. Apply base rules in Git review and CI,
+  preview new rules over stdio and scan repeats offline. Re-run inspection
+  for route IDs, which now include the chosen middleware.
 - Set optional browser journey limits for script time, layout time and count,
   blocking resources, local asset bytes and recorded interaction time. Review
   measurements alongside accessibility findings in HTML, text, JSON and MCP.

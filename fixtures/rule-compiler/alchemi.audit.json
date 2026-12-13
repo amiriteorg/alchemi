@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "nodeTests": {"minTests": 3},
+  "requirements": [{
+    "id": "EMPTY",
+    "title": "An empty list returns no stock entries",
+    "cases": [
+      {"module":"inventory.mjs","export":"warehouse","args":[[]],"expect":[]},
+      {"module":"inventory.mjs","export":"storefront","args":[[]],"expect":[]}
+    ]
+  }]
+}

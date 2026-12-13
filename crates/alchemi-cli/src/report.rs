@@ -1,5 +1,5 @@
 use crate::{ReportVersion, sources};
-use alchemi_adapters::{WebSyntax, reports::Reports};
+use alchemi_adapters::{AnalyzerAdapter, reports::Reports};
 use alchemi_core::{Finding, Severity, source_sha256};
 use anyhow::{Result, ensure};
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
@@ -87,7 +87,7 @@ impl Artifacts {
         output: &mut Value,
         root: &Path,
         diff: Option<&str>,
-        adapter: &WebSyntax,
+        adapter: &impl AnalyzerAdapter,
     ) -> Result<()> {
         ensure!(
             !self.entries.is_empty(),

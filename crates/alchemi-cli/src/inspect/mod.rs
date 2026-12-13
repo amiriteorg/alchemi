@@ -66,6 +66,22 @@ pub struct Review {
     triage: Option<alchemi_router::Triage>,
 }
 
+impl Review {
+    pub fn site(&self) -> alchemi_compiler::Site<'_> {
+        let target = &self.citations[1];
+        alchemi_compiler::Site {
+            finding: &self.finding,
+            target_file: &target.file,
+            target_line: target.definition_line,
+            symbol: &target.symbol,
+        }
+    }
+}
+
+pub fn identity(input: &BTreeMap<String, String>) -> String {
+    fingerprint(input.iter().flat_map(|(p, s)| [p.as_str(), s.as_str()]))
+}
+
 impl Pass {
     fn description(
         self,
@@ -196,6 +212,17 @@ pub fn analyze(
             };
             let (rule, category, title, proof, impact) = pass.description();
             let key = fingerprint([rule, file, &mark.owner, &target.file, &call.name]);
+            let key = if pass == Pass::Security {
+                fingerprint([
+                    key.as_str(),
+                    config
+                        .required_route_guard
+                        .as_deref()
+                        .expect("guard policy"),
+                ])
+            } else {
+                key
+            };
             let count = occurrences.entry(key.clone()).or_insert(0usize);
             let id = fingerprint([key.as_str(), &count.to_string()]);
             *count += 1;
@@ -240,7 +267,7 @@ pub fn analyze(
                     impact,
                     patch: None,
                     dependency: None,
-                    promotable_to_rule: None,
+                    promotable_to_rule: Some(Config::valid_route_guard(&call.name)),
                 },
             });
         }
@@ -296,7 +323,7 @@ pub fn run(args: Args) -> Result<ExitCode> {
         input == index::snapshot(&root)?,
         "sources changed during review"
     );
-    let snapshot_id = fingerprint(input.iter().flat_map(|(p, s)| [p.as_str(), s.as_str()]));
+    let snapshot_id = identity(&input);
     let report = serde_json::json!({"version":1,"snapshotId":snapshot_id,"passes":passes,"filesParsed":input.len(),
         "scope":scope,"findings":rows,"modelCalls":calls,"triageIncomplete":incomplete});
     let mut output = io::stdout().lock();

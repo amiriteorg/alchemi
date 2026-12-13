@@ -87,11 +87,15 @@ fn supported(adapter: &WebSyntax, path: &str, browser: bool) -> bool {
 }
 
 fn snapshot(root: &Path, paths: &[String], browser: bool) -> Result<Files> {
+    selected_snapshot(root, paths, browser, false)
+}
+
+fn selected_snapshot(root: &Path, paths: &[String], browser: bool, swift: bool) -> Result<Files> {
     let adapter = WebSyntax::default();
     let mut files = Files::new();
     let mut size = 0;
     for path in paths {
-        if !supported(&adapter, path, browser) {
+        if !(supported(&adapter, path, browser) || (swift && path.ends_with(".swift"))) {
             continue;
         }
         ensure!(
@@ -161,7 +165,7 @@ fn review(
         });
     }
     for (file, text) in files {
-        if file.ends_with(".json") || browser::asset(file) {
+        if file.ends_with(".json") || file.ends_with(".swift") || browser::asset(file) {
             continue;
         }
         let test = graph::test_path(file);

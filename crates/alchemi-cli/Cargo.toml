@@ -7,6 +7,7 @@ repository.workspace = true
 publish = false
 
 [dependencies]
+alchemi-compiler.workspace = true
 alchemi-sandbox.workspace = true
 alchemi-router.workspace = true
 alchemi-graph.workspace = true

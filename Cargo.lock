@@ -32,6 +32,7 @@ name = "alchemi-cli"
 version = "0.1.0"
 dependencies = [
  "alchemi-adapters",
+ "alchemi-compiler",
  "alchemi-core",
  "alchemi-graph",
  "alchemi-router",
@@ -44,6 +45,17 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+]
+
+[[package]]
+name = "alchemi-compiler"
+version = "0.1.0"
+dependencies = [
+ "alchemi-adapters",
+ "alchemi-core",
+ "anyhow",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
