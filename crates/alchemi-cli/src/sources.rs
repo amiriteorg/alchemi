@@ -155,3 +155,10 @@ pub fn files(
     paths.sort_unstable_by(|a, b| a.0.cmp(&b.0));
     Ok(paths)
 }
+
+pub(crate) fn valid_relative_path(path: &str) -> bool {
+    path.len() <= 4096
+        && !path.contains(['\\', ':'])
+        && !path.chars().any(char::is_control)
+        && path.split('/').all(|part| !matches!(part, "" | "." | ".."))
+}

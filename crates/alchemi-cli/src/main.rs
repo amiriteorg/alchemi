@@ -2,6 +2,7 @@ mod agent;
 mod analyzers;
 mod patch;
 mod report;
+mod sandbox;
 mod sources;
 
 use alchemi_adapters::{AnalyzerAdapter, WebSyntax};
@@ -27,7 +28,13 @@ struct Cli {
 enum Command {
     /// Internal, single-request bridge for the stdio MCP server.
     #[command(hide = true)]
-    McpRequest { root: PathBuf },
+    McpRequest {
+        root: PathBuf,
+        #[arg(long, requires = "docker_socket")]
+        sandbox_image: Option<String>,
+        #[arg(long, requires = "sandbox_image")]
+        docker_socket: Option<PathBuf>,
+    },
     /// Check JavaScript, TypeScript and JSX. Exit 0 clean, 1 findings, 2 incomplete.
     Scan {
         /// Directory to scan. In diff mode use the repository root.
@@ -51,7 +58,17 @@ enum Format {
 
 fn run() -> Result<ExitCode> {
     match Cli::parse().command {
-        Command::McpRequest { root } => agent::run(&root),
+        Command::McpRequest {
+            root,
+            sandbox_image,
+            docker_socket,
+        } => {
+            let runner = sandbox_image
+                .zip(docker_socket)
+                .map(|(image, socket)| sandbox::Runner::new(image, socket))
+                .transpose()?;
+            agent::run(&root, runner.as_ref())
+        }
         Command::Scan {
             path,
             diff,

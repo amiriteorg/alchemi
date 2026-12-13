@@ -21,3 +21,7 @@ build-mcp: build
 
 check-mcp: build
 	npm --prefix packages/alchemi-mcp test
+
+.PHONY: check-sandbox
+check-sandbox: build-mcp
+	node --test packages/alchemi-mcp/test/sandbox.mjs

@@ -15,6 +15,8 @@ MIT OR Apache-2.0. Reviewers, work tracker, supported platform matrix and privac
   and [ADR 0002](docs/decisions/0002-external-diagnostics.md).
 - `packages/alchemi-mcp` owns the stdio transport and session cache. Keep repository access in
   the Rust CLI and never mark a static preview verified. See [ADR 0003](docs/decisions/0003-stdio-mcp.md).
+- [ADR 0004](docs/decisions/0004-npm-sandbox.md) covers the optional npm runner. Only startup
+  configuration selects a local engine and image. Never run candidate scripts on the host.
 - `fixtures/` contains intentional findings. Update CLI contract tests with changes to
   [documented output and exit codes](README.md). Never emit an unverified patch.
 - `assets/icon.svg` is used by the README. Keep that relative link valid.
@@ -30,7 +32,8 @@ Run `make build` for an optimized build, `make check` for formatting, Clippy and
 `./.agents/bin/eng security` for standalone scans. The initial local target is under
 two seconds for the three fixture projects together, excluding compilation.
 For MCP changes, install locked dependencies with `npm ci --prefix packages/alchemi-mcp --ignore-scripts`
-and run `make check-mcp` for the real stdio client tests.
+and run `make check-mcp` for the real stdio client tests. For sandbox changes, use
+`make check-sandbox` with the local socket and immutable image ID documented in the README.
 CI, broader performance budgets, localization and design system are TBD.
 
 ## Security and operations

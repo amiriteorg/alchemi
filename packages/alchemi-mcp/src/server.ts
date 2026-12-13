@@ -9,7 +9,8 @@ import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 
 const { values } = parseArgs({
-  options: { root: { type: "string" }, binary: { type: "string" } },
+  options: { root: { type: "string" }, binary: { type: "string" },
+    "sandbox-image": { type: "string" }, "docker-socket": { type: "string" } },
 });
 const root = values.root ?? "";
 const executable = process.platform === "win32" ? "alchemi.exe" : "alchemi";
@@ -17,6 +18,18 @@ const binary = values.binary ?? fileURLToPath(new URL("../../../target/release/"
 if (!root || !isAbsolute(root) || !isAbsolute(binary)) {
   console.error("Usage: alchemi-mcp --root /absolute/git/root [--binary /absolute/path/to/alchemi]");
   process.exit(2);
+}
+
+const sandboxImage = values["sandbox-image"];
+const dockerSocket = values["docker-socket"];
+const sandboxEnabled = sandboxImage !== undefined || dockerSocket !== undefined;
+const bridgeArgs = ["mcp-request", root];
+if (sandboxEnabled) {
+  if (!sandboxImage || !/^sha256:[a-f0-9]{64}$/.test(sandboxImage) || !dockerSocket || !isAbsolute(dockerSocket)) {
+    console.error("Supply both --sandbox-image sha256:<64 lowercase hex characters> and --docker-socket /absolute/path.");
+    process.exit(2);
+  }
+  bridgeArgs.push("--sandbox-image", sandboxImage, "--docker-socket", dockerSocket);
 }
 
 const id = z.string().regex(/^[a-f0-9]{64}$/);
@@ -37,10 +50,12 @@ const scan = z.strictObject({
 });
 const bridgeScan = scan.extend({ snapshots: z.record(z.string(), id) });
 const preview = z.strictObject({
-  findingId: id, file: path, scope: z.literal("single-file-static"),
+  findingId: id, file: path, scope: z.enum(["single-file-static", "docker-npm"]),
   applies: z.literal(true), syntaxPassed: z.literal(true), findingResolved: z.boolean(),
   newFindingsIntroduced: z.number().int().nonnegative(), remainingFindings: z.number().int().nonnegative(),
-  verified: z.literal(false), buildPassed: z.null(), testsPassed: z.null(), limitations: z.string(),
+  verified: z.boolean(), buildPassed: z.boolean().nullable(), testsPassed: z.boolean().nullable(), limitations: z.string(),
+  typecheckPassed: z.boolean().nullable().optional(), imageId: z.string().optional(), snapshotId: id.optional(), diffId: id.optional(),
+  sandboxId: z.string().min(1).optional(), durationMs: z.number().int().nonnegative().optional(),
 });
 
 function failure(message: string): CallToolResult {
@@ -63,8 +78,8 @@ async function request(
   active = true;
   try {
     const output = await new Promise<string>((resolve, reject) => {
-      const child = execFile(binary, ["mcp-request", root], {
-        timeout: 30_000, maxBuffer: 1024 * 1024, encoding: "utf8",
+      const child = execFile(binary, bridgeArgs, {
+        timeout: sandboxEnabled ? 45_000 : 30_000, maxBuffer: 1024 * 1024, encoding: "utf8",
         signal: AbortSignal.any([signal, shutdown.signal]),
         env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, GIT_TERMINAL_PROMPT: "0" },
       }, (error, stdout) => {
@@ -133,8 +148,10 @@ server.registerTool("alchemi_explain_finding", {
 });
 
 server.registerTool("alchemi_verify_patch", {
-  description: "Preview a single-file unified diff in memory. Rechecks syntax and built-in rules only. No edits, builds or tests. Always returns verified=false.",
-  annotations,
+  description: sandboxEnabled
+    ? "Test a single-file src change in disposable offline containers using the configured project's npm scripts. Never applies the change to the checkout."
+    : "Preview a single-file unified diff in memory. Rechecks syntax and built-in rules only. No edits, builds or tests. Always returns verified=false.",
+  annotations: { ...annotations, readOnlyHint: !sandboxEnabled },
   inputSchema: z.strictObject({
     findingId: id,
     unifiedDiff: z.string().min(1).max(65536).describe("At most 64 KiB with --- a/path and +++ b/path headers and exact context."),
@@ -147,7 +164,23 @@ server.registerTool("alchemi_verify_patch", {
   return request({
     operation: "preview", file: entry.finding.location.file,
     findingId, snapshot: entry.snapshot, unifiedDiff,
-  }, signal, raw => success(preview.parse(raw)));
+  }, signal, raw => {
+    const result = preview.parse(raw);
+    if (result.scope === "single-file-static") {
+      if (result.verified || result.buildPassed !== null || result.testsPassed !== null) {
+        return failure("Invalid static verification result.");
+      }
+    } else {
+      if (!sandboxEnabled || result.imageId !== sandboxImage || !result.sandboxId ||
+          !result.snapshotId || !result.diffId || result.durationMs === undefined || result.typecheckPassed === undefined ||
+          result.buildPassed === null || result.findingId !== findingId || result.file !== entry.finding.location.file ||
+          result.verified !== (result.buildPassed && result.testsPassed === true && result.typecheckPassed !== false &&
+            result.findingResolved && result.newFindingsIntroduced === 0)) {
+        return failure("Incomplete sandbox evidence.");
+      }
+    }
+    return success(result);
+  });
 });
 
 const transport = new StdioServerTransport(process.stdin, process.stdout, { maxBufferSize: 512 * 1024 });

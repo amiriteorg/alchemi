@@ -1,7 +1,7 @@
 //! One local MCP operation per process. Never send source or raw errors over the bridge.
-use crate::{patch, sources};
+use crate::{patch, sandbox::Runner, sources};
 use alchemi_adapters::{AnalyzerAdapter, WebSyntax};
-use alchemi_core::{Config, Finding, fingerprint};
+use alchemi_core::{Config, Finding, Verification, VerifiedPatch, fingerprint};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
@@ -31,13 +31,6 @@ enum Request {
     },
 }
 
-fn valid_path(path: &str) -> bool {
-    path.len() <= 4096
-        && !path.contains(['\\', ':'])
-        && !path.chars().any(char::is_control)
-        && path.split('/').all(|part| !matches!(part, "" | "." | ".."))
-}
-
 fn snapshot(file: &str, text: &str, config: &Config) -> String {
     fingerprint(
         [file, text]
@@ -46,14 +39,25 @@ fn snapshot(file: &str, text: &str, config: &Config) -> String {
     )
 }
 
+struct Preview<'a> {
+    root: &'a Path,
+    runner: Option<&'a Runner>,
+    config: &'a Config,
+}
+
 fn preview(
+    context: Preview<'_>,
     file: &str,
     source: &str,
     before: &[Finding],
     id: &str,
     diff: &str,
-    config: &Config,
 ) -> Result<Value> {
+    let Preview {
+        root,
+        runner,
+        config,
+    } = context;
     let target = before
         .iter()
         .find(|f| f.id == id)
@@ -80,16 +84,63 @@ fn preview(
         .any(|line| span.contains(line))
         && !after.iter().any(|f| f.id == id)
         && count_rule(&after) < count_rule(before);
-    Ok(json!({
+    let mut response = json!({
         "findingId":id,"file":file,"scope":"single-file-static",
         "applies":true,"syntaxPassed":true,"findingResolved":resolved,
         "newFindingsIntroduced":new,"remainingFindings":after.len(),
         "verified":false,"buildPassed":null,"testsPassed":null,
         "limitations":"In-memory syntax and built-in rules only. No build or tests ran. The working tree was not edited."
-    }))
+    });
+    let Some(runner) = runner else {
+        return Ok(response);
+    };
+    if !resolved || new > 0 {
+        response["limitations"] =
+            json!("The static gate rejected this change. No project scripts ran.");
+        return Ok(response);
+    }
+    let outcome = runner
+        .verify(root, file, source, &candidate.text, config)
+        .map_err(|error| error.message())?;
+    // Re-run the triggering rules over the exact bytes that were sent to each container.
+    let rechecked = WebSyntax::default()
+        .analyze(file, &candidate.text, config)
+        .map_err(|_| "Final re-scan failed.")?;
+    if !rechecked
+        .iter()
+        .map(|f| &f.id)
+        .eq(after.iter().map(|f| &f.id))
+    {
+        return Err("The final static re-scan changed.");
+    }
+    let proof = Verification {
+        sandbox_id: outcome.sandbox_id.clone(),
+        build_passed: outcome.build,
+        tests_passed: outcome.tests == Some(true),
+        finding_resolved: resolved,
+        new_findings_introduced: new,
+        runtime_checks_passed: None,
+        duration_ms: outcome.duration_ms,
+    };
+    let verified = outcome.typecheck != Some(false)
+        && VerifiedPatch::from_proof(diff.to_owned(), proof).is_some();
+    response["scope"] = json!("docker-npm");
+    response["buildPassed"] = json!(outcome.build);
+    response["typecheckPassed"] = json!(outcome.typecheck);
+    response["testsPassed"] = json!(outcome.tests);
+    response["sandboxId"] = json!(outcome.sandbox_id);
+    response["snapshotId"] = json!(outcome.snapshot_id);
+    response["imageId"] = json!(runner.image);
+    response["diffId"] = json!(fingerprint([diff]));
+    response["durationMs"] = json!(outcome.duration_ms);
+    response["verified"] = json!(verified);
+    response["limitations"] = json!(
+        "Checks cover the selected npm scripts and built-in rules on the captured source snapshot. No edit was applied."
+    );
+    Ok(response)
 }
 
-fn handle(root: &Path, request: Request) -> Result<Value> {
+fn handle(root: &Path, request: Request, runner: Option<&Runner>) -> Result<Value> {
     let root = root
         .canonicalize()
         .map_err(|_| "Cannot open the configured Git root.")?;
@@ -97,7 +148,7 @@ fn handle(root: &Path, request: Request) -> Result<Value> {
         Request::Check { paths } => paths.as_slice(),
         Request::Preview { file, .. } => std::slice::from_ref(file),
     };
-    if paths.len() > 100 || !paths.iter().all(|p| valid_path(p)) {
+    if paths.len() > 100 || !paths.iter().all(|p| sources::valid_relative_path(p)) {
         return Err("Supply up to 100 repository-relative file paths.");
     }
     let config = sources::config(&root).map_err(|_| "Cannot load .alchemi.toml.")?;
@@ -111,7 +162,7 @@ fn handle(root: &Path, request: Request) -> Result<Value> {
         if !paths.is_empty() && !paths.contains(&file) {
             continue;
         }
-        if !valid_path(&file) {
+        if !sources::valid_relative_path(&file) {
             return Err("Unsupported filename in the selected changes.");
         }
         let source = sources::read(&root.join(&file))
@@ -130,7 +181,18 @@ fn handle(root: &Path, request: Request) -> Result<Value> {
             if snapshot(&file, &source, &config) != *expected {
                 return Err("Source or policy changed. Run alchemi_check_diff again.");
             }
-            return preview(&file, &source, &rows, finding_id, unified_diff, &config);
+            return preview(
+                Preview {
+                    root: &root,
+                    runner,
+                    config: &config,
+                },
+                &file,
+                &source,
+                &rows,
+                finding_id,
+                unified_diff,
+            );
         }
         if findings.len() + rows.len() > 200 {
             return Err("More than 200 findings. Narrow the request with paths.");
@@ -149,7 +211,7 @@ fn handle(root: &Path, request: Request) -> Result<Value> {
     Ok(json!({"filesScanned":scanned,"findings":findings,"snapshots":snapshots}))
 }
 
-pub fn run(root: &Path) -> anyhow::Result<ExitCode> {
+pub fn run(root: &Path, runner: Option<&Runner>) -> anyhow::Result<ExitCode> {
     const LIMIT: u64 = 512 * 1024;
     let mut bytes = Vec::new();
     io::stdin().take(LIMIT + 1).read_to_end(&mut bytes)?;
@@ -158,7 +220,7 @@ pub fn run(root: &Path) -> anyhow::Result<ExitCode> {
     } else {
         serde_json::from_slice(&bytes)
             .map_err(|_| "Invalid MCP bridge request.")
-            .and_then(|r| handle(root, r))
+            .and_then(|r| handle(root, r, runner))
     };
     let value = result.unwrap_or_else(|message| json!({"error":message}));
     serde_json::to_writer(io::stdout().lock(), &value)?;
