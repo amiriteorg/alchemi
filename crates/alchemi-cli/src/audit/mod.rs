@@ -79,23 +79,41 @@ enum Format {
     Html,
 }
 
-fn supported(adapter: &WebSyntax, path: &str, browser: bool) -> bool {
-    (browser && browser::asset(path))
-        || adapter.supports(path)
-        || path.ends_with(".py")
-        || matches!(path, "package.json" | "tsconfig.json")
+#[derive(Clone, Copy, Default)]
+struct Selection {
+    browser: bool,
+    swift: bool,
+    build: bool,
+}
+
+impl Selection {
+    fn includes(self, adapter: &WebSyntax, path: &str) -> bool {
+        (self.browser && browser::asset(path))
+            || adapter.supports(path)
+            || path.ends_with(".py")
+            || matches!(path, "package.json" | "tsconfig.json")
+            || self.swift && path.ends_with(".swift")
+            || self.build && (path.ends_with(".rs") || alchemi_graph::build::metadata(path))
+    }
 }
 
 fn snapshot(root: &Path, paths: &[String], browser: bool) -> Result<Files> {
-    selected_snapshot(root, paths, browser, false)
+    selected_snapshot(
+        root,
+        paths,
+        Selection {
+            browser,
+            ..Default::default()
+        },
+    )
 }
 
-fn selected_snapshot(root: &Path, paths: &[String], browser: bool, swift: bool) -> Result<Files> {
+fn selected_snapshot(root: &Path, paths: &[String], selection: Selection) -> Result<Files> {
     let adapter = WebSyntax::default();
     let mut files = Files::new();
     let mut size = 0;
     for path in paths {
-        if !(supported(&adapter, path, browser) || (swift && path.ends_with(".swift"))) {
+        if !selection.includes(&adapter, path) {
             continue;
         }
         ensure!(
@@ -144,11 +162,16 @@ fn review(
 ) -> (Vec<Module>, graph::Graph) {
     let mut adapter = WebSyntax::default();
     let mut py = alchemi_adapters::python::PythonSyntax::default();
+    let mut rust = alchemi_adapters::index::Indexer::default();
     let mut modules = vec![];
     let known = files
         .keys()
         .chain(changed.iter().flatten())
-        .filter(|p| adapter.supports(p) || (python && p.ends_with(".py")))
+        .filter(|p| {
+            adapter.supports(p)
+                || (python && p.ends_with(".py"))
+                || (unresolved.is_some() && p.ends_with(".rs"))
+        })
         .cloned()
         .collect();
     for file in &config.disabled_rules {
@@ -165,7 +188,11 @@ fn review(
         });
     }
     for (file, text) in files {
-        if file.ends_with(".json") || file.ends_with(".swift") || browser::asset(file) {
+        if file.ends_with(".json")
+            || file.ends_with(".swift")
+            || alchemi_graph::build::metadata(file)
+            || browser::asset(file)
+        {
             continue;
         }
         let test = graph::test_path(file);
@@ -177,6 +204,34 @@ fn review(
             imports: vec![],
             reached_by_test: None,
         };
+        if file.ends_with(".rs") {
+            if let Some(imports) = unresolved.as_deref_mut() {
+                match rust.extract(file, text) {
+                    Ok(facts) => {
+                        for i in facts.imports {
+                            if let Some(target) = imports.resolve(file, &i.name, i.line, &known) {
+                                module.imports.push(target);
+                            }
+                        }
+                        module.imports.sort();
+                        module.imports.dedup();
+                    }
+                    Err(_) => issues.push(Issue {
+                        dependency: None,
+                        end_line: None,
+                        priority: Priority::Blocker,
+                        file: file.clone(),
+                        line: 1,
+                        rule: "syntax.parse".into(),
+                        title: "Rust dependencies could not be parsed".into(),
+                        evidence: "Invalid or unsupported Rust syntax.".into(),
+                        action: "Check this file with the project compiler.".into(),
+                    }),
+                }
+            }
+            modules.push(module);
+            continue;
+        }
         if !test
             && let Some(max) = budgets.max_module_bytes
             && text.len() > max
@@ -208,16 +263,16 @@ fn review(
             match result {
                 Ok(result) => {
                     module.functions = result.functions;
-                    let resolve = if python_file {
-                        graph::resolve_python
-                    } else {
-                        graph::resolve
-                    };
                     for (import, line) in result.imports.iter().zip(result.import_lines) {
-                        if let Some(target) = resolve(file, import, &known) {
+                        let target = if let Some(imports) = unresolved.as_deref_mut() {
+                            imports.resolve(file, import, line, &known)
+                        } else if python_file {
+                            graph::resolve_python(file, import, &known)
+                        } else {
+                            graph::resolve(file, import, &known)
+                        };
+                        if let Some(target) = target {
                             module.imports.push(target);
-                        } else if let Some(imports) = unresolved.as_deref_mut() {
-                            imports.record(file, import, line);
                         }
                     }
                     module.imports.sort();
@@ -733,4 +788,38 @@ pub fn run(args: Args) -> Result<ExitCode> {
     };
     render::print(&report, args.format)?;
     Ok(ExitCode::from(code))
+}
+
+#[cfg(test)]
+mod snapshot_tests {
+    use super::*;
+
+    #[test]
+    fn static_graph_inputs_do_not_expand_runtime_snapshots() {
+        let adapter = WebSyntax::default();
+        for path in [
+            "pkg/src/main.rs",
+            "Cargo.toml",
+            "pkg/Cargo.toml",
+            "pkg/tsconfig.json",
+        ] {
+            assert!(
+                Selection {
+                    build: true,
+                    ..Selection::default()
+                }
+                .includes(&adapter, path)
+            );
+            for browser in [true, false] {
+                assert!(
+                    !Selection {
+                        browser,
+                        ..Selection::default()
+                    }
+                    .includes(&adapter, path)
+                );
+            }
+        }
+        assert!(Selection::default().includes(&adapter, "tsconfig.json"));
+    }
 }

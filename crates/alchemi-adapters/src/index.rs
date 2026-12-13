@@ -126,7 +126,7 @@ fn call(n: Node, swift: bool, src: &str, out: &mut Facts) -> Option<()> {
 
 impl Indexer {
     pub fn supports(file: &str) -> bool {
-        language(file).is_some()
+        language(file).is_some() || file.ends_with(".rs") || alchemi_graph::build::metadata(file)
     }
 
     pub fn extract(&mut self, file: &str, source: &str) -> Result<Facts> {
@@ -139,6 +139,12 @@ impl Indexer {
         source: &str,
         mut observe: impl FnMut(Node, &mut Facts, usize),
     ) -> Result<Facts> {
+        if alchemi_graph::build::metadata(file) {
+            return Ok(Facts::default());
+        }
+        if file.ends_with(".rs") {
+            return crate::rust_links::extract(&mut self.0, source);
+        }
         self.0
             .set_language(&language(file).context("unsupported graph input")?)?;
         let tree = self

@@ -2,6 +2,9 @@
 
 ## 0.1.0 (unreleased)
 
+- Trace generated TypeScript imports and Cargo test dependencies in static
+  review, CI and the index. Changes to build metadata refresh cached links.
+  Static snapshot IDs can change. Rerun inspection before compiling rules.
 - Inspect a built iOS app or IPA with `alchemi app-store-check` or the
   opt-in `alchemi_app_store_check` MCP tool. Review packaged purpose strings,
   privacy declarations and structural signing metadata in JSON or CLI SARIF.

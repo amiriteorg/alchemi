@@ -1,4 +1,5 @@
 //! Shared graph algorithms over local, in-memory snapshots.
+pub mod build;
 pub mod imports;
 
 use alchemi_core::audit::Impact;
@@ -83,7 +84,15 @@ fn directory(path: &str) -> &str {
 // Resolve again against *all* current paths even when the importing file was reused.
 // A target is a candidate only. Do not select among overloaded or ambiguous definitions.
 pub fn link(files: &mut Files) -> Result<(), &'static str> {
-    let paths = files.keys().cloned().collect();
+    link_with_build(files, &build::Build::default())
+}
+
+pub fn link_with_build(files: &mut Files, build: &build::Build) -> Result<(), &'static str> {
+    let paths = files
+        .keys()
+        .filter(|p| !build::metadata(p))
+        .cloned()
+        .collect();
     let mut defs = BTreeMap::<String, BTreeMap<String, Option<Target>>>::new();
     for (file, facts) in files.iter() {
         let scope = if file.ends_with(".swift") {
@@ -108,12 +117,10 @@ pub fn link(files: &mut Files) -> Result<(), &'static str> {
     for (file, facts) in files {
         let swift = file.ends_with(".swift");
         for i in &mut facts.imports {
-            i.target = if file.ends_with(".py") {
-                imports::resolve_python(file, &i.name, &paths)
-            } else if !swift && i.name.starts_with('.') {
-                imports::resolve(file, &i.name, &paths)
-            } else {
+            i.target = if swift {
                 None
+            } else {
+                build.resolve(file, &i.name, &paths)
             };
         }
         let modules: BTreeSet<_> = facts

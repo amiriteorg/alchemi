@@ -2,7 +2,7 @@
 mod base;
 pub mod ci;
 
-use super::{Files, Format, Project, graph, render, review, spec, validate_spec_path};
+use super::{Files, Format, Project, Selection, graph, render, review, spec, validate_spec_path};
 use crate::{sandbox::Runner, sources};
 use alchemi_adapters::{AnalyzerAdapter, WebSyntax};
 use alchemi_core::{
@@ -56,32 +56,51 @@ struct Runtime {
 // Keep unresolved targets private. Match by importer and literal specifier
 // before emitting generic diagnostics, so two different typos cannot cancel.
 #[derive(Default)]
-pub(super) struct Imports(BTreeMap<(String, String), Vec<usize>>);
+pub(super) struct Imports {
+    missing: BTreeMap<(String, String), Vec<usize>>,
+    build: alchemi_graph::build::Build,
+}
 
 impl Imports {
-    pub fn record(&mut self, file: &str, import: &str, line: usize) {
-        self.0
-            .entry((file.into(), import.into()))
-            .or_default()
-            .push(line);
+    fn new(files: &Files, enabled: bool) -> Result<Self> {
+        let build = if enabled {
+            alchemi_graph::build::Build::from_sources(files).map_err(anyhow::Error::msg)?
+        } else {
+            Default::default()
+        };
+        Ok(Self {
+            build,
+            ..Default::default()
+        })
+    }
+
+    pub fn resolve(
+        &mut self,
+        file: &str,
+        import: &str,
+        line: usize,
+        known: &BTreeSet<String>,
+    ) -> Option<String> {
+        let target = self.build.resolve(file, import, known);
+        if target.is_none() {
+            self.missing
+                .entry((file.into(), import.into()))
+                .or_default()
+                .push(line);
+        }
+        target
     }
 
     fn introduced(self, prior: &Imports, known: &BTreeSet<String>, findings: &mut Vec<Issue>) {
         let web = WebSyntax::default();
-        for (key, lines) in self.0 {
-            let count = prior.0.get(&key).map_or(0, Vec::len);
+        for (key, lines) in self.missing {
+            let count = prior.missing.get(&key).map_or(0, Vec::len);
             let (file, import) = key;
-            let py = file.ends_with(".py");
-            let resolve = if py {
-                graph::resolve_python
-            } else {
-                graph::resolve
-            };
-            let old = resolve(&file, &import, known);
+            let old = prior.build.resolve(&file, &import, known);
             for line in lines.into_iter().skip(count) {
                 if let Some(old) = &old {
                     findings.push(missing(&file, line, old));
-                } else if !py
+                } else if web.supports(&file)
                     && !import.contains(['?', '#', '\\'])
                     && (std::path::Path::new(&import).extension().is_none()
                         || web.supports(&import))
@@ -202,6 +221,7 @@ fn compare(
     after: &Files,
     budgets: &Budgets,
     rules: &mut alchemi_compiler::Scanner,
+    build: bool,
 ) -> Result<Report> {
     let changed: BTreeSet<_> = before
         .keys()
@@ -213,8 +233,8 @@ fn compare(
     let mut new = vec![];
     // Always use the built-in policy. A candidate cannot silence its own review.
     let config = Config::default();
-    let mut prior = Imports::default();
-    let mut imports = Imports::default();
+    let mut prior = Imports::new(before, build)?;
+    let mut imports = Imports::new(after, build)?;
     let (modules, left) = review(
         before,
         &config,
@@ -257,8 +277,8 @@ fn compare(
         .into_iter()
         .collect();
     imports.introduced(&prior, &known, &mut new);
-    let a = left.affected(changed.clone());
-    let b = right.affected(changed);
+    let a = left.affected_with_relinks(&right, changed.clone());
+    let b = right.affected_with_relinks(&left, changed);
     let impact = Impact {
         changed: b.changed,
         tests: union(a.tests, b.tests),
@@ -457,15 +477,18 @@ fn evaluate(args: Args, nightly: bool) -> Result<(Report, u8)> {
             checklist: None,
         });
     }
-    let assets = project.as_ref().is_some_and(Project::has_journeys);
     let mut rules = base::policy(&root, &id)?;
-    // Only the static review can add Swift sources. The runtime contract has
-    // its own web/Python snapshot and must never stage Swift files.
-    let swift = project.is_none() && rules.supports("file.swift");
-    let before = base::load(&root, &id, assets, swift)?;
+    // Build metadata and Rust sources inform static review only. Never stage
+    // these extra inputs in runtime, challenge or repair snapshots.
+    let selection = Selection {
+        browser: project.as_ref().is_some_and(Project::has_journeys),
+        swift: project.is_none() && rules.supports("file.swift"),
+        build: project.is_none(),
+    };
+    let before = base::load(&root, &id, selection)?;
     let after = match &head {
-        Some(sha) => base::load(&root, sha, assets, swift)?,
-        None => base::working_tree(&root, &before, assets, swift)?,
+        Some(sha) => base::load(&root, sha, selection)?,
+        None => base::working_tree(&root, &before, selection)?,
     };
     ensure!(
         !before.is_empty() || !after.is_empty(),
@@ -475,11 +498,18 @@ fn evaluate(args: Args, nightly: bool) -> Result<(Report, u8)> {
     // A nightly inventory includes existing findings. Runtime checks still
     // use real Git inputs for both independent runs of the pinned head.
     let mut report = if nightly {
-        let mut inventory = compare(id, &Files::new(), &after, budgets, &mut rules)?;
+        let mut inventory = compare(
+            id,
+            &Files::new(),
+            &after,
+            budgets,
+            &mut rules,
+            selection.build,
+        )?;
         inventory.baseline_id = identity(&before);
         inventory
     } else {
-        compare(id, &before, &after, budgets, &mut rules)?
+        compare(id, &before, &after, budgets, &mut rules, selection.build)?
     };
     report.head_commit = head;
     report.target_commit = args.merge_base.then(|| target.clone());
@@ -518,7 +548,7 @@ fn evaluate(args: Args, nightly: bool) -> Result<(Report, u8)> {
         base::resolve(&root, &args.base)? == target
             && resolve_head()? == report.head_commit
             && (report.head_commit.is_some()
-                || base::working_tree(&root, &before, assets, swift)? == after),
+                || base::working_tree(&root, &before, selection)? == after),
         "review inputs changed, rerun on a stable checkout"
     );
     let code = report.decide();

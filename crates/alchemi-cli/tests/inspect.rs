@@ -225,3 +225,24 @@ fn diff_follows_changed_callee_back_to_unchanged_caller() {
         2,
     );
 }
+
+#[test]
+fn specialist_uses_the_mapped_source_for_an_emitted_import() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    fs::create_dir(root.join("src")).unwrap();
+    fs::copy(sample().join("logic.ts"), root.join("src/logic.ts")).unwrap();
+    fs::write(root.join("app.mjs"),"import {loadItem} from './dist/logic.js';\nfunction list(ids){for(const id of ids) loadItem(id);}").unwrap();
+    let args = ["inspect", "--pass", "efficiency"];
+    assert_eq!(run(root, &args, 0)["findings"], json!([]));
+    fs::copy(
+        sample().join("../build-links/tsconfig.json"),
+        root.join("tsconfig.json"),
+    )
+    .unwrap();
+    let report = run(root, &args, 1);
+    assert_eq!(
+        report["findings"][0]["citations"][1]["file"],
+        "src/logic.ts"
+    );
+}

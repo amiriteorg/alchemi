@@ -5,7 +5,7 @@ use alchemi_adapters::{index::Indexer, specialists::Kind};
 use alchemi_core::{
     Category, Config, Finding, Layer, Location, Severity, fingerprint, report::Platform,
 };
-use alchemi_graph::{Files, link};
+use alchemi_graph::{Files, link_with_build};
 use anyhow::{Context, Result, ensure};
 use serde::Serialize;
 use std::{
@@ -144,7 +144,8 @@ pub fn analyze(
         files.insert(file.clone(), facts);
         annotations.insert(file, marks);
     }
-    link(&mut files).map_err(anyhow::Error::msg)?;
+    let build = alchemi_graph::build::Build::from_sources(input).map_err(anyhow::Error::msg)?;
+    link_with_build(&mut files, &build).map_err(anyhow::Error::msg)?;
     // Link evidence by declaration and symbol, never just by the callee spelling.
     let mut incoming = BTreeMap::new();
     for call in files.values().flat_map(|f| &f.calls) {

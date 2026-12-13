@@ -2,6 +2,9 @@ use alchemi_core::audit::{Impact, Module};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub fn test_path(path: &str) -> bool {
+    if crate::build::metadata(path) {
+        return false;
+    }
     let name = path.rsplit('/').next().unwrap_or_default();
     path.split('/')
         .any(|p| matches!(p, "tests" | "test" | "__tests__" | "spec" | "specs"))
@@ -14,7 +17,7 @@ pub fn test_path(path: &str) -> bool {
         || name == "conftest.py"
 }
 
-pub fn resolve(file: &str, import: &str, known: &BTreeSet<String>) -> Option<String> {
+pub(super) fn relative(file: &str, import: &str) -> Option<String> {
     let mut parts: Vec<_> = file.split('/').collect();
     parts.pop();
     for part in import.split('/') {
@@ -26,7 +29,11 @@ pub fn resolve(file: &str, import: &str, known: &BTreeSet<String>) -> Option<Str
             _ => parts.push(part),
         }
     }
-    let base = parts.join("/");
+    Some(parts.join("/"))
+}
+
+pub fn resolve(file: &str, import: &str, known: &BTreeSet<String>) -> Option<String> {
+    let base = relative(file, import)?;
     if known.contains(&base) {
         return Some(base);
     }
@@ -90,7 +97,7 @@ impl Graph {
         }
         let reached = reach(&forward, tests);
         for m in modules {
-            if !m.test && (python || !m.file.ends_with(".py")) {
+            if !m.test && !m.file.ends_with(".rs") && (python || !m.file.ends_with(".py")) {
                 m.reached_by_test = Some(reached.contains(&m.file));
             }
         }
@@ -98,7 +105,27 @@ impl Graph {
     }
 
     pub fn affected(&self, changed: BTreeSet<String>) -> Impact {
-        let affected = reach(&self.reverse, changed.iter().cloned().collect());
+        self.affected_from(changed, Vec::new())
+    }
+
+    pub fn affected_with_relinks(&self, other: &Self, changed: BTreeSet<String>) -> Impact {
+        let seeds = self
+            .forward
+            .iter()
+            .filter(|(file, edges)| {
+                other
+                    .forward
+                    .get(*file)
+                    .is_some_and(|prior| prior != *edges)
+            })
+            .map(|(file, _)| file.clone())
+            .collect();
+        self.affected_from(changed, seeds)
+    }
+
+    fn affected_from(&self, changed: BTreeSet<String>, mut seeds: Vec<String>) -> Impact {
+        seeds.extend(changed.iter().cloned());
+        let affected = reach(&self.reverse, seeds);
         let tests = affected
             .iter()
             .filter(|f| self.forward.contains_key(*f) && test_path(f))

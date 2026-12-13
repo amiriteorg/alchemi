@@ -1,5 +1,5 @@
 //! Read committed blobs directly. No checkout, filters or project commands.
-use super::super::{Files, browser, supported};
+use super::super::{Files, Selection, browser};
 use crate::{rules, sources};
 use alchemi_adapters::WebSyntax;
 use anyhow::{Context, Result, ensure};
@@ -76,28 +76,23 @@ fn listing(root: &Path, args: &[&str]) -> Result<String> {
     Ok(String::from_utf8(bytes)?)
 }
 
-fn included(adapter: &WebSyntax, path: &str, assets: bool, swift: bool) -> bool {
+fn included(adapter: &WebSyntax, path: &str, selection: Selection) -> bool {
     !path
         .split('/')
         .any(|p| matches!(p, ".git" | "node_modules" | "target" | "dist" | "coverage"))
-        && (supported(adapter, path, assets) || (swift && path.ends_with(".swift")))
+        && selection.includes(adapter, path)
 }
 
 // The ordinary inventory respects ignore rules even for tracked files. A new
 // ignore rule must never turn a tracked edit into a clean comparison.
-pub(super) fn working_tree(
-    root: &Path,
-    before: &Files,
-    assets: bool,
-    swift: bool,
-) -> Result<Files> {
-    let after = super::super::selected_snapshot(root, &sources::inventory(root)?, assets, swift)?;
+pub(super) fn working_tree(root: &Path, before: &Files, selection: Selection) -> Result<Files> {
+    let after = super::super::selected_snapshot(root, &sources::inventory(root)?, selection)?;
     let adapter = WebSyntax::default();
     let listing = listing(root, &["ls-files", "--stage", "-z"])?;
     let mut tracked = std::collections::BTreeSet::new();
     for record in listing.split_terminator('\0') {
         let (header, path) = record.split_once('\t').context("invalid index entry")?;
-        if included(&adapter, path, assets, swift) {
+        if included(&adapter, path, selection) {
             ensure!(
                 header.ends_with(" 0") && sources::valid_relative_path(path),
                 "unmerged or unsupported source path"
@@ -115,13 +110,13 @@ pub(super) fn working_tree(
     Ok(after)
 }
 
-pub(super) fn load(root: &Path, id: &str, assets: bool, swift: bool) -> Result<Files> {
+pub(super) fn load(root: &Path, id: &str, selection: Selection) -> Result<Files> {
     let adapter = WebSyntax::default();
     let tree = listing(root, &["ls-tree", "-rz", id])?;
     let mut blobs = Vec::new();
     for record in tree.split_terminator('\0') {
         let (header, path) = record.split_once('\t').context("invalid base tree")?;
-        if !included(&adapter, path, assets, swift) {
+        if !included(&adapter, path, selection) {
             continue;
         }
         let (mode, oid) = header

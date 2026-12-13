@@ -54,6 +54,7 @@ Open `review.html` locally. Omit `--format` for terminal output or use `--format
 - **Working changes** use the final file contents on disk, including staged edits, unstaged edits, deletions and nonignored untracked files. `HEAD` is the default base.
 - **Committed changes** use `--head` to read both snapshots from local Git objects. Uncommitted files and local rule overrides stay out of the result. Add `--merge-base` to focus on changes since the branches diverged.
 - **Local rules** come from the comparison base for both sides. A candidate deleting a rule still faces that check. Nightly inventories use the selected commit. Static review includes Swift files when the base has a Swift rule. Reviews with a runtime contract retain their web and Python source scope.
+- **Test impact** follows relative imports through simple TypeScript builds and traces Cargo tests through binary entry points, Rust modules and embedded scripts. A shared binary can bring many tests into scope. These are candidates to run.
 
 ### Review a pull request
 
@@ -109,7 +110,7 @@ and exports retain base locations. The exit code is **0** for no findings
 requiring attention, **1** for review or blocked changes and **2** for
 incomplete evidence or an error. Check the exit code even if SARIF is empty.
 
-This covers the same web and Python inputs as `review`. Zero changed inputs
+This covers the same inputs as `review`. Zero changed inputs
 can mean the diff was outside scope. Static runs leave behavior unverified.
 Add the same external `--spec`, pinned `--sandbox-image` and local
 `--sandbox-endpoint` as a committed review to execute acceptance examples.
@@ -158,7 +159,7 @@ The example expects exit **1**. The project tests pass in both versions. Select 
 
 For your own project, pass a trusted `--spec` from outside the checkout with both runner flags. Alchemi evaluates each snapshot once in isolation. Unparsed source, missing checks, skipped tests or unexecuted requirements prevent a clean comparison. Keep the contract under independent control and repeat timing-sensitive runs before drawing conclusions.
 
-Review covers the [supported web extensions](#scan-boundaries), Python source, root `package.json` and `tsconfig.json`, plus supported site assets for browser contracts. Generated directories and ignored untracked files are excluded. Both snapshots must fit the [review limits](docs/decisions/0038-local-git-review.md). Reports include paths, check identifiers and hashes. Inspect them before sharing. The Rust CLI writes to stdout and leaves the checkout and PR conversation untouched.
+Review covers the [supported web extensions](#scan-boundaries), Python source, root `package.json` and `tsconfig.json`, plus supported site assets for browser contracts. Static review also reads Rust dependency sites, Cargo manifests and nested TypeScript configs for [test impact](docs/decisions/0055-build-links.md). Generated directories and ignored untracked files are excluded. Both snapshots must fit the [review limits](docs/decisions/0038-local-git-review.md). Reports include paths, check identifiers and hashes. Inspect them before sharing. The Rust CLI writes to stdout and leaves the checkout and PR conversation untouched.
 
 ## Try it
 
@@ -375,6 +376,19 @@ file and one-based line. Ambiguous calls have no target.
 - Use `--summary` to omit the detailed file map. Exit **0** means the
   refresh succeeded. Exit **2** indicates an incomplete index. A syntax
   error leaves the previous snapshot available for the next run.
+
+To trace a test that imports generated JavaScript, try the [build fixture](fixtures/build-links).
+
+```sh
+./target/release/alchemi index fixtures/build-links --cache "$CACHE" --focus src/price.ts
+```
+
+The test imports `../dist/price.js`. Alchemi links it to `src/price.ts` using
+`rootDir` and `outDir` without building the package. Changing the config
+refreshes links even if the test stays unchanged. Ambiguous outputs and
+inherited configurations stay unresolved. The index also records literal
+Rust dependencies and Cargo binary links. See [ADR 0055](docs/decisions/0055-build-links.md)
+for supported layouts and limits.
 
 The local SQLite database contains file names, digests, symbol and module
 names, line numbers and call links. Treat it as private. Routes include

@@ -9,3 +9,8 @@ publish = false
 [dependencies]
 alchemi-core.workspace = true
 serde = { version = "1", features = ["derive"] }
+# MIT OR Apache-2.0. Read project mappings without running Cargo or tsc.
+serde_json.workspace = true
+toml = "1"
+# MIT OR Unlicense. Match bounded TS include/exclude lists against snapshot paths.
+globset = "0.4"
