@@ -36,7 +36,22 @@
 .trials td,.trials th{padding:5px 2px;border-top:1px solid var(--line)}
 .trials th:first-child{text-align:left}
 .trials details{margin-bottom:0;padding:8px 12px;font-size:13px}
-.imports{border-left:2px solid var(--gold)}
+.imports{background:linear-gradient(112deg,#ffffff06,transparent),var(--well)}
+.imports .row>div{flex:1 1 270px}
+.imports .scope{display:flex;gap:6px 12px;flex-wrap:wrap;align-items:center;margin-top:12px}
+.imports .scope strong{font:550 13px/1.5 var(--mono);color:var(--ink)}
+.imports .scope strong:before{content:"";display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--focus);margin:0 7px 1px 0}
+#status{min-width:0;max-width:48%;overflow:hidden;text-overflow:ellipsis}
+details.imported{padding-block:12px}
+.imported summary{border-radius:7px;display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:14px}
+.imported summary small{display:block;margin-top:3px}
+.imported[open]{padding-bottom:18px}
+@media(max-width:600px){
+  .imported summary{grid-template-columns:minmax(0,1fr) auto;gap:6px}
+  .imported .tag{justify-self:start}
+  .imported summary>div{grid-column:1;grid-row:2}
+  .imported summary:after{grid-column:2;grid-row:1/3}
+}
 .imports h3{margin-bottom:6px}
 .imports small{display:block;margin-top:8px}
 .imports button{min-height:44px}
@@ -54,7 +69,7 @@
 #stats .stat{background:none;border:0;border-radius:9px;box-shadow:none;padding:3px 0;white-space:nowrap;min-width:max-content;text-align:left}
 #stats .stat:hover,#stats .stat[aria-pressed=true]{background:#ffffff12;color:var(--ink)}
 #stats .stat[aria-pressed=true] span{text-decoration:underline;text-underline-offset:3px}
-#toolbar{margin-top:22px;display:grid;align-items:center;gap:12px}
+#toolbar{margin-top:22px;display:grid;grid-template-columns:minmax(0,1fr);align-items:center;gap:12px}
 #toolbar nav,#toolbar .tools{margin:0}
 .search{display:flex;align-items:center;position:relative;min-width:0;flex:1}
 .search input{padding-left:40px;width:100%;min-width:0}
@@ -75,7 +90,7 @@
   }
 }
 #toolbar .tools{flex-wrap:nowrap}
-@media(max-width:410px){#status{max-width:48%;padding-left:10px}}
+@media(max-width:410px){#status{padding-left:10px}}
 @media print{#toolbar{display:none}#stats .stat{display:grid;color:var(--ink)}#stats .stat[aria-pressed=true]{background:none}#stats .stat[aria-pressed=true] span{text-decoration:none}}
 </style>
 </head>
@@ -330,6 +345,22 @@ function claim(r) {
   });
   return box;
 }
+// Group by the normalized source, independently of priority and shared lines.
+function sourceLabel(rule){
+  const [tool,name]=rule.split(".");
+  if(tool==="sarif")return "SARIF · "+name.replaceAll("%20"," ").replaceAll("%2E",".");
+  if(tool==="github")return name==="coderabbit"?"CodeRabbit":name==="greptile"?"Greptile":"Other GitHub";
+  switch(tool){
+    case "typescript":return "TypeScript";
+    case "gitleaks":return "Gitleaks";
+    case "semgrep":return "Semgrep";
+    case "osv":return "OSV";
+    default:return "Alchemi";
+  }
+}
+const issueSources=new Map(issues.map(issue=>[issue,sourceLabel(issue.rule)]));
+const totalsBySource=new Map();
+for(const name of issueSources.values())totalsBySource.set(name,(totalsBySource.get(name)||0)+1);
 const reviews=report.reviewInputs;
 const shared=new Map();
 for(const [n,group] of (reviews?.overlaps??[]).entries()) {
@@ -347,19 +378,35 @@ function inputSummary(){
       statusFilter.value=statusFilter.value==="shared"?"":"shared";
       query.value="";draw();content.querySelector(".imports button").focus();
     };
-    body.append(el("p",count(reviews.overlaps.length,"line")+" flagged by multiple sources. Check each claim separately."));
+    body.append(hint(count(reviews.overlaps.length,"line")+" flagged by multiple sources."));
     row.append(body,show);
   }else row.append(body);
   box.append(row);
-  if(reviews.comments)box.append(hint("Review comments are suggestions. Check the original threads."));
-  if(reviews.sarifReports)box.append(hint("SARIF freshness is unverified. Regenerate reports after changes."));
+  if(reviews.comments && !shared.size)box.append(hint("Check the original threads before acting."));
+  if(reviews.sarifIntegrity){
+    const proof=reviews.sarifIntegrity;
+    const scope=proof.scope==="web"?"All web sources":"Listed files only";
+    const line=el("div",null,"scope");
+    const match=el("strong","SHA-256 matched");
+    match.id="integrity";
+    line.append(match,el("span",count(proof.files,"file")+" · "+count(proof.runs,"run")+" · "+scope,"muted"));
+    box.append(line);
+  }else if(reviews.sarifReports)box.append(hint("SARIF freshness is unverified. Regenerate reports after changes."));
   box.append(el("small","REVIEW INPUTS  /  "+reviews.id.slice(0,12)));
   return box;
 }
 function finding(i) {
+  const location=i.file+":"+i.line+(i.endLine>i.line?"–"+i.endLine:"");
+  if(i.rule.startsWith("github.") || i.rule.startsWith("sarif.")){
+    const box=el("details",null,"imported");
+    const group=shared.has(i)?" · Group "+(shared.get(i)+1):"";
+    box.open=i.priority==="blocker";
+    box.append(line("summary",i.priority,i.evidence,location+group),el("p",i.action),el("small",i.rule));
+    return box;
+  }
   const box=el("article");
   if(shared.has(i))box.append(el("small","GROUP  /  "+(shared.get(i)+1)));
-  box.append(line("div",i.priority,i.title,i.file+":"+i.line+(i.endLine>i.line?"–"+i.endLine:"")+"  /  "+i.rule),hint(i.evidence),el("p",i.action));
+  box.append(line("div",i.priority,i.title,location+"  /  "+i.rule),hint(i.evidence),el("p",i.action));
   return box;
 }
 function source(m) {
@@ -378,13 +425,23 @@ function draw(all=false) {
   for(const n of all ? [0,1,2]:[section]) {
     const list=[requirements,issues,modules][n], render=[claim,finding,source][n];
     const byLine=n===1 && !all && statusFilter.value==="shared";
-    const visible=list.filter(x=>all || ((byLine ? shared.has(x) : !statusFilter.value || (x.status||x.priority||(x.test?"test":"source"))===statusFilter.value) &&
-      JSON.stringify(x).toLowerCase().includes(query.value.toLowerCase())));
+    const filter=statusFilter.value,term=query.value.toLowerCase();
+    const visible=list.filter(x=>{
+      if(all)return true;
+      const source=issueSources.get(x);
+      if(byLine){if(!shared.has(x))return false}
+      else if(n===1 && filter.startsWith("from:")){if(filter!=="from:"+source)return false}
+      else if(filter && filter!==(x.status||x.priority||(x.test?"test":"source")))return false;
+      return !term || source?.toLowerCase().includes(term) || JSON.stringify(x).toLowerCase().includes(term);
+    });
     if(byLine)visible.sort((a,b)=>shared.get(a)-shared.get(b));
     const heading=el("h2",sections[n]+" ("+visible.length+")");
     heading.id="results-"+n;
     content.append(heading);
-    if(n===1) content.append(hint("External analyzers selected · "+(report.externalAnalyzers.join(", ")||"None")));
+    if(n===1){
+      const analyzers=report.externalAnalyzers.filter(name=>!reviews || !["github","sarif"].includes(name));
+      if(analyzers.length || !reviews)content.append(hint("External analyzers selected · "+(analyzers.join(", ")||"None")));
+    }
     if(n===1 && reviews)content.append(inputSummary());
     if(n===2 && impact) {
       const area=el("article");
@@ -420,11 +477,20 @@ function select(n,filter=""){
   statusFilter.replaceChildren(new Option("All results",""));
   for(const value of [["passed","failed","unverified"],["blocker","review"],["source","test"]][n]) statusFilter.add(new Option(value,value));
   if(n===1 && shared.size)statusFilter.add(new Option("Shared lines","shared"));
+  if(n===1 && totalsBySource.size>1){
+    const group=el("optgroup");
+    group.label="Source";
+    for(const name of [...totalsBySource.keys()].sort()){
+      group.append(new Option(name+" ("+totalsBySource.get(name)+")","from:"+name));
+    }
+    statusFilter.append(group);
+  }
   statusFilter.value=filter;
   draw();
 }
 sections.forEach((label,i)=>{
   const button=el("button",label);
+  button.id="section-"+i;
   button.onclick=()=>select(i);
   nav.append(button);
 });

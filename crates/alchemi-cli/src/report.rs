@@ -1,7 +1,11 @@
-use alchemi_core::{Finding, Severity};
+use crate::sources;
+use alchemi_adapters::{WebSyntax, reports::Reports};
+use alchemi_core::{Finding, Severity, source_sha256};
+use anyhow::{Result, ensure};
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+use std::path::Path;
 
 const PATH: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'/')
@@ -43,4 +47,56 @@ pub fn sarif(findings: &[Finding]) -> Value {
             "rules":rules.into_values().collect::<Vec<_>>()
         }},"results":results}]
     })
+}
+
+/// Hash the actual text passed to the syntax adapter, including clean files.
+#[derive(Default)]
+pub struct Artifacts {
+    entries: Vec<(String, String)>,
+    bytes: usize,
+}
+
+impl Artifacts {
+    pub fn add(&mut self, file: &str, body: &str) -> Result<()> {
+        self.bytes += body.len();
+        ensure!(
+            self.entries.len() < 4096 && self.bytes <= 64 * 1024 * 1024,
+            "scan exceeds the 4096 file or 64 MiB hashed SARIF limit"
+        );
+        ensure!(
+            sources::valid_relative_path(file),
+            "invalid SARIF artifact path"
+        );
+        self.entries
+            .push((file.to_owned(), source_sha256(body.as_bytes())));
+        Ok(())
+    }
+
+    pub fn attach(
+        self,
+        output: &mut Value,
+        root: &Path,
+        diff: Option<&str>,
+        adapter: &WebSyntax,
+    ) -> Result<()> {
+        ensure!(
+            !self.entries.is_empty(),
+            "hashed SARIF requires at least one selected source file"
+        );
+        let files = sources::files(root, diff, adapter, Reports::default())?;
+        ensure!(
+            files.len() == self.entries.len(),
+            "selected sources changed during scan"
+        );
+        let mut artifacts = vec![];
+        for ((file, hash), (current, _)) in self.entries.into_iter().zip(files) {
+            ensure!(
+                file == current && source_sha256(&sources::read_bytes(&root.join(&file))?) == hash,
+                "source changed during scan"
+            );
+            artifacts.push(json!({"location":{"uri":utf8_percent_encode(&file,PATH).to_string()},"hashes":{"sha-256":hash}}));
+        }
+        output["runs"][0]["artifacts"] = Value::Array(artifacts);
+        Ok(())
+    }
 }

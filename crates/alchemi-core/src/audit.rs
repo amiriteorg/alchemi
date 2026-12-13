@@ -347,12 +347,24 @@ impl Audit {
     }
 }
 
+/// Counts refer to distinct, byte-matched paths across all imported runs.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SarifIntegrity {
+    pub scope: &'static str,
+    pub runs: usize,
+    pub files: usize,
+    pub web_files: usize,
+}
+
 /// Additional evidence attached to a specific set of files, independent of the executable contract.
 #[derive(Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ReviewInputs {
     pub id: String,
     pub revision: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sarif_integrity: Option<SarifIntegrity>,
     pub sarif_reports: usize,
     pub sarif_findings: usize,
     pub comments: usize,

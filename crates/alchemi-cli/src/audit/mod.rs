@@ -651,7 +651,7 @@ pub fn run(args: Args) -> Result<ExitCode> {
         "diagnostic references a missing, excluded or symlinked file"
     );
     let mut report = project.evaluate(&files, changed, issues, external_analyzers)?;
-    if project.runner.is_some() {
+    if project.runner.is_some() || inputs.as_ref().is_some_and(|i| i.sarif_integrity.is_some()) {
         project.check_fresh(&files)?;
     }
     args.analyzers.reviews.check_imports(root, &inputs)?;

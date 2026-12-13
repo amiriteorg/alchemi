@@ -375,3 +375,196 @@ fn review_challenges_reject_stale_mixed_or_invalid_inputs_before_running() {
         .is_empty()
     );
 }
+
+const HASHED: &[&str] = &["--format", "sarif", "--include-source-hashes"];
+const LISTED: &[&str] = &[
+    "--sarif-report",
+    "manifest.sarif",
+    "--sarif-integrity",
+    "listed",
+];
+const WEB: &[&str] = &[
+    "--sarif-report",
+    "manifest.sarif",
+    "--sarif-integrity",
+    "web",
+];
+
+#[test]
+fn empty_result_scans_cover_clean_files_and_bind_the_selected_policy() {
+    let dir = tempdir().unwrap();
+    let p = dir.path();
+    let file = p.join("space # %.mjs");
+    fs::write(&file, b"").unwrap();
+    let log = run(p, "scan", HASHED, 0);
+    assert_eq!(log, run(p, "scan", HASHED, 0));
+    let report: Value = serde_json::from_str(&log).unwrap();
+    assert_eq!(
+        report["runs"][0]["artifacts"],
+        json!([{
+            "location":{"uri":"space%20%23%20%25.mjs"},
+            "hashes":{"sha-256":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}
+        }])
+    );
+    fs::write(p.join("manifest.sarif"), log).unwrap();
+    let plain = json_run(p, "audit", &LISTED[..2], 2);
+    let listed = json_run(p, "audit", LISTED, 2);
+    let web = json_run(p, "audit", WEB, 2);
+    assert_eq!(web["snapshotId"], plain["snapshotId"]);
+    assert!(plain["reviewInputs"].get("sarifIntegrity").is_none());
+    assert_eq!(
+        web["reviewInputs"]["sarifIntegrity"],
+        json!({"scope":"web","files":1,"webFiles":1,"runs":1})
+    );
+    assert_eq!(web["reviewInputs"]["sarifFindings"], 0);
+    let id = web["reviewInputs"]["id"].as_str().unwrap();
+    assert_ne!(id, listed["reviewInputs"]["id"]);
+    assert_ne!(id, plain["reviewInputs"]["id"]);
+    assert!(run(p, "scan", &[LISTED, &["--review-id", id]].concat(), 2).is_empty());
+    assert_eq!(
+        json_run(p, "scan", &[WEB, &["--review-id", id]].concat(), 0),
+        json!([])
+    );
+    fs::write(p.join("new.ts"), "const enabled=true;\n").unwrap();
+    assert_eq!(json_run(p, "scan", LISTED, 0), json!([]));
+    assert!(run(p, "scan", WEB, 2).is_empty());
+    fs::write(file, b"\r\n").unwrap();
+    assert!(run(p, "scan", LISTED, 2).is_empty());
+    assert!(run(p, "audit", LISTED, 2).is_empty());
+}
+
+#[test]
+fn hashed_runs_validate_indexes_paths_digests_and_every_location_locally() {
+    let dir = prepare();
+    let p = dir.path();
+    let data = p.join("manifest.sarif");
+    fs::write(p.join("z.js"), "// PRIVATE_CLEAN_FILE\r\n").unwrap();
+    let hashed = run(p, "scan", HASHED, 1);
+    let mut report: Value = serde_json::from_str(&hashed).unwrap();
+    let location = "/runs/0/results/0/locations/0/physicalLocation/artifactLocation";
+    *report.pointer_mut(location).unwrap() = json!({"index":0});
+    fs::write(&data, report.to_string()).unwrap();
+    let first = json_run(p, "audit", WEB, 2);
+    assert_eq!(first["reviewInputs"]["sarifIntegrity"]["files"], 2);
+    assert_eq!(first["reviewInputs"]["sarifFindings"], 1);
+    let bad = |r: &Value| {
+        fs::write(&data, r.to_string()).unwrap();
+        assert!(run(p, "scan", LISTED, 2).is_empty());
+    };
+    for (key, value) in [
+        (location, json!({"index":0,"uri":"z.js"})),
+        (location, json!({"index":2})),
+        (location, json!({"index":-1})),
+        (location, json!({"index":-2,"uri":"math/sum.ts"})),
+        (location, json!({"uri":"in.sarif"})),
+        ("/runs/0/artifacts", json!([])),
+        (
+            "/runs/0/artifacts/1/location",
+            json!({"uri":"z.js","index":0}),
+        ),
+        ("/runs/0/artifacts/1/location/uri", json!("math/%73um.ts")),
+        (
+            "/runs/0/artifacts/1/location/uri",
+            json!("%2e%2e/PRIVATE_FILE"),
+        ),
+        (
+            "/runs/0/artifacts/1/location/uri",
+            json!("https://example.invalid/PRIVATE_URL"),
+        ),
+        (
+            "/runs/0/artifacts/1/hashes",
+            json!({"sha-1":"PRIVATE_HASH"}),
+        ),
+        ("/runs/0/artifacts/1/hashes/sha-256", json!("PRIVATE_HASH")),
+        ("/runs/0/artifacts/1/hashes/sha-256", json!("0".repeat(64))),
+    ] {
+        let mut r = report.clone();
+        *r.pointer_mut(key).unwrap() = value;
+        bad(&r);
+    }
+    let mut second = report["runs"][0].clone();
+    second["results"] = json!([]);
+    let mut both = report.clone();
+    both["runs"].as_array_mut().unwrap().push(second);
+    fs::write(&data, both.to_string()).unwrap();
+    let checked = json_run(p, "audit", WEB, 2);
+    assert_eq!(checked["reviewInputs"]["sarifIntegrity"]["runs"], 2);
+    assert_eq!(checked["reviewInputs"]["sarifIntegrity"]["files"], 2);
+    let mut conflicting = both.clone();
+    conflicting["runs"][1]["artifacts"][0]["hashes"]["sha-256"] = json!("f".repeat(64));
+    bad(&conflicting);
+    both["runs"][1]["artifacts"].as_array_mut().unwrap().pop();
+    fs::write(&data, both.to_string()).unwrap();
+    json_run(p, "scan", LISTED, 1);
+    assert!(run(p, "scan", WEB, 2).is_empty());
+    *both.pointer_mut(location).unwrap() = json!({"uri":"math/sum.ts"});
+    both["runs"][0]["artifacts"]
+        .as_array_mut()
+        .unwrap()
+        .remove(0);
+    bad(&both);
+    fs::write(&data, hashed).unwrap();
+    fs::write(p.join("z.js"), "// PRIVATE_CLEAN_FILE\n").unwrap();
+    assert!(run(p, "audit", LISTED, 2).is_empty());
+}
+
+#[test]
+fn integrity_cannot_be_inferred_from_empty_or_reexported_reports() {
+    let dir = prepare();
+    let p = dir.path();
+    for args in [
+        vec!["--sarif-integrity", "web"],
+        vec!["--include-source-hashes"],
+        vec![
+            "--format",
+            "sarif",
+            "--include-source-hashes",
+            "--sarif-report",
+            "in.sarif",
+        ],
+        vec!["--sarif-report", "in.sarif", "--sarif-integrity", "web"],
+    ] {
+        assert!(run(p, "scan", &args, 2).is_empty());
+    }
+    let empty = tempdir().unwrap();
+    assert!(run(empty.path(), "scan", HASHED, 2).is_empty());
+    let mut report: Value = serde_json::from_str(SARIF).unwrap();
+    report["runs"][0]["results"] = json!([]);
+    fs::write(p.join("manifest.sarif"), report.to_string()).unwrap();
+    assert!(run(p, "scan", LISTED, 2).is_empty());
+    assert!(run(p, "audit", &[LISTED, &["--draft"]].concat(), 2).is_empty());
+}
+
+#[test]
+fn hashes_apply_before_diff_filtering_and_ignored_targets_never_count() {
+    let dir = checkout();
+    let p = dir.path();
+    fs::write(p.join("new.js"), "// clean\n").unwrap();
+    let full = run(p, "scan", HASHED, 1);
+    let diff = run(p, "scan", &[HASHED, &["--diff", "HEAD"]].concat(), 0);
+    fs::write(p.join("manifest.sarif"), diff).unwrap();
+    json_run(p, "scan", LISTED, 1);
+    assert!(run(p, "scan", WEB, 2).is_empty());
+    fs::write(p.join("manifest.sarif"), full).unwrap();
+    fs::write(p.join(".ignore"), "new.js\n").unwrap();
+    assert!(run(p, "scan", LISTED, 2).is_empty());
+    fs::write(p.join(".ignore"), "").unwrap();
+    git(p, &["update-index", "--assume-unchanged", "math/sum.ts"]);
+    fs::write(p.join("math/sum.ts"), "// replacement\n".repeat(10)).unwrap();
+    assert!(run(p, "scan", &[LISTED, &["--diff", "HEAD"]].concat(), 2).is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn matching_bytes_cannot_authorize_an_excluded_symlink() {
+    let dir = tempdir().unwrap();
+    let p = dir.path();
+    let file = p.join("test.js");
+    fs::write(&file, "// clean\n").unwrap();
+    let log = run(p, "scan", HASHED, 0);
+    fs::write(p.join("manifest.sarif"), log).unwrap();
+    fs::rename(&file, p.join("target.txt")).unwrap();
+    assert!(run(p, "audit", LISTED, 2).is_empty());
+    std::os::unix::fs::symlink("target.txt", &file).unwrap();
+    assert!(run(p, "scan", LISTED, 2).is_empty());
+}

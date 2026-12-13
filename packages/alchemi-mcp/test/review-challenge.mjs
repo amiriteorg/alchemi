@@ -29,7 +29,12 @@ test("review challenges need distinct operator authorization", () => {
   }
 });
 
-test("current overlapping comments and a SARIF blocker share trials without clearing the audit", async t => {
+for (const mode of ["legacy","web"]) {
+  test("overlapping comments and a SARIF blocker share trials without clearing the audit ("+mode+")",
+    t=>checkReviews(t,mode==="web"));
+}
+
+async function checkReviews(t,strict) {
   const dir=mkdtempSync(join(tmpdir(),"alchemi-review-"));
   t.after(()=>rmSync(dir,{recursive:true,force:true}));
   const root=join(dir,"project");
@@ -42,7 +47,7 @@ test("current overlapping comments and a SARIF blocker share trials without clea
   const comments=JSON.parse(readFileSync(fixture("reports/reviews.json"),"utf8"));
   for (const comment of comments) Object.assign(comment,{commit_id:head,path:"src/price.mjs",line:4});
   const github=join(dir,"comments.json"), sarif=join(dir,"report.sarif");
-  const data=readFileSync(fixture("reports/price.sarif"),"utf8").replace("warning","error")
+  const data=readFileSync(fixture(strict?"reports/price-hashed.sarif":"reports/price.sarif"),"utf8").replace("warning","error")
     .replace("Check the discount threshold.","PRIVATE_SCANNER_NOTE");
   writeFileSync(github,JSON.stringify(comments));
   writeFileSync(sarif,data);
@@ -50,7 +55,7 @@ test("current overlapping comments and a SARIF blocker share trials without clea
   t.after(()=>client.close());
   await client.connect(new StdioClientTransport({
     command:process.execPath,stderr:"pipe",args:[script,"--root",root,...config,flag,"--enable-strengthening",
-      "--audit-sarif",sarif,"--audit-github-reviews",github],
+      "--audit-sarif",sarif,...(strict?["--audit-sarif-integrity","web"]:[]),"--audit-github-reviews",github],
   }));
   const call=async(name,args={},failure=false)=>{
     const output=await client.callTool({name,arguments:args},undefined,{timeout:180000});
@@ -67,6 +72,8 @@ test("current overlapping comments and a SARIF blocker share trials without clea
     {snapshotId,reviewId,sarif}]) await call(tool,args,true);
   const report=await call(tool,{snapshotId,reviewId});
   assert.equal(report.review.id,reviewId);
+  assert.deepEqual(audit.reviewInputs.sarifIntegrity,strict?{scope:"web",files:2,webFiles:2,runs:1}:undefined);
+  assert.deepEqual(report.review.sarifIntegrity,audit.reviewInputs.sarifIntegrity);
   assert.equal(report.summary.available,2);
   assert.equal(report.summary.detected,1);
   assert.equal(report.summary.confirmedGaps,1);
@@ -79,6 +86,8 @@ test("current overlapping comments and a SARIF blocker share trials without clea
   assert.ok(valid(report));
   assert.equal(consistentChallenge(report,1,snapshotId,image,suite),false);
   for (const tamper of [
+    r=>r.review.sarifIntegrity={scope:"listed",files:2,webFiles:2,runs:1},
+    ...(strict?[r=>delete r.review.sarifIntegrity]:[]),
     r=>r.review.id="d".repeat(64),r=>r.review.targets.shift(),r=>r.review.targets[0].endLine++,
     r=>r.review.targets[0].trials.pop(),r=>r.review.targets[0].available++,
     r=>r.review.targets[0].evidence="invented",r=>r.trials[0].line=2,
@@ -105,7 +114,16 @@ test("current overlapping comments and a SARIF blocker share trials without clea
   assert.equal(next.snapshotId,snapshotId);
   assert.notEqual(next.reviewInputs.id,reviewId);
   await call(tool,{snapshotId,reviewId},true);
+  if(strict){
+    const testsPath=join(root,"test/price.test.mjs");
+    const original=readFileSync(testsPath,"utf8");
+    writeFileSync(testsPath,original+"\n");
+    await call(tool,{snapshotId,reviewId:next.reviewInputs.id},true);
+    await call("alchemi_audit",{},true);
+    writeFileSync(testsPath,original);
+    assert.equal((await call("alchemi_audit")).reviewInputs.id,next.reviewInputs.id);
+  }
   writeFileSync(join(root,"src/price.mjs"),"// changed\n".repeat(5));
   await call("alchemi_audit",{},true);
   await call(tool,{snapshotId,reviewId:next.reviewInputs.id},true);
-});
+}

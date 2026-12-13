@@ -47,6 +47,7 @@ pub(super) fn load(
         })
         .collect();
     let review = Review {
+        sarif_integrity: inputs.sarif_integrity,
         id: inputs.id.clone(),
         targets,
     };
@@ -199,6 +200,7 @@ mod tests {
             "const a=1+2+3+4+5;\nconst b=a*2;\nconst c=b>4;\nconst d=a/5;".into(),
         )]);
         let mut review = Review {
+            sarif_integrity: None,
             id: "test".into(),
             targets: vec![target(1, 3), target(3, 3), target(3, 4), target(4, 4)],
         };
@@ -230,6 +232,7 @@ mod tests {
         let mut test = target(1, 1);
         test.file = "a.test.mjs".into();
         let mut review = Review {
+            sarif_integrity: None,
             id: "test".into(),
             targets: vec![test, target(1, 1), target(1, 1)],
         };

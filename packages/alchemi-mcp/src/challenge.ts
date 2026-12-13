@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
-import type { Suite, auditReport } from "./audit.js";
+import { sarifIntegrity, type Suite, type auditReport } from "./audit.js";
 import { z } from "zod";
 
 export const challengeLimit = 3;
@@ -21,7 +21,7 @@ const target = z.strictObject({
   priority: z.enum(["review","blocker"]), rule: z.string(), evidence: z.string(),
   available: count.nullable(), trials: z.array(count.max(challengeLimit-1)).max(challengeLimit),
 });
-const review = z.strictObject({ id, targets: z.array(target).max(200) });
+const review = z.strictObject({ id, sarifIntegrity:sarifIntegrity.optional(), targets: z.array(target).max(200) });
 export const challengeReport = z.strictObject({
   review: review.optional(),
   version: z.literal(1), image: z.string(), snapshotId: id, contract: z.literal("external"),
@@ -33,7 +33,7 @@ export const challengeReport = z.strictObject({
 });
 
 type Audit = z.infer<typeof auditReport>;
-export type ReviewContext = { id: string; targets: string[]; outcomes: Set<string> };
+export type ReviewContext = { id: string; integrity?: z.infer<typeof sarifIntegrity>; targets: string[]; outcomes: Set<string> };
 function key(t: Pick<Audit["issues"][number], "file" | "line" | "endLine" | "rule" | "priority" | "evidence">) {
   return JSON.stringify([t.file, t.line, t.endLine, t.rule, t.priority, t.evidence]);
 }
@@ -58,13 +58,13 @@ export function reviewContext(a: Audit): ReviewContext | undefined {
     r.journeys?.forEach((_,i)=>outcomes.add(r.id+" journey "+(i+1)));
     r.api?.forEach((s,i)=>s.steps.forEach((_,j)=>outcomes.add(r.id+" api "+(i+1)+" step "+(j+1))));
   }
-  return {id:inputs.id, targets:targets.map(key).sort(), outcomes};
+  return {id:inputs.id, integrity:inputs.sarifIntegrity, targets:targets.map(key).sort(), outcomes};
 }
 
 function consistentTargets(r: z.infer<typeof challengeReport>, ready: boolean, expected?: ReviewContext) {
   if (!expected || !r.review) return !expected && !r.review;
   const {id, targets} = r.review;
-  if (id!==expected.id || !isDeepStrictEqual(targets.map(key).sort(),expected.targets)) return false;
+  if (!isDeepStrictEqual(r.review.sarifIntegrity,expected.integrity) || id!==expected.id || !isDeepStrictEqual(targets.map(key).sort(),expected.targets)) return false;
   const seen = new Set<number>();
   let total = 0;
   for (const t of targets) {

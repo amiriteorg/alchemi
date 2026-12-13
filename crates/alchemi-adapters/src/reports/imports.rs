@@ -6,14 +6,15 @@ use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Deserialize)]
-struct Sarif {
+struct Sarif<A> {
     version: String,
-    runs: Vec<Run>,
+    runs: Vec<Run<A>>,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Run {
+struct Run<A> {
+    artifacts: Option<A>,
     tool: Tool,
     results: Vec<Hit>,
     #[serde(default)]
@@ -99,8 +100,104 @@ struct Physical {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Artifact {
-    uri: String,
+    uri: Option<String>,
     uri_base_id: Option<String>,
+    // Legacy imports ignore indexes and require explicit URIs.
+    index: Option<serde_json::Value>,
+}
+
+#[derive(Deserialize)]
+struct FileRecord {
+    location: Artifact,
+    hashes: Hashes,
+}
+
+#[derive(Deserialize)]
+struct Hashes {
+    #[serde(rename = "sha-256")]
+    sha256: String,
+}
+
+struct ArtifactTable {
+    paths: Vec<String>,
+    hashes: BTreeMap<String, String>,
+}
+
+impl Artifact {
+    fn check_base(&self) -> Result<()> {
+        ensure!(
+            matches!(self.uri_base_id.as_deref(), None | Some("%SRCROOT%")),
+            "unsupported SARIF URI base"
+        );
+        Ok(())
+    }
+
+    fn index(&self) -> Result<Option<usize>> {
+        match &self.index {
+            None => Ok(None),
+            Some(v) if v.as_i64() == Some(-1) => Ok(None),
+            Some(v) => v
+                .as_u64()
+                .and_then(|i| usize::try_from(i).ok())
+                .map(Some)
+                .context("invalid SARIF artifact index"),
+        }
+    }
+}
+
+impl ArtifactTable {
+    fn new(records: Vec<FileRecord>, normalize: &impl Fn(&str) -> Result<String>) -> Result<Self> {
+        ensure!(
+            !records.is_empty(),
+            "expected SARIF artifacts with SHA-256 hashes"
+        );
+        let mut paths = Vec::new();
+        let mut hashes = BTreeMap::new();
+        for row in records {
+            row.location.check_base()?;
+            ensure!(
+                row.location.index()?.is_none_or(|i| i == paths.len()),
+                "inconsistent SARIF artifact index"
+            );
+            let path = normalize(
+                row.location
+                    .uri
+                    .as_deref()
+                    .context("missing SARIF artifact URI")?,
+            )?;
+            let hash = row.hashes.sha256;
+            ensure!(
+                hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()),
+                "invalid SARIF SHA-256"
+            );
+            ensure!(
+                hashes
+                    .insert(path.clone(), hash.to_ascii_lowercase())
+                    .is_none(),
+                "duplicate SARIF artifact"
+            );
+            paths.push(path);
+        }
+        Ok(Self { paths, hashes })
+    }
+
+    fn resolve(
+        &self,
+        location: &Artifact,
+        normalize: &impl Fn(&str) -> Result<String>,
+    ) -> Result<String> {
+        let path = location.uri.as_deref().map(normalize).transpose()?;
+        if let Some(i) = location.index()? {
+            let indexed = self.paths.get(i).context("invalid SARIF artifact index")?;
+            ensure!(
+                path.as_ref().is_none_or(|p| p == indexed),
+                "SARIF artifact URI and index disagree"
+            );
+            return Ok(indexed.clone());
+        }
+        path.filter(|p| self.hashes.contains_key(p))
+            .context("SARIF finding lacks a hashed artifact in its run")
+    }
 }
 
 #[derive(Deserialize)]
@@ -163,13 +260,44 @@ impl Reports {
         data: &str,
         normalize_uri: impl Fn(&str) -> Result<String>,
     ) -> Result<usize> {
-        let log: Sarif = decode(data)?;
+        self.read_sarif(
+            decode::<Sarif<serde::de::IgnoredAny>>(data)?,
+            &normalize_uri,
+            |_| Ok(None),
+        )
+        .map(|(count, _)| count)
+    }
+
+    /// Keep a distinct manifest per run. A separate run cannot vouch for a location.
+    pub fn hashed_sarif(
+        &mut self,
+        data: &str,
+        normalize: impl Fn(&str) -> Result<String>,
+    ) -> Result<(usize, Vec<BTreeMap<String, String>>)> {
+        self.read_sarif(
+            decode::<Sarif<Vec<FileRecord>>>(data)?,
+            &normalize,
+            |files| {
+                ArtifactTable::new(files.context("missing SARIF artifact list")?, &normalize)
+                    .map(Some)
+            },
+        )
+    }
+
+    fn read_sarif<A>(
+        &mut self,
+        log: Sarif<A>,
+        normalize_uri: &impl Fn(&str) -> Result<String>,
+        table: impl Fn(Option<A>) -> Result<Option<ArtifactTable>>,
+    ) -> Result<(usize, Vec<BTreeMap<String, String>>)> {
+        let mut manifests = vec![];
         ensure!(
             log.version == "2.1.0" && !log.runs.is_empty(),
             "expected SARIF 2.1.0 with runs"
         );
         let before = self.total;
         for run in log.runs {
+            let artifacts = table(run.artifacts)?;
             ensure!(
                 run.external_property_file_references.is_none()
                     && run.original_uri_base_ids.is_none(),
@@ -250,17 +378,22 @@ impl Reports {
                 );
                 for location in result.locations {
                     let loc = location.physical_location;
-                    ensure!(
-                        matches!(
-                            loc.artifact_location.uri_base_id.as_deref(),
-                            None | Some("%SRCROOT%")
-                        ),
-                        "unsupported SARIF URI base"
-                    );
+                    let location = loc.artifact_location;
+                    location.check_base()?;
+                    let path = if let Some(table) = &artifacts {
+                        table.resolve(&location, normalize_uri)?
+                    } else {
+                        normalize_uri(
+                            location
+                                .uri
+                                .as_deref()
+                                .context("missing SARIF location URI")?,
+                        )?
+                    };
                     let (severity, detail) = priority(level, score)?;
                     self.add(
                         Match {
-                            path: loc.artifact_location.uri,
+                            path,
                             start: loc.region.start_line,
                             end: loc.region.end_line.unwrap_or(loc.region.start_line),
                             rule: format!("sarif.{key}.{id}"),
@@ -268,14 +401,21 @@ impl Reports {
                             severity,
                             title: "Review an imported SARIF finding",
                             evidence: format!("{name} reported {id} ({detail})."),
-                            impact: "Reproduce the finding on this revision. SARIF freshness is unverified.",
+                            impact: if artifacts.is_some() {
+                                "Check the finding independently. Matching file hashes cannot confirm a defect."
+                            } else {
+                                "Reproduce the finding on this revision. SARIF freshness is unverified."
+                            },
                         },
-                        &normalize_uri,
+                        &|path| Ok(path.to_owned()),
                     )?;
                 }
             }
+            if let Some(table) = artifacts {
+                manifests.push(table.hashes);
+            }
         }
-        Ok(self.total - before)
+        Ok((self.total - before, manifests))
     }
 
     pub fn github(

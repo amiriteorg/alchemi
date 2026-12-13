@@ -1,0 +1,51 @@
+{
+  "version": "2.1.0",
+  "runs": [
+    {
+      "tool": {
+        "driver": {
+          "name": "Example review"
+        }
+      },
+      "results": [
+        {
+          "ruleId": "pricing/boundary",
+          "level": "warning",
+          "message": {
+            "text": "Check the discount threshold."
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "src/price.mjs"
+                },
+                "region": {
+                  "startLine": 4
+                }
+              }
+            }
+          ]
+        }
+      ],
+      "artifacts": [
+        {
+          "location": {
+            "uri": "src/price.mjs"
+          },
+          "hashes": {
+            "sha-256": "ee8739e89d52c43b36dbf6f4fe2371d08650a6f43ed1d083a30c6a67da56e67d"
+          }
+        },
+        {
+          "location": {
+            "uri": "test/price.test.mjs"
+          },
+          "hashes": {
+            "sha-256": "de57da5387fec7c790f4d7300d22bb1b64ee8797d3bc922166c08be43fe7c854"
+          }
+        }
+      ]
+    }
+  ]
+}

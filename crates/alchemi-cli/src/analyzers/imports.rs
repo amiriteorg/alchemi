@@ -1,7 +1,10 @@
-use super::{Reviews, relative};
+use super::{Integrity, Reviews, relative};
 use crate::sources::{self, git};
-use alchemi_adapters::reports::Reports;
-use alchemi_core::{audit::ReviewInputs, fingerprint};
+use alchemi_adapters::{AnalyzerAdapter, WebSyntax, reports::Reports};
+use alchemi_core::{
+    audit::{ReviewInputs, SarifIntegrity},
+    fingerprint, source_sha256,
+};
 use anyhow::{Context, Result, ensure};
 use percent_encoding::percent_decode_str;
 use std::{
@@ -89,6 +92,58 @@ fn check_blobs(root: &Path, head: &str, paths: &[&str]) -> Result<()> {
     Ok(())
 }
 
+// Merge only after every run has independently accounted for all its locations.
+fn integrity(
+    mode: Integrity,
+    manifests: Vec<BTreeMap<String, String>>,
+    inventory: &BTreeSet<String>,
+) -> Result<(SarifIntegrity, BTreeMap<String, String>)> {
+    let adapter = WebSyntax::default();
+    let runs = manifests.len();
+    let entries = manifests.iter().map(BTreeMap::len).sum::<usize>();
+    ensure!(
+        runs > 0 && entries <= 4096,
+        "expected at most 4096 SARIF artifacts across runs"
+    );
+    let web = if mode == Integrity::Web {
+        let files = inventory
+            .iter()
+            .filter(|file| adapter.supports(file))
+            .collect::<Vec<_>>();
+        ensure!(!files.is_empty(), "web integrity requires web sources");
+        files
+    } else {
+        vec![]
+    };
+    let mut expected = BTreeMap::new();
+    for manifest in manifests {
+        ensure!(
+            manifest.len() >= web.len() && web.iter().all(|p| manifest.contains_key(*p)),
+            "SARIF run omits current web sources"
+        );
+        for (path, hash) in manifest {
+            ensure!(
+                expected.get(&path).is_none_or(|old| old == &hash),
+                "conflicting SARIF artifact hashes"
+            );
+            expected.insert(path, hash);
+        }
+    }
+    let scope = match mode {
+        Integrity::Listed => "listed",
+        Integrity::Web => "web",
+    };
+    Ok((
+        SarifIntegrity {
+            scope,
+            runs,
+            files: expected.len(),
+            web_files: expected.keys().filter(|p| adapter.supports(p)).count(),
+        },
+        expected,
+    ))
+}
+
 impl Reviews {
     pub(super) fn imports(
         &self,
@@ -100,6 +155,7 @@ impl Reviews {
         }
         ensure!(self.sarif_report.len() <= 8, "at most eight SARIF reports");
         let mut hashes = vec![String::from("alchemi/review-inputs/v1")];
+        let mut manifests = vec![];
         let mut sarif_findings = 0;
         let mut seen = BTreeSet::new();
         for path in &self.sarif_report {
@@ -113,9 +169,18 @@ impl Reviews {
                 "duplicate SARIF report"
             );
             hashes.push(digest);
-            sarif_findings += reports
-                .sarif(&data, |raw| uri(root, raw))
-                .context("invalid SARIF report")?;
+            let normalize = |raw: &str| uri(root, raw);
+            if self.sarif_integrity.is_some() {
+                let (count, runs) = reports
+                    .hashed_sarif(&data, normalize)
+                    .context("invalid hashed SARIF report")?;
+                manifests.extend(runs);
+                sarif_findings += count;
+            } else {
+                sarif_findings += reports
+                    .sarif(&data, normalize)
+                    .context("invalid SARIF report")?;
+            }
         }
         let mut revision_id = None;
         let mut comments = 0;
@@ -135,9 +200,23 @@ impl Reviews {
             revision_id = Some(head);
         }
         let inventory: BTreeSet<_> = sources::inventory(root)?.into_iter().collect();
+        let (sarif_integrity, expected) = if let Some(mode) = self.sarif_integrity {
+            let (summary, expected) = integrity(mode, manifests, &inventory)?;
+            hashes.push(fingerprint(["sarif-integrity/v1", summary.scope]));
+            (Some(summary), expected)
+        } else {
+            (None, BTreeMap::new())
+        };
+        let mut targets: BTreeMap<_, _> = reports
+            .imported_targets()
+            .map(|(f, end, github)| (f, (end, github)))
+            .collect();
+        for path in expected.keys() {
+            targets.entry(path.as_str()).or_insert((0, false));
+        }
         let mut bytes = 0;
         let mut reviewed = vec![];
-        for (file, end, github) in reports.imported_targets() {
+        for (file, (end, github)) in targets {
             ensure!(
                 inventory.contains(file) && sources::valid_relative_path(file),
                 "missing or excluded review target"
@@ -149,6 +228,12 @@ impl Reviews {
                 end <= body.lines().count(),
                 "review range exceeds current file"
             );
+            if let Some(hash) = expected.get(file) {
+                ensure!(
+                    &source_sha256(body.as_bytes()) == hash,
+                    "SARIF artifact differs from checkout. Regenerate the report"
+                );
+            }
             hashes.push(fingerprint([file, &body]));
             if github {
                 reviewed.push(file)
@@ -160,6 +245,7 @@ impl Reviews {
         Ok(Some(ReviewInputs {
             id: fingerprint(hashes.iter().map(String::as_str)),
             revision: revision_id,
+            sarif_integrity,
             sarif_reports: self.sarif_report.len(),
             sarif_findings,
             comments,

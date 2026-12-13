@@ -9,7 +9,7 @@ The default scan checks JavaScript, TypeScript, JSX, and TSX locally with Tree-s
 | What you have | Where to start |
 | --- | --- |
 | Source code or a Git diff | [Scan local changes](#try-it) and [combine existing reports](#combine-existing-reports). |
-| SARIF or GitHub review comments | [Group findings by line](#review-sarif-and-github-comments-together) and [challenge tests at the reviewed lines](#challenge-tests-at-review-locations). |
+| SARIF or GitHub review comments | [Match source files](#match-sarif-to-the-checkout), [group findings by line](#review-sarif-and-github-comments-together) and [challenge tests at the reviewed lines](#challenge-tests-at-review-locations). |
 | A generated site with no test plan | [Explore pages and controls](#explore-a-site-without-a-contract) on phone and desktop. |
 | A product brief, checklist or README | [Audit](#audit-a-generated-project) the [original promises](#audit-the-original-checklist) and [documented calls](#check-readme-examples). |
 | Correct return values but corrupted caller data | [Check for changes to arguments](#check-for-changes-to-arguments) and verify a fix. |
@@ -1035,7 +1035,10 @@ The audit tool returns IDs in place of free-form requirement titles. Paths, expo
 For imported [review evidence](#review-sarif-and-github-comments-together),
 start the server with `--audit-sarif /absolute/path/to/code.sarif`
 (repeat up to eight times), `--audit-github-reviews /absolute/path/to/comments.json`
-or both. To pin the inputs, add `--audit-review-id ID` from the previous audit.
+or both. With SARIF, set `--audit-sarif-integrity web` or
+`--audit-sarif-integrity listed` at startup to require
+[matching file hashes](#match-sarif-to-the-checkout) throughout that session.
+To pin the inputs, add `--audit-review-id ID` from the previous audit.
 By default these settings apply only to `alchemi_audit`. Paths stay fixed at
 startup. Keep repair, ordinary challenges and comparison in separate sessions.
 
@@ -1210,7 +1213,14 @@ jq --arg head "$(git -C "$project" rev-parse HEAD)" '
   --format html > review.html
 ```
 
-Open **Findings** and choose **Show shared lines** when available.
+Open **Findings**. When multiple sources appear, select one under
+**All results → Source** or search by tool name. Expand a review row to
+read its rule ID and suggested next step. Blockers open automatically.
+Printing includes all findings, even when a filter is active.
+
+![The pricing demo groups synthetic CodeRabbit, Greptile and SARIF reports on line four. Both web files matched their recorded hashes.](assets/review-audit.png)
+
+Choose **Show shared lines** when available.
 The filter groups findings from different sources with the same file and
 starting line. Use the original rule or comment number to investigate
 each claim. A shared location alone cannot confirm a defect. Add a
@@ -1218,7 +1228,7 @@ each claim. A shared location alone cannot confirm a defect. Add a
 
 | Input | Scope and effect |
 | --- | --- |
-| `--sarif-report FILE` | Repeat up to eight times. Each physical location needs a local file URI and a one-based start line. Error levels and rule security scores of at least 7 block an audit. Scores of at least 9 are critical. Warning, note and none levels otherwise prompt review. |
+| `--sarif-report FILE` | Repeat up to eight times. Each physical location needs a one-based start line and a local file URI. With integrity enabled, a run-local artifact index can supply the URI. Error levels and rule security scores of at least 7 block an audit. Scores of at least 9 are critical. Warning, note and none levels otherwise prompt review. |
 | `--github-reviews FILE` | One array of current, top-level, right-side inline comments. Recognizes CodeRabbit and Greptile bot logins. Other authors share a generic label. Comments always prompt review. |
 
 Both flags also work with `scan`. Scan exits 1 for any finding, including a
@@ -1237,12 +1247,53 @@ reviewed revision, report and location counts, comment count and
 changes affect this ID independently of the executable `snapshotId`.
 On subsequent `audit` or `scan` runs, pass `--review-id ID` with the same
 imports in the same order. A changed input or referenced file exits 2.
-This covers the supplied SARIF and GitHub evidence only. Files with no
-reported location can change undetected, including when a report is empty.
+By default, changes to files without a reported location can go undetected,
+including when a report is empty.
 
 Comments, snippets, raw tool messages and suggestions are omitted.
 Paths, tool and rule IDs, comment numbers and Git revisions remain visible.
 See [supported inputs and limits](docs/decisions/0017-review-inputs.md).
+
+### Match SARIF to the checkout
+
+A review can point to the right line in the wrong version of a file. If the
+scanner recorded SHA-256 hashes when it ran, require a local match on the
+**first** import. This works even when the report has zero findings.
+
+```sh
+report=$(mktemp)
+./target/release/alchemi scan fixtures/review-pricing \
+  --format sarif --include-source-hashes > "$report"
+./target/release/alchemi audit fixtures/review-pricing \
+  --sarif-report "$report" --sarif-integrity web --format json
+```
+
+The scan exits **0**. The static audit matches both files and exits **2**
+with verdict `incomplete` because the pricing example has yet to run.
+See `reviewInputs.sarifIntegrity` for the scope, run count, unique files
+and web file count. For a report with a location, try
+[the hashed pricing fixture](fixtures/reports/price-hashed.sarif).
+
+Add one of these options to `scan`, `audit`, `challenge` or `strengthen`
+with `--sarif-report`. Repeat the same choice when pinning a review ID.
+
+| Option | Required in each SARIF run |
+| --- | --- |
+| `--sarif-integrity listed` | A nonempty artifact list with matching hashes for every listed file, including every finding location. Other files may change. |
+| `--sarif-integrity web` | All of the above plus every visible JS, JSX, TS, TSX, MJS, CJS, MTS and CTS file, including tests. Requires at least one such file. |
+
+A missing or mismatched hash, excluded target or incomplete file list exits
+**2** without a report or patch. A new web source invalidates a `web`
+import. The normal inventory and ignore rules apply. Matching bytes alone
+cannot establish who produced the report, what the scanner checked or
+whether a finding is correct.
+
+`--include-source-hashes` works only on built-in SARIF scans. It records
+paths and hashes even for clean files, so keep the export private. With
+`--diff` it covers only the selected sources. If an external tool omits
+hashes, regenerate its report on the current checkout and leave integrity
+off. Adding today's hashes to an old report would hide stale results.
+See [artifact format and limits](docs/decisions/0023-sarif-integrity.md).
 
 ### Challenge tests at review locations
 
@@ -1260,7 +1311,7 @@ verified test patch for inspection. Neither edits the checkout.
 ```sh
 pricing_review() {
   ./target/release/alchemi "$1" fixtures/review-pricing \
-    --sarif-report fixtures/reports/price.sarif --limit 1 \
+    --sarif-report fixtures/reports/price-hashed.sarif --sarif-integrity web --limit 1 \
     --sandbox-image "$ALCHEMI_SANDBOX_IMAGE" --docker-socket "$ALCHEMI_DOCKER_SOCKET" \
     --format "$2"
 }

@@ -8,6 +8,11 @@ function showLocations(original,current,openTrial) {
   const sampled=review.targets.filter(t=>t.trials.length).length;
   panel.append(el("h2","Review locations"),
     el("p",sampled+" of "+review.targets.length+" sampled · Review findings remain open. Testing a change cannot confirm or dismiss a finding.","muted"));
+  if(review.sarifIntegrity){
+    const proof=review.sarifIntegrity;
+    const scope=proof.scope==="web"?"All current web sources included":"Listed files only";
+    panel.append(el("p","SHA-256 matched · "+count(proof.files,"file")+" · "+scope,"mono"));
+  }
   for(const t of review.targets){
     const row=el("article",""),head=el("div","","row");
     const location=t.file+":"+t.line+(t.endLine===t.line?"":"–"+t.endLine);

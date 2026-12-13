@@ -89,3 +89,55 @@ test("an audit projects independent sources, checks shared lines and rejects sta
   assert.equal(stale.isError, true);
   assert.doesNotMatch(JSON.stringify(stale),/PRIVATE_|comment #/);
 });
+
+test("operator-selected integrity checks include clean files on the first audit", async t => {
+  const dir=mkdtempSync(join(tmpdir(),"alchemi-hashes-"));
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const root=join(dir,"root"), report=join(dir,"scan.sarif");
+  mkdirSync(root);
+  const log=JSON.parse(fixture("reports/price-hashed.sarif"));
+  log.runs[0].results=[];
+  writeFileSync(report,JSON.stringify(log));
+  for (const file of ["src/price.mjs","test/price.test.mjs"]) {
+    mkdirSync(join(root,file.split("/")[0]));
+    writeFileSync(join(root,file),fixture("review-pricing/"+file));
+  }
+  const git=(...args)=>execFileSync("git",args,{cwd:root,env:{PATH:process.env.PATH}});
+  git("init","-q");
+  git("add",".");
+  git("-c","user.name=Tests","-c","user.email=test@example.invalid","-c","commit.gpgSign=false","commit","-qm","fixture");
+  for (const flags of [["--audit-sarif-integrity","web"],["--audit-sarif",report,"--audit-sarif-integrity","off"]]) {
+    const result=spawnSync(process.execPath,[script,"--root",root,...flags],{encoding:"utf8"});
+    assert.equal(result.status,2);
+    assert.match(result.stderr,/--audit-sarif-integrity/);
+  }
+  const client=new Client({name:"clean-report",version:"1"});
+  t.after(()=>client.close());
+  await client.connect(new StdioClientTransport({
+    command:process.execPath,stderr:"pipe",
+    args:[script,"--root",root,"--audit-sarif",report,"--audit-sarif-integrity","web"],
+  }));
+  const audit=(args={})=>client.callTool({name:"alchemi_audit",arguments:args});
+  assert.equal((await audit({sarifIntegrity:"listed"})).isError,true);
+  const output=await audit();
+  assert.ok(!output.isError,JSON.stringify(output.content));
+  for (const row of log.runs[0].artifacts) assert.ok(!JSON.stringify(output).includes(row.hashes["sha-256"]));
+  const result=output.structuredContent;
+  assert.equal(result.verdict,"incomplete");
+  assert.deepEqual(result.reviewInputs.sarifIntegrity,{scope:"web",files:2,webFiles:2,runs:1});
+  assert.equal(consistentReviews(result,1,false,"web"),true);
+  assert.equal(consistentReviews(result,1,false,"listed"),false);
+  assert.equal(consistentReviews(result,1,false),false);
+  for (const patch of [{files:1},{webFiles:0},{webFiles:3,files:3},{runs:0}]) {
+    const changed=structuredClone(result);
+    Object.assign(changed.reviewInputs.sarifIntegrity,patch);
+    assert.equal(consistentReviews(changed,1,false,"web"),false);
+  }
+  const file=join(root,"test/price.test.mjs"), original=fixture("review-pricing/test/price.test.mjs");
+  writeFileSync(file,original+"\n");
+  assert.equal((await audit()).isError,true);
+  writeFileSync(file,original);
+  assert.equal((await audit()).structuredContent.reviewInputs.id,result.reviewInputs.id);
+  writeFileSync(join(root,"added.ts"),"");
+  assert.equal((await audit()).isError,true);
+});

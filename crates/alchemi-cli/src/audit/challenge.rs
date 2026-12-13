@@ -268,6 +268,9 @@ impl Experiment {
 pub(super) fn print_review(out: &mut impl Write, report: &Report) -> Result<()> {
     if let Some(review) = &report.review {
         writeln!(out, "Review inputs   {}", review.id)?;
+        if let Some(proof) = review.sarif_integrity {
+            super::render::integrity(out, proof)?;
+        }
         writeln!(
             out,
             "Trials measure the tests. They cannot confirm or dismiss a review finding."

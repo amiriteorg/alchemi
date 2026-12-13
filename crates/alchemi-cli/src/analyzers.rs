@@ -29,8 +29,19 @@ pub struct Analyzers {
     pub reviews: Reviews,
 }
 
+#[derive(Clone, Copy, PartialEq, clap::ValueEnum)]
+enum Integrity {
+    /// Match all artifacts in every supplied run, including files without findings.
+    Listed,
+    /// Also require every run to list every web source in the current inventory.
+    Web,
+}
+
 #[derive(Args)]
 pub struct Reviews {
+    /// Require SHA-256 hashes and check them against the local checkout.
+    #[arg(long, value_enum, requires = "sarif_report")]
+    sarif_integrity: Option<Integrity>,
     /// Merge up to eight SARIF 2.1.0 exports, one path per option.
     #[arg(long, value_name = "SARIF")]
     sarif_report: Vec<PathBuf>,

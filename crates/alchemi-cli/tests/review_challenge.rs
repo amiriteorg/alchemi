@@ -194,3 +194,31 @@ fn python_tests_retain_their_identity_on_reviewed_dependency_lines() {
         r["trials"][0]["runs"][1]["suiteId"]
     );
 }
+
+#[test]
+#[ignore = "uses the pinned Node image"]
+fn changes_outside_review_locations_prevent_strict_trials_and_patch_output() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    for file in ["src/price.mjs", "test/price.test.mjs", "alchemi.audit.json"] {
+        fs::create_dir_all(root.join(file).parent().unwrap()).unwrap();
+        fs::copy(fixture("review-pricing").join(file), root.join(file)).unwrap();
+    }
+    let report = fixture("reports/price-hashed.sarif");
+    let inputs = [
+        "--sarif-report",
+        report.to_str().unwrap(),
+        "--sarif-integrity",
+        "web",
+        "--limit",
+        "1",
+        "--format",
+    ];
+    let file = root.join("test/price.test.mjs");
+    let mut original = fs::read(&file).unwrap();
+    original.push(b'\n');
+    fs::write(file, original).unwrap();
+    for (op, format) in [("challenge", "json"), ("strengthen", "patch")] {
+        assert!(run(root, op, NODE, &[&inputs[..], &[format]].concat(), 2).is_empty());
+    }
+}

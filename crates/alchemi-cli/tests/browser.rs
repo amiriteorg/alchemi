@@ -300,3 +300,57 @@ fn audit_viewer_renders_with_its_content_security_policy() {
         assert_eq!(journey["blockedRequests"], 0);
     }
 }
+
+#[test]
+#[ignore = "checks the imported review filter in isolated Chromium"]
+fn audit_viewer_filters_by_source_and_keeps_integrity_visible() {
+    let source = tempdir().unwrap();
+    let dir = tempdir().unwrap();
+    fs::write(
+        source.path().join("sum.ts"),
+        include_str!("../../../fixtures/math/sum.ts"),
+    )
+    .unwrap();
+    let scan = Command::new(env!("CARGO_BIN_EXE_alchemi"))
+        .arg("scan")
+        .arg(source.path())
+        .args(["--format", "sarif", "--include-source-hashes"])
+        .output()
+        .unwrap();
+    assert_eq!(scan.status.code(), Some(1));
+    let report = source.path().join("scan.sarif");
+    // A long producer name must not expand the mobile toolbar's grid track.
+    let mut synthetic: Value = serde_json::from_slice(&scan.stdout).unwrap();
+    synthetic["runs"][0]["tool"]["driver"]["name"] = json!("Alchemi.".repeat(10));
+    fs::write(&report, synthetic.to_string()).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_alchemi"))
+        .arg("audit")
+        .arg(source.path())
+        .arg("--sarif-report")
+        .arg(&report)
+        .args(["--sarif-integrity", "web", "--format", "html"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    fs::write(dir.path().join("index.html"), output.stdout).unwrap();
+    save(
+        dir.path(),
+        &json!({"version":1,"requirements":[{"id":"SOURCE","title":"Review by source","journeys":[
+            {"page":"index.html","viewport":"mobile",
+             "steps":[{"action":"click","id":"section-1"},{"action":"click","id":"status"},
+               {"action":"press","key":"ArrowDown"},{"action":"press","key":"ArrowDown"},
+               {"action":"press","key":"ArrowDown"},{"action":"press","key":"ArrowDown"},
+               {"action":"press","key":"ArrowDown"},{"action":"press","key":"Enter"}],
+             "expect":[{"id":"results-1","text":"Findings (1)"},{"id":"integrity","text":"SHA-256 matched"}]},
+            {"page":"index.html","viewport":"desktop",
+             "steps":[{"action":"click","id":"section-1"},{"action":"fill","id":"query","value":"SARIF · Alchemi"}],
+             "expect":[{"id":"results-1","text":"Findings (1)"}]}
+        ]}]}),
+    );
+    let result = audit(dir.path(), true, 0);
+    for journey in result["requirements"][0]["journeys"].as_array().unwrap() {
+        assert_eq!(journey["accessibility"], json!([]));
+        assert_eq!(journey["overflowPx"], 0);
+        assert_eq!(journey["blockedRequests"], 0);
+    }
+}

@@ -122,6 +122,11 @@ impl VerifiedPatch {
     }
 }
 
+/// Standard raw-byte digest for SARIF artifact hashes.
+pub fn source_sha256(source: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(source))
+}
+
 /// Length prefixes distinguish e.g. ["ab", "c"] from ["a", "bc"].
 pub fn fingerprint<'a>(parts: impl IntoIterator<Item = &'a str>) -> String {
     let mut digest = Sha256::new();

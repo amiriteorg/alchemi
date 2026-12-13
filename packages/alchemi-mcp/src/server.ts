@@ -23,6 +23,7 @@ const { values } = parseArgs({
     "enable-review-challenges": { type: "boolean" },
     "enable-challenges": { type: "boolean" },
     "enable-repairs": { type: "boolean" },
+    "audit-sarif-integrity": { type: "string" },
     "audit-sarif": { type: "string", multiple: true },
     "audit-review-id": { type: "string" },
     "audit-github-reviews": { type: "string" },
@@ -107,6 +108,14 @@ const github = values["audit-github-reviews"];
 const imports = !!sarif.length || github !== undefined;
 const reviewId = values["audit-review-id"];
 const reviewArgs = sarif.flatMap(file=>["--sarif-report",file]);
+const integrity = values["audit-sarif-integrity"];
+if (integrity !== undefined) {
+  if (!sarif.length || !["listed","web"].includes(integrity)) {
+    console.error("Supply --audit-sarif-integrity listed or web with --audit-sarif.");
+    process.exit(2);
+  }
+  reviewArgs.push("--sarif-integrity",integrity);
+}
 if (github) reviewArgs.push("--github-reviews",github);
 if (reviewChallenges && (!imports || values["enable-challenges"])) {
   console.error("Use --enable-review-challenges with review inputs and omit --enable-challenges.");
@@ -287,7 +296,7 @@ server.registerTool("alchemi_audit", {
   const expectedCode = { passed: 0, failed: 1, incomplete: 2 }[result.verdict];
   const expectedImage = auditSpec ? sandboxImage ?? null : null;
   if ((reviewId && result.reviewInputs?.id !== reviewId) ||
-      !consistentReviews(result, sarif.length, github !== undefined) ||
+      !consistentReviews(result, sarif.length, github !== undefined, integrity) ||
       Boolean(result.examples) !== Boolean(auditExamples) ||
       Boolean(result.checklist) !== Boolean(auditChecklist) || !consistentChecks(result) || code !== expectedCode || result.image !== expectedImage ||
       (auditSpec && result.contract !== "external") || (!expectedImage && result.verdict === "passed")) {

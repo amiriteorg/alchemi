@@ -58,6 +58,9 @@ enum Command {
         diff: Option<String>,
         #[arg(long, value_enum, default_value = "json")]
         format: Format,
+        /// Include SHA-256 for all selected sources in a built-in SARIF scan.
+        #[arg(long)]
+        include_source_hashes: bool,
         #[command(flatten)]
         analyzers: analyzers::Analyzers,
     },
@@ -93,7 +96,8 @@ fn run() -> Result<ExitCode> {
             diff,
             format,
             analyzers,
-        } => scan(path, diff, format, analyzers),
+            include_source_hashes,
+        } => scan(path, diff, format, analyzers, include_source_hashes),
     }
 }
 
@@ -102,7 +106,14 @@ fn scan(
     diff: Option<String>,
     format: Format,
     analyzers: analyzers::Analyzers,
+    include_source_hashes: bool,
 ) -> Result<ExitCode> {
+    anyhow::ensure!(
+        !include_source_hashes
+            || (matches!(format, Format::Sarif) && analyzers.selected().is_empty()),
+        "--include-source-hashes requires a built-in --format sarif scan without external analyzers"
+    );
+    let mut artifacts = include_source_hashes.then(report::Artifacts::default);
     let root = path
         .canonicalize()
         .with_context(|| format!("cannot open {}", path.display()))?;
@@ -122,6 +133,9 @@ fn scan(
         }
         let source =
             sources::read(&root.join(&file)).with_context(|| format!("cannot read {file:?}"))?;
+        if let Some(manifest) = &mut artifacts {
+            manifest.add(&file, &source)?;
+        }
         findings.extend(
             adapter
                 .analyze(&file, &source, &config)
@@ -135,7 +149,21 @@ fn scan(
     let mut stdout = io::stdout().lock();
     match format {
         Format::Json => serde_json::to_writer_pretty(&mut stdout, &findings)?,
-        Format::Sarif => serde_json::to_writer_pretty(&mut stdout, &report::sarif(&findings))?,
+        Format::Sarif => {
+            let mut output = report::sarif(&findings);
+            if let Some(manifest) = artifacts {
+                manifest.attach(&mut output, &root, diff.as_deref(), &adapter)?;
+                // Keep the report importable including its trailing newline.
+                let data = serde_json::to_vec_pretty(&output)?;
+                anyhow::ensure!(
+                    data.len() < 2 * 1024 * 1024,
+                    "hashed SARIF exceeds the 2 MiB import limit"
+                );
+                stdout.write_all(&data)?;
+            } else {
+                serde_json::to_writer_pretty(&mut stdout, &output)?;
+            }
+        }
     }
     writeln!(stdout)?;
     Ok(if findings.is_empty() {

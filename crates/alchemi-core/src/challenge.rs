@@ -154,6 +154,8 @@ pub struct ReviewTarget {
 
 #[derive(Clone, PartialEq, Eq, Serialize)]
 pub struct Review {
+    #[serde(rename = "sarifIntegrity", skip_serializing_if = "Option::is_none")]
+    pub sarif_integrity: Option<crate::audit::SarifIntegrity>,
     pub id: String,
     pub targets: Vec<ReviewTarget>,
 }

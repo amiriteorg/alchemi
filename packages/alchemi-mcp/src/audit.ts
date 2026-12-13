@@ -59,6 +59,11 @@ const table = z.strictObject({
   cells: z.array(z.strictObject({row:position, positions:z.array(position).min(1).max(8)})).min(1).max(32),
 });
 
+export const sarifIntegrity = z.strictObject({
+  scope:z.enum(["listed","web"]), runs:count.positive().max(4096),
+  files:count.positive().max(4096), webFiles:count.max(4096),
+});
+
 export const auditReport = z.object({
   version: z.literal(1),
   snapshotId: z.string().regex(/^[a-f0-9]{64}$/),
@@ -69,6 +74,7 @@ export const auditReport = z.object({
   reviewInputs: z.strictObject({
     id: z.string().regex(/^[a-f0-9]{64}$/),
     revision: z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/).nullable(),
+    sarifIntegrity: sarifIntegrity.optional(),
     sarifReports: count.max(8), sarifFindings: count.max(200), comments: count.max(200),
     overlaps: z.array(z.array(count.max(199)).min(2).max(200)).max(100),
   }).optional(),
@@ -246,12 +252,18 @@ export function apiOutcomes(report: Audit): Map<string, string> {
 }
 
 // Rebuild the groups from the projected issues. A shared location is a triage hint only.
-export function consistentReviews(report: Audit, reports: number, github: boolean): boolean {
+export function consistentReviews(report: Audit, reports: number, github: boolean, integrity?: string): boolean {
   const inputs = report.reviewInputs;
   if (report.summary.blockers !== report.issues.filter(i=>i.priority==="blocker").length) return false;
+  const proof=inputs?.sarifIntegrity;
+  if (proof?.scope !== integrity) return false;
+  if (proof && (!reports || proof.runs < reports || proof.webFiles > proof.files ||
+      proof.webFiles > report.summary.sourceFiles + report.summary.testFiles ||
+      (proof.scope === "web" && !proof.webFiles))) return false;
   if (!inputs) return !reports && !github && !report.issues.some(i=>/^(sarif|github)\./.test(i.rule));
   if ((!reports && !github) || inputs.sarifReports !== reports || !!inputs.revision !== github) return false;
   let comments=0, locations=0;
+  const sarifFiles = new Set<string>();
   const lines=new Map<string, {sources:Set<string>, indices:number[], imported:boolean}>();
   for (const [i,issue] of report.issues.entries()) {
     const [tool, label]=issue.rule.split(".");
@@ -264,6 +276,7 @@ export function consistentReviews(report: Audit, reports: number, github: boolea
     }
     if (tool==="sarif") {
       if (!reports || !/^sarif\.[a-zA-Z0-9_%\-]+\.[a-zA-Z0-9._/:@%\-]+$/.test(issue.rule)) return false;
+      sarifFiles.add(issue.file);
       locations++;
     }
     const key=JSON.stringify([issue.file,issue.line]);
@@ -274,6 +287,10 @@ export function consistentReviews(report: Audit, reports: number, github: boolea
     lines.set(key,group);
   }
   const groups=[...lines.values()].filter(g=>g.imported && g.sources.size>1).map(g=>g.indices);
+  if (proof) {
+    const web=[...sarifFiles].filter(file=>/\.(?:[cm]?[jt]s|[jt]sx)$/.test(file)).length;
+    if (web>proof.webFiles || sarifFiles.size-web>proof.files-proof.webFiles) return false;
+  }
   return comments===inputs.comments && locations===inputs.sarifFindings &&
     JSON.stringify(groups)===JSON.stringify(inputs.overlaps);
 }

@@ -35,9 +35,29 @@ pub(super) fn html(
     Ok(())
 }
 
+fn count(n: usize, label: &str) -> String {
+    format!("{n} {label}{}", if n == 1 { "" } else { "s" })
+}
+
+pub(super) fn integrity(
+    out: &mut impl Write,
+    proof: alchemi_core::audit::SarifIntegrity,
+) -> io::Result<()> {
+    writeln!(
+        out,
+        "SARIF SHA-256 matched   {}   {}   {}",
+        count(proof.files, "file"),
+        count(proof.runs, "run"),
+        if proof.scope == "web" {
+            "all current web sources included"
+        } else {
+            "listed files only"
+        }
+    )
+}
+
 fn text(out: &mut impl Write, a: &Audit) -> io::Result<()> {
     let s = &a.summary;
-    let count = |n: usize, label: &str| format!("{n} {label}{}", if n == 1 { "" } else { "s" });
     writeln!(
         out,
         "Alchemi  /  {:?}  /  {}  /  {}",
@@ -83,6 +103,9 @@ fn text(out: &mut impl Write, a: &Audit) -> io::Result<()> {
             count(inputs.sarif_findings, "SARIF location"),
             count(inputs.comments, "inline comment")
         )?;
+        if let Some(proof) = inputs.sarif_integrity {
+            integrity(out, proof)?;
+        }
         if let Some(head) = &inputs.revision {
             writeln!(out, "Reviewed revision   {head}")?;
         }
