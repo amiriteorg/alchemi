@@ -77,6 +77,10 @@ Bind the edit to the reviewed range and both input IDs. Keep review prose out of
 For [combined suggestions](docs/decisions/0037-combined-suggestions.md), repeat both
 omission runs per edit and verify each against the original failures. Run the same
 suggestion checks plus `make check-node-tests`.
+For [local Git review](docs/decisions/0038-local-git-review.md), run `make check-review`
+with Node, Python and browser images, socket and locked MCP dependencies, then `make check-mcp`.
+Keep review independent of external reports. Compare both snapshots against the same
+operator contract and leave static behavior unverified.
 For repair changes, run `make check-repair` with the Node, Python and browser images.
 For [review challenges](docs/decisions/0021-review-challenges.md), run `make check-review-challenge`
 with the Node and Python images, socket and locked MCP dependencies. Keep review locations separate

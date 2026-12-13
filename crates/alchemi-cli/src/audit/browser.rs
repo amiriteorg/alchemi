@@ -26,10 +26,13 @@ pub(super) fn available(file: &str) -> bool {
 }
 
 pub(super) fn read(path: &Path, file: &str) -> Result<String> {
+    decode(sources::read_bytes(path)?, file)
+}
+
+pub(super) fn decode(bytes: Vec<u8>, file: &str) -> Result<String> {
     if !binary(file) {
-        return sources::read(path);
+        return String::from_utf8(bytes).map_err(|_| anyhow::anyhow!("expected UTF-8"));
     }
-    let bytes = sources::read_bytes(path)?;
     let mut encoded = String::with_capacity(bytes.len() * 2);
     for b in bytes {
         write!(encoded, "{b:02x}")?;

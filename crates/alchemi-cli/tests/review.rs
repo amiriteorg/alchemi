@@ -1,0 +1,361 @@
+use serde_json::Value;
+use std::{fs, path::Path, process::Command};
+
+fn command(p: &Path, tool: &str) -> Command {
+    let mut c = Command::new(tool);
+    c.current_dir(p);
+    for (name, _) in std::env::vars_os() {
+        if name.to_string_lossy().starts_with("GIT_") {
+            c.env_remove(name);
+        }
+    }
+    c
+}
+fn git(p: &Path, args: &[&str]) {
+    assert!(command(p, "git").args(args).status().unwrap().success());
+}
+fn project(files: &[(&str, &str)]) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path();
+    for (name, text) in files {
+        fs::create_dir_all(p.join(name).parent().unwrap()).unwrap();
+        fs::write(p.join(name), text).unwrap();
+    }
+    git(p, &["init", "-q"]);
+    git(p, &["add", "."]);
+    git(
+        p,
+        &[
+            "-c",
+            "user.name=Tests",
+            "-c",
+            "user.email=test@example.invalid",
+            "-c",
+            "commit.gpgSign=false",
+            "commit",
+            "-qm",
+            "original",
+        ],
+    );
+    dir
+}
+
+fn review(p: &Path, args: &[&str], code: i32) -> Value {
+    let result = command(p, env!("CARGO_BIN_EXE_alchemi"))
+        .args(["review", ".", "--format", "json"])
+        .args(args)
+        .output()
+        .unwrap();
+    let out = String::from_utf8(result.stdout).unwrap();
+    let err = String::from_utf8(result.stderr).unwrap();
+    assert_eq!(result.status.code(), Some(code), "{err} {out}");
+    assert!(!out.contains("PRIVATE_") && !err.contains("PRIVATE_"));
+    if out.is_empty() {
+        assert_eq!(code, 2);
+        return Value::Null;
+    }
+    serde_json::from_str(&out).unwrap()
+}
+
+#[test]
+fn a_deleted_module_is_reported_at_the_unchanged_import_and_reaches_the_test() {
+    let dir = project(&[
+        ("src/fee.ts", "export const fee=1;"),
+        (
+            "src/cart.ts",
+            "// PRIVATE_SOURCE\nimport {fee} from './fee.js';\nexport const total=fee;",
+        ),
+        ("test/cart.test.ts", "import '../src/cart';"),
+    ]);
+    let p = dir.path();
+    fs::remove_file(p.join("src/fee.ts")).unwrap();
+    let r = review(p, &[], 1);
+    assert_eq!(r["behavior"], "unverified");
+    assert_eq!(r["findings"][0]["rule"], "change.missing-module");
+    assert_eq!(r["findings"][0]["file"], "src/cart.ts");
+    assert_eq!(r["findings"][0]["line"], 2);
+    assert_eq!(r["impact"]["tests"][0], "test/cart.test.ts");
+    assert_eq!(r["impact"]["dependents"][0], "src/cart.ts");
+}
+
+#[test]
+fn unchanged_findings_move_while_new_occurrences_and_deleted_tests_remain_visible() {
+    let dir = project(&[
+        ("src/a.js", "debugger;\nexport const a=1;\n"),
+        ("test/a.js", "import '../src/a';\n"),
+    ]);
+    let p = dir.path();
+    let clean = review(p, &[], 0);
+    assert_eq!(clean["existing"], 1);
+    assert_eq!(clean["behavior"], "unverified");
+    assert_eq!(clean["snapshotId"], clean["baselineId"]);
+    fs::write(
+        p.join("src/a.js"),
+        "// shifted\ndebugger;\nexport const a=1;\n",
+    )
+    .unwrap();
+    git(p, &["update-index", "--assume-unchanged", "src/a.js"]);
+    let shifted = review(p, &[], 0);
+    assert_eq!(shifted["impact"]["changed"][0], "src/a.js");
+    assert_ne!(shifted["snapshotId"], shifted["baselineId"]);
+    fs::write(
+        p.join(".alchemi.toml"),
+        "disabled_rules = [\"alchemi.quality.debugger\"]",
+    )
+    .unwrap();
+    fs::write(
+        p.join("src/a.js"),
+        "// shifted\ndebugger;\nexport const a=1;\ndebugger;",
+    )
+    .unwrap();
+    fs::write(p.join("new.js"), "throw new Error('TODO');").unwrap();
+    fs::remove_file(p.join("test/a.js")).unwrap();
+    let r = review(p, &[], 1);
+    let list = r["findings"].as_array().unwrap();
+    for (name, line) in [
+        ("alchemi.quality.debugger", 4),
+        ("change.removed-test", 1),
+        ("quality.stub", 1),
+    ] {
+        assert!(
+            list.iter().any(|f| f["rule"] == name && f["line"] == line),
+            "{list:?}"
+        );
+    }
+    assert_eq!(r["existing"], 1);
+    assert_eq!(r["impact"]["changed"].as_array().unwrap().len(), 3);
+    assert_eq!(r, review(p, &[], 1));
+}
+
+#[test]
+fn removed_aliases_and_python_public_names_are_located_in_the_base() {
+    let dir = project(&[
+        (
+            "api.ts",
+            "const n=1;\nexport {n as original};\nexport const stable=1;\nexport default n;",
+        ),
+        ("api.py", "def _internal(): pass\nclass Charge: pass\n"),
+        ("use.py", "from api import Charge\n"),
+    ]);
+    let p = dir.path();
+    fs::write(
+        p.join("api.ts"),
+        "const n=1;\nexport {n as renamed};\nexport const stable=1;\nexport default n;",
+    )
+    .unwrap();
+    fs::write(p.join("api.py"), "class Payment: pass\n").unwrap();
+    git(p, &["add", "."]);
+    let r = review(p, &[], 1);
+    let list = r["findings"].as_array().unwrap();
+    assert_eq!(list.len(), 2, "{list:?}");
+    assert!(
+        list.iter()
+            .all(|f| f["rule"] == "change.removed-export" && f["line"] == 2)
+    );
+    fs::remove_file(p.join("api.py")).unwrap();
+    assert_eq!(
+        review(p, &[], 1)["findings"][0]["rule"],
+        "change.missing-module"
+    );
+}
+
+#[test]
+fn newly_tracked_sources_cannot_hide_behind_ignore_rules() {
+    let dir = project(&[("a.js", "export const x=1;")]);
+    let p = dir.path();
+    fs::write(p.join("later.ts"), "debugger;").unwrap();
+    git(p, &["add", "later.ts"]);
+    fs::write(p.join(".gitignore"), "later.ts\n").unwrap();
+    assert!(review(p, &[], 2).is_null());
+}
+
+#[test]
+fn rejects_missing_bases_ignored_targets_and_unconfigured_execution() {
+    let dir = project(&[("a.js", "export const x=1;")]);
+    let p = dir.path();
+    for args in [
+        vec!["--base", "unavailable"],
+        vec!["--spec", "contract.json"],
+        vec!["--base=--help"],
+    ] {
+        assert!(review(p, &args, 2).is_null());
+    }
+    fs::write(p.join(".gitignore"), "a.js\n").unwrap();
+    assert!(review(p, &[], 2).is_null());
+}
+
+fn live(p: &Path, image: &str, code: i32) -> Value {
+    review(
+        p,
+        &[
+            "--spec",
+            "contract.json",
+            "--sandbox-image",
+            &std::env::var(image).unwrap(),
+            "--docker-socket",
+            &std::env::var("ALCHEMI_DOCKER_SOCKET").unwrap(),
+        ],
+        code,
+    )
+}
+
+#[test]
+#[ignore = "uses the pinned Node image"]
+fn original_failures_fixes_and_new_regressions_stay_distinct_even_with_passing_tests() {
+    let dir = project(&[
+        ("src/n.mjs", "export const f=x=>x===1?1:0;"),
+        (
+            "test/n.test.mjs",
+            "import {test} from 'node:test'; import {f} from '../src/n.mjs'; test('zero',()=>{if(f(0))throw Error()});",
+        ),
+    ]);
+    let p = dir.path();
+    fs::write(p.join("src/n.mjs"), "export const f=x=>x===2?2:0;").unwrap();
+    fs::write(p.join("contract.json"),r#"{"version":1,"nodeTests":{"minTests":1},"requirements":[{"id":"IDENTITY","title":"PRIVATE_TITLE","cases":[
+        {"module":"src/n.mjs","export":"f","args":[1],"expect":1},
+        {"module":"src/n.mjs","export":"f","args":[2],"expect":2},
+        {"module":"src/n.mjs","export":"f","args":[3],"expect":3}]}]}"#).unwrap();
+    let r = live(p, "ALCHEMI_SANDBOX_IMAGE", 1);
+    assert_eq!(r["behavior"], "failed");
+    assert_eq!(
+        r["comparison"]["regressions"],
+        serde_json::json!(["IDENTITY case 1"])
+    );
+    assert_eq!(
+        r["comparison"]["fixed"],
+        serde_json::json!(["IDENTITY case 2"])
+    );
+    assert_eq!(r["comparison"]["current"]["checks"]["node:test"], "passed");
+    assert_eq!(r["comparison"]["suiteChanged"], false);
+    fs::remove_file(p.join("test/n.test.mjs")).unwrap();
+    assert_eq!(
+        live(p, "ALCHEMI_SANDBOX_IMAGE", 2)["behavior"],
+        "unverified"
+    );
+}
+
+#[test]
+#[ignore = "uses the pinned Python image"]
+fn a_verified_python_fix_requires_both_snapshots_and_an_executed_requirement() {
+    let dir = project(&[("amount.py", "def double(x): return x\n")]);
+    let p = dir.path();
+    fs::write(p.join("amount.py"), "def double(x): return 2*x\n").unwrap();
+    fs::write(p.join("contract.json"),r#"{"version":1,"runtime":"python","requirements":[{"id":"PY","title":"Double","cases":[{"module":"amount.py","export":"double","args":[3],"expect":6}]}]}"#).unwrap();
+    let r = live(p, "ALCHEMI_PYTHON_IMAGE", 0);
+    assert_eq!(r["behavior"], "passed");
+    assert_eq!(r["comparison"]["fixed"][0], "PY case 1");
+    fs::write(
+        p.join("contract.json"),
+        r#"{"version":1,"runtime":"python","requirements":[]}"#,
+    )
+    .unwrap();
+    assert_eq!(live(p, "ALCHEMI_PYTHON_IMAGE", 2)["verdict"], "incomplete");
+}
+
+#[test]
+fn distinguishes_new_unresolved_imports_from_existing_gaps_and_assets() {
+    let dir = project(&[("src/main.ts", "import './old.js';\nimport './logo.svg';\n")]);
+    let p = dir.path();
+    fs::write(
+        p.join("src/main.ts"),
+        "// shifted\nimport './new.js';\nimport './logo.svg';\nimport 'library';\n",
+    )
+    .unwrap();
+    let r = review(p, &[], 1);
+    let list = r["findings"].as_array().unwrap();
+    assert_eq!(list.len(), 1, "{list:?}");
+    assert_eq!(list[0]["rule"], "change.unresolved-import");
+    assert_eq!(list[0]["line"], 2);
+    assert_eq!(r["verdict"], "review");
+    fs::write(p.join("src/new.ts"), "export const value = 1;").unwrap();
+    fs::write(p.join("test.ts"), "import './src/main.js';").unwrap();
+    assert_eq!(review(p, &[], 0)["findings"], serde_json::json!([]));
+}
+
+#[test]
+fn a_persistent_parser_failure_never_looks_clean() {
+    let dir = project(&[("src/main.ts", "export const x = ;")]);
+    fs::write(dir.path().join("src/main.ts"), "export const y = ;").unwrap();
+    let r = review(dir.path(), &[], 2);
+    assert_eq!(r["verdict"], "incomplete");
+    assert_eq!(r["unparsed"][0], "src/main.ts");
+}
+
+#[test]
+#[ignore = "uses the pinned Node and browser images"]
+fn offline_review_separates_static_findings_and_runtime_regressions() {
+    let dir = project(&[
+        (
+            "src/quote.mjs",
+            include_str!("../../../fixtures/git-review/base.mjs"),
+        ),
+        (
+            "test/quote.test.mjs",
+            include_str!("../../../fixtures/combined-reviews/test/quote.test.mjs"),
+        ),
+    ]);
+    let p = dir.path();
+    fs::write(
+        p.join("src/quote.mjs"),
+        include_str!("../../../fixtures/combined-reviews/src/quote.mjs"),
+    )
+    .unwrap();
+    fs::write(
+        p.join("src/refund.mjs"),
+        include_str!("../../../fixtures/git-review/refund.mjs"),
+    )
+    .unwrap();
+    fs::write(
+        p.join("contract.json"),
+        include_str!("../../../fixtures/combined-reviews/alchemi.audit.json"),
+    )
+    .unwrap();
+    let site = tempfile::tempdir().unwrap();
+    let socket = std::env::var("ALCHEMI_DOCKER_SOCKET").unwrap();
+    for file in ["static.html", "review.html"] {
+        let mut c = command(p, env!("CARGO_BIN_EXE_alchemi"));
+        c.args(["review", "--format", "html"]);
+        if file == "review.html" {
+            c.args([
+                "--spec",
+                "contract.json",
+                "--sandbox-image",
+                &std::env::var("ALCHEMI_SANDBOX_IMAGE").unwrap(),
+                "--docker-socket",
+                &socket,
+            ]);
+        }
+        let result = c.output().unwrap();
+        assert_eq!(result.status.code(), Some(1));
+        fs::write(site.path().join(file), result.stdout).unwrap();
+    }
+    let spec = serde_json::json!({"version":1,"requirements":[{"id":"LOCAL","title":"Review","journeys":[
+        {"page":"review.html","viewport":"mobile","steps":[{"action":"click","id":"filter"}],
+         "expect":[{"id":"headline","text":"Changes blocked"},{"id":"summary","text":"Showing 2 of 5 checks · Base → current"}]},
+        {"page":"review.html","viewport":"desktop","steps":[{"action":"click","id":"filter"},{"action":"click","id":"filter"}],
+         "expect":[{"id":"summary","text":"Showing 5 of 5 checks · Base → current"}]},
+        {"page":"static.html","viewport":"mobile","steps":[],
+         "expect":[{"id":"headline","text":"Review needed"},{"id":"count","text":"2 new · 0 existing · 0 no longer seen"}]}
+    ]}]});
+    fs::write(site.path().join("alchemi.audit.json"), spec.to_string()).unwrap();
+    let result = command(site.path(), env!("CARGO_BIN_EXE_alchemi"))
+        .args([
+            "audit",
+            "--format",
+            "json",
+            "--sandbox-image",
+            &std::env::var("ALCHEMI_BROWSER_IMAGE").unwrap(),
+            "--docker-socket",
+            &socket,
+        ])
+        .output()
+        .unwrap();
+    let r: Value = serde_json::from_slice(&result.stdout)
+        .unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&result.stderr)));
+    assert_eq!(result.status.code(), Some(0), "{}", r["requirements"]);
+    for j in r["requirements"][0]["journeys"].as_array().unwrap() {
+        assert_eq!(j["accessibility"], serde_json::json!([]));
+        assert_eq!(j["overflowPx"], 0);
+        assert_eq!(j["blockedRequests"], 0);
+    }
+}

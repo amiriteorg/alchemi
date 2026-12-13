@@ -2,16 +2,14 @@
 
 # Alchemi
 
-Alchemi checks whether an AI-generated project does what it promises. Start with a local scan, then [test the requirements](#audit-a-generated-project), [challenge passing tests](#challenge-a-passing-test-suite) or [compare a rewrite](#compare-a-rewrite-with-a-working-version). Developers, coding agents and CI can inspect the evidence without uploading source code.
+Alchemi is an open-source, self-hosted code reviewer for AI-generated projects. It compares a Git change with its base, shows which tests could be affected and checks whether the implementation still meets your requirements. Run it locally, in your CI environment or through a [coding agent](#use-with-a-coding-agent).
 
-The default scan checks JavaScript, TypeScript, JSX, and TSX locally with Tree-sitter. It needs no API key, model, or project dependencies. You can also run the TypeScript compiler explicitly or import existing analyzer reports.
+The built-in reviewer works offline with JavaScript, TypeScript, JSX, TSX and Python. It needs Git and the Alchemi binary. No reviewer account, API key, model or external report is required. Project code stays idle until you explicitly configure a local sandbox.
 
 | What you have | Where to start |
 | --- | --- |
-| Source code or a Git diff | [Scan local changes](#try-it) and [combine existing reports](#combine-existing-reports). |
-| A Snyk Open Source npm export | [Check dependency paths](#check-snyk-dependency-paths), see missing lockfiles and review reported fixes. |
-| SARIF or GitHub review comments | [Match source files](#match-sarif-to-the-checkout), [group findings by line](#review-sarif-and-github-comments-together) and [challenge tests at the reviewed lines](#challenge-tests-at-review-locations). |
-| Suggested edits on a pull request | [Test one suggestion](#verify-an-inline-suggestion) or [verify a combination and check what each edit contributes](#verify-several-review-suggestions-together). |
+| A pull request or local changes | [Review a Git change](#review-a-git-change) to find new problems, affected tests and regressions. |
+| Source code without Git history | [Scan local web files](#try-it) or [audit a directory](#audit-a-generated-project). |
 | A web feature with acceptance criteria | [Test the same flow on desktop and mobile](#test-a-browser-flow-from-a-checklist) directly from Markdown. |
 | A button that looks successful even when broken | [Check the result before, after and without the action](#verify-that-an-action-changes-the-result). |
 | A save confirmation | Check the edit after a [reload](#check-that-a-saved-edit-survives-reload) or a [browser restart](#check-a-new-visit-after-restarting-the-browser). |
@@ -28,6 +26,75 @@ The default scan checks JavaScript, TypeScript, JSX, and TSX locally with Tree-s
 | An npm test script that exits successfully | [Verify Node test collection](#verify-node-test-collection) and catch skipped or missing tests. |
 | Passing tests | [Challenge](#challenge-a-passing-test-suite) the suite and [generate regression tests](#generate-regression-tests) for missed cases. |
 | A failed requirement | [Repair](#verify-a-repair) the failure or verify an agent’s proposed fix. |
+
+Already have review data? These optional workflows read local exports.
+
+| Available input | Optional checks |
+| --- | --- |
+| A Snyk Open Source npm export | [Check dependency paths](#check-snyk-dependency-paths), see missing lockfiles and review reported fixes. |
+| SARIF or GitHub review comments | [Match source files](#match-sarif-to-the-checkout), [group findings by line](#review-sarif-and-github-comments-together) and [challenge tests at the reviewed lines](#challenge-tests-at-review-locations). |
+| Suggested edits on a pull request | [Test one suggestion](#verify-an-inline-suggestion) or [verify a combination and check what each edit contributes](#verify-several-review-suggestions-together). |
+
+## Review a Git change
+
+From the Alchemi clone, build with rustup and a C compiler. Replace `/path/to/project` with the root of a Git checkout whose Git configuration you trust.
+
+```sh
+cargo build --locked --release
+./target/release/alchemi review /path/to/project --base HEAD --format html > review.html
+```
+
+Open `review.html` locally. Omit `--format` for terminal output or use `--format json` for automation. A static review always reports `behavior: unverified`.
+
+- **Working changes** use the final file contents on disk, including staged edits, unstaged edits, deletions and nonignored untracked files. `HEAD` is the default base.
+- **Committed pull requests** need a different base. Put a trusted Alchemi binary on the CI runner and check out the PR with its base history available locally. Run the following in the PR checkout. Keep the exit status when saving the report as a CI artifact.
+
+```sh
+base=$(git merge-base origin/main HEAD) || exit 2
+alchemi review . --base "$base" --format json > review.json
+```
+
+Alchemi compares built-in findings across both snapshots, flags removed exports and tests, and checks for broken local imports even in unchanged callers. It follows imports in both versions to find dependent files and affected tests. Import paths estimate reachability. They cannot establish which lines a test executes.
+
+### Catch a regression despite passing tests
+
+Use the [local Node sandbox](#run-examples) to set the image ID and socket. Run this example from the Alchemi clone. It creates a temporary repository and compares two versions against the same [independent pricing requirements](fixtures/combined-reviews/alchemi.audit.json).
+
+```sh
+demo=$(mktemp -d)
+cp -R fixtures/combined-reviews "$demo/project"
+cp fixtures/git-review/base.mjs "$demo/project/src/quote.mjs"
+git -C "$demo/project" init -q
+git -C "$demo/project" add .
+git -C "$demo/project" -c user.name=Example -c user.email=demo@example.invalid \
+  -c commit.gpgSign=false commit -qm Original
+cp fixtures/combined-reviews/src/quote.mjs "$demo/project/src/"
+cp fixtures/git-review/refund.mjs "$demo/project/src/"
+./target/release/alchemi review "$demo/project" --base HEAD \
+  --spec fixtures/combined-reviews/alchemi.audit.json \
+  --sandbox-image "$ALCHEMI_SANDBOX_IMAGE" --docker-socket "$ALCHEMI_DOCKER_SOCKET" \
+  --format html > "$demo/review.html" || test $? = 1
+printf '%s\n' "$demo/review.html"
+```
+
+The example expects exit **1**. The project tests pass in both versions. Select **Show changes** to see two regressions. The bulk discount no longer starts at ten items, and shipping now costs $5 on a $40 order. The new refund module also contains a placeholder with no recognized path from a test.
+
+<details>
+<summary>View the offline Git review</summary>
+
+![The two pricing cases regressed while the project suite passed. The report lists the refund findings and affected pricing test.](assets/git-review.png)
+
+</details>
+
+| Review exit | Meaning |
+| --- | --- |
+| 0 | `no-new-findings` within the supported scope. Pre-existing issues can remain. |
+| 1 | `blocked` for a new blocker or a failing current check, or `review` for other new findings or changed test identities. |
+| 2 | Incomplete comparison, invalid input or execution error. Check stderr and any `incomplete` report. |
+
+For your own project, pass a trusted `--spec` from outside the checkout with both runner flags. Alchemi evaluates each snapshot once in isolation. Unparsed source, missing checks, skipped tests or unexecuted requirements prevent a clean comparison. Keep the contract under independent control and repeat timing-sensitive runs before drawing conclusions.
+
+Review covers the [supported web extensions](#scan-boundaries), Python source, root `package.json` and `tsconfig.json`, plus supported site assets for browser contracts. Generated directories and ignored untracked files are excluded. Both snapshots must fit the [review limits](docs/decisions/0038-local-git-review.md). Reports include paths, check identifiers and hashes. Inspect them before sharing. Alchemi writes to stdout and leaves the checkout and PR conversation untouched.
 
 ## Try it
 
@@ -1600,6 +1667,7 @@ The client starts the process. It communicates over stdin and stdout. There is n
 
 | Tool | Arguments | Result |
 | --- | --- | --- |
+| `alchemi_review` (opt-in) | None | [Local Git review](#review-a-git-change), affected tests and optional regression evidence |
 | `alchemi_audit` | None | Requirement IDs and evidence, project checks, findings and affected tests against HEAD |
 | `alchemi_explore_site` (opt-in) | Optional relative HTML `page` | [Rendered controls and page health](#explore-a-site-without-a-contract) on mobile and desktop |
 | `alchemi_check_diff` | Optional `paths` array of exact relative file names and optional `depth` of `"fast"` | Number of changed web files scanned and their built-in findings |
@@ -1611,6 +1679,8 @@ The client starts the process. It communicates over stdin and stdout. There is n
 | `alchemi_verify_suggestion` (opt-in) | Latest failed audit’s `snapshotId`, `reviewInputs.id` as `reviewId` and a listed `commentId` string | [Evidence for one imported edit](#verify-an-inline-suggestion) |
 | `alchemi_verify_suggestions` (opt-in) | The same two pinned IDs and two to four listed strings in `commentIds` | [Combined repair and individual omission results](#verify-several-review-suggestions-together) |
 | `alchemi_verify_repair` (opt-in) | Latest failed audit’s `snapshotId` and a `unifiedDiff` | [Repair evidence](#verify-a-repair) for the submitted change |
+
+Append `--review-base HEAD` to enable `alchemi_review` for working changes, or supply a full local commit ID for a fixed base. Ask the agent to **review the change, list new findings and explain which tests to run**. Add `--review-spec /absolute/path/to/acceptance.json` with `--sandbox-image` and `--docker-socket` to execute both snapshots. The operator chooses these settings at startup. The audit tool's `--audit-spec` and optional review imports do not enable execution for Git review.
 
 Ask your agent to **audit the project, explain which requirements lack evidence and identify the tests affected by my changes**. The audit reads the whole checkout and leaves the diff cache intact. By default it runs statically, even when patch verification uses Docker. Append `--audit-spec` and an absolute path to a trusted JSON contract to select independent requirements. With that option **and** both Docker options below, calling the audit tool runs the configured examples and eligible project scripts in isolation. Keep this contract outside the checkout. The client cannot choose a path, command, runtime image or expected answer.
 
@@ -2160,6 +2230,7 @@ make check-challenge    # requires Node and browser images, the socket and locke
 make check-strengthen   # requires Node, Python and pytest images, the socket and locked MCP dependencies
 make check-http-compare # requires Node, Python and browser images, the socket and locked MCP dependencies
 make check-compare      # requires Node and Python images, the socket and locked MCP dependencies
+make check-review       # requires Node, Python and browser images, socket and locked MCP dependencies
 make check-suggestions  # requires Node, Python and browser images, socket and locked MCP dependencies
 make check-repair       # requires all three images, the socket and locked MCP dependencies
 ```

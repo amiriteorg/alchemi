@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-@NONCE@'; style-src 'nonce-@NONCE@'; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Alchemi · Local review</title>
+<style nonce="@NONCE@">
+@STYLE@
+.hero{grid-template-columns:1.2fr 1fr}
+.stats{gap:6px}
+.row{flex-wrap:wrap;justify-content:space-between;gap:8px}
+article>p{font-size:14px}
+article h3{margin:12px 0 4px}
+code{display:block;color:var(--quiet);margin:7px 0}
+#checks article{padding-block:3px}
+#checks .row{padding-block:12px;gap:4px 12px}
+#checks .row+.row{border-top:1px solid var(--line)}
+#checks .row span{margin-left:auto}
+#checks code{color:var(--ink);margin:0}
+#checks button{min-height:44px;font-size:14px;padding:8px 16px;border-radius:22px}
+#checks button[aria-pressed=true]{color:var(--gold);border-color:currentColor}
+#checks h2{margin-block:14px}
+#checks{margin-top:20px}
+#paths{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));gap:12px}
+#paths article{margin:0;min-width:0}
+#paths h3{margin:0 0 11px}
+small,.muted{font-size:14px}
+#ids{margin-top:22px}
+[hidden]{display:none!important}
+@media(max-width:850px){.hero{grid-template-columns:1fr}}
+@media(max-width:440px){#checks .row code{width:100%}#checks .row span{margin:0}.stats{padding:14px}}
+@media print{#checks button{display:none}#checks article{break-inside:auto}}
+</style>
+</head>
+<body>
+<header><b class="brand">@MARK@Alchemi</b><small>GIT REVIEW</small>@REPORT_ACTIONS@</header>
+<main>
+<section class="hero" id="report-top" data-jump="Summary">
+<div><div class="eyebrow" id="revision"></div><h1 id="headline"></h1><p id="reason"></p></div>
+<div class="stats" id="stats"></div>
+</section>
+<section id="checks" data-jump="Behavior" hidden>
+<div class="row"><h2>Behavior changes</h2><button id="filter" aria-controls="outcomes" aria-pressed="false" hidden>Show changes</button></div>
+<p id="summary" class="muted" aria-live="polite"></p>
+<article id="outcomes"></article>
+</section>
+<section id="findings" data-jump="Findings"><h2>New findings</h2><p class="muted" id="count"></p></section>
+<section id="impact" data-jump="Impact"><h2>Change impact</h2><div id="paths"></div></section>
+<details id="ids" data-jump="Evidence"><summary class="row">Review evidence</summary></details>
+<noscript>Enable local JavaScript or request text output.</noscript>
+</main>
+<footer>Local Git review · Import paths estimate reachability. Only executed checks provide behavioral evidence.</footer>
+<script type="application/json" id="report" nonce="@NONCE@">@DATA@</script>
+<script nonce="@NONCE@">
+"use strict";
+const get=id=>document.getElementById(id),r=JSON.parse(get("report").textContent),pair=r.comparison;
+function el(tag,text,cls){
+  const n=document.createElement(tag);
+  if(text!==undefined)n.textContent=text;
+  if(cls)n.className=cls;
+  return n;
+}
+get("revision").textContent="Local review · "+r.baseCommit.slice(0,10)+" → working tree";
+get("headline").textContent=({blocked:"Changes blocked",review:"Review needed",incomplete:"Evidence incomplete","no-new-findings":"No new findings"})[r.verdict];
+get("reason").textContent=pair?({passed:"The current examples and project checks passed.",failed:"One or more current checks failed.",unverified:"A comparison is missing evidence. Inspect both runs before merging."})[r.behavior]:
+  "Static review only. Behavior is unverified. Run both snapshots with an independent contract to check for regressions.";
+for(const [n,title,state] of [[r.impact.changed.length,"Changed",""],[r.findings.length,"Findings","unverified"],
+  pair?[pair.regressions.length,"Regressions","failed"]:[r.impact.tests.length,"Tests in scope",""]]){
+  const stat=el("div",undefined,"stat "+state);
+  stat.append(el("strong",n),el("span",title));get("stats").append(stat);
+}
+const rows=[],filter=get("filter"),ids=get("ids");
+if(pair){
+  get("checks").hidden=false;
+  for(const group of ["outcomes","checks"]){
+    const from=pair.baseline[group],to=pair.current[group];
+    for(const key of new Set([...Object.keys(from),...Object.keys(to)])){
+      const a=from[key],b=to[key],node=el("div",undefined,"row");
+      const label=group==="checks"?"project "+key:key;
+      const tag=pair.regressions.includes(label)?"Regressed":pair.fixed.includes(label)?"Fixed":!a?"Added":!b?"Missing":a===b?"Unchanged":"Changed";
+      node.append(el("code",label),el("span",(a||"absent")+" → "+(b||"absent"),"muted"),
+        el("b",tag,"tag "+(b==="passed"?"passed":b==="failed"?"failed":"")));
+      rows.push({node,changed:a!==b});get("outcomes").append(node);
+    }
+  }
+  if(pair.suiteChanged)get("checks").append(el("p","Collected test identities changed. Check for lost coverage."));
+  filter.hidden=!rows.some(x=>x.changed);
+  get("outcomes").hidden=!rows.length;
+  for(const [name,run] of [["Base",pair.baseline],["Current",pair.current]]){
+    ids.append(el("code",name+" audit / "+run.verdict+" · "+run.blockers+" blockers"));
+    if(run.suiteId)ids.append(el("code",name+" test suite / "+run.suiteId));
+  }
+  ids.append(el("code","Image / "+pair.image));
+}
+function show(changed){
+  let count=0;
+  for(const row of rows){row.node.hidden=changed&&!row.changed;if(!row.node.hidden)count++}
+  filter.setAttribute("aria-pressed",String(changed));
+  filter.textContent=changed?"Show all checks":"Show changes";
+  get("summary").textContent=rows.length?"Showing "+count+" of "+rows.length+" checks · Base → current":"No examples ran.";
+}
+show(false);
+filter.onclick=()=>show(filter.getAttribute("aria-pressed")!=="true");
+get("count").textContent=r.findings.length+" new · "+r.existing+" existing · "+r.resolved+" no longer seen";
+if(r.unparsed.length){
+  get("reason").textContent="Syntax analysis could not finish for every file. Check the listed paths in both versions.";
+  for(const file of r.unparsed)get("findings").append(el("code","Incomplete syntax analysis · "+file));
+}
+for(const f of r.findings){
+  const card=el("article"),head=el("div",undefined,"row");
+  const side=f.rule.startsWith("change.removed-")?"Base":"Current";
+  head.append(el("code",side+" · "+f.file+":"+f.line),el("span",f.priority,"tag "+f.priority));
+  card.append(head,el("h3",f.title),el("p",f.evidence,"muted"),el("p",f.action),el("code",f.rule));
+  get("findings").append(card);
+}
+for(const [label,paths] of [["Changed inputs",r.impact.changed],["Dependent modules",r.impact.dependents],["Affected tests",r.impact.tests]]){
+  const card=el("article");card.append(el("h3",label+" ("+paths.length+")"));
+  if(!paths.length)card.append(el("p","None identified","muted"));
+  for(const path of paths)card.append(el("code",path));
+  get("paths").append(card);
+}
+for(const [label,id] of [["Commit",r.baseCommit],["Base",r.baselineId],["Current",r.snapshotId]])ids.append(el("code",label+" / "+id));
+get("print").onclick=()=>window.print();
+let restore;
+window.onbeforeprint=()=>{
+  const changed=filter.getAttribute("aria-pressed")==="true",open=ids.open;
+  show(false);ids.open=true;
+  restore=()=>{show(changed);ids.open=open};
+};
+window.onafterprint=()=>restore?.();
+</script>
+<script nonce="@NONCE@">@NAVIGATION@</script>
+</body>
+</html>
