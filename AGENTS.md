@@ -44,6 +44,10 @@ MIT OR Apache-2.0. Reviewers, work tracker, supported platform matrix and privac
   Run the sandbox crate and CLI backends tests, `make check-sandbox check-mcp`,
   `make check-backend` on each available engine and `make check-macos-vm` on Apple silicon.
   Report live guest coverage separately from stand-in tests.
+- [ADR 0049](docs/decisions/0049-swift-build.md) covers Swift compiler and Periphery results.
+  Run `cargo test --locked -p alchemi-cli --test swift_build`, `make check-macos-vm` with
+  the trusted test binary and `make check-swift-build` on a provisioned Mac. Keep project
+  builds in the disposable VM. Never send compiler prose or declaration names to the host.
 - [ADR 0004](docs/decisions/0004-npm-sandbox.md) covers the optional npm runner. Only startup
   configuration selects a local engine and image. Never run candidate scripts on the host.
 - [ADR 0005](docs/decisions/0005-repository-audit.md) covers `alchemi audit`. Keep expected

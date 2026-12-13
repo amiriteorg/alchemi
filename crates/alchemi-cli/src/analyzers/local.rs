@@ -1,4 +1,4 @@
-//! Optional scanner stages share the existing Docker boundary and report adapters.
+//! Optional scanner stages share the configured isolation boundary and report adapters.
 use super::{Analyzers, relative};
 use crate::{sandbox::Runner, sources};
 use alchemi_adapters::reports::Reports;
@@ -14,6 +14,7 @@ use std::{
 #[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub(super) enum Tool {
     Apple,
+    SwiftBuild,
     Semgrep,
     Gitleaks,
     Swiftlint,
@@ -24,6 +25,7 @@ impl Tool {
     fn stage(self) -> &'static str {
         match self {
             Self::Apple => "apple",
+            Self::SwiftBuild => "swift-build",
             Self::Semgrep => "semgrep",
             Self::Gitleaks => "gitleaks",
             Self::Swiftlint => "swiftlint",
@@ -34,6 +36,44 @@ impl Tool {
     fn accepts(self, path: &str) -> bool {
         let name = path.rsplit('/').next().unwrap();
         match self {
+            Self::SwiftBuild => {
+                !path.split('/').any(|p| {
+                    p.starts_with('.')
+                        || matches!(
+                            p,
+                            "DerivedData" | "xcuserdata" | "build" | "Pods" | "Carthage"
+                        )
+                }) && (matches!(
+                    name,
+                    "Package.resolved" | "project.pbxproj" | "contents.xcworkspacedata"
+                ) || (name == "Contents.json" && path.contains(".xcassets/"))
+                    || matches!(
+                        name.rsplit_once('.').map(|(_, ext)| ext),
+                        Some(
+                            "swift"
+                                | "xcscheme"
+                                | "xcconfig"
+                                | "plist"
+                                | "xcprivacy"
+                                | "entitlements"
+                                | "strings"
+                                | "xcstrings"
+                                | "storyboard"
+                                | "xib"
+                                | "metal"
+                                | "h"
+                                | "c"
+                                | "m"
+                                | "mm"
+                                | "cpp"
+                                | "modulemap"
+                                | "png"
+                                | "jpg"
+                                | "pdf"
+                                | "svg"
+                        )
+                    ))
+            }
             Self::Apple => alchemi_adapters::reports::apple::supported(path),
             Self::Semgrep => !matches!(name, ".semgrepignore" | ".gitignore" | ".semgrepconfig"),
             Self::Gitleaks => true,
@@ -59,18 +99,30 @@ impl Tool {
 
 #[derive(Args)]
 pub(super) struct Local {
-    /// Run one local analyzer in an isolated container. Repeat for different tools.
+    /// Run one local analyzer in an isolated guest. Repeat for different tools.
     #[arg(long, value_enum, requires_all = ["analyzer_image", "analyzer_socket"])]
     run_analyzer: Vec<Tool>,
     /// Trusted local scanner image ID (sha256:...). No pull.
     #[arg(long, requires = "run_analyzer")]
     analyzer_image: Option<String>,
-    /// Absolute path to a local Docker socket for scanner stages.
-    #[arg(long, requires = "run_analyzer")]
+    /// Absolute local engine socket or macOS VM bundle path.
+    #[arg(long, requires = "run_analyzer", visible_alias = "analyzer-endpoint")]
     analyzer_socket: Option<PathBuf>,
-    /// Isolate the analyzer in Docker, rootless Docker or a Kata VM.
+    /// Select macos-vm for swift-build. Other analyzers use Linux guests.
     #[arg(long, value_enum, requires = "run_analyzer")]
     analyzer_backend: Option<crate::sandbox::Backend>,
+    /// Also run Periphery on the resulting Swift index.
+    #[arg(long, requires = "run_analyzer")]
+    pub(super) with_periphery: bool,
+    /// Relative .xcodeproj for swift-build. Defaults to the root Swift package.
+    #[arg(long, requires_all=["xcode_scheme","run_analyzer"])]
+    xcode_project: Option<String>,
+    /// Shared scheme for the selected Xcode project.
+    #[arg(long, requires = "xcode_project")]
+    xcode_scheme: Option<String>,
+    /// Compile for the generic iOS Simulator instead of macOS.
+    #[arg(long, requires = "xcode_project")]
+    ios_simulator: bool,
 }
 
 pub struct Inputs {
@@ -131,12 +183,62 @@ impl Local {
         self.run_analyzer.contains(&tool)
     }
 
+    fn swift_request(&self, selected: &BTreeMap<&str, String>) -> Result<String> {
+        if let Some(project) = &self.xcode_project {
+            ensure!(
+                sources::valid_relative_path(project)
+                    && !project.starts_with('-')
+                    && project.ends_with(".xcodeproj")
+                    && selected.contains_key(format!("{project}/project.pbxproj").as_str())
+                    && self.xcode_scheme.as_ref().is_some_and(|s| {
+                        !s.trim().is_empty()
+                            && s.len() <= 128
+                            && !s.starts_with('-')
+                            && s.bytes()
+                                .all(|c| c.is_ascii_alphanumeric() || b" _.-".contains(&c))
+                    }),
+                "expected a local Xcode project and shared scheme"
+            );
+        } else {
+            ensure!(
+                selected.contains_key("Package.swift"),
+                "swift-build requires a root Package.swift or --xcode-project"
+            );
+        }
+        ensure!(
+            selected
+                .keys()
+                .any(|f| f.ends_with(".swift") && *f != "Package.swift"),
+            "no Swift sources"
+        );
+        Ok(serde_json::to_string(&serde_json::json!({
+            "files": selected,
+            "periphery": self.with_periphery,
+            "project": self.xcode_project,
+            "scheme": self.xcode_scheme,
+            "simulator": self.ios_simulator,
+        }))?)
+    }
+
     pub(super) fn run(
         &self,
         root: &Path,
         args: &Analyzers,
         reports: &mut Reports,
     ) -> Result<Inputs> {
+        let build = self.has(Tool::SwiftBuild);
+        let mac = matches!(
+            self.analyzer_backend,
+            Some(crate::sandbox::Backend::MacosVm)
+        );
+        ensure!(
+            build == mac && (!build || self.run_analyzer.len() == 1),
+            "swift-build requires a dedicated --analyzer-backend macos-vm"
+        );
+        ensure!(
+            build || !(self.with_periphery || self.xcode_project.is_some()),
+            "build options require swift-build"
+        );
         let tools = &self.run_analyzer;
         if tools.is_empty() && reports.swift_targets().next().is_none() {
             return Ok(Inputs {
@@ -146,7 +248,7 @@ impl Local {
         }
         for (index, tool) in tools.iter().enumerate() {
             let imported = match tool {
-                Tool::Apple => false,
+                Tool::Apple | Tool::SwiftBuild => false,
                 Tool::Gitleaks => args.gitleaks_report.is_some(),
                 Tool::Semgrep => args.semgrep_report.is_some(),
                 Tool::Swiftlint => args.swiftlint_report.is_some(),
@@ -159,13 +261,6 @@ impl Local {
         }
         let extra: std::collections::BTreeSet<_> = reports.swift_targets().collect();
         let files = snapshot(root, tools, |name| extra.contains(name))?;
-        ensure!(
-            !matches!(
-                self.analyzer_backend,
-                Some(crate::sandbox::Backend::MacosVm)
-            ),
-            "analyzers require a Linux guest"
-        );
         for tool in tools {
             let runner = Runner::new(
                 self.analyzer_image
@@ -179,6 +274,9 @@ impl Local {
             let mut selected = BTreeMap::new();
             for (file, bytes) in &files {
                 if tool.accepts(file) {
+                    if build && file.ends_with(".swift") {
+                        std::str::from_utf8(bytes).context("Swift input must be UTF-8")?;
+                    }
                     let mut hex = String::with_capacity(bytes.len() * 2);
                     for b in bytes {
                         write!(hex, "{b:02x}")?;
@@ -187,12 +285,17 @@ impl Local {
                 }
             }
             ensure!(!selected.is_empty(), "no eligible {} inputs", tool.stage());
-            let data = runner
-                .analyze(&serde_json::to_string(&selected)?, tool.stage())
-                .with_context(|| format!(
+            let request = if build {
+                self.swift_request(&selected)?
+            } else {
+                serde_json::to_string(&selected)?
+            };
+            let data = runner.analyze(&request, tool.stage()).with_context(|| {
+                format!(
                     "{} incomplete. Check image, local policies, offline databases and file limits",
                     tool.stage()
-                ))?;
+                )
+            })?;
             let normalize = |raw: &str| {
                 let name = relative(Path::new("/work"), raw)?;
                 ensure!(
@@ -203,6 +306,12 @@ impl Local {
             };
             match tool {
                 Tool::Apple => reports.apple(&data, &files),
+                Tool::SwiftBuild => reports.swift_build(
+                    &data,
+                    &source_sha256(request.as_bytes()),
+                    |path| selected.contains_key(path),
+                    self.with_periphery,
+                ),
                 Tool::Gitleaks => reports.gitleaks(&data, normalize),
                 Tool::Semgrep => reports.semgrep(&data, normalize),
                 Tool::Swiftlint => reports.swiftlint(&data, normalize),

@@ -4,6 +4,7 @@ mod imports;
 mod snyk;
 mod suggestions;
 mod swift;
+mod swift_build;
 use alchemi_core::{Category, Finding, Layer, Location, Severity, fingerprint};
 use anyhow::{Result, bail, ensure};
 use serde::{Deserialize, de::DeserializeOwned};

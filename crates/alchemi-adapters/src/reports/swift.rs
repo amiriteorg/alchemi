@@ -20,7 +20,7 @@ pub(super) fn package_key(name: &str) -> String {
 
 #[derive(Default)]
 pub(super) struct Checks {
-    locations: BTreeMap<String, Vec<(usize, Option<usize>)>>,
+    pub(super) locations: BTreeMap<String, Vec<(usize, Option<usize>)>>,
     locks: BTreeMap<String, Packages>,
 }
 
@@ -122,10 +122,10 @@ impl Reports {
                 // SwiftLint columns may be omitted or measured in different Unicode units.
                 let length = lines
                     .get(line - 1)
-                    .context("SwiftLint line outside source")?;
+                    .context("Swift diagnostic line outside source")?;
                 ensure!(
                     column.is_none_or(|c| c <= length + 1),
-                    "SwiftLint column outside source"
+                    "Swift diagnostic column outside source"
                 );
             }
         }

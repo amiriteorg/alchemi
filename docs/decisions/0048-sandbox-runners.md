@@ -50,7 +50,7 @@ waiting for the output pipe to close.
   directory. A single framed request goes over a virtio socket. The
   unprivileged guest uses its installed fixed harness. Stop the VM and
   remove the clone before returning success. Browser and scanner stages
-  require a Linux guest. A host crash can leave private temporary files.
+  require a Linux guest except for [Swift builds](0049-swift-build.md). A host crash can leave private temporary files.
 
 A long-lived mutable VM would be faster but could carry edits between
 stages. Selecting an arbitrary executable from a project file would

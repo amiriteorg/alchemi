@@ -27,6 +27,9 @@ pub struct Analyzers {
     /// Merge a previously generated Semgrep JSON report.
     #[arg(long, value_name = "JSON")]
     semgrep_report: Option<PathBuf>,
+    /// Import a local Periphery JSON report, without running a build.
+    #[arg(long, value_name = "JSON", conflicts_with = "with_periphery")]
+    periphery_report: Option<PathBuf>,
     /// Import SwiftLint JSON for local Swift sources.
     #[arg(long, value_name = "JSON")]
     swiftlint_report: Option<PathBuf>,
@@ -82,6 +85,11 @@ impl Analyzers {
         [
             ("typescript", self.typescript.is_some()),
             ("apple", self.local.has(Tool::Apple)),
+            ("swift-build", self.local.has(Tool::SwiftBuild)),
+            (
+                "periphery",
+                self.periphery_report.is_some() || self.local.with_periphery,
+            ),
             (
                 "gitleaks",
                 self.gitleaks_report.is_some() || self.local.has(Tool::Gitleaks),
@@ -126,6 +134,14 @@ impl Analyzers {
                     normalize,
                 )
                 .context("invalid Semgrep report")?;
+        }
+        if let Some(path) = &self.periphery_report {
+            reports
+                .periphery(
+                    &sources::read(path).context("cannot read Periphery report")?,
+                    normalize,
+                )
+                .context("invalid Periphery report")?;
         }
         if let Some(path) = &self.swiftlint_report {
             reports

@@ -35,6 +35,10 @@ import Foundation
     try FileManager.default.createDirectory(
       at: work, withIntermediateDirectories: false,
       attributes: [.posixPermissions: 0o700])
+    if stage == .swiftBuild {
+      alarm(300)
+      return Frame(code: 0, body: try SwiftBuild.execute(request.body, work: work))
+    }
     let process = Process()
     process.environment = [
       "PATH": "/opt/alchemi/bin:/usr/bin:/bin", "HOME": "/private/tmp",
@@ -48,6 +52,7 @@ import Foundation
     }
     let node = URL(fileURLWithPath: "/opt/alchemi/bin/node")
     switch stage {
+    case .swiftBuild: throw WorkerError.invalid
     case .build, .typecheck, .test:
       process.executableURL = node
       process.arguments = ["-e", try source("sandbox.cjs"), stage.name]
@@ -74,7 +79,7 @@ import Foundation
     process.standardOutput = output
     try process.run()
     var bytes = Data()
-    let limit = stage.isScript ? 0 : Frame.outputLimit
+    let limit = stage.outputLimit
     while let chunk = try output.fileHandleForReading.read(upToCount: limit + 1 - bytes.count),
       !chunk.isEmpty
     {

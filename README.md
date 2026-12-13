@@ -331,7 +331,8 @@ in the selected guest. Repeat it on each provisioned backend. A missing
 or incompatible engine leaves execution unverified. There is no fallback.
 For separate scanner images, use `--analyzer-backend` with the Linux
 options alongside `--analyzer-socket` and `--analyzer-image`. Browser
-journeys also require a Linux guest.
+journeys also require a Linux guest. [Swift builds](#check-a-swift-build)
+use a dedicated macOS VM.
 
 Trust the local engine, operator-installed binaries and pinned image.
 A Docker socket can grant control over the host. A runtime name or
@@ -2206,6 +2207,39 @@ lockfiles. OSV imports must match the local package names and versions, includin
 packages without advisories. Imports may list a subset. Live runs require every
 pin and reject projects containing a visible `Podfile.lock` because the pinned
 OSV tool cannot read that format. See [ADR 0043](docs/decisions/0043-swift-reports.md).
+
+### Check a Swift build
+
+With a [provisioned Mac worker](tools/macos-vm/README.md), use `scan` or
+`audit` to collect compiler warnings from a fresh build. The sample below
+uses a root Swift package. Set `BASE` to the absolute bundle directory and
+`PIN` to its independently recorded image ID.
+
+```sh
+./target/release/alchemi scan fixtures/swift-build --report-version 2 \
+  --run-analyzer swift-build --analyzer-backend macos-vm \
+  --analyzer-endpoint "$BASE" --analyzer-image "$PIN" --with-periphery
+```
+
+The [sample](fixtures/swift-build) produces a concurrency warning, an
+unused binding, an unused result and three potentially unused declarations
+with the tested toolchain. The scan exits **1**. Omit `--with-periphery`
+to run the compiler alone. For an Xcode project add
+`--xcode-project App.xcodeproj --xcode-scheme App`. Use `--ios-simulator`
+to build for the generic simulator destination. No app is launched.
+
+To review an existing Periphery 3.8.0 JSON export on any platform, use
+`alchemi scan /path/to/project --periphery-report /path/to/report.json`.
+Use project-relative locations or absolute paths in that checkout.
+No build runs for an import alone.
+
+Complete concurrency checking applies to the selected build. Warnings
+and dead-code hints are static observations. Inspect runtime references
+and downstream clients before removing code. A missing worker, failed
+build, missing index, invalid location or changed source exits **2**.
+The build requires a self-contained offline target and a separate invocation
+from Linux analyzers. See [ADR 0049](docs/decisions/0049-swift-build.md)
+for supported files, limits and coverage.
 
 ### Check Swift syntax and Apple metadata
 

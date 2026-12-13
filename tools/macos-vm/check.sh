@@ -3,9 +3,13 @@ set -eu
 cd "$(dirname "$0")"
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
-for target in Host Guest WireTests; do
+for target in Host WireTests; do
     xcrun swiftc -swift-version 6 -warnings-as-errors -O Wire.swift "$target.swift" -o "$scratch/$target"
 done
+for target in Guest BuildTests; do
+    xcrun swiftc -swift-version 6 -warnings-as-errors -O Wire.swift SwiftBuild.swift SwiftDiagnostics.swift "$target.swift" -o "$scratch/$target"
+done
+"$scratch/BuildTests"
 "$scratch/WireTests"
 cd "$scratch"
 mkdir base work

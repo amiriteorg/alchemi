@@ -2,6 +2,9 @@
 
 ## 0.1.0 (unreleased)
 
+- Report strict concurrency and other Swift warnings from an isolated
+  SwiftPM or Xcode build. Optionally analyze its index with Periphery or
+  import a saved JSON report on any platform.
 - Select Docker, rootless Docker, Kata or an experimental Apple silicon
   VM at startup. Preserve default Docker snapshots and bind new proof
   to the selected backend. Add a live backend conformance check.

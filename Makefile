@@ -197,3 +197,8 @@ check-backend: build-mcp
 
 check-macos-vm:
 	./tools/macos-vm/check.sh
+
+.PHONY: check-swift-build
+check-swift-build:
+	@test -n "$$ALCHEMI_MACOS_BUNDLE" && test -n "$$ALCHEMI_MACOS_IMAGE" || { echo "Set ALCHEMI_MACOS_BUNDLE and ALCHEMI_MACOS_IMAGE"; exit 2; }
+	"$(CARGO)" test --locked --release -p alchemi-cli --test swift_build -- --include-ignored --test-threads=1

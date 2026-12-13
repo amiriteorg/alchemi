@@ -11,7 +11,7 @@ test alone does not establish guest compatibility.
 ```sh
 make build check-macos-vm
 xcrun swiftc -swift-version 6 -O tools/macos-vm/Wire.swift tools/macos-vm/Host.swift -o target/release/alchemi-macos-vm
-xcrun swiftc -swift-version 6 -O tools/macos-vm/Wire.swift tools/macos-vm/Guest.swift -o target/release/alchemi-guest
+xcrun swiftc -swift-version 6 -O tools/macos-vm/Wire.swift tools/macos-vm/SwiftBuild.swift tools/macos-vm/SwiftDiagnostics.swift tools/macos-vm/Guest.swift -o target/release/alchemi-guest
 ```
 
 Sign the host companion with the virtualization entitlement in
@@ -58,15 +58,44 @@ target/release/alchemi audit /absolute/project --sandbox-backend macos-vm \
 Record the pin independently when provisioning. Reuse that recorded value
 on later runs. A new pin trusts new bytes. The host checks a versioned
 SHA-256 over the ordered four file digests on every APFS clone. Allow up
-to 120 seconds per stage including hashing and boot. Each guest receives
+to 120 seconds per runtime stage including hashing and boot. Each guest receives
 one operation number and up to 64 MiB via virtio. It runs one fixed harness
-with the snapshot on stdin, then returns a status and at most 64 KiB.
+with the snapshot on stdin, then returns a status and at most 64 KiB for runtime stages.
 The VM has no network interface or host directory sharing. The guest can
 write to its disposable disk. Protect host disk space accordingly.
 
 Run the conformance test with a Node image before relying on any result.
 This backend supports the npm, Node and Python stages. It does not provide
-browser journeys, Linux scanner stages, Xcode jobs or an installed VM.
+browser journeys, Linux scanner stages or an installed VM.
 Use one worker invocation at a time per machine identifier. If an image
 cannot start, the digest mismatches, the guest stalls or the reply is
 malformed, the operation must remain unverified.
+
+## Optional Swift build guest
+
+Inside the offline guest, install Xcode with the required SDKs, complete
+first launch and select the developer directory before sealing the image.
+Ensure the non-admin user can run `/usr/bin/swift` and `/usr/bin/xcodebuild`.
+For unused declarations, install the trusted
+[Periphery 3.8.0](https://github.com/peripheryapp/periphery/releases/tag/3.8.0)
+executable at `/opt/alchemi/bin/periphery` with its matching
+`libIndexStore.dylib` and license. Use administrator-owned files. No reviewer
+service, account, update check or network access is required. Record a
+fresh pin after changing the guest.
+
+Run these checks from a trusted checkout. The first uses only built-in
+synthetic SwiftPM and Xcode projects on the host. The second runs the CLI
+against a pinned VM with Periphery and a signed companion beside the
+release binary.
+
+```sh
+ALCHEMI_TEST_IOS=1 ALCHEMI_TEST_PERIPHERY=/absolute/path/to/trusted/periphery make check-macos-vm
+ALCHEMI_MACOS_BUNDLE="$BASE" ALCHEMI_MACOS_IMAGE="$PIN" make check-swift-build
+```
+
+The first check skips Periphery if the test executable is omitted. Omit
+`ALCHEMI_TEST_IOS` to skip the generic simulator compile on a Mac without
+the iOS SDK. The second requires all six sample findings. Allow up to 420 seconds for the
+build stage including boot. The guest returns at most 2 MiB of structured
+diagnostics. See [ADR 0049](../../docs/decisions/0049-swift-build.md)
+for the scope and limitations of these checks.
