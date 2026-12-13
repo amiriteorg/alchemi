@@ -6,7 +6,7 @@ Alchemi checks local code changes and returns findings that a developer, coding 
 
 The default scan checks JavaScript, TypeScript, JSX, and TSX locally with Tree-sitter. It needs no API key, model, or project dependencies. You can also run the TypeScript compiler explicitly or import existing analyzer reports.
 
-Use [audit](#audit-a-generated-project) to check product requirements against independent examples, find gaps in project tests and enforce performance budgets. Use [repair](#verify-a-repair) to generate a targeted fix or test an agent’s proposed diff against the same requirements.
+Use [audit](#audit-a-generated-project) to check product requirements against independent examples, find gaps in project tests and enforce performance budgets. Use [challenge](#challenge-a-passing-test-suite) to discover regressions a passing test suite would miss. Use [repair](#verify-a-repair) to generate a targeted fix or test an agent’s proposed diff against the same requirements.
 
 ## Try it
 
@@ -142,6 +142,50 @@ Text is the default. `--format json` returns a versioned object with `verdict`, 
 
 The runner sends a bounded source snapshot and the example inputs into a disposable container. Expected answers stay in the CLI. Reports may contain paths, requirement text, package metadata and numeric mismatches. Keep sensitive data out of examples. See [audit isolation, limits and failure modes](docs/decisions/0005-repository-audit.md) before enabling execution.
 
+## Challenge a passing test suite
+
+Would a generated project's tests catch a regression? In the [member pricing
+example](fixtures/challenge-discount), ten items cost $40. The implementation and
+all tests pass. The tests cover three and twenty items, leaving the threshold
+untested.
+
+With the [local Node image and socket](#audit-a-generated-project) configured, run
+the following from the Alchemi checkout.
+
+```sh
+./target/release/alchemi challenge fixtures/challenge-discount \
+  --docker-socket "$ALCHEMI_DOCKER_SOCKET" --sandbox-image "$ALCHEMI_SANDBOX_IMAGE" \
+  --format html > test-strength.html
+```
+
+This example exits **1**. Open the report locally and expand a trial to inspect both
+runs. The tests detect two arithmetic changes. When the discount starts one item
+late, the tests still pass and `BULK case 1` fails twice. Adding a test for
+`price(10)` returning `40` makes the suite catch all three changes.
+
+Alchemi runs the original twice, then changes one operator at a time in memory.
+It replays the full test command and any configured acceptance examples in fresh
+offline containers. The checkout stays unchanged. A change that survives may be
+equivalent. A **confirmed gap** requires a repeated output mismatch in a function
+example or browser journey while npm tests stay green.
+
+| Exit | Result | Interpretation |
+| --- | --- | --- |
+| 0 | `detected` | Every sampled change made the npm test command fail twice. |
+| 1 | `gaps` | At least one sampled change survived. Review the witnesses and related tests. |
+| 2 | `incomplete` or error | Missing or unstable evidence, failed prerequisites, no eligible sites, stale snapshot or invalid input. |
+
+- Use a Node project with a root npm test script. Supply a reviewed `--spec` or
+  root `alchemi.audit.json` for evidence of changed behavior. Without one, the
+  tool can measure detection but cannot confirm a gap against a requirement.
+- Use `--diff HEAD` at a Git root to sample changed files. Use `--limit N` to
+  sample 1–16 sites, default 6. The report distinguishes sampled and available
+  operators. Use `--snapshot ID` to require the same inputs as an earlier audit.
+- Text is the default. Use `--format json` for v1 evidence, including stable trial
+  IDs for comparing test changes. These results cover a sample of JavaScript and
+  TypeScript operators. A nonzero test exit may reflect a runtime error. See
+  [test challenge design](docs/decisions/0008-test-challenges.md) for limitations.
+
 ## Verify a repair
 
 Run `repair` with the [local Node image](#audit-a-generated-project) or the
@@ -240,11 +284,14 @@ The client starts the process. It communicates over stdin and stdout. There is n
 | `alchemi_check_diff` | Optional `paths` array of exact relative file names and optional `depth` of `"fast"` | Number of changed web files scanned and their built-in findings |
 | `alchemi_explain_finding` | `findingId` from the last check | Evidence, impact and guidance for that finding |
 | `alchemi_verify_patch` | `findingId` and `unifiedDiff` for the same file | Static comparison by default, plus optional isolated npm checks |
+| `alchemi_challenge_tests` (opt-in) | Latest passing Node audit’s `snapshotId` | [Test strength](#challenge-a-passing-test-suite) and repeated examples the suite missed |
 | `alchemi_verify_repair` (opt-in) | Latest failed audit’s `snapshotId` and a `unifiedDiff` | [Repair evidence](#verify-a-repair) for the submitted change |
 
 Ask your agent to **audit the project, explain which requirements lack evidence and identify the tests affected by my changes**. The audit reads the whole checkout and leaves the diff cache intact. By default it runs statically, even when patch verification uses Docker. Append `--audit-spec` and an absolute path to a trusted JSON contract to select independent requirements. With that option **and** both Docker options below, calling the audit tool runs the configured examples and eligible project scripts in isolation. Keep this contract outside the checkout. The client cannot choose a path, command, runtime image or expected answer.
 
 The audit tool returns IDs in place of free-form requirement titles. Paths, export names, numeric mismatches and diagnostic metadata may reach your coding client. The server rejects reports over 1 MiB or 200 findings. Use the CLI for larger reports.
+
+To enable `alchemi_challenge_tests`, append `--enable-challenges` alongside `--audit-spec`, `--sandbox-image` and `--docker-socket`. Ask the agent to **audit the project, challenge its tests if the audit passes, and explain which regression test would close each confirmed gap**. This samples up to three changes and can run eight complete audits. Allow enough time in the client.
 
 To enable `alchemi_verify_repair`, append `--enable-repairs` alongside `--audit-spec`, `--sandbox-image` and `--docker-socket`. Ask the agent to **audit the project, propose a fix for a failed requirement, and verify the diff before editing files**. A new audit or server restart invalidates the previous result. This tool runs up to three complete audits and returns no patch text. Allow enough time in your MCP client.
 
@@ -340,6 +387,7 @@ docker pull python:3.13-alpine
 export ALCHEMI_PYTHON_IMAGE="$(docker image inspect --format '{{.Id}}' python:3.13-alpine)"
 make check-audit        # exercise Node and Python examples in Docker
 make check-browser      # with ALCHEMI_BROWSER_IMAGE and locked MCP dependencies installed
+make check-challenge    # requires Node and browser images, the socket and locked MCP dependencies
 make check-repair       # requires all three images, the socket and locked MCP dependencies
 ```
 

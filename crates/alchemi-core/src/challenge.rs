@@ -1,0 +1,230 @@
+//! Mutation evidence. Only reproducible test outcomes count toward the sample.
+use crate::audit::{Audit, Status};
+use serde::Serialize;
+
+#[derive(Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Evidence {
+    pub test: Status,
+    pub prerequisites: bool,
+    pub complete: bool,
+    pub failures: Vec<String>,
+    pub mismatches: Vec<String>,
+}
+
+impl Evidence {
+    pub fn collect(audit: &Audit) -> Self {
+        let test = audit
+            .checks
+            .iter()
+            .find(|c| c.name == "test")
+            .map_or(Status::Unverified, |c| c.status);
+        let prerequisites = audit
+            .checks
+            .iter()
+            .all(|c| c.name == "test" || c.status == Status::Passed)
+            && !audit
+                .issues
+                .iter()
+                .any(|issue| issue.rule == "syntax.parse");
+        let mut result = Self {
+            test,
+            prerequisites,
+            complete: test != Status::Unverified,
+            failures: vec![],
+            mismatches: vec![],
+        };
+        if audit.contract == "draft" {
+            return result;
+        }
+        for r in &audit.requirements {
+            if r.cases.is_empty() && r.journeys.is_empty() {
+                result.complete = false;
+            }
+            for (index, c) in r.cases.iter().enumerate() {
+                let id = format!("{} case {}", r.id, index + 1);
+                // Failed imports, missing values and timing-only failures are not output witnesses.
+                let measured = c.samples > 0
+                    && c.median_ms
+                        .is_some_and(|t| c.max_median_ms.is_none_or(|max| t <= max));
+                result.record(id, c.status, measured);
+            }
+            for (index, j) in r.journeys.iter().enumerate() {
+                result.record(
+                    format!("{} journey {}", r.id, index + 1),
+                    j.status,
+                    !j.mismatches.is_empty(),
+                );
+            }
+        }
+        result
+    }
+
+    fn record(&mut self, id: String, status: Status, mismatch: bool) {
+        if status == Status::Unverified {
+            self.complete = false;
+        }
+        if status == Status::Failed {
+            if mismatch {
+                self.mismatches.push(id.clone());
+            }
+            self.failures.push(id);
+        }
+    }
+
+    pub fn ready(&self) -> bool {
+        self.test == Status::Passed
+            && self.prerequisites
+            && self.complete
+            && self.failures.is_empty()
+    }
+}
+
+#[derive(Serialize, PartialEq, Debug, Clone, Copy)]
+#[serde(rename_all = "lowercase")]
+pub enum Outcome {
+    Detected,
+    Survived,
+    Inconclusive,
+}
+
+pub fn classify(runs: &[Evidence]) -> (Outcome, Vec<String>) {
+    let [a, b] = runs else {
+        return (Outcome::Inconclusive, vec![]);
+    };
+    if a != b || !a.prerequisites || !a.complete {
+        return (Outcome::Inconclusive, vec![]);
+    }
+    match a.test {
+        Status::Failed => (Outcome::Detected, vec![]),
+        Status::Passed => (Outcome::Survived, a.mismatches.clone()),
+        Status::Unverified => (Outcome::Inconclusive, vec![]),
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Trial {
+    pub id: String,
+    pub file: String,
+    pub line: usize,
+    pub column: usize,
+    pub kind: &'static str,
+    pub guidance: &'static str,
+    pub related_tests: Vec<String>,
+    pub snapshot_id: String,
+    pub runs: Vec<Evidence>,
+    pub result: Outcome,
+    pub witnesses: Vec<String>,
+}
+
+#[derive(Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Summary {
+    pub available: usize,
+    pub detected: usize,
+    pub survived: usize,
+    pub confirmed_gaps: usize,
+    pub inconclusive: usize,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Report {
+    pub version: u8,
+    pub snapshot_id: String,
+    pub image: String,
+    pub contract: &'static str,
+    pub baseline: Vec<Evidence>,
+    pub summary: Summary,
+    pub trials: Vec<Trial>,
+    pub verdict: &'static str,
+    pub reason: &'static str,
+}
+
+impl Report {
+    pub fn finish(&mut self) {
+        let mut summary = Summary {
+            available: self.summary.available,
+            ..Summary::default()
+        };
+        for trial in &self.trials {
+            match trial.result {
+                Outcome::Detected => summary.detected += 1,
+                Outcome::Survived => {
+                    summary.survived += 1;
+                    if !trial.witnesses.is_empty() {
+                        summary.confirmed_gaps += 1;
+                    }
+                }
+                Outcome::Inconclusive => summary.inconclusive += 1,
+            }
+        }
+        self.summary = summary;
+        (self.verdict, self.reason) = if self.baseline.len() != 2
+            || !self.baseline.iter().all(Evidence::ready)
+        {
+            (
+                "incomplete",
+                "Require two passing baselines. Check npm test, build, typecheck, syntax and acceptance examples.",
+            )
+        } else if self.trials.is_empty() {
+            (
+                "incomplete",
+                "No eligible operators in the selected implementation files.",
+            )
+        } else if self.summary.inconclusive != 0 {
+            (
+                "incomplete",
+                "Some trials lacked repeatable evidence. Resolve incomplete checks before scoring.",
+            )
+        } else if self.summary.survived != 0 {
+            (
+                "gaps",
+                "Some changes passed the project tests twice. Review survivors for equivalent behavior.",
+            )
+        } else {
+            (
+                "detected",
+                "The test command failed twice for every sampled change.",
+            )
+        };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn run(test: Status) -> Evidence {
+        Evidence {
+            test,
+            prerequisites: true,
+            complete: true,
+            failures: vec![],
+            mismatches: vec![],
+        }
+    }
+    #[test]
+    fn excludes_flaky_missing_and_build_failures() {
+        use Status::*;
+        assert_eq!(
+            classify(&[run(Passed), run(Failed)]).0,
+            Outcome::Inconclusive
+        );
+        assert_eq!(classify(&[run(Failed)]).0, Outcome::Inconclusive);
+        assert_eq!(
+            classify(&[run(Unverified), run(Unverified)]).0,
+            Outcome::Inconclusive
+        );
+        let blocked = || Evidence {
+            prerequisites: false,
+            ..run(Failed)
+        };
+        assert_eq!(classify(&[blocked(), blocked()]).0, Outcome::Inconclusive);
+        assert_eq!(classify(&[run(Failed), run(Failed)]).0, Outcome::Detected);
+        assert_eq!(
+            classify(&[run(Passed), run(Passed)]),
+            (Outcome::Survived, vec![])
+        );
+    }
+}

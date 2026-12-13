@@ -39,3 +39,8 @@ check-browser: build-mcp
 check-repair: build-mcp
 	"$(CARGO)" test --locked -p alchemi-cli --test repair -- --ignored --test-threads=1
 	node --test packages/alchemi-mcp/test/repair.mjs
+
+.PHONY: check-challenge
+check-challenge: build-mcp
+	"$(CARGO)" test --locked -p alchemi-cli --test challenge -- --ignored --test-threads=1
+	node --test packages/alchemi-mcp/test/challenge.mjs

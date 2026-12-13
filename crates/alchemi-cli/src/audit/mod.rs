@@ -1,4 +1,5 @@
 mod browser;
+pub mod challenge;
 mod edits;
 mod execute;
 mod graph;

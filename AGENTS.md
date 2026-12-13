@@ -23,6 +23,8 @@ MIT OR Apache-2.0. Reviewers, work tracker, supported platform matrix and privac
   inside the isolated runner. Never return user-entered values or raw page text in evidence.
 - [ADR 0007](docs/decisions/0007-verified-repairs.md) covers repair verification. Require a reproduced
   failure and two passing candidate audits before returning a patch. Never edit the checkout.
+- [ADR 0008](docs/decisions/0008-test-challenges.md) covers mutation testing. Keep changes in memory
+  and require repeated output mismatches before reporting a confirmed test gap.
 - `fixtures/` contains intentional findings. Update CLI contract tests with changes to
   [documented output and exit codes](README.md). Never emit an unverified patch.
 - `assets/icon.svg` is used by the README. Keep that relative link valid.
@@ -45,6 +47,7 @@ with the Node and Python images and local engine socket documented in the README
 For browser changes, run `cargo test --locked -p alchemi-cli --test browser` and `make check-browser`
 with the local browser image, socket and locked MCP dependencies documented in the README.
 For repair changes, run `make check-repair` with the Node, Python and browser images.
+For challenge changes, run `make check-challenge` with the Node and browser images.
 CI, broader performance budgets, localization and design system are TBD.
 
 ## Security and operations

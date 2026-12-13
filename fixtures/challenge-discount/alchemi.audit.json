@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "requirements": [
+    {
+      "id": "BULK",
+      "title": "Orders of ten items or more cost $4 per item",
+      "cases": [
+        {"module":"src/price.mjs","export":"price","args":[10],"expect":40}
+      ]
+    }
+  ]
+}
