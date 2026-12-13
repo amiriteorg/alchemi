@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "requirements": [{
+    "id": "BULK",
+    "title": "Orders of ten items or more cost $4 per item",
+    "table": {
+      "module": "src/price.mjs",
+      "export": "price",
+      "inputs": [{"range": [9, 11]}],
+      "rows": [
+        {"when": [{"lt": 10}], "then": {"linear": {"arg": 1, "multiply": 5}}},
+        {"when": [{"gte": 10}], "then": {"linear": {"arg": 1, "multiply": 4}}}
+      ]
+    }
+  }]
+}

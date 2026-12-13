@@ -84,3 +84,8 @@ check-compare: build-mcp
 check-explore: build-mcp
 	"$(CARGO)" test --locked -p alchemi-cli --test explore -- --ignored --test-threads=1
 	node --test packages/alchemi-mcp/test/explore.mjs
+
+.PHONY: check-tables
+check-tables: build-mcp
+	"$(CARGO)" test --locked -p alchemi-cli --test tables -- --ignored --test-threads=1
+	node --test packages/alchemi-mcp/test/tables.mjs

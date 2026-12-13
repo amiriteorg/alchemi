@@ -230,6 +230,7 @@ fn compare(
                     max_median_ms: None,
                     scaling: None,
                 }],
+                table: None,
                 journeys: vec![],
                 api: vec![],
             });
@@ -356,6 +357,7 @@ pub fn run(mut args: Args) -> Result<ExitCode> {
         let contract = &mut reference.project.spec;
         contract.requirements.extend(additions);
         spec::validate(contract)?;
+        super::table::restore(contract);
         let text = serde_json::to_string_pretty(contract)?;
         ensure!(
             text.len() < 2 * 1024 * 1024,

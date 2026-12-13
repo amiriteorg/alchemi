@@ -49,6 +49,12 @@ const examples = z.strictObject({
   })).min(1).max(100),
 });
 
+const position = z.number().int().min(1).max(32);
+const table = z.strictObject({
+  firstCase: position, rowCount: position, shape: z.array(position).min(1).max(8),
+  cells: z.array(z.strictObject({row:position, positions:z.array(position).min(1).max(8)})).min(1).max(32),
+});
+
 export const auditReport = z.object({
   version: z.literal(1),
   snapshotId: z.string().regex(/^[a-f0-9]{64}$/),
@@ -68,7 +74,7 @@ export const auditReport = z.object({
     unverified: count, blockers: count }),
   requirements: z.array(z.object({
     api: z.array(scenario).min(1).max(32).optional(),
-    id: z.string(), status, cases: z.array(observation).max(32), journeys: z.array(journey).max(32).optional(),
+    table: table.optional(), id: requirementId, status, cases: z.array(observation).max(32), journeys: z.array(journey).max(32).optional(),
   })).max(100),
   checks: z.array(z.object({ name: z.enum(["build", "typecheck", "test"]), status, evidence: z.string(), suite: suiteSchema.optional() })).max(3),
   issues: z.array(z.object({
@@ -83,7 +89,7 @@ type Audit = z.infer<typeof auditReport>;
 function consistentChecklist(report: Audit): boolean {
   if (!report.checklist) return true;
   const byId = new Map(report.requirements.map(r => [r.id, r]));
-  if (report.contract !== "external" || byId.size !== report.requirements.length) return false;
+  if (report.contract !== "external") return false;
   const requested = new Set<string>();
   let last = 0;
   for (const e of report.checklist.entries) {
@@ -115,7 +121,7 @@ function consistentExamples(report: Audit): boolean {
   let last = 0;
   return entries.every((e, i) => {
     const r = tail[i];
-    if (!r || r.id !== e.requirementId || r.id !== "DOC-L" + e.line || links.has(r.id) ||
+    if (!r || r.table || r.id !== e.requirementId || r.id !== "DOC-L" + e.line || links.has(r.id) ||
         e.line <= last || r.journeys?.length || r.api?.length || e.exampleLines.length !== r.cases.length ||
         r.cases.some(c => c.scaling || c.maxMedianMs !== null)) return false;
     last = e.line;
@@ -133,11 +139,51 @@ function consistentExamples(report: Audit): boolean {
   });
 }
 
+// Reconstruct Cartesian order without receiving any inputs or expected answers.
+function consistentTable(r: Audit["requirements"][number], checklistSlots: number): boolean {
+  const t = r.table;
+  if (!t) return true;
+  const offset = t.firstCase - 1;
+  if (offset + t.cells.length + checklistSlots !== r.cases.length ||
+      t.shape.reduce((n,size) => n * size, 1) !== t.cells.length) return false;
+  const first = r.cases[offset]!;
+  const rows = new Set<number>();
+  for (const [i,cell] of t.cells.entries()) {
+    const c = r.cases[offset+i]!;
+    if (cell.row > t.rowCount || cell.positions.length !== t.shape.length ||
+        c.module !== first.module || c.export !== first.export || c.scaling || c.maxMedianMs !== null) return false;
+    rows.add(cell.row);
+    let next = i;
+    for (let j = t.shape.length - 1; j >= 0; j--) {
+      const size = t.shape[j]!;
+      if (cell.positions[j] !== next % size + 1) return false;
+      next = Math.floor(next / size);
+    }
+  }
+  return rows.size === t.rowCount;
+}
+
+export function tableOutcomes(report: Audit): Map<string,string> {
+  const outcomes = new Map<string,string>();
+  for (const r of report.requirements) {
+    const t = r.table;
+    if (t) t.cells.forEach((_,i) => {
+      const n = t.firstCase + i;
+      outcomes.set(r.id + " case " + n, r.cases[n-1]!.status);
+    });
+  }
+  return outcomes;
+}
+
 export function consistentChecks(report: z.infer<typeof auditReport>): boolean {
-  if (!consistentChecklist(report) || !consistentExamples(report)) return false;
+  if (new Set(report.requirements.map(r => r.id)).size !== report.requirements.length ||
+      !consistentChecklist(report) || !consistentExamples(report)) return false;
   const counts = { passed: 0, failed: 0, unverified: 0 };
   let slots = 0;
   for (const r of report.requirements) {
+    const checklistSlots = report.checklist?.entries.find(e => e.requirementId === r.id)?.exampleLines.length ?? 0;
+    if (!consistentTable(r, checklistSlots) ||
+        (r.table && !report.image && r.cases.some(c => c.status !== "unverified" || c.samples !== 0 || c.medianMs !== null))) return false;
     slots += r.cases.length + (r.journeys?.length ?? 0);
     for (const api of r.api ?? []) {
       slots += api.steps.length;

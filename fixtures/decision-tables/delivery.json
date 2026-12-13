@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "runtime": "python",
+  "pythonTests": "unittest",
+  "requirements": [{
+    "id": "DELIVERY",
+    "title": "Only standard delivery is free from $50",
+    "table": {
+      "module": "fees.py",
+      "export": "delivery",
+      "inputs": [{"range": [49, 51]}, {"values": ["standard", "express"]}],
+      "rows": [
+        {"when": [{"lt": 50}, {"eq": "standard"}], "then": {"value": {"fee": 5}}},
+        {"when": [{"gte": 50}, {"eq": "standard"}], "then": {"value": {"fee": 0}}},
+        {"when": ["any", {"eq": "express"}], "then": {"value": {"fee": 12}}}
+      ]
+    }
+  }]
+}

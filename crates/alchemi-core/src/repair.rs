@@ -319,6 +319,7 @@ mod tests {
                     id: "A".into(),
                     title: "Double".into(),
                     status,
+                    table: None,
                     journeys: vec![],
                     api: vec![],
                     cases: vec![Observation {

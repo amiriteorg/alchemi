@@ -193,6 +193,7 @@ pub(super) fn merge(contract: &mut Contract, text: &str, standalone: bool) -> Re
                 id,
                 title: item.title,
                 cases: vec![],
+                table: None,
                 journeys: vec![],
                 api: vec![],
             });

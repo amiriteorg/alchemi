@@ -59,6 +59,12 @@ pub struct Requirement<T> {
     pub title: String,
     #[serde(default)]
     pub cases: Vec<Case<T>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_table"
+    )]
+    pub table: Option<crate::table::Table<T>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub journeys: Vec<crate::journey::Journey>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -134,6 +140,8 @@ pub struct Claim {
     pub title: String,
     pub status: Status,
     pub cases: Vec<Observation>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub table: Option<crate::table::Coverage>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub journeys: Vec<crate::journey::JourneyResult>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -318,4 +326,11 @@ impl ReviewInputs {
             .collect();
         self.overlaps.sort();
     }
+}
+
+// Explicit null must not silently drop a set of acceptance checks.
+fn present_table<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<crate::table::Table<T>>, D::Error> {
+    crate::table::Table::deserialize(d).map(Some)
 }

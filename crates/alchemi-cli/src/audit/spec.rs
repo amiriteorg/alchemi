@@ -57,6 +57,8 @@ pub fn load(
         (extract(&text), "draft")
     };
     validate(&contract)?;
+    super::table::expand(&mut contract)?;
+    validate(&contract)?;
     let trace = if let Some(path) = checklist {
         let text = sources::read(path).context("cannot read checklist")?;
         let trace = super::checklist::merge(&mut contract, &text, origin == "checklist")?;
@@ -75,6 +77,7 @@ pub fn load(
         })
         .transpose()?;
     validate(&contract)?;
+    super::table::check_conflicts(&contract)?;
     Ok(Loaded {
         spec: contract,
         contract: origin,
@@ -126,6 +129,7 @@ fn merge_examples(contract: &mut Contract, text: &str, infer: bool) -> Result<Ex
             title,
             cases,
             api: vec![],
+            table: None,
             journeys: vec![],
         });
     }
@@ -182,6 +186,7 @@ fn extract(text: &str) -> Contract {
                 id: format!("REQ-{:03}", requirements.len() + 1),
                 title: title.into(),
                 cases: vec![],
+                table: None,
                 journeys: vec![],
                 api: vec![],
             });

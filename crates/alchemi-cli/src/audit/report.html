@@ -40,6 +40,14 @@
 .imports button{min-height:44px}
 @media(max-width:500px){nav{gap:12px;font-size:14px}.imports button{width:100%}}
 @media print{.imports button{display:none}}
+.decisions{margin:18px 0;padding:16px;background:var(--paper);border-radius:8px}
+.decisions ol{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(150px,100%),1fr));gap:8px;list-style:none;padding:0;margin:12px 0 0}
+.decisions button{display:grid;text-align:left;background:white;width:100%;gap:4px;padding:10px 12px;min-height:44px}
+.decisions button:hover{border-color:var(--ink)}
+.decisions .tag{justify-self:start}
+.decisions .failed{border-color:var(--red)}
+.case:focus{outline:2px solid #bd7211;outline-offset:3px}
+@media print{.decisions ol{display:none}}
 </style>
 </head>
 <body>
@@ -192,6 +200,22 @@ function apiView(s,index) {
   panel.append(stats,sequence);
   return panel;
 }
+function decisions(r, rows) {
+  const t=r.table, panel=el("section",null,"decisions"), list=el("ol");
+  const passed=t.cells.filter((_,i)=>r.cases[t.firstCase-1+i].status==="passed").length;
+  panel.append(el("h3","Decision table · "+passed+" of "+t.cells.length+" combinations passed"),
+    hint(count(t.rowCount,"rule")+" · Input sizes "+t.shape.join(" × ")+". Select a combination to inspect its result. Positions start at 1."));
+  t.cells.forEach((cell,i)=>{
+    const index=t.firstCase-1+i, state=r.cases[index].status;
+    const li=el("li"),button=el("button",null,state);
+    button.append(el("strong","Case "+(index+1)+" · Row "+cell.row),
+      el("small","Positions "+cell.positions.join(", ")),tag(state));
+    button.onclick=()=>{ rows[index].focus(); rows[index].scrollIntoView({block:"center"}); };
+    li.append(button); list.append(li);
+  });
+  panel.append(list);
+  return panel;
+}
 function claim(r) {
   const box=el("details");
   box.id="claim-"+r.id;
@@ -206,12 +230,24 @@ function claim(r) {
   if(journeys.length) totals.push(count(journeys.length,"browser journey"));
   box.append(line("summary",r.status,r.title,totals.join("  /  ")));
   if(!r.cases.length && !journeys.length && !api.length) box.append(hint("Add a function example, API scenario or browser journey to verify this requirement."));
+  const rows=[];
+  if(r.table) box.append(decisions(r,rows));
   r.cases.forEach((c,i)=>{
+
     const row=el("div",undefined,"case "+c.status);
     const top=el("div",null,"row");
+    rows.push(row);
     const source=lines[i-r.cases.length+lines.length];
     top.append(el("code","#"+(i+1)+"  "+c.module+" / "+c.export+(source?(block?"  ·  Documentation line ":"  ·  Checklist line ")+source:"")),tag(c.status));
-    row.append(top,el("p",c.evidence));
+    row.append(top);
+    const cell=r.table?.cells[i+1-r.table.firstCase];
+    if(cell){
+      row.tabIndex=-1;
+      row.setAttribute("role","group");
+      row.setAttribute("aria-label","Case "+(i+1)+" · "+c.status);
+      row.append(el("small","Decision row "+cell.row+" · Input positions "+cell.positions.join(", ")));
+    }
+    row.append(el("p",c.evidence));
     if(c.samples) row.append(el("small",(c.scaling?"Seed · ":"")+c.medianMs.toFixed(3)+" ms median · "+count(c.samples,"sample")+(c.maxMedianMs ? " · limit "+c.maxMedianMs+" ms" : "")));
     if(c.scaling) row.append(scalingView(c.scaling));
     box.append(row);

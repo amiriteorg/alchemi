@@ -165,6 +165,15 @@ fn text(out: &mut impl Write, a: &Audit) -> io::Result<()> {
                 "  Add a function example, API scenario or browser journey to verify this requirement."
             )?;
         }
+        if let Some(t) = &r.table {
+            writeln!(
+                out,
+                "  Decision table   {}   {}   input sizes {:?}",
+                count(t.row_count, "row"),
+                count(t.cells.len(), "combination"),
+                t.shape
+            )?;
+        }
         for (i, c) in r.cases.iter().enumerate() {
             write!(
                 out,
@@ -175,6 +184,9 @@ fn text(out: &mut impl Write, a: &Audit) -> io::Result<()> {
                 c.status,
                 c.evidence
             )?;
+            if let Some(cell) = r.table.as_ref().and_then(|t| t.cell(i + 1)) {
+                write!(out, "  [row {}, positions {:?}]", cell.row, cell.positions)?;
+            }
             if let Some(index) = i.checked_sub(r.cases.len() - lines.len()) {
                 let origin = if block.is_some() {
                     "documentation"

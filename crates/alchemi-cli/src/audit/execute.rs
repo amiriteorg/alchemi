@@ -240,7 +240,19 @@ pub fn run(
         let cases: Vec<_> = req
             .cases
             .iter()
-            .map(|case| observe(spec.runtime, case, &files, runner))
+            .enumerate()
+            .map(|(i, case)| {
+                let mut obs = observe(spec.runtime, case, &files, runner);
+                if let Some(cell) = req.table.as_ref().and_then(|t| t.coverage.cell(i + 1))
+                    && obs.output_mismatch
+                {
+                    obs.evidence = format!(
+                        "Result differs from decision row {} at input positions {:?}.",
+                        cell.row, cell.positions
+                    );
+                }
+                obs
+            })
             .collect();
         let journeys: Vec<_> = req
             .journeys
@@ -256,6 +268,7 @@ pub fn run(
             .map(|scenario| super::api::observe(spec.runtime, scenario, &files, runner))
             .collect();
         requirements.push(Claim {
+            table: req.table.as_ref().map(|t| t.coverage.clone()),
             id: req.id.clone(),
             title: req.title.clone(),
             status: Status::combine(

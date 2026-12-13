@@ -12,6 +12,7 @@ The default scan checks JavaScript, TypeScript, JSX, and TSX locally with Tree-s
 | SARIF or GitHub review comments | [Group findings by line](#review-sarif-and-github-comments-together) and check the claims against your project. |
 | A generated site with no test plan | [Explore pages and controls](#explore-a-site-without-a-contract) on phone and desktop. |
 | A product brief, checklist or README | [Audit](#audit-a-generated-project) the [original promises](#audit-the-original-checklist) and [documented calls](#check-readme-examples). |
+| Pricing, eligibility or delivery rules | [Check every input combination](#check-every-input-combination) in a decision table. |
 | A running behavior to verify | Check [HTTP scenarios](#check-an-http-api), [browser journeys](#check-behavior-in-a-browser) and [performance as input grows](#check-performance-as-input-grows). |
 | An AI rewrite of a working project | [Compare outputs](#compare-a-rewrite-with-a-working-version) on supplied examples and generated edge cases. |
 | Passing tests | [Challenge](#challenge-a-passing-test-suite) the suite and [generate regression tests](#generate-regression-tests) for missed cases. |
@@ -207,6 +208,57 @@ with the box checked. The audit then exits **2**.
 - Optional `maxMedianMs` runs five calls in one container with fresh arguments. Every result must match and the median call time must meet the budget. This excludes module load and container startup. Expect machine noise and shared module state. Without this budget the seed case runs once.
 - Optional source budgets apply to non-test modules. Bytes cover web and Python sources. Python contracts also enable Python syntax, function line limits and local import analysis. Import paths from tests indicate potential coverage. Aliases, computed imports and dynamic execution can escape this analysis. `--diff REV` adds changed files, dependent modules and affected tests to the full audit, including references to deleted files.
 - Combine audit with the same [report imports](#combine-existing-reports) and [trusted TypeScript compiler](#typescript-diagnostics) as scan. Review which external tools were selected. Imported results can be stale.
+
+### Check every input combination
+
+The [pricing rewrite](fixtures/rewrite-price) passes its tests and the examples for 9 and 11 items. It charges $50 for ten items, where the discount should bring the total to $40. Give Alchemi the range and the rule in a [separate contract](fixtures/decision-tables/bulk.json) to check the missing boundary.
+
+```json
+{
+  "version": 1,
+  "requirements": [{
+    "id": "BULK",
+    "title": "Orders of ten items or more cost $4 per item",
+    "table": {
+      "module": "src/price.mjs",
+      "export": "price",
+      "inputs": [{"range": [9, 11]}],
+      "rows": [
+        {"when": [{"lt": 10}], "then": {"linear": {"arg": 1, "multiply": 5}}},
+        {"when": [{"gte": 10}], "then": {"linear": {"arg": 1, "multiply": 4}}}
+      ]
+    }
+  }]
+}
+```
+
+With the [local runner](#optional-build-and-test-verification) configured, both commands below intentionally exit **1**. Open the HTML report locally and select the failed combination to inspect its evidence.
+
+```sh
+./target/release/alchemi audit fixtures/rewrite-price \
+  --spec fixtures/decision-tables/bulk.json \
+  --sandbox-image "$ALCHEMI_SANDBOX_IMAGE" --docker-socket "$ALCHEMI_DOCKER_SOCKET" \
+  --format html > bulk.html
+
+./target/release/alchemi audit fixtures/delivery \
+  --spec fixtures/decision-tables/delivery.json \
+  --sandbox-image "$ALCHEMI_PYTHON_IMAGE" --docker-socket "$ALCHEMI_DOCKER_SOCKET"
+```
+
+The [Python delivery table](fixtures/decision-tables/delivery.json) checks three subtotals and two shipping methods. Only case 4 fails. Positions `[2, 2]` mean the second subtotal ($50) and the second method (express). Row 3 requires a $12 fee. Both project tests pass.
+
+- Each requirement can have one `table` for a Node or Python function. Give each of 1–8 positional arguments an inclusive integer `{"range":[9,11]}` or a nonempty list of distinct JSON `{"values":["standard","express"]}`. The last argument changes fastest. Coverage extends only to the combinations you declare.
+- Each of 1–32 rows needs one `when` condition per argument. Use `"any"`, `{"eq":value}`, integer comparisons `lt`, `lte`, `gt`, `gte` or inclusive `{"between":[lo,hi]}`. Every combination must match exactly one row. Every row must match at least once.
+- Use `{"value":result}` for a literal JSON result or `{"linear":{"arg":1,"multiply":4,"add":0}}` for arithmetic. `arg` starts at 1 and `add` defaults to 0. All numbers in a table and intermediate results must be integers from −9007199254740991 to 9007199254740991. Alchemi evaluates these rules locally without running user expressions.
+- Generated cases follow explicit `cases` and precede checklist additions. They share the audit limit of 32 execution slots with literal calls, scaling runs, API steps and journeys. Each table and each expanded case must fit in 16 KiB of compact JSON. An invalid table or a conflicting answer for the same call, including one in a checklist or documented example, stops the audit with exit **2**.
+- Without a runner the combinations stay unverified. JSON and MCP reports give the table shape, first case, row count and one-based row and positions for each cell. The MCP server previews repository contracts. To run the calls, configure `--audit-spec`, the image and the socket at startup. Table evidence omits arguments and expected and actual values. Keep private details out of titles, IDs and paths.
+
+To review all inputs and answers locally, use `audit --expand-tables` with the repository contract or `--spec`. It writes a **private** literal contract to stdout, runs no project code and exits **0** on success or **2** on error. Use it separately from execution, format, diff, analyzer, draft and Markdown options. Auditing the exported file uses ordinary case reporting, which can include numeric mismatches. `compare --format spec` preserves the original rules.
+
+```sh
+./target/release/alchemi audit fixtures/rewrite-price \
+  --spec fixtures/decision-tables/bulk.json --expand-tables
+```
 
 ### Check performance as input grows
 
@@ -1013,6 +1065,7 @@ make check-checklist    # requires Node and Python images, the socket and locked
 make check-scaling      # requires Node and Python images, the socket and locked MCP dependencies
 make check-python       # also requires ALCHEMI_PYTEST_IMAGE and locked MCP dependencies
 make check-browser      # with ALCHEMI_BROWSER_IMAGE and locked MCP dependencies installed
+make check-tables       # requires Node and Python images, socket and locked MCP dependencies
 make check-explore      # requires the same browser image, socket and locked MCP dependencies
 make check-challenge    # requires Node and browser images, the socket and locked MCP dependencies
 make check-strengthen   # requires Node, Python and pytest images, the socket and locked MCP dependencies
