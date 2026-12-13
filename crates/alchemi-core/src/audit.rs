@@ -305,6 +305,9 @@ pub struct Checklist {
 #[derive(Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExampleBlock {
+    /// Bullet line. For an unlinked promise, line is also the bullet line.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub promise_line: Option<usize>,
     pub line: usize,
     pub requirement_id: String,
     pub example_lines: Vec<usize>,

@@ -386,3 +386,38 @@ fn audit_viewer_can_inspect_variations_without_showing_private_examples() {
         assert_eq!(journey["blockedRequests"], 0);
     }
 }
+
+#[test]
+#[ignore = "checks promise coverage in isolated Chromium"]
+fn promise_gap_filter_clears_search_and_excludes_static_examples() {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/documented-pricing");
+    let output = Command::new(env!("CARGO_BIN_EXE_alchemi"))
+        .arg("audit")
+        .arg(&source)
+        .arg("--examples")
+        .arg(source.join("promises.md"))
+        .args(["--promises", "--format", "html"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    let dir = tempdir().unwrap();
+    fs::write(dir.path().join("index.html"), output.stdout).unwrap();
+    save(
+        dir.path(),
+        &json!({"version":1,"requirements":[{"id":"GAPS","title":"Review missing examples","journeys":[
+            {"page":"index.html","viewport":"mobile",
+             "steps":[{"action":"click","id":"section-1"},{"action":"fill","id":"query","value":"no matches"},
+                 {"action":"click","id":"review-promises"}],
+             "expect":[{"id":"results-0","text":"Requirements (1)"}]},
+            {"page":"index.html","viewport":"desktop",
+             "steps":[{"action":"click","id":"review-promises"},{"action":"click","id":"review-promises"}],
+             "expect":[{"id":"results-0","text":"Requirements (3)"}]}
+        ]}]}),
+    );
+    let result = audit(dir.path(), true, 0);
+    for journey in result["requirements"][0]["journeys"].as_array().unwrap() {
+        assert_eq!(journey["accessibility"], json!([]));
+        assert_eq!(journey["overflowPx"], 0);
+        assert_eq!(journey["blockedRequests"], 0);
+    }
+}

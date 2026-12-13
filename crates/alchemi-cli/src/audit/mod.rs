@@ -38,17 +38,16 @@ pub struct Args {
     /// Require every Markdown checklist item and run its additional examples.
     #[arg(long)]
     checklist: Option<PathBuf>,
-    /// Check literal calls documented in JavaScript, TypeScript or Python Markdown fences.
-    #[arg(long)]
-    examples: Option<PathBuf>,
+    #[command(flatten)]
+    documents: spec::Documents,
     /// Extract claims from this Markdown brief instead of the repository contract.
-    #[arg(long, conflicts_with_all = ["checklist","examples"])]
+    #[arg(long, conflicts_with_all = ["checklist","examples","promises"])]
     brief: Option<PathBuf>,
     /// Print an editable JSON contract from the examples, checklist, brief or README and stop.
     #[arg(long,conflicts_with_all=["sandbox_image","docker_socket","diff","format","Analyzers","Reviews"])]
     draft: bool,
     /// Print a private contract with tables and invariants converted to literal cases. No execution.
-    #[arg(long,conflicts_with_all=["draft","brief","checklist","examples","sandbox_image","docker_socket","diff","format","Analyzers","Reviews"])]
+    #[arg(long,conflicts_with_all=["draft","brief","checklist","examples","promises","sandbox_image","docker_socket","diff","format","Analyzers","Reviews"])]
     #[arg(visible_alias = "expand-tables")]
     expand_cases: bool,
     /// Include changed files and affected tests without narrowing the audit.
@@ -251,7 +250,7 @@ struct Project {
     runner: Option<Runner>,
     spec_path: Option<PathBuf>,
     brief_path: Option<PathBuf>,
-    examples_path: Option<PathBuf>,
+    documents: spec::Documents,
     examples: Option<Examples>,
     checklist_path: Option<PathBuf>,
     checklist: Option<Checklist>,
@@ -325,7 +324,7 @@ impl Project {
             self.spec_path.as_deref(),
             self.brief_path.as_deref(),
             self.checklist_path.as_deref(),
-            self.examples_path.as_deref(),
+            &self.documents,
             false,
         )?;
         ensure!(
@@ -603,7 +602,7 @@ pub fn run(args: Args) -> Result<ExitCode> {
         args.spec.as_deref(),
         args.brief.as_deref(),
         args.checklist.as_deref(),
-        args.examples.as_deref(),
+        &args.documents,
         args.draft,
     )?;
     validate_spec_path(&root, args.spec.as_deref())?;
@@ -627,7 +626,7 @@ pub fn run(args: Args) -> Result<ExitCode> {
         contract,
         runner,
         spec_path: args.spec,
-        examples_path: args.examples,
+        documents: args.documents,
         examples,
         checklist_path: args.checklist,
         checklist,

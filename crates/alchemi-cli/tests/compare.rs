@@ -354,3 +354,35 @@ fn scaled_warmup_mismatch_or_changed_behavior_withholds_speed_claims() {
     let passed = report(&mut compare(), 0);
     assert_eq!(passed["performance"][0]["candidate"]["status"], "passed");
 }
+
+#[test]
+#[ignore = "uses the pinned Node image"]
+fn comparisons_use_the_reference_readme_and_refuse_missing_promises() {
+    let dir = tempdir().unwrap();
+    let base = dir.path();
+    fs::create_dir(base.join("src")).unwrap();
+    let new = fixture("documented-pricing");
+    fs::copy(new.join("src/price.mjs"), base.join("src/price.mjs")).unwrap();
+    fs::write(
+        base.join("alchemi.audit.json"),
+        r#"{"version":1,"requirements":[]}"#,
+    )
+    .unwrap();
+    let readme = base.join("README.md");
+    let text = fs::read_to_string(new.join("promises.md")).unwrap();
+    let compare = || {
+        let mut cmd = cli("compare", &new, NODE);
+        cmd.arg("--against")
+            .arg(base)
+            .args(["--promises", "--limit", "0"]);
+        cmd
+    };
+    fs::write(&readme, &text).unwrap();
+    let rejected = compare().output().unwrap();
+    assert_eq!(rejected.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("examples for every promise"));
+    fs::write(&readme, text.split("- [x]").next().unwrap()).unwrap();
+    let result = report(&mut compare(), 0);
+    assert_eq!(result["verdict"], "matched");
+    assert_eq!(result["trials"][1]["requirementId"], "PROMISE-L12");
+}

@@ -11,7 +11,7 @@ The default scan checks JavaScript, TypeScript, JSX, and TSX locally with Tree-s
 | Source code or a Git diff | [Scan local changes](#try-it) and [combine existing reports](#combine-existing-reports). |
 | SARIF or GitHub review comments | [Match source files](#match-sarif-to-the-checkout), [group findings by line](#review-sarif-and-github-comments-together) and [challenge tests at the reviewed lines](#challenge-tests-at-review-locations). |
 | A generated site with no test plan | [Explore pages and controls](#explore-a-site-without-a-contract) on phone and desktop. |
-| A product brief, checklist or README | [Audit](#audit-a-generated-project) the [original promises](#audit-the-original-checklist) and [documented calls](#check-readme-examples). |
+| A product brief, checklist or README | [Audit](#audit-a-generated-project) the [README promises](#check-readme-promises), [checklist](#audit-the-original-checklist) and [documented calls](#check-readme-examples). |
 | Correct return values but corrupted caller data | [Check for changes to arguments](#check-for-changes-to-arguments) and verify a fix. |
 | Correct examples but fragile behavior | [Check equivalent inputs](#check-equivalent-inputs) by reordering, repeating or swapping values. |
 | Pricing, eligibility or delivery rules | [Check every input combination](#check-every-input-combination) in a decision table. |
@@ -81,6 +81,52 @@ The audit intentionally exits **1**. The project build and tests pass. Finding `
 <summary>View the offline audit for Parcel Counter</summary>
 
 ![The build and tests passed, but the $50 order cost $55. The expanded requirement shows the failing input boundary alongside the passing case.](assets/parcel-audit.png)
+
+</details>
+
+### Check README promises
+
+Use `audit PROJECT --promises` to see which feature bullets in `README.md`
+lack runnable examples. Add `--examples FILE` to use an independent brief.
+With no sandbox, the report shows where examples exist and leaves behavior
+unverified.
+
+[Studio pricing](fixtures/documented-pricing/promises.md) has working examples
+for nine and eleven seats. Its checked promise about **exactly ten seats**
+has no example. Try this with the [Node sandbox](#run-examples).
+
+```sh
+project=fixtures/documented-pricing
+./target/release/alchemi audit "$project" --promises --examples "$project/promises.md" \
+  --docker-socket "$ALCHEMI_DOCKER_SOCKET" --sandbox-image "$ALCHEMI_SANDBOX_IMAGE" \
+  --format html > pricing.html
+```
+
+Open `pricing.html` and choose **Review 1 gap**. Two promises pass, one stays
+unverified and the command exits **2**. Copy the brief outside the checkout
+and complete the last item as shown below. Rerun with that file. The
+10-seat example fails and the command exits **1**.
+
+````md
+- [x] Team discounts start at exactly ten seats.
+
+  ```js
+  import { price } from "./src/price.mjs";
+  price(10); // => 40
+  ```
+````
+
+Use a single-line bullet under a heading such as `## Features` or
+`## Requirements`. Indent one example block directly beneath it. The
+[matching rules](docs/decisions/0025-readme-promises.md) preserve standalone
+examples, JSON requirements and checklist checks separately. Review the
+examples for relevance. Passing a sample only establishes that specific
+outcome. Local reports include the bullet text.
+
+<details>
+<summary>View the offline promise report</summary>
+
+![Studio pricing audit with two passing promises and a third missing an example on line 19.](assets/promise-audit.png)
 
 </details>
 
@@ -1131,8 +1177,10 @@ relative HTML page. The four-control limit per view is fixed.
 Use `--audit-examples /absolute/path/to/usage.md` alongside `--audit-spec`
 to include [documented calls](#check-readme-examples) in audits, repair
 verification and test challenges. The client receives source line numbers,
-module and export names and outcomes. Example arguments and answers stay
-local.
+module and export names and outcomes. Add `--audit-promises` to require
+[feature bullet coverage](#check-readme-promises) in that document.
+The client receives promise line numbers. Bullet titles, example arguments
+and answers stay local.
 
 Add `--audit-checklist /absolute/path/to/acceptance.md` alongside `--audit-spec`
 to include [independent acceptance examples](#audit-the-original-checklist).

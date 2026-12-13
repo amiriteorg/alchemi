@@ -29,6 +29,7 @@ const { values } = parseArgs({
     "audit-github-reviews": { type: "string" },
     "audit-checklist": { type: "string" },
     "audit-examples": { type: "string" },
+    "audit-promises": { type: "boolean" },
     "audit-spec": { type: "string" }, "sandbox-image": { type: "string" }, "docker-socket": { type: "string" } },
 });
 const root = values.root ?? "";
@@ -64,6 +65,11 @@ if (auditChecklist !== undefined && (!isAbsolute(auditChecklist) || !auditSpec))
   process.exit(2);
 }
 const auditExamples = values["audit-examples"];
+const auditPromises = values["audit-promises"] ?? false;
+if (auditPromises && !auditExamples) {
+  console.error("Supply --audit-examples with --audit-promises.");
+  process.exit(2);
+}
 if (auditExamples !== undefined && (!isAbsolute(auditExamples) || !auditSpec)) {
   console.error("Supply --audit-spec and an absolute path for --audit-examples.");
   process.exit(2);
@@ -71,6 +77,7 @@ if (auditExamples !== undefined && (!isAbsolute(auditExamples) || !auditSpec)) {
 const documentArgs = [
   ...(auditChecklist ? ["--checklist", auditChecklist] : []),
   ...(auditExamples ? ["--examples", auditExamples] : []),
+  ...(auditPromises ? ["--promises"] : []),
 ];
 const auditArgs = ["audit", root, "--diff", "HEAD", "--format", "json"];
 if (auditSpec !== undefined) {
@@ -283,6 +290,7 @@ if (explore && sandboxImage) server.registerTool("alchemi_explore_site", {
 server.registerTool("alchemi_audit", {
   description: "Review repository requirements, tests, findings and change impact against HEAD. " +
     (imports ? "Includes operator-supplied review evidence and lines flagged by multiple sources. " : "") +
+    (auditPromises ? "Requires examples for each recognized feature bullet. " : "") +
     (auditExamples ? "Checks documented calls and identifies unsupported examples by line. " : "") +
     (auditChecklist ? "Includes the operator’s acceptance checklist and source line references. " : "") +
     (auditSpec && sandboxEnabled
@@ -298,6 +306,7 @@ server.registerTool("alchemi_audit", {
   if ((reviewId && result.reviewInputs?.id !== reviewId) ||
       !consistentReviews(result, sarif.length, github !== undefined, integrity) ||
       Boolean(result.examples) !== Boolean(auditExamples) ||
+      Boolean(result.examples?.entries.some(e => e.promiseLine !== undefined)) !== auditPromises ||
       Boolean(result.checklist) !== Boolean(auditChecklist) || !consistentChecks(result) || code !== expectedCode || result.image !== expectedImage ||
       (auditSpec && result.contract !== "external") || (!expectedImage && result.verdict === "passed")) {
     return failure("Inconsistent audit response. Check the Alchemi binary.");

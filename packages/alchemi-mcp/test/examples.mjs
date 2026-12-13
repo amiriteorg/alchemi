@@ -90,3 +90,61 @@ test("an agent can verify and challenge documented behavior without receiving ex
   assert.equal(partial.summary.unverified,1);
   assert.equal(partial.examples.entries[1].unsupportedLine,16);
 });
+
+test("promise checks require operator-selected documents and withhold the brief", async t => {
+  const dir = mkdtempSync(join(tmpdir(),"alchemi-promises-"));
+  t.after(() => rmSync(dir,{recursive:true,force:true}));
+  const root = join(dir,"project"), docs = join(dir,"brief.md"), spec = join(dir,"operator.json");
+  cpSync(fileURLToPath(new URL("../../../fixtures/documented-pricing",import.meta.url)),root,{recursive:true});
+  const git = (...args) => execFileSync("git",args,{cwd:root,env:{PATH:process.env.PATH}});
+  git("init","-q");
+  git("-c","user.name=Tests","-c","user.email=test@example.invalid","-c","commit.gpgSign=false",
+    "commit","-qm","base","--allow-empty");
+
+  writeFileSync(spec,JSON.stringify({version:1,requirements:[]}));
+  const base = [server,"--root",root,"--audit-spec",spec,"--audit-promises"];
+  const invalid = spawnSync(process.execPath,base,{encoding:"utf8"});
+  assert.equal(invalid.status,2);
+  assert.match(invalid.stderr,/--audit-examples/);
+  const text = readFileSync(join(root,"promises.md"),"utf8").replace("Team discounts","PRIVATE_TITLE");
+  writeFileSync(docs,text);
+  const client = new Client({name:"promises-test",version:"1.0.0"});
+  t.after(()=>client.close());
+  await client.connect(new StdioClientTransport({
+    command:process.execPath,stderr:"pipe",
+    args:[...base,"--audit-examples",docs,"--sandbox-image",process.env.ALCHEMI_SANDBOX_IMAGE,
+      "--docker-socket",process.env.ALCHEMI_DOCKER_SOCKET,"--enable-repairs"],
+  }));
+  async function audit() {
+    const out = await client.callTool({name:"alchemi_audit",arguments:{}});
+    assert.doesNotMatch(JSON.stringify(out),/PRIVATE_|price\(10\)|"expect"|"args"/);
+    assert.ok(!out.isError,JSON.stringify(out.content));
+    assert.ok(consistentChecks(out.structuredContent));
+    return out.structuredContent;
+  }
+  const gap = await audit();
+  assert.equal(gap.verdict,"incomplete");
+  assert.deepEqual(gap.examples.entries.map(e=>e.promiseLine),[5,12,19]);
+  for(const [index, edit] of [[0,{promiseLine:7}],[1,{promiseLine:9}],[2,{line:20}],
+    [2,{unsupportedLine:19}],[2,{promiseLine:undefined}]]) {
+    const altered=structuredClone(gap);
+    Object.assign(altered.examples.entries[index],edit);
+    assert.equal(consistentChecks(altered),false);
+  }
+  writeFileSync(docs,text+"\n  ~~~js\n  PRIVATE_EXPRESSION()\n  ~~~\n");
+  const unsupported = await audit();
+  assert.equal(unsupported.verdict,"incomplete");
+  assert.equal(unsupported.examples.entries[2].unsupportedLine,22);
+  writeFileSync(docs,text+"\n  ~~~js\n  import { price } from './src/price.mjs';\n  price(10); // => 40\n  ~~~\n");
+  const failed = await audit();
+  assert.equal(failed.verdict,"failed");
+  const path = join(root,"src/price.mjs"), input = readFileSync(path,"utf8");
+  const line = input.split("\n")[1];
+  const unifiedDiff = "--- a/src/price.mjs\n+++ b/src/price.mjs\n@@ -2 +2 @@\n-" +
+    line + "\n+" + line.replace("> 10",">= 10") + "\n";
+  const repair = await client.callTool({name:"alchemi_verify_repair",arguments:{snapshotId:failed.snapshotId,unifiedDiff}});
+  assert.doesNotMatch(JSON.stringify(repair),/PRIVATE_|price\(10\)/);
+  assert.ok(repair.structuredContent?.verified,JSON.stringify(repair.content));
+  assert.deepEqual(repair.structuredContent.attempts[0].resolved,["PROMISE-L19 case 1"]);
+  assert.equal(readFileSync(path,"utf8"),input);
+});

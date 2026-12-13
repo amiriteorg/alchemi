@@ -50,7 +50,7 @@ const checklist = z.strictObject({
 const examples = z.strictObject({
   id: z.string().regex(/^[a-f0-9]{64}$/),
   entries: z.array(z.strictObject({
-    requirementId, line, exampleLines: z.array(line).max(32), unsupportedLine: line.optional(),
+    requirementId, line, exampleLines: z.array(line).max(32), unsupportedLine: line.optional(), promiseLine: line.optional(),
   })).min(1).max(100),
 });
 
@@ -132,10 +132,15 @@ function consistentExamples(report: Audit): boolean {
   let last = 0;
   return entries.every((e, i) => {
     const r = tail[i];
-    if (!r || r.table || r.invariants || r.id !== e.requirementId || r.id !== "DOC-L" + e.line || links.has(r.id) ||
-        e.line <= last || r.journeys?.length || r.api?.length || e.exampleLines.length !== r.cases.length ||
+    const start = e.promiseLine ?? e.line;
+    const id = (e.promiseLine === undefined ? "DOC-L" : "PROMISE-L") + start;
+    if (!r || r.table || r.invariants || r.id !== e.requirementId || r.id !== id || links.has(r.id) ||
+        start <= last || e.line < start || r.journeys?.length || r.api?.length || e.exampleLines.length !== r.cases.length ||
         r.cases.some(c => c.inputCheck || c.scaling || c.maxMedianMs !== null)) return false;
     last = e.line;
+    if (e.promiseLine === e.line) {
+      return !r.cases.length && r.status === "unverified" && e.unsupportedLine === undefined;
+    }
     if (e.unsupportedLine !== undefined) {
       if (e.unsupportedLine < last || r.cases.length || r.status !== "unverified") return false;
       last = e.unsupportedLine;

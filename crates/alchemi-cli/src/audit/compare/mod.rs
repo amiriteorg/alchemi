@@ -28,9 +28,8 @@ pub struct Args {
     /// Additional shared acceptance checklist.
     #[arg(long)]
     checklist: Option<PathBuf>,
-    /// Additional shared Markdown function examples.
-    #[arg(long)]
-    examples: Option<PathBuf>,
+    #[command(flatten)]
+    documents: spec::Documents,
     /// Require this candidate audit snapshot.
     #[arg(long)]
     snapshot: Option<String>,
@@ -76,7 +75,7 @@ impl Side {
             args.spec.as_deref(),
             None,
             args.checklist.as_deref(),
-            args.examples.as_deref(),
+            &args.documents,
             false,
         )?;
         let project = Project {
@@ -92,7 +91,7 @@ impl Side {
             brief_path: None,
             checklist_path: args.checklist.clone(),
             checklist: loaded.checklist,
-            examples_path: args.examples.clone(),
+            documents: args.documents.clone(),
             examples: loaded.examples,
         };
         let files = snapshot(
@@ -478,6 +477,9 @@ pub fn run(mut args: Args) -> Result<ExitCode> {
     if args.spec.is_none() {
         args.spec = Some(base.join("alchemi.audit.json"));
     }
+    if args.documents.promises && args.documents.examples.is_none() {
+        args.documents.examples = Some(base.join("README.md"));
+    }
     let mut reference = Side::load(base, &args, args.reference_snapshot.as_deref())?;
     let candidate = Side::load(root, &args, args.snapshot.as_deref())?;
     // A concurrent edit between the two reads must never select different contracts.
@@ -489,6 +491,17 @@ pub fn run(mut args: Args) -> Result<ExitCode> {
             && reference.project.checklist == candidate.project.checklist,
         "comparison inputs changed"
     );
+    if args.documents.promises {
+        let docs = reference
+            .project
+            .examples
+            .as_ref()
+            .context("missing promise evidence")?;
+        ensure!(
+            docs.entries.iter().all(|e| !e.example_lines.is_empty()),
+            "comparison requires examples for every promise and supported documentation block. Run audit --promises to review gaps"
+        );
+    }
     let (report, additions) = compare(&reference, &candidate, args.limit, args.performance)?;
     for side in [&reference, &candidate] {
         side.project.check_fresh(&side.files)?;

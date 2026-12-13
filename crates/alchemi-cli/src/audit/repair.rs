@@ -29,9 +29,8 @@ pub struct Args {
     /// Require every Markdown checklist item and run its additional examples.
     #[arg(long)]
     checklist: Option<PathBuf>,
-    /// Check literal calls documented in JavaScript, TypeScript or Python Markdown fences.
-    #[arg(long)]
-    examples: Option<PathBuf>,
+    #[command(flatten)]
+    documents: spec::Documents,
     /// Verify a unified diff from a file or stdin (-). Omit to generate targeted repairs.
     #[arg(long)]
     patch: Option<PathBuf>,
@@ -425,7 +424,7 @@ pub fn run(args: Args) -> Result<ExitCode> {
         args.spec.as_deref(),
         None,
         args.checklist.as_deref(),
-        args.examples.as_deref(),
+        &args.documents,
         false,
     )?;
     ensure!(
@@ -439,7 +438,7 @@ pub fn run(args: Args) -> Result<ExitCode> {
         contract,
         runner: Some(Runner::new(args.sandbox_image, args.docker_socket)?),
         spec_path: args.spec,
-        examples_path: args.examples,
+        documents: args.documents,
         examples,
         checklist_path: args.checklist,
         checklist,

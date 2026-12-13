@@ -28,9 +28,8 @@ pub(super) struct Selection {
     /// Require every Markdown checklist item and run its additional examples.
     #[arg(long)]
     checklist: Option<PathBuf>,
-    /// Check literal calls documented in JavaScript, TypeScript or Python Markdown fences.
-    #[arg(long)]
-    examples: Option<PathBuf>,
+    #[command(flatten)]
+    documents: spec::Documents,
     /// Require the snapshot ID from the last audit.
     #[arg(long)]
     snapshot: Option<String>,
@@ -393,7 +392,7 @@ pub(super) fn prepare(args: Selection) -> Result<Experiment> {
         args.spec.as_deref(),
         None,
         args.checklist.as_deref(),
-        args.examples.as_deref(),
+        &args.documents,
         false,
     )?;
     ensure!(
@@ -407,7 +406,7 @@ pub(super) fn prepare(args: Selection) -> Result<Experiment> {
         contract,
         runner: Some(Runner::new(args.sandbox_image, args.docker_socket)?),
         spec_path: args.spec,
-        examples_path: args.examples,
+        documents: args.documents,
         examples,
         checklist_path: args.checklist,
         checklist,

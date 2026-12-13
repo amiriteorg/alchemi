@@ -23,10 +23,100 @@ fn language(info: &str) -> Option<Runtime> {
 }
 
 pub fn extract(text: &str) -> anyhow::Result<Vec<Block>> {
-    let mut blocks = vec![];
-    let mut lines = text.lines().enumerate().map(|(i, s)| (i + 1, s.trim()));
+    Ok(document(text, false)?
+        .into_iter()
+        .filter_map(|e| e.block)
+        .collect())
+}
+
+/// Entries preserve source order. A bare promise and a standalone example
+/// each own a requirement, even when their wording or export names match.
+pub struct Entry<'a> {
+    pub promise: Option<(usize, &'a str)>,
+    pub block: Option<Block>,
+}
+
+pub fn feature_heading(name: &str) -> bool {
+    matches!(
+        name.trim()
+            .trim_end_matches(':')
+            .to_ascii_lowercase()
+            .as_str(),
+        "acceptance criteria"
+            | "requirements"
+            | "features"
+            | "user stories"
+            | "functional requirements"
+            | "core features"
+    )
+}
+
+fn bullet(s: &str) -> Option<(usize, &str)> {
+    let tail = match s.as_bytes().first()? {
+        b'-' | b'*' | b'+' => &s[1..],
+        b'0'..=b'9' => s
+            .trim_start_matches(|c: char| c.is_ascii_digit())
+            .strip_prefix(['.', ')'])?,
+        _ => return None,
+    };
+    if !tail.is_empty() && !tail.starts_with(char::is_whitespace) {
+        return None;
+    }
+    let body = tail.trim_start();
+    let title = ["[x]", "[X]", "[ ]"]
+        .iter()
+        .find_map(|p| {
+            body.strip_prefix(p)
+                .filter(|t| t.is_empty() || t.starts_with(char::is_whitespace))
+        })
+        .unwrap_or(body)
+        .trim();
+    Some((s.len() - body.len(), title))
+}
+
+pub fn document(text: &str, promises: bool) -> anyhow::Result<Vec<Entry<'_>>> {
+    let mut entries: Vec<Entry<'_>> = vec![];
+    let mut lines = text.lines().enumerate().map(|(i, s)| (i + 1, s));
+    let mut section = None;
+    let mut pending = None;
     let mut count = 0;
-    while let Some((line, s)) = lines.next() {
+    while let Some((line, raw)) = lines.next() {
+        let s = raw.trim();
+        if s.is_empty() {
+            continue;
+        }
+        let indent = raw.len() - raw.trim_start().len();
+        let attach = pending.take().is_some_and(|min| indent >= min);
+        if promises {
+            let name = s.trim_start_matches('#');
+            let depth = s.len() - name.len();
+            if (1..=6).contains(&depth)
+                && (name.is_empty() || name.starts_with(char::is_whitespace))
+            {
+                if section.is_some_and(|level| depth <= level) {
+                    section = None;
+                }
+                if section.is_none() && feature_heading(name.trim_end_matches('#')) {
+                    section = Some(depth);
+                }
+                continue;
+            }
+            if section.is_some()
+                && let Some((width, title)) = bullet(s)
+            {
+                anyhow::ensure!(!title.is_empty(), "empty promise at line {line}");
+                anyhow::ensure!(
+                    entries.len() < 100,
+                    "limit of 100 documentation entries exceeded"
+                );
+                entries.push(Entry {
+                    promise: Some((line, title)),
+                    block: None,
+                });
+                pending = Some(indent + width);
+                continue;
+            }
+        }
         let Some(marker @ ('~' | '`')) = s.chars().next() else {
             continue;
         };
@@ -39,6 +129,7 @@ pub fn extract(text: &str) -> anyhow::Result<Vec<Block>> {
         let mut closed = false;
         let mut body = Vec::new();
         for (n, row) in lines.by_ref() {
+            let row = row.trim();
             if row.len() >= width && row.trim_start_matches(marker).is_empty() {
                 closed = true;
                 break;
@@ -53,24 +144,41 @@ pub fn extract(text: &str) -> anyhow::Result<Vec<Block>> {
         }
         anyhow::ensure!(closed, "unclosed Markdown fence at line {line}");
         if let Some(runtime) = runtime {
-            anyhow::ensure!(blocks.len() < 100, "limit of 100 example blocks exceeded");
             let cases = parse(runtime, line, &body);
             if let Ok(items) = &cases {
                 count += items.len();
             }
             anyhow::ensure!(count <= 32, "limit of 32 documentation examples exceeded");
-            blocks.push(Block {
+            let block = Some(Block {
                 line,
                 runtime,
                 cases,
             });
+            if attach {
+                entries.last_mut().expect("pending promise").block = block;
+            } else {
+                anyhow::ensure!(
+                    entries.len() < 100,
+                    "limit of 100 documentation entries exceeded"
+                );
+                entries.push(Entry {
+                    promise: None,
+                    block,
+                });
+            }
         }
     }
+    if promises {
+        anyhow::ensure!(
+            entries.iter().any(|e| e.promise.is_some()),
+            "no promise bullets under a supported feature heading"
+        );
+    }
     anyhow::ensure!(
-        !blocks.is_empty(),
+        !entries.is_empty(),
         "no JavaScript, TypeScript or Python example fences found"
     );
-    Ok(blocks)
+    Ok(entries)
 }
 
 fn identifier(s: &str, python: bool) -> bool {

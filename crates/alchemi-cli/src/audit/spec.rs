@@ -2,7 +2,10 @@ use crate::sources;
 use alchemi_core::audit::{Checklist, ExampleBlock, Examples, Requirement, Runtime, Spec};
 use anyhow::{Context, Result, ensure};
 use serde_json::Value;
-use std::{collections::HashSet, path::Path};
+use std::{
+    collections::HashSet,
+    path::{Path, PathBuf},
+};
 
 pub type Contract = Spec<Value>;
 
@@ -13,14 +16,29 @@ pub struct Loaded {
     pub examples: Option<Examples>,
 }
 
+#[derive(Clone, clap::Args)]
+pub(super) struct Documents {
+    /// Check literal calls in JavaScript, TypeScript or Python Markdown fences.
+    #[arg(long)]
+    pub examples: Option<PathBuf>,
+    /// Require feature bullets in README.md (or --examples FILE) and check their indented examples.
+    #[arg(long)]
+    pub promises: bool,
+}
+
 pub fn load(
     root: &Path,
     spec: Option<&Path>,
     brief: Option<&Path>,
     checklist: Option<&Path>,
-    examples: Option<&Path>,
+    documents: &Documents,
     draft: bool,
 ) -> Result<Loaded> {
+    let readme = root.join("README.md");
+    let examples = documents
+        .examples
+        .as_deref()
+        .or(documents.promises.then_some(readme.as_path()));
     super::validate_spec_path(root, checklist)?;
     super::validate_spec_path(root, examples)?;
     let default = root.join("alchemi.audit.json");
@@ -48,7 +66,6 @@ pub fn load(
     } else if examples.is_some() {
         (extract(""), "examples")
     } else {
-        let readme = root.join("README.md");
         let text = if brief.is_some() || readme.try_exists()? {
             sources::read(brief.unwrap_or(&readme)).context("cannot read project brief")?
         } else {
@@ -74,7 +91,7 @@ pub fn load(
             let infer = origin == "examples"
                 || (origin == "checklist"
                     && contract.requirements.iter().all(|r| r.cases.is_empty()));
-            merge_examples(&mut contract, &text, infer)
+            merge_examples(&mut contract, &text, infer, documents.promises)
         })
         .transpose()?;
     validate(&contract)?;
@@ -87,34 +104,56 @@ pub fn load(
     })
 }
 
-fn merge_examples(contract: &mut Contract, text: &str, infer: bool) -> Result<Examples> {
-    let blocks = alchemi_adapters::examples::extract(text)?;
-    if infer {
-        contract.runtime = blocks[0].runtime;
+fn merge_examples(
+    contract: &mut Contract,
+    text: &str,
+    infer: bool,
+    promises: bool,
+) -> Result<Examples> {
+    let docs = alchemi_adapters::examples::document(text, promises)?;
+    if infer
+        && let Some(runtime) = docs
+            .iter()
+            .find_map(|e| e.block.as_ref().map(|b| b.runtime))
+    {
+        contract.runtime = runtime;
     }
     let mut entries = Vec::new();
-    for block in blocks {
-        let line = block.line;
-        ensure!(
-            block.runtime == contract.runtime,
-            "example runtime differs at line {line}. Use one runtime per audit"
-        );
-        let id = format!("DOC-L{line}");
+    for doc in docs {
+        let promise_line = doc.promise.map(|(n, _)| n);
+        let line = doc
+            .block
+            .as_ref()
+            .map(|b| b.line)
+            .or(promise_line)
+            .context("empty documentation entry")?;
+        if let Some(block) = &doc.block {
+            ensure!(
+                block.runtime == contract.runtime,
+                "example runtime differs at line {line}. Use one runtime per audit"
+            );
+        }
+        let id = match promise_line {
+            Some(n) => format!("PROMISE-L{n}"),
+            None => format!("DOC-L{line}"),
+        };
         let mut entry = ExampleBlock {
+            promise_line,
             line,
             requirement_id: id.clone(),
             example_lines: vec![],
             unsupported_line: None,
         };
-        let (title, cases) = match block.cases {
-            Ok(items) => {
+        let (title, cases) = match doc.block.map(|b| b.cases) {
+            None => (String::new(), vec![]),
+            Some(Ok(items)) => {
                 let (_, first) = items.first().context("missing documentation example")?;
                 let title = format!("{} returns the documented results", first.export);
                 let (lines, cases) = items.into_iter().unzip();
                 entry.example_lines = lines;
                 (title, cases)
             }
-            Err(n) => {
+            Some(Err(n)) => {
                 entry.unsupported_line = Some(n);
                 (
                     format!(
@@ -124,6 +163,7 @@ fn merge_examples(contract: &mut Contract, text: &str, infer: bool) -> Result<Ex
                 )
             }
         };
+        let title = doc.promise.map_or(title, |(_, title)| title.to_owned());
         entries.push(entry);
         contract.requirements.push(Requirement {
             id,
@@ -137,7 +177,14 @@ fn merge_examples(contract: &mut Contract, text: &str, infer: bool) -> Result<Ex
         });
     }
     Ok(Examples {
-        id: alchemi_core::fingerprint(["examples-v1", text]),
+        id: alchemi_core::fingerprint([
+            if promises {
+                "promises-v1"
+            } else {
+                "examples-v1"
+            },
+            text,
+        ]),
         entries,
     })
 }
@@ -160,19 +207,7 @@ fn extract(text: &str) -> Contract {
             continue;
         }
         if line.starts_with('#') {
-            section = matches!(
-                line.trim_start_matches('#')
-                    .trim()
-                    .trim_end_matches(':')
-                    .to_ascii_lowercase()
-                    .as_str(),
-                "acceptance criteria"
-                    | "requirements"
-                    | "features"
-                    | "user stories"
-                    | "functional requirements"
-                    | "core features"
-            );
+            section = alchemi_adapters::examples::feature_heading(line.trim_start_matches('#'));
             continue;
         }
         if !section || !["- ", "* ", "+ "].iter().any(|p| line.starts_with(p)) {

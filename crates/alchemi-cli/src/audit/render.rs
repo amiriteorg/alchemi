@@ -147,10 +147,33 @@ fn text(out: &mut impl Write, a: &Audit) -> io::Result<()> {
         )?;
     }
     if let Some(docs) = &a.examples {
+        let promises: Vec<_> = docs
+            .entries
+            .iter()
+            .filter(|e| e.promise_line.is_some())
+            .collect();
+        if !promises.is_empty() {
+            let gaps = promises
+                .iter()
+                .filter(|e| e.example_lines.is_empty())
+                .count();
+            writeln!(
+                out,
+                "\nPromise coverage   {} of {} with examples   {gaps} missing",
+                promises.len() - gaps,
+                promises.len()
+            )?;
+        }
         writeln!(
             out,
             "\nDocumentation   {}   {}",
-            count(docs.entries.len(), "block"),
+            count(
+                docs.entries
+                    .iter()
+                    .filter(|e| e.promise_line != Some(e.line))
+                    .count(),
+                "block"
+            ),
             &docs.id[..12]
         )?;
     }
@@ -185,7 +208,20 @@ fn text(out: &mut impl Write, a: &Audit) -> io::Result<()> {
                 count(lines.len(), "additional example")
             )?;
         }
-        if r.cases.is_empty() && r.journeys.is_empty() && r.api.is_empty() {
+        if let Some(e) = block.filter(|e| e.promise_line.is_some() && e.example_lines.is_empty()) {
+            if let Some(line) = e.unsupported_line {
+                writeln!(
+                    out,
+                    "  Unsupported example on line {line}. Use one local import and literal calls with expected results."
+                )?;
+            } else {
+                writeln!(
+                    out,
+                    "  Add an indented example directly below the promise on line {}.",
+                    e.line
+                )?;
+            }
+        } else if r.cases.is_empty() && r.journeys.is_empty() && r.api.is_empty() {
             writeln!(
                 out,
                 "  Add a function example, API scenario or browser journey to verify this requirement."

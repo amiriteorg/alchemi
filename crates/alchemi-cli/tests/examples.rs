@@ -280,3 +280,186 @@ assert.deepStrictEqual(echo(["PRIVATE_INPUT"]), {"values":["PRIVATE_INPUT"]});
     assert_eq!(result["requirements"][0]["cases"][0]["samples"], 1);
     assert_eq!(result["examples"]["entries"][0]["exampleLines"], json!([4]));
 }
+
+#[test]
+fn promises_preserve_source_order_without_guessing_links() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let file = root.join("README.md");
+    let text = r#"~~~~md
+## Features
+- PRIVATE_FENCED
+~~~~
+## Core features:
+### Returns
+1. [X] Return an object.
+
+   ~~~py
+   from lib import f
+   assert f(1) == {'value': 'PRIVATE_RESULT'}
+   ~~~
+* Return a second object.
+~~~py
+from lib import f
+assert f(2) == 2
+~~~
+- [ ] Return a third object.
+  Explanatory text
+  ~~~py
+  from lib import f
+  assert f(3) == 3
+  ~~~
++ Reject unknown keys.
+  ~~~python
+  PRIVATE_UNSUPPORTED()
+  ~~~
+## Usage
+- PRIVATE_USAGE
+"#;
+    fs::write(&file, text).unwrap();
+    let output = run(root, "audit", &["--promises", "--format", "json"], None, 2);
+    assert!(!output.contains("PRIVATE_"));
+    let preview: Value = serde_json::from_str(&output).unwrap();
+    assert_eq!(preview["runtime"], "python");
+    assert_eq!(preview["summary"]["unverified"], 6);
+    assert_eq!(preview["requirements"][0]["title"], "Return an object.");
+    assert_eq!(
+        preview["examples"]["entries"],
+        json!([
+            {"promiseLine":7,"line":9,"requirementId":"PROMISE-L7","exampleLines":[11]},
+            {"promiseLine":13,"line":13,"requirementId":"PROMISE-L13","exampleLines":[]},
+            {"line":14,"requirementId":"DOC-L14","exampleLines":[16]},
+            {"promiseLine":18,"line":18,"requirementId":"PROMISE-L18","exampleLines":[]},
+            {"line":20,"requirementId":"DOC-L20","exampleLines":[22]},
+            {"promiseLine":24,"line":25,"requirementId":"PROMISE-L24","exampleLines":[],"unsupportedLine":26}
+        ])
+    );
+    let draft: Value =
+        serde_json::from_str(&run(root, "audit", &["--draft", "--promises"], None, 0)).unwrap();
+    assert_eq!(
+        draft["requirements"][0]["cases"][0]["expect"]["value"],
+        "PRIVATE_RESULT"
+    );
+    assert_eq!(draft["requirements"][1]["cases"], json!([]));
+    let text = run(root, "audit", &["--promises"], None, 2);
+    assert!(text.contains("1 of 4 with examples"));
+    assert!(text.contains("Unsupported example on line 26"));
+    assert!(text.contains("promise on line 13"));
+}
+
+#[test]
+fn promises_require_actual_bullets_and_bound_all_entries() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("README.md");
+    for input in [
+        "## Usage\n- Wrong heading",
+        "## Features\n- [x]",
+        "## Features\n- Test\n  ~~~js",
+        &format!("## Features\n{}", "- A\n".repeat(101)),
+    ] {
+        fs::write(&file, input).unwrap();
+        assert!(run(dir.path(), "audit", &["--promises", "--draft"], None, 2).is_empty());
+    }
+    fs::write(&file, "# Requirements\n1) [x] A\n2) B").unwrap();
+    let draft: Value = serde_json::from_str(&run(
+        dir.path(),
+        "audit",
+        &["--promises", "--draft"],
+        None,
+        0,
+    ))
+    .unwrap();
+    assert_eq!(draft["requirements"][1]["id"], "PROMISE-L3");
+    assert_eq!(draft["requirements"][0]["cases"], json!([]));
+    for args in [
+        vec!["--promises", "--expand-cases"],
+        vec!["--brief", file.to_str().unwrap(), "--promises"],
+    ] {
+        assert!(run(dir.path(), "audit", &args, None, 2).is_empty());
+    }
+}
+
+#[test]
+#[ignore = "uses the pinned Node image"]
+fn checked_promises_block_green_examples_until_the_boundary_is_tested() {
+    let root = fixture("documented-pricing");
+    let docs = root.join("promises.md");
+    assert_eq!(report(&root, &docs, NODE, 0)["summary"]["passed"], 2);
+    let result: Value = serde_json::from_str(&run(
+        &root,
+        "audit",
+        &[
+            "--promises",
+            "--examples",
+            docs.to_str().unwrap(),
+            "--format",
+            "json",
+        ],
+        NODE,
+        2,
+    ))
+    .unwrap();
+    assert_eq!(result["verdict"], "incomplete");
+    assert_eq!(result["summary"]["passed"], 2);
+    assert_eq!(result["requirements"][2]["status"], "unverified");
+    let temp = tempfile::tempdir().unwrap();
+    let brief = temp.path().join("brief.md");
+    fs::write(&brief,fs::read_to_string(&docs).unwrap()+"\n  ~~~js\n  import { price } from './src/price.mjs';\n  price(10); // => 40\n  ~~~\n").unwrap();
+    let failed: Value = serde_json::from_str(&run(
+        &root,
+        "audit",
+        &[
+            "--promises",
+            "--examples",
+            brief.to_str().unwrap(),
+            "--format",
+            "json",
+        ],
+        NODE,
+        1,
+    ))
+    .unwrap();
+    assert_ne!(failed["snapshotId"], result["snapshotId"]);
+    assert_eq!(failed["requirements"][2]["status"], "failed");
+    assert_eq!(failed["checks"][0]["status"], "passed");
+    assert_eq!(
+        failed["requirements"][2]["cases"][0]["evidence"],
+        "Returned JSON differs from the documented result on line 23."
+    );
+}
+
+#[test]
+#[ignore = "uses the pinned Python image"]
+fn matching_contract_titles_do_not_discharge_promises() {
+    let root = fixture("python-library");
+    let dir = tempfile::tempdir().unwrap();
+    let brief = dir.path().join("brief.md");
+    let flags = [
+        "--promises",
+        "--examples",
+        brief.to_str().unwrap(),
+        "--format",
+        "json",
+    ];
+    let title = "## User stories\n- The seventh day is still free\n";
+    for (body, code) in [
+        ("", 2),
+        (
+            "  ~~~py\n  from library.checkout import quote\n  assert quote(7) == {'fee': 0}\n  ~~~",
+            0,
+        ),
+    ] {
+        fs::write(&brief, format!("{title}{body}")).unwrap();
+        let result: Value =
+            serde_json::from_str(&run(&root, "audit", &flags, PYTHON, code)).unwrap();
+        assert_eq!(result["requirements"][0]["status"], "passed");
+        assert_eq!(
+            result["requirements"][1]["title"],
+            result["requirements"][0]["title"]
+        );
+        assert_eq!(
+            result["requirements"][1]["status"],
+            if code == 0 { "passed" } else { "unverified" }
+        );
+    }
+}
