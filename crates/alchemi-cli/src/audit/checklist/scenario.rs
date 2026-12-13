@@ -53,7 +53,10 @@ fn one_target(text: &str) -> Option<Target> {
 fn step(text: &str) -> Option<Step> {
     if let Some(s) = text.strip_prefix("fill ") {
         let (target, rest) = target(s)?;
+        let stripped = rest.strip_suffix(" and verify on reload");
+        let rest = stripped.unwrap_or(rest);
         Some(Step::Fill(Fill {
+            verify_on_reload: stripped.is_some(),
             target,
             value: literal(rest.strip_prefix(" with ")?)?,
         }))
@@ -134,6 +137,7 @@ pub(super) fn parse<'a>(
                 .with_context(|| format!("invalid browser action at line {n}"))?;
             ensure!(journey.steps.len() < 16, "too many actions at line {n}");
             trace.steps.push(ChecklistStep {
+                verify_on_reload: matches!(&action, Step::Fill(f) if f.verify_on_reload),
                 line: n,
                 action: match action {
                     Step::Fill(_) => "fill",

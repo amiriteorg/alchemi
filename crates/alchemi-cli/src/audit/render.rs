@@ -420,6 +420,13 @@ fn text(out: &mut impl Write, a: &Audit) -> io::Result<()> {
                 j.status,
                 j.evidence
             )?;
+            for check in &j.reload_checks {
+                writeln!(
+                    out,
+                    "    Step {}   Distinct start {:?}   Before reload {:?}   After reload {:?}",
+                    check.step, check.distinct_start, check.before_reload, check.after_reload
+                )?;
+            }
             if let Some(t) = &j.transition {
                 for c in &t.checks {
                     writeln!(
@@ -445,6 +452,21 @@ fn text(out: &mut impl Write, a: &Audit) -> io::Result<()> {
                             "    Failed action at line {} ({})",
                             step.line, step.action
                         )?;
+                    }
+                    for check in &j.reload_checks {
+                        if [
+                            check.distinct_start,
+                            check.before_reload,
+                            check.after_reload,
+                        ]
+                        .contains(&alchemi_core::audit::Status::Failed)
+                        {
+                            writeln!(
+                                out,
+                                "    Failed reload check at line {}",
+                                s.steps[check.step - 1].line
+                            )?;
+                        }
                     }
                     for check in &s.assertions {
                         if j.mismatches.contains(&check.id)

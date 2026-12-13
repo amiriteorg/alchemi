@@ -39,7 +39,18 @@ pub(super) fn read(path: &Path, file: &str) -> Result<String> {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct ReloadSample {
+    step: usize,
+    distinct_start: bool,
+    before_reload: bool,
+    after_reload: Option<bool>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct Reply {
+    #[serde(default)]
+    reload_checks: Vec<ReloadSample>,
     before: Option<Vec<Option<String>>>,
     elapsed_ms: Option<u32>,
     completed_steps: usize,
@@ -80,7 +91,17 @@ fn collect(j: &Journey, files: &Assets, runner: &Runner, hold: Option<u32>) -> O
     let probe = j
         .transition()
         .filter(|t| reply.completed_steps >= t.step - 1);
+    let checks = if reply.step_problem.is_none() {
+        j.reload_checks()
+    } else {
+        vec![]
+    };
     (reply.completed_steps <= j.steps.len()
+        && reply.reload_checks.len() == checks.len()
+        && reply.reload_checks.iter().zip(checks).all(|(sample, c)| {
+            sample.step == c.step
+                && sample.after_reload.is_some() == reply.reload_checks[0].after_reload.is_some()
+        })
         && reply.before.as_ref().map(Vec::len) == probe.as_ref().map(|t| t.checks.len())
         && reply.elapsed_ms.is_some() == (probe.is_some() && reply.step_problem.is_none())
         && reply.elapsed_ms.is_none_or(|ms| ms <= 10000)
@@ -148,6 +169,7 @@ pub(super) fn observe(
         mismatches: vec![],
         selectors: j.selectors(),
         transition: j.transition(),
+        reload_checks: j.reload_checks(),
         load_ms: None,
         lcp_ms: None,
         max_lcp_ms: j.max_lcp_ms,
@@ -267,6 +289,41 @@ pub(super) fn observe(
                     "Reproduce the journey and check the rendered value and event handler.",
                 );
             }
+        }
+    }
+    let status = |ok| if ok { Status::Passed } else { Status::Failed };
+    for (check, sample) in result.reload_checks.iter_mut().zip(reply.reload_checks) {
+        check.distinct_start = status(sample.distinct_start);
+        check.before_reload = status(sample.before_reload);
+        check.after_reload = sample.after_reload.map_or(Status::Unverified, status);
+        let step = check.step;
+        if !sample.distinct_start {
+            add(
+                Priority::Blocker,
+                "browser.reload-start",
+                "The field needs a distinct starting value",
+                format!("Step {step} did not start with a visible, different value."),
+                "Use a different sample value and a unique visible text input or textarea.",
+            );
+        }
+        if !sample.before_reload {
+            add(
+                Priority::Blocker,
+                "browser.reload-before",
+                "The edit was missing before reload",
+                format!("Step {step} did not retain the entered value on the original page."),
+                "Keep the field visible on the entry page and check for resets or formatting changes.",
+            );
+        } else if sample.after_reload == Some(false) {
+            add(
+                Priority::Blocker,
+                "browser.reload-after",
+                "The edit disappeared on reload",
+                format!(
+                    "Step {step} matched before reload but the field was missing or different afterward."
+                ),
+                "Check the save handler and restore the saved value when the editor loads.",
+            );
         }
     }
     let mut missing_control = false;
@@ -390,6 +447,13 @@ pub(super) fn observe(
     if !failures.is_empty() {
         result.status = Status::Failed;
         result.evidence = failures.join(" ");
+    } else if result
+        .reload_checks
+        .iter()
+        .any(|c| c.after_reload == Status::Unverified)
+    {
+        result.evidence =
+            "No complete reload sample. Check navigation and browser timeouts.".into();
     } else if missing_control {
         result.evidence =
             "No usable replay without the action. Check the browser, requests and control duration."
@@ -408,6 +472,11 @@ pub(super) fn observe(
         } else {
             "Visible results matched. No blocking browser findings.".into()
         };
+        if !result.reload_checks.is_empty() {
+            result
+                .evidence
+                .push_str(" Entered values survived one reload.");
+        }
     }
     result
 }

@@ -63,19 +63,36 @@ async function measure(page) {
   return { violations:result.result.value, ...perf.result.value };
 }
 
-async function visibleText(locator) {
+// Do not return field contents from the runner. A missing, ambiguous or
+// obscured control cannot establish either a distinct start or a match.
+async function visibleValue(locator, field = false) {
   if (await locator.count() !== 1 || !(await locator.isVisible())) return null;
   await locator.scrollIntoViewIfNeeded();
-  return locator.evaluate(element => {
+  return locator.evaluate((element, isField) => {
     if (!element.checkVisibility({opacityProperty:true,visibilityProperty:true})) return null;
     const rect = element.getBoundingClientRect();
     const x = (Math.max(0, rect.left) + Math.min(innerWidth, rect.right)) / 2;
     const y = (Math.max(0, rect.top) + Math.min(innerHeight, rect.bottom)) / 2;
     const hit = document.elementFromPoint(x, y);
+    if (!hit || !element.contains(hit)) return null;
+    if (isField) {
+      return element instanceof HTMLTextAreaElement ||
+        (element instanceof HTMLInputElement && ["text","search","email","url","tel"].includes(element.type));
+    }
     const text = element.innerText;
-    return hit && element.contains(hit) && typeof text === "string" && text.length <= 4096 ? text : null;
-  });
+    return typeof text === "string" && text.length <= 4096 ? text : null;
+  }, field);
 }
+
+const visibleText = locator => visibleValue(locator);
+// Keep the comparison in the driver. Never give the reloaded page the answer.
+async function fieldCheck(locator, value, equal) {
+  if (!await visibleValue(locator, true)) return false;
+  return ((await locator.inputValue()) === value) === equal;
+}
+
+const settle = page => page.evaluate(() =>
+  new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
 
 // Runs in a separate JS world. Text, URLs and input values stay inside Chromium.
 async function inspectSite(limit,width) {
@@ -264,7 +281,8 @@ async function run(browser, { files, page: entry, viewport, steps, targets, expl
     return matches === 0 ? "missing" : matches > 1 ? "ambiguous" : "unavailable";
   }
   const start = performance.now();
-  await page.goto(origin + "/" + entry.split("/").map(encodeURIComponent).join("/"), {
+  const entryUrl = origin + "/" + entry.split("/").map(encodeURIComponent).join("/");
+  await page.goto(entryUrl, {
     waitUntil:"load", timeout:2200,
   });
   const loadMs = Math.ceil(performance.now() - start);
@@ -275,6 +293,7 @@ async function run(browser, { files, page: entry, viewport, steps, targets, expl
     Math.max(0, document.documentElement.scrollWidth - width), size.width);
   let overflowPx = await overflow();
   let stepProblem = null, before, triggered;
+  const checks = [];
   for (const step of steps) {
     if (probe && completedSteps === probe.index) {
       before = [];
@@ -283,7 +302,15 @@ async function run(browser, { files, page: entry, viewport, steps, targets, expl
     }
     try {
       switch (step.action) {
-        case "fill": await target(step).fill(step.value); break;
+        case "fill": {
+          const field = target(step);
+          if (step.verifyOnReload) {
+            await field.waitFor({state:"visible"});
+            checks.push({step:completedSteps+1, distinctStart:await fieldCheck(field,step.value,false)});
+          }
+          await field.fill(step.value);
+          break;
+        }
         case "click": await target(step).click(); break;
         case "press": await page.keyboard.press(step.key); break;
         case "waitFor": await target(step).waitFor({state:"visible"}); break;
@@ -296,7 +323,7 @@ async function run(browser, { files, page: entry, viewport, steps, targets, expl
     }
   }
   if (holdMs && !stepProblem) await new Promise(resolve => setTimeout(resolve,holdMs));
-  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+  await settle(page);
   if (new URL(page.url()).origin !== origin) throw Error();
   overflowPx = Math.max(overflowPx, await overflow());
   const texts = [], assertionProblems = [];
@@ -308,7 +335,31 @@ async function run(browser, { files, page: entry, viewport, steps, targets, expl
   }
   const elapsedMs = before && !stepProblem ? Math.ceil(performance.now()-triggered) : undefined;
   const measurements = await measure(page);
-  return { before, elapsedMs, loadMs, overflowPx, completedSteps, stepProblem, assertionProblems, texts, pageErrors, blockedRequests, loaded:[...loaded], ...measurements };
+  let reloadChecks;
+  if (checks.length && !stepProblem) {
+    reloadChecks = checks;
+    async function sample(key) {
+      for (const check of checks) {
+        const step = steps[check.step-1];
+        check[key] = page.url() === entryUrl && await fieldCheck(target(step),step.value,true);
+      }
+    }
+    await sample("beforeReload");
+    if (page.url() === entryUrl) {
+      try {
+        const response = await page.reload({waitUntil:"load",timeout:2200});
+        if (response?.ok() && response.url() === entryUrl) {
+          await settle(page);
+          await sample("afterReload");
+          overflowPx = Math.max(overflowPx, await overflow());
+        }
+      } catch {
+        // Preserve the main run. Never credit a partial reload.
+        for (const check of checks) delete check.afterReload;
+      }
+    }
+  }
+  return { reloadChecks, before, elapsedMs, loadMs, overflowPx, completedSteps, stepProblem, assertionProblems, texts, pageErrors, blockedRequests, loaded:[...loaded], ...measurements };
 }
 
 async function main() {

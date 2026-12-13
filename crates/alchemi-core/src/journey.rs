@@ -58,6 +58,12 @@ pub struct Fill {
     #[serde(flatten)]
     pub target: Target,
     pub value: String,
+    #[serde(
+        rename = "verifyOnReload",
+        default,
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub verify_on_reload: bool,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -129,6 +135,20 @@ pub struct ChangeCheck {
 }
 
 impl Journey {
+    pub fn reload_checks(&self) -> Vec<ReloadCheck> {
+        self.steps
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| matches!(s, Step::Fill(f) if f.verify_on_reload))
+            .map(|(i, _)| ReloadCheck {
+                step: i + 1,
+                distinct_start: Status::Unverified,
+                before_reload: Status::Unverified,
+                after_reload: Status::Unverified,
+            })
+            .collect()
+    }
+
     pub fn changes(&self) -> bool {
         self.expect.iter().any(|e| e.from.is_some())
     }
@@ -206,6 +226,10 @@ impl Journey {
             .map(|a| selector(a.target.kind()))
             .collect();
         (self.changes()
+            || self
+                .steps
+                .iter()
+                .any(|s| matches!(s, Step::Fill(f) if f.verify_on_reload))
             || steps
                 .iter()
                 .chain(&assertions)
@@ -216,7 +240,18 @@ impl Journey {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ReloadCheck {
+    pub step: usize,
+    pub distinct_start: Status,
+    pub before_reload: Status,
+    pub after_reload: Status,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct JourneyResult {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub reload_checks: Vec<ReloadCheck>,
     pub page: String,
     pub viewport: Viewport,
     pub status: Status,

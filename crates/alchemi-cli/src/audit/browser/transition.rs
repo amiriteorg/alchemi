@@ -19,6 +19,11 @@ fn compare(text: &Option<String>, expected: &str) -> Status {
 fn replay(j: &Journey, proof: &Transition) -> Journey {
     let mut setup = j.clone();
     setup.steps.truncate(proof.step - 1);
+    for step in &mut setup.steps {
+        if let alchemi_core::journey::Step::Fill(fill) = step {
+            fill.verify_on_reload = false;
+        }
+    }
     setup.expect.retain(|e| e.from.is_some());
     for e in &mut setup.expect {
         e.from = None;
@@ -79,7 +84,7 @@ mod tests {
         let j: Journey = serde_json::from_value(json!({
             "page":"index.html","viewport":"mobile",
             "steps":[
-                {"action":"fill","id":"title","value":"demo"},
+                {"action":"fill","id":"title","value":"demo","verifyOnReload":true},
                 {"action":"press","key":"Enter"},
                 {"action":"waitFor","id":"ready"}
             ],
@@ -90,6 +95,7 @@ mod tests {
         }))
         .unwrap();
         let data = request(&j, &Assets::new());
+        assert_eq!(data["steps"][0]["verifyOnReload"], true);
         assert_eq!(data["probe"], json!({"index":1,"targets":[1]}));
         assert_eq!(data["steps"][1]["key"], "Enter");
         let setup = replay(&j, &j.transition().unwrap());

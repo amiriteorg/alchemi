@@ -48,6 +48,9 @@ const transition = z.strictObject({
   })).min(1).max(8),
 });
 const journey = z.object({
+  reloadChecks: z.array(z.strictObject({
+    step: count.min(1).max(16), distinctStart: status, beforeReload: status, afterReload: status,
+  })).min(1).max(4).optional(),
   transition: transition.optional(),
   selectors: selectors.optional(),
   page: path, viewport: z.enum(["mobile", "desktop"]), status, evidence: z.string(),
@@ -66,7 +69,7 @@ const requirementId = z.string().regex(/^[A-Za-z0-9._-]{1,64}$/);
 const line = z.number().int().positive();
 const browserScenario = z.strictObject({
   line, firstJourney: line.max(32), viewports: z.array(z.enum(["desktop", "mobile"])).min(1).max(2),
-  steps: z.array(z.strictObject({ line, action: z.enum(["fill", "click", "press", "waitFor"]) })).max(16),
+  steps: z.array(z.strictObject({ line, verifyOnReload: z.literal(true).optional(), action: z.enum(["fill", "click", "press", "waitFor"]) })).max(16),
   assertions: z.array(z.strictObject({ line, id: targetRef, change: z.literal(true).optional() })).min(1).max(8),
 });
 const checklist = z.strictObject({
@@ -183,8 +186,25 @@ function consistentTransition(j: Journey): boolean {
   return true;
 }
 
+function consistentReload(j: Journey): boolean {
+  const checks = j.reloadChecks;
+  if (!checks) return true;
+  if (!j.selectors) return false;
+  const steps = j.selectors.steps;
+  const complete = j.loadMs !== null && j.completedSteps === steps.length;
+  const sampled = checks[0]?.afterReload !== "unverified";
+  let last = 0;
+  for (const c of checks) {
+    if (c.step <= last || c.step > steps.length || steps[c.step-1]?.by === "key" ||
+        (c.distinctStart !== "unverified") !== complete || (c.beforeReload !== "unverified") !== complete ||
+        (c.afterReload !== "unverified") !== sampled || (sampled && !complete)) return false;
+    last = c.step;
+  }
+  return true;
+}
+
 function consistentJourney(j: Journey, live: boolean, steps?: number): boolean {
-  if (!consistentTransition(j)) return false;
+  if (!consistentTransition(j) || !consistentReload(j)) return false;
   const targets = j.selectors;
   const total = targets?.steps.length ?? steps;
   const stopped = total !== undefined && j.completedSteps < total;
@@ -194,7 +214,7 @@ function consistentJourney(j: Journey, live: boolean, steps?: number): boolean {
   if (positions.some(id => (targets?.assertions[Number(id.slice(1))-1]?.by ?? "id") === "id")) return false;
   if (targets) {
     if (targets.assertions.length !== j.assertions ||
-        (!j.transition && ![...targets.steps,...targets.assertions].some(t => t.by !== "id" && t.by !== "key")) ||
+        (!j.transition && !j.reloadChecks && ![...targets.steps,...targets.assertions].some(t => t.by !== "id" && t.by !== "key")) ||
         targets.steps.some((t,i) => Boolean(t.problem) !== (j.loadMs !== null && i === j.completedSteps)) ||
         targets.assertions.some((t,i) => t.by === "key" || (t.problem && (stopped || j.loadMs === null ||
           (t.by !== "id" && !positions.includes("@"+(i+1))))))) return false;
@@ -211,12 +231,14 @@ function consistentJourney(j: Journey, live: boolean, steps?: number): boolean {
       j.overflowPx === null || j.pageErrors === null || j.blockedRequests === null ||
       (stopped && j.mismatches.length)) return false;
   const failed = stopped || j.mismatches.length || j.pageErrors || j.overflowPx ||
+    j.reloadChecks?.some(c=>c.distinctStart==="failed" || c.beforeReload==="failed" || c.afterReload==="failed") ||
     j.transition?.checks.some(c=>c.before==="failed" || c.withoutAction==="failed") ||
     j.accessibility.some(v => v.impact === "serious" || v.impact === "critical") ||
     (j.maxLoadMs !== null && j.loadMs > j.maxLoadMs) ||
     (j.maxLcpMs !== null && j.lcpMs !== null && j.lcpMs > j.maxLcpMs) ||
     (j.maxLayoutShift !== null && j.layoutShift !== null && j.layoutShift > j.maxLayoutShift);
-  const incomplete = j.blockedRequests || j.transition?.checks.some(c=>c.withoutAction==="unverified") || (j.maxLcpMs !== null && j.lcpMs === null) ||
+  const incomplete = j.blockedRequests || j.reloadChecks?.some(c=>c.afterReload==="unverified") ||
+    j.transition?.checks.some(c=>c.withoutAction==="unverified") || (j.maxLcpMs !== null && j.lcpMs === null) ||
     (j.maxLayoutShift !== null && j.layoutShift === null);
   return j.status === (failed ? "failed" : incomplete ? "unverified" : "passed");
 }
@@ -256,6 +278,8 @@ function consistentChecklist(report: Audit): boolean {
       }
       const ids = new Set(s.assertions.map(a => a.id));
       if (ids.size !== s.assertions.length) return false;
+      if (s.steps.some(step=>step.verifyOnReload && step.action!=="fill")) return false;
+      const reload=s.steps.flatMap((step,i)=>step.verifyOnReload?[i+1]:[]);
       const changes=s.assertions.flatMap((a,i)=>a.change?[{assertion:i+1,reference:a.id}]:[]);
       let trigger=s.steps.length;
       while(trigger && s.steps[trigger-1]?.action==="waitFor") trigger--;
@@ -267,6 +291,8 @@ function consistentChecklist(report: Audit): boolean {
             targetKinds(j) !== kinds || j.mismatches.some(id => !ids.has(id)) ||
             j.maxLoadMs !== null || j.maxLcpMs !== null || j.maxLayoutShift !== null ||
             !consistentJourney(j,Boolean(report.image),s.steps.length)) return false;
+        if ((j.reloadChecks?.length ?? 0)!==reload.length ||
+            j.reloadChecks?.some((c,i)=>c.step!==reload[i])) return false;
         const t=j.transition;
         if ((t?.checks.length ?? 0)!==changes.length || (t && (
             t.step!==trigger || t.action!==s.steps[trigger-1]?.action ||
@@ -405,7 +431,7 @@ export function consistentChecks(report: z.infer<typeof auditReport>): boolean {
     if (!consistentTable(r, checklistSlots+generated) ||
         (r.invariants && !consistentInvariants(r.invariants,r.cases,end,explicit)) ||
         ((r.table || r.invariants) && !report.image && r.cases.some(c => c.status !== "unverified" || c.samples !== 0 || c.medianMs !== null))) return false;
-    if (r.journeys?.some(j => j.selectors || j.transition ? !consistentJourney(j,Boolean(report.image))
+    if (r.journeys?.some(j => j.selectors || j.transition || j.reloadChecks ? !consistentJourney(j,Boolean(report.image))
         : j.mismatches.some(id => id.startsWith("@")))) return false;
     slots += r.cases.length + (r.journeys?.reduce((n,j)=>n+(j.transition?2:1),0) ?? 0);
     for (const api of r.api ?? []) {

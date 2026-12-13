@@ -551,18 +551,17 @@ function transitionRows(t,check){
   return [["Before "+action,"before"],["After "+action,"after"],["Without "+action,"withoutAction"]]
     .map(([label,key])=>({label,key,status:check[key]}));
 }
-function changeTable(t) {
+const reloadRows=[["New value","distinctStart"],["Before reload","beforeReload"],["After reload","afterReload"]];
+function observationTable(caption,rows) {
   const table=el("table",null,"scenario");
-  table.append(el("caption","Step "+t.step+" · Check the change"));
+  table.append(el("caption",caption));
   const head=table.createTHead().insertRow(), body=table.createTBody();
   for(const name of ["Observation","Result"]){
     const c=el("th",name);c.scope="col";head.append(c);
   }
-  for(const check of t.checks){
-    for(const {label,status} of transitionRows(t,check)){
-      const row=body.insertRow(), title=el("th",check.assertion+" · "+label);
-      title.scope="row";row.append(title,el("td",status[0].toUpperCase()+status.slice(1),status));
-    }
+  for(const [label,status] of rows){
+    const row=body.insertRow(), title=el("th",label);
+    title.scope="row";row.append(title,el("td",status[0].toUpperCase()+status.slice(1),status));
   }
   return table;
 }
@@ -587,6 +586,12 @@ function scenarioView(s,journeys){
       row.append(cell);
     }
   }
+  function group(line,label){
+    const row=body.insertRow(),title=el("th");
+    row.className="phase";title.colSpan=runs.length+1;
+    title.append(el("small","L"+line+" "),document.createTextNode(label));
+    row.append(title);
+  }
   const targets=runs[0].selectors;
   const labels={fill:"Fill field",click:"Click",press:"Press key",waitFor:"Wait for element"};
   const problems={missing:"No match",ambiguous:"Multiple matches",unavailable:"Unavailable"};
@@ -601,10 +606,7 @@ function scenarioView(s,journeys){
     const label=a.id.startsWith("@")?"Check "+targets.assertions[i].by:"Check #"+a.id;
     if(a.change){
       const index=runs[0].transition.checks.findIndex(c=>c.assertion===i+1);
-      const group=body.insertRow(),title=el("th");
-      group.className="phase";title.colSpan=runs.length+1;
-      title.append(el("small","L"+a.line+" "),document.createTextNode(label+" · Step "+runs[0].transition.step));
-      group.append(title);
+      group(a.line,label+" · Step "+runs[0].transition.step);
       for(const {label:phase,key} of transitionRows(runs[0].transition,runs[0].transition.checks[index])){
         result(null,phase,j=>j.transition.checks[index][key]);
       }
@@ -612,6 +614,10 @@ function scenarioView(s,journeys){
     }
     result(a.line,label,j=>j.loadMs===null || j.completedSteps<s.steps.length?"idle":
       j.mismatches.includes(a.id)?"failed":"passed",j=>problems[j.selectors?.assertions[i].problem]);
+  }
+  for(const [i,check] of (runs[0].reloadChecks??[]).entries()){
+    group(s.steps[check.step-1].line,"Keep edit · Step "+check.step);
+    for(const [label,key] of reloadRows)result(null,label,j=>j.reloadChecks[i][key]);
   }
   if(runs.some(j=>j.loadMs!==null)){
     const metric=(label,value,unit="",problem="failed")=>result(null,label,
@@ -707,7 +713,11 @@ function claim(r) {
     top.append(el("code","Journey "+(i+1)+"  /  "+j.page+"  /  "+viewport),tag(j.status));
     row.append(top,el("p",j.evidence));
     if(j.selectors && !entry?.scenarios?.some(s=>s.firstJourney<=i+1 && i+1<s.firstJourney+s.viewports.length)){
-      if(j.transition)row.append(changeTable(j.transition));
+      const t=j.transition;
+      if(t)row.append(observationTable("Step "+t.step+" · Check the change",
+        t.checks.flatMap(c=>transitionRows(t,c).map(r=>[c.assertion+" · "+r.label,r.status]))));
+      for(const check of j.reloadChecks??[])row.append(observationTable("Step "+check.step+" · Keep edit",
+        reloadRows.map(([label,key])=>[label,check[key]])));
       const kinds=list=>list.map(t=>t.by).join(" → ");
       const steps=j.selectors.steps.length?"Actions · "+kinds(j.selectors.steps)+"   /   ":"";
       row.append(el("small",steps+"Assertions · "+kinds(j.selectors.assertions)));

@@ -86,3 +86,6 @@ receives the selector, and reports use assertion numbers in place of IDs.
 [ADR 0034](0034-browser-transitions.md) adds an optional starting value
 to a visible text assertion. It requires a separate control run per
 viewport. Existing final text checks keep their original meaning.
+
+[ADR 0035](0035-reload-checks.md) adds an optional exact field comparison
+before and after one reload in the primary journey.

@@ -74,3 +74,6 @@ Run `cargo test --locked -p alchemi-cli --test transitions`,
 No dependencies or storage changes. Upgrade CLI and MCP together.
 Older releases reject the syntax. Removing `from` or reverting to
 `shows` restores the weaker final-only check.
+
+[ADR 0035](0035-reload-checks.md) adds an optional exact field comparison
+before and after one reload in the primary journey.

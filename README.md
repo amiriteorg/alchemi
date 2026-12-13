@@ -14,6 +14,7 @@ The default scan checks JavaScript, TypeScript, JSX, and TSX locally with Tree-s
 | A suggested edit on a pull request | [Test one inline suggestion](#verify-an-inline-suggestion) and compare the original, edit and repeat. |
 | A web feature with acceptance criteria | [Test the same flow on desktop and mobile](#test-a-browser-flow-from-a-checklist) directly from Markdown. |
 | A button that looks successful even when broken | [Check the result before, after and without the action](#verify-that-an-action-changes-the-result). |
+| A save confirmation | [Check that the edit survives reload](#check-that-a-saved-edit-survives-reload). |
 | A form with no stable element IDs | [Check labels, buttons and displayed results](#check-a-page-without-html-ids) on both screens. |
 | A generated site with no test plan | [Explore pages and controls](#explore-a-site-without-a-contract) on phone and desktop. |
 | A product brief, checklist or README | [Audit](#audit-a-generated-project) the [README promises](#check-readme-promises), [checklist](#audit-the-original-checklist) and [documented calls](#check-readme-examples). |
@@ -981,6 +982,53 @@ one for the full flow and one for the replay. A missing replay cannot
 pass. The [timing window and evidence limits](docs/decisions/0034-browser-transitions.md)
 matter for asynchronous pages. Use ordinary `shows` when only the final
 state matters.
+
+### Check that a saved edit survives reload
+
+The [previous example](#verify-that-an-action-changes-the-result) fixes
+the indicator. The editor writes the title to storage, but opens with
+a blank field. Add `and verify on reload` to the fill step in the
+[checklist](fixtures/checklists/restore.md).
+
+```text
+When I fill label "Title" with "Spring notes" and verify on reload
+And I click button "Save draft"
+Then status "Draft state" changes from "Unsaved" to "Saved"
+```
+
+With `save.patch` from the previous example, try both repairs on a
+temporary copy. The last command prints the folder with the reports.
+
+```sh
+editor=$(mktemp -d)
+cp -R fixtures/save-draft "$editor/draft-editor"
+git -C "$editor/draft-editor" apply "$PWD/save.patch"
+restore_check() {
+  operation=$1
+  shift
+  ./target/release/alchemi "$operation" "$editor/draft-editor" \
+    --checklist fixtures/checklists/restore.md --sandbox-image "$ALCHEMI_BROWSER_IMAGE" \
+    --docker-socket "$ALCHEMI_DOCKER_SOCKET" "$@"
+}
+restore_check audit --format html > "$editor/failed.html" || test $? = 1
+restore_check repair --patch fixtures/checklists/restore.patch --format patch > "$editor/restore.patch"
+git -C "$editor/draft-editor" apply "$editor/restore.patch"
+restore_check audit --format html > "$editor/passed.html"
+echo "$editor"
+```
+
+Open `failed.html` and select **View checks**. Both screens pass
+**Before reload** and fail **After reload**. The second repair reads
+the stored title at startup. Compare `passed.html` to see the result.
+
+In JSON use `{"action":"fill","label":"Title","value":"Spring notes","verifyOnReload":true}`.
+Choose a nonempty value different from the starting value. Alchemi
+checks up to four marked text fields together on the original URL.
+It compares exact values, including whitespace, after the last step
+and again after a single reload. Reports show the results without
+the field contents. The same check works for autosave. It establishes
+[one reload in the same tab](docs/decisions/0035-reload-checks.md).
+A new session or a server write needs separate evidence.
 
 ### Explore a site without a contract
 
@@ -1978,6 +2026,7 @@ make check-examples     # requires Node and Python images, the socket and locked
 make check-openapi      # requires Node and Python images, the socket and locked MCP dependencies
 make check-schemas      # requires Node and Python images, the socket and locked MCP dependencies
 make check-api          # requires Node and Python images, the socket and locked MCP dependencies
+make check-persistence  # requires the browser image, socket and locked MCP dependencies
 make check-transitions  # requires the browser image, socket and locked MCP dependencies
 make check-locators     # requires the browser image, socket and locked MCP dependencies
 make check-scenarios    # requires the browser image, socket and locked MCP dependencies

@@ -494,7 +494,22 @@ fn validate_journey(journey: &alchemi_core::journey::Journey) -> Result<()> {
         Target::Named { role, name } => valid_role(role) && valid_name(name),
         Target::Role { role } => passive && valid_role(role),
     };
+    let mut marked = HashSet::new();
     for step in &journey.steps {
+        if let Step::Fill(fill) = step {
+            ensure!(
+                !marked.contains(&fill.target),
+                "cannot overwrite an input marked for reload"
+            );
+            if fill.verify_on_reload {
+                ensure!(
+                    !fill.value.trim().is_empty(),
+                    "reload checks require a nonempty value"
+                );
+                marked.insert(&fill.target);
+                ensure!(marked.len() <= 4, "at most four reload checks per journey");
+            }
+        }
         if let Some(t) = step.target() {
             ensure!(
                 valid_target(t, matches!(step, Step::WaitFor(_))),

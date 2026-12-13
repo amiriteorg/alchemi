@@ -399,6 +399,8 @@ pub struct ChecklistScenario {
 
 #[derive(Clone, PartialEq, Eq, Serialize)]
 pub struct ChecklistStep {
+    #[serde(rename = "verifyOnReload", skip_serializing_if = "std::ops::Not::not")]
+    pub verify_on_reload: bool,
     pub line: usize,
     pub action: &'static str,
 }
