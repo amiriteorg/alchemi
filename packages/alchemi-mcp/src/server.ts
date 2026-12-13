@@ -10,7 +10,7 @@ import { z } from "zod";
 import { challengeLimit, challengeReport, consistentChallenge } from "./challenge.js";
 import type { Measurements } from "./scaling.js";
 import { consistentRepair, repairReport } from "./repair.js";
-import { auditReport, consistentChecks, type Suite } from "./audit.js";
+import { apiOutcomes, auditReport, consistentChecks, type Suite } from "./audit.js";
 
 const { values } = parseArgs({
   options: { root: { type: "string" }, binary: { type: "string" },
@@ -99,7 +99,7 @@ function success(data: Record<string, unknown>): CallToolResult {
 }
 
 // Arguments come from launch configuration and the last validated audit. Diffs go through stdin.
-let latestAudit: { snapshot: string; verdict: "passed" | "failed"; suite?: Suite; scaling: Measurements } | undefined;
+let latestAudit: { snapshot: string; verdict: "passed" | "failed"; suite?: Suite; scaling: Measurements; api: Map<string, string> } | undefined;
 type Request =
   | { operation: "audit" }
   | { operation: "repair"; diff: string; snapshot: string }
@@ -192,7 +192,7 @@ server.registerTool("alchemi_audit", {
     for (const r of result.requirements) r.cases.forEach((c, i) => {
       if (c.scaling) scaling[r.id + " case " + (i + 1)] = c.scaling;
     });
-    latestAudit = { snapshot: result.snapshotId, verdict: result.verdict, suite, scaling };
+    latestAudit = { snapshot: result.snapshotId, verdict: result.verdict, suite, scaling, api: apiOutcomes(result) };
   }
   return success(result);
 }));
@@ -207,10 +207,10 @@ if (challenges && sandboxImage) server.registerTool("alchemi_challenge_tests", {
   if (latestAudit?.verdict !== "passed" || snapshotId !== latestAudit.snapshot) {
     return failure("Run alchemi_audit first and use its latest passing snapshot with npm or Python tests.");
   }
-  const suite = latestAudit.suite;
+  const { suite, api } = latestAudit;
   return request({ operation: "challenge", snapshot: latestAudit.snapshot }, signal, (raw, code) => {
     const report = challengeReport.parse(raw);
-    if (!consistentChallenge(report, code, snapshotId, sandboxImage, suite)) {
+    if (!consistentChallenge(report, code, snapshotId, sandboxImage, suite, api)) {
       return failure("Inconsistent challenge evidence. Check the Alchemi binary.");
     }
     return success(report);
@@ -229,10 +229,10 @@ if (repairs && sandboxImage) server.registerTool("alchemi_verify_repair", {
   if (latestAudit?.verdict !== "failed" || snapshotId !== latestAudit.snapshot) return failure("Run alchemi_audit first and use its latest failed snapshot.");
   if (Buffer.byteLength(unifiedDiff) > 65536) return failure("Diff exceeds 64 KiB.");
   const suiteId = latestAudit.suite?.id;
-  const scaling = latestAudit.scaling;
+  const { scaling, api } = latestAudit;
   return request({ operation: "repair", diff: unifiedDiff, snapshot: latestAudit.snapshot }, signal, (raw, code) => {
     const report = repairReport.parse(raw);
-    if (!consistentRepair(report, code, snapshotId, sandboxImage, unifiedDiff, suiteId, scaling)) {
+    if (!consistentRepair(report, code, snapshotId, sandboxImage, unifiedDiff, suiteId, scaling, api)) {
       return failure("Inconsistent repair evidence. Check the Alchemi binary.");
     }
     return success(report);

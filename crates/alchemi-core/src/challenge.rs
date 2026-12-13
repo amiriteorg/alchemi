@@ -44,8 +44,14 @@ impl Evidence {
             return result;
         }
         for r in &audit.requirements {
-            if r.cases.is_empty() && r.journeys.is_empty() {
+            if r.cases.is_empty() && r.journeys.is_empty() && r.api.is_empty() {
                 result.complete = false;
+            }
+            for (i, scenario) in r.api.iter().enumerate() {
+                for (j, step) in scenario.steps.iter().enumerate() {
+                    let key = crate::api::key(&r.id, i, j);
+                    result.record(key, step.status, step.witnessed());
+                }
             }
             for (index, c) in r.cases.iter().enumerate() {
                 let id = format!("{} case {}", r.id, index + 1);

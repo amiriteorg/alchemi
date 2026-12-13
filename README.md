@@ -6,7 +6,7 @@ Alchemi checks local code changes and returns findings that a developer, coding 
 
 The default scan checks JavaScript, TypeScript, JSX, and TSX locally with Tree-sitter. It needs no API key, model, or project dependencies. You can also run the TypeScript compiler explicitly or import existing analyzer reports.
 
-Use [audit](#audit-a-generated-project) to check product requirements against [the original checklist](#audit-the-original-checklist), find gaps in project tests and [check performance as input grows](#check-performance-as-input-grows). Use [challenge](#challenge-a-passing-test-suite) to discover regressions a passing test suite would miss. Use [repair](#verify-a-repair) to generate a targeted fix or test an agent’s proposed diff against the same requirements.
+Use [audit](#audit-a-generated-project) to check product requirements against [the original checklist](#audit-the-original-checklist), exercise [HTTP APIs](#check-an-http-api) and [browser journeys](#check-behavior-in-a-browser), find gaps in project tests and [check performance as input grows](#check-performance-as-input-grows). Use [challenge](#challenge-a-passing-test-suite) to discover regressions a passing test suite would miss. Use [repair](#verify-a-repair) to generate a targeted fix or test an agent’s proposed diff against the same requirements.
 
 ## Try it
 
@@ -109,7 +109,7 @@ with the box checked. The audit then exits **2**.
   examples yourself to decide whether they cover the promise.
 - An optional table under a bullet adds function cases. Use a JSON argument
   array and a JSON expected value in each row. Omit the table to rely on
-  existing cases or browser journeys. An empty requirement cannot pass.
+  existing cases, API scenarios or browser journeys. An empty requirement cannot pass.
 - Use `--checklist` with `--spec`, with the root `alchemi.audit.json`, or on
   its own when neither is present. Use `--draft --checklist acceptance.md`
   to convert just the checklist to editable v1 JSON, including the answers.
@@ -237,6 +237,70 @@ a fingerprint of the collected test IDs. A changed collection invalidates a
 challenge or repair. See [Python project verification](docs/decisions/0009-python-projects.md)
 for execution limits and compatibility.
 
+### Check an HTTP API
+
+The [ticket cart](fixtures/audit-api) allows up to four seats. Its function
+example and project tests pass. A client submits four seats and receives
+HTTP 204, then reads the cart and finds zero. The [six-request
+scenario](fixtures/audit-api/alchemi.audit.json) also retries the write and
+checks that an invalid update leaves the cart unchanged.
+
+With the [local Node image and socket](#run-examples), try the audit and
+a verified repair.
+
+```sh
+./target/release/alchemi audit fixtures/audit-api \
+  --docker-socket "$ALCHEMI_DOCKER_SOCKET" --sandbox-image "$ALCHEMI_SANDBOX_IMAGE" \
+  --format html > cart-api.html
+./target/release/alchemi repair fixtures/audit-api \
+  --docker-socket "$ALCHEMI_DOCKER_SOCKET" --sandbox-image "$ALCHEMI_SANDBOX_IMAGE" \
+  --format patch > cart.patch
+```
+
+The audit exits **1**. Open the local report and select **Show failed
+requests**. Steps 3 and 6 both returned HTTP 200 with incorrect JSON.
+The repair command changes the boundary in the imported cart module in
+memory and emits a patch after two complete candidate audits.
+
+Alchemi found another gap after the fix. On the repaired cart, the original
+project tests caught 3 of 8 sampled code changes. Adding this
+[HTTP regression test](crates/alchemi-cli/tests/data/cart-http.test.mjs)
+to the test directory caught all 8. The comparison used the same mutations
+and two runs per change. [Reproduce the comparison](docs/decisions/0012-http-scenarios.md#compare-test-suites)
+in a temporary copy.
+
+Add an `api` array to a requirement. Each entry describes one scenario.
+
+```json
+{
+  "module": "src/handler.mjs",
+  "export": "handler",
+  "steps": [
+    {"method":"PUT","path":"/cart","json":{"quantity":4},"expect":{"status":204,"empty":true}},
+    {"method":"GET","path":"/cart","expect":{"status":200,"json":{"seats":4}}}
+  ]
+}
+```
+
+- Export a Node HTTP request listener such as `handler(req, res)` or a Python
+  WSGI callable such as `app(environ, start_response)`. Set `"runtime":"python"`
+  and use the Python image for WSGI. The runner starts the server itself.
+  Use an importable module with all dependencies available offline.
+- One fresh container runs each scenario. Requests share the server's state
+  in order. The client connects only to its loopback listener. No host ports,
+  external URLs, redirects, automatic retries or custom headers.
+- Use GET, PUT, POST, PATCH or DELETE and a local path starting with one slash.
+  Optional `json` supplies the request body except on GET. Every response
+  needs a status and either exact JSON with a JSON media type or `"empty":true`.
+  JSON `null` differs from an empty body.
+- Each scenario supports 1–8 requests. Each request uses one of the 32
+  execution slots. Missing or partial execution leaves the scenario unverified.
+  Reports show methods, statuses, timings and mismatch categories. The
+  request paths and payloads stay out of API evidence.
+- Repairs and test challenges identify individual steps such as
+  `CART api 1 step 3`. MCP uses the same contract with its existing operator
+  opt-in. See [HTTP isolation and limits](docs/decisions/0012-http-scenarios.md).
+
 ### Check behavior in a browser
 
 The [ticket counter](fixtures/audit-browser) gets the price right when called as a function. Its form still shows the initial total after the customer changes the quantity. On a phone, the page also extends 130 CSS pixels past the viewport. The [example contract](fixtures/audit-browser/alchemi.audit.json) checks all three behaviors.
@@ -362,7 +426,8 @@ and local rules. A repair must pass twice in fresh containers without new findin
 For your own project, use `--spec /path/to/acceptance.json` with an independently
 reviewed contract. Pass `--snapshot ID` from an audit using the same contract and image
 to reject stale inputs. Without `--patch`, Alchemi tries up to six small changes to
-numeric comparisons, form properties, overflowing fixed widths and repeated
+numeric comparisons (including API request boundaries), form properties,
+overflowing fixed widths and repeated
 array searches when a scaling budget fails. To verify an
 agent's change, use `--patch file.diff` or `--patch -` for stdin. Use LF unified diffs
 with exact context, `--- a/path` and `+++ b/path` headers and `diff --git` separators
@@ -541,6 +606,7 @@ make check-mcp          # build and exercise the server with an SDK client
 docker pull python:3.13-alpine
 export ALCHEMI_PYTHON_IMAGE="$(docker image inspect --format '{{.Id}}' python:3.13-alpine)"
 make check-audit        # exercise Node and Python examples in Docker
+make check-api          # requires Node and Python images, the socket and locked MCP dependencies
 make check-checklist    # requires Node and Python images, the socket and locked MCP dependencies
 make check-scaling      # requires Node and Python images, the socket and locked MCP dependencies
 make check-python       # also requires ALCHEMI_PYTEST_IMAGE and locked MCP dependencies

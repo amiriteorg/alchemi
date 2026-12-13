@@ -55,6 +55,8 @@ For workload scaling changes, run `make check-scaling` with the Node and Python 
 local socket and locked MCP dependencies. See [ADR 0010](docs/decisions/0010-workload-scaling.md).
 For [acceptance checklist](docs/decisions/0011-acceptance-checklists.md) changes, run
 `make check-checklist` with the same dependencies as scaling. Keep checklist examples additive.
+For [HTTP scenario](docs/decisions/0012-http-scenarios.md) changes, run `make check-api` with
+the same dependencies as scaling. Keep the listener and client on disposable container loopback.
 CI, broader performance budgets, localization and design system are TBD.
 
 ## Security and operations

@@ -105,6 +105,7 @@ fn extract(text: &str) -> Contract {
                 title: title.into(),
                 cases: vec![],
                 journeys: vec![],
+                api: vec![],
             });
         }
     }
@@ -153,6 +154,12 @@ fn validate(contract: &Contract) -> Result<()> {
                 && !req.title.chars().any(char::is_control),
             "invalid requirement title"
         );
+        for scenario in &req.api {
+            validate_target(contract.runtime, &scenario.module, &scenario.export)?;
+            super::api::validate(scenario)?;
+            count += scenario.steps.len();
+            ensure!(count <= 32, "limit of 32 execution slots exceeded");
+        }
         for journey in &req.journeys {
             count += 1;
             ensure!(
@@ -174,27 +181,7 @@ fn validate(contract: &Contract) -> Result<()> {
                 ensure!(sweeps <= 4, "limit of four scaling cases exceeded");
             }
             ensure!(count <= 32, "limit of 32 cases exceeded");
-            ensure!(
-                sources::valid_relative_path(&case.module)
-                    && !case.module.split('/').any(|p| p.starts_with('.')),
-                "invalid case module"
-            );
-            let ext = case.module.rsplit('.').next().unwrap_or_default();
-            ensure!(
-                match contract.runtime {
-                    Runtime::Node => matches!(ext, "js" | "cjs" | "mjs" | "ts" | "cts" | "mts"),
-                    Runtime::Python => ext == "py",
-                },
-                "case module must match the runtime"
-            );
-            ensure!(
-                (1..=128).contains(&case.export.len())
-                    && case
-                        .export
-                        .bytes()
-                        .all(|c| c.is_ascii_alphanumeric() || b"_$".contains(&c)),
-                "invalid case export"
-            );
+            validate_target(contract.runtime, &case.module, &case.export)?;
             ensure!(
                 case.max_median_ms.is_none_or(|v| v > 0.0 && v.is_finite()),
                 "maxMedianMs must be positive"
@@ -205,6 +192,29 @@ fn validate(contract: &Contract) -> Result<()> {
             );
         }
     }
+    Ok(())
+}
+
+fn validate_target(runtime: Runtime, module: &str, export: &str) -> Result<()> {
+    ensure!(
+        sources::valid_relative_path(module) && !module.split('/').any(|p| p.starts_with('.')),
+        "invalid case module"
+    );
+    let ext = module.rsplit('.').next().unwrap_or_default();
+    ensure!(
+        match runtime {
+            Runtime::Node => matches!(ext, "js" | "cjs" | "mjs" | "ts" | "cts" | "mts"),
+            Runtime::Python => ext == "py",
+        },
+        "case module must match the runtime"
+    );
+    ensure!(
+        (1..=128).contains(&export.len())
+            && export
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"_$".contains(&c)),
+        "invalid case export"
+    );
     Ok(())
 }
 

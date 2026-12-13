@@ -121,10 +121,10 @@ fn text(out: &mut impl Write, a: &Audit) -> io::Result<()> {
                 count(lines.len(), "additional example")
             )?;
         }
-        if r.cases.is_empty() && r.journeys.is_empty() {
+        if r.cases.is_empty() && r.journeys.is_empty() && r.api.is_empty() {
             writeln!(
                 out,
-                "  Add a function example or browser journey to verify this requirement."
+                "  Add a function example, API scenario or browser journey to verify this requirement."
             )?;
         }
         for (i, c) in r.cases.iter().enumerate() {
@@ -146,6 +146,35 @@ fn text(out: &mut impl Write, a: &Audit) -> io::Result<()> {
             writeln!(out)?;
             if let Some(data) = &c.scaling {
                 scaling(out, data)?;
+            }
+        }
+        for (i, api) in r.api.iter().enumerate() {
+            writeln!(
+                out,
+                "  API {}  {} / {}   {:?}   {}",
+                i + 1,
+                api.module,
+                api.export,
+                api.status,
+                api.evidence
+            )?;
+            for (j, step) in api.steps.iter().enumerate() {
+                write!(
+                    out,
+                    "    {}  {:6}  {:?}   expected {} {}",
+                    j + 1,
+                    step.method.label(),
+                    step.status,
+                    step.expected_status,
+                    if step.expects_json { "JSON" } else { "empty" }
+                )?;
+                if let (Some(code), Some(ms)) = (step.actual_status, step.elapsed_ms) {
+                    write!(out, "   received {code} in {ms} ms")?;
+                }
+                if !step.mismatches.is_empty() {
+                    write!(out, "   mismatch in {}", step.mismatches.join(", "))?;
+                }
+                writeln!(out)?;
             }
         }
         for (index, j) in r.journeys.iter().enumerate() {

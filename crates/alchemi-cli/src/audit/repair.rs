@@ -73,6 +73,19 @@ struct Signals {
     widths: Vec<u32>,
 }
 
+fn collect_numbers(body: &serde_json::Value, out: &mut Vec<f64>) {
+    use serde_json::Value;
+    if out.len() >= 128 {
+        return;
+    }
+    match body {
+        Value::Array(values) => values.iter().for_each(|v| collect_numbers(v, out)),
+        Value::Object(values) => values.values().for_each(|v| collect_numbers(v, out)),
+        Value::Number(n) => out.extend(n.as_f64().filter(|v| !out.contains(v))),
+        _ => {}
+    }
+}
+
 // Restrict changes to the failing behavior's modules and actually requested browser files.
 fn targets(report: &Audit, spec: &spec::Contract, baseline: &Audit) -> BTreeMap<String, Signals> {
     let graph = report
@@ -100,6 +113,31 @@ fn targets(report: &Audit, spec: &spec::Contract, baseline: &Audit) -> BTreeMap<
                         .numbers
                         .extend(case.args.iter().filter_map(|v| v.as_f64()));
                 }
+            }
+        }
+        for ((observed, scenario), old) in r.api.iter().zip(&req.api).zip(&prior.api) {
+            let Some(last) = old
+                .steps
+                .iter()
+                .rposition(|step| step.status == Status::Failed)
+            else {
+                continue;
+            };
+            // Earlier writes may explain a later failing read. Never use expected
+            // values or response data as candidate inputs.
+            let mut numbers = vec![];
+            for body in scenario.steps[..=last]
+                .iter()
+                .filter_map(|s| s.json.as_ref())
+            {
+                collect_numbers(body, &mut numbers);
+            }
+            for file in graph::reach(&graph, vec![observed.module.clone()]) {
+                files
+                    .entry(file)
+                    .or_default()
+                    .numbers
+                    .extend_from_slice(&numbers);
             }
         }
         for ((j, journey), old) in r.journeys.iter().zip(&req.journeys).zip(&prior.journeys) {

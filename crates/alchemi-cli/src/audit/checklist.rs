@@ -194,6 +194,7 @@ pub(super) fn merge(contract: &mut Contract, text: &str, standalone: bool) -> Re
                 title: item.title,
                 cases: vec![],
                 journeys: vec![],
+                api: vec![],
             });
             contract.requirements.len() - 1
         });

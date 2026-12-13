@@ -217,7 +217,7 @@ impl Runner {
                 "--label=io.alchemi.sandbox=1",
                 "--tmpfs=/work:rw,nosuid,nodev,size=64m,mode=0700,uid=1000,gid=1000",
                 "--tmpfs=/tmp:rw,noexec,nosuid,nodev,size=32m,mode=1777",
-                if matches!(stage, "python" | "python-tests") {
+                if matches!(stage, "python" | "python-tests" | "python-api") {
                     "--entrypoint=python3"
                 } else {
                     "--entrypoint=node"
@@ -227,6 +227,8 @@ impl Runner {
             .arg(temp.path().join(stage))
             .arg(&self.image);
         match stage {
+            "node-api" => command.args(["-e", include_str!("audit/api.cjs")]),
+            "python-api" => command.args(["-I", "-B", "-c", include_str!("audit/api.py")]),
             "browser" => command.args(["-e", include_str!("audit/browser.cjs")]),
             "node" => command.args(["-e", include_str!("audit/case.cjs")]),
             "python-tests" => command.args(["-I", "-B", "-c", include_str!("audit/suite.py")]),
@@ -262,6 +264,29 @@ impl Runner {
         Ok(bytes)
     }
 
+    pub fn api(
+        &self,
+        runtime: alchemi_core::audit::Runtime,
+        data: &str,
+    ) -> Result<Vec<u8>, &'static str> {
+        use alchemi_core::audit::Runtime;
+        let stage = match runtime {
+            Runtime::Node => "node-api",
+            Runtime::Python => "python-api",
+        };
+        let temp = tempdir().map_err(|_| "Cannot prepare an isolated API run.")?;
+        let (status, bytes) = self
+            .execute(&temp, data, stage)
+            .map_err(|_| "API sandbox unavailable. Check Docker and the 64 KiB reply limit.")?;
+        match status.code() {
+            Some(0) => Ok(bytes),
+            Some(22) => Err("A response exceeded 16 KiB. Use a smaller example."),
+            Some(23) => Err("The HTTP connection ended without a complete response."),
+            Some(124) => Err("The request or scenario timed out. Check for a stalled handler."),
+            _ => Err("The HTTP server was unavailable. Check the image and exported handler."),
+        }
+    }
+
     pub fn journey(&self, data: &str) -> Result<Vec<u8>> {
         let (status, bytes) = self.execute(&tempdir()?, data, "browser")?;
         ensure!(status.success(), "browser unavailable");
@@ -291,7 +316,10 @@ impl Runner {
         stdin.write_all(data.as_bytes())?;
         stdin.rewind()?;
         let mut command = self.stage_command(temp, stage);
-        if matches!(stage, "node" | "python" | "python-tests" | "browser") {
+        if matches!(
+            stage,
+            "node" | "python" | "python-tests" | "browser" | "node-api" | "python-api"
+        ) {
             command.stdout(Stdio::piped());
         }
         let mut child = command.stdin(stdin).spawn()?;

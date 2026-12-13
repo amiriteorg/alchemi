@@ -1,3 +1,4 @@
+import { consistentScenario, scenario } from "./api.js";
 import { consistentMeasurement, measurement } from "./scaling.js";
 import { z } from "zod";
 
@@ -52,6 +53,7 @@ export const auditReport = z.object({
   summary: z.object({ sourceFiles: count, testFiles: count, browserAssets: count.optional(), passed: count, failed: count,
     unverified: count, blockers: count }),
   requirements: z.array(z.object({
+    api: z.array(scenario).min(1).max(32).optional(),
     id: z.string(), status, cases: z.array(observation).max(32), journeys: z.array(journey).max(32).optional(),
   })).max(100),
   checks: z.array(z.object({ name: z.enum(["build", "typecheck", "test"]), status, evidence: z.string(), suite: suite.optional() })).max(3),
@@ -79,7 +81,7 @@ function consistentChecklist(report: Audit): boolean {
           (e.kind === "changed") !== (e.requestedId !== e.requirementId)) return false;
       requested.add(e.requestedId);
     } else if (e.kind === "changed") return false;
-    if (e.kind !== "linked" && (e.exampleLines.length !== r.cases.length || r.journeys?.length)) return false;
+    if (e.kind !== "linked" && (e.exampleLines.length !== r.cases.length || r.journeys?.length || r.api?.length)) return false;
     last = e.line;
     for (const n of e.exampleLines) {
       if (n <= last) return false;
@@ -92,8 +94,15 @@ function consistentChecklist(report: Audit): boolean {
 export function consistentChecks(report: z.infer<typeof auditReport>): boolean {
   if (!consistentChecklist(report)) return false;
   const counts = { passed: 0, failed: 0, unverified: 0 };
+  let slots = 0;
   for (const r of report.requirements) {
-    const outcomes = [...r.cases, ...(r.journeys ?? [])].map(c => c.status);
+    slots += r.cases.length + (r.journeys?.length ?? 0);
+    for (const api of r.api ?? []) {
+      slots += api.steps.length;
+      if (!consistentScenario(api, !!report.image)) return false;
+    }
+    if (slots > 32) return false;
+    const outcomes = [...r.cases, ...(r.journeys ?? []), ...(r.api ?? [])].map(c => c.status);
     const status = outcomes.includes("failed") ? "failed" :
       (!outcomes.length || outcomes.includes("unverified")) ? "unverified" : "passed";
     if (status !== r.status) return false;
@@ -121,4 +130,14 @@ export function consistentChecks(report: z.infer<typeof auditReport>): boolean {
   const expected = s.failed ? "failed" : s.skipped || !s.collected ? "unverified" : "passed";
   return s.collected === s.passed + s.failed + s.skipped && check.status === expected &&
     (report.verdict !== "passed" || expected === "passed");
+}
+
+export function apiOutcomes(report: Audit): Map<string, string> {
+  const outcomes = new Map<string, string>();
+  for (const r of report.requirements) {
+    r.api?.forEach((scenario, i) => scenario.steps.forEach((step, j) => {
+      outcomes.set(r.id + " api " + (i + 1) + " step " + (j + 1), step.status);
+    }));
+  }
+  return outcomes;
 }

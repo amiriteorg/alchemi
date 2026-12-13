@@ -1,0 +1,5 @@
+{
+  "name": "ticket-cart",
+  "private": true,
+  "scripts": { "test": "node --test" }
+}

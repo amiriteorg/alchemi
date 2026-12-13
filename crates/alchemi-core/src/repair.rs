@@ -27,8 +27,14 @@ impl Run {
         let mut outcomes = BTreeMap::new();
         let mut scaling = BTreeMap::new();
         for r in &a.requirements {
-            if r.cases.is_empty() && r.journeys.is_empty() {
+            if r.cases.is_empty() && r.journeys.is_empty() && r.api.is_empty() {
                 outcomes.insert(r.id.clone(), Status::Unverified);
+            }
+            for (i, scenario) in r.api.iter().enumerate() {
+                for (j, step) in scenario.steps.iter().enumerate() {
+                    let key = crate::api::key(&r.id, i, j);
+                    outcomes.insert(key, step.status);
+                }
             }
             for (i, c) in r.cases.iter().enumerate() {
                 let key = format!("{} case {}", r.id, i + 1);
@@ -312,6 +318,7 @@ mod tests {
                     title: "Double".into(),
                     status,
                     journeys: vec![],
+                    api: vec![],
                     cases: vec![Observation {
                         module: "a.js".into(),
                         export: "double".into(),

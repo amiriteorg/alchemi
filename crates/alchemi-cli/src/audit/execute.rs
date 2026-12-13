@@ -224,6 +224,11 @@ pub fn run(
                 browser::observe(journey, &assets, runner, &req.id, index + 1, issues)
             })
             .collect();
+        let api: Vec<_> = req
+            .api
+            .iter()
+            .map(|scenario| super::api::observe(spec.runtime, scenario, &files, runner))
+            .collect();
         requirements.push(Claim {
             id: req.id.clone(),
             title: req.title.clone(),
@@ -231,9 +236,11 @@ pub fn run(
                 cases
                     .iter()
                     .map(|case| case.status)
-                    .chain(journeys.iter().map(|j| j.status)),
+                    .chain(journeys.iter().map(|j| j.status))
+                    .chain(api.iter().map(|s| s.status)),
             ),
             journeys,
+            api,
             cases,
         });
     }

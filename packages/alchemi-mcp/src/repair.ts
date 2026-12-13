@@ -31,7 +31,7 @@ function submissionId(diff: string): string {
 
 export function consistentRepair(
   report: z.infer<typeof repairReport>, code: number, snapshot: string, image: string, diff: string, suiteId?: string,
-  audited: Measurements = {},
+  audited: Measurements = {}, api: ReadonlyMap<string, string> = new Map(),
 ): boolean {
   const { baseline, attempts, verdict, verified } = report;
   if (code !== { verified: 0, rejected: 1, incomplete: 2 }[verdict] || verified !== (verdict === "verified") ||
@@ -41,6 +41,8 @@ export function consistentRepair(
         item.outcomes[key] !== m.status || !consistentMeasurement(m))) return false;
   }
   if (!verified) return true;
+  if ([...api].some(([key, status]) => baseline.outcomes[key] !== status) ||
+      Object.keys(baseline.outcomes).some(k => k.includes(" api ") && !api.has(k))) return false;
   if (!sameWorkloads(audited, baseline.scaling ?? {})) return false;
   if (baseline.suiteId !== suiteId || (suiteId && (!baseline.checks.test || baseline.skippedTests !== 0))) return false;
   const trial = attempts[0];

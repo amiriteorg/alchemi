@@ -61,6 +61,8 @@ pub struct Requirement<T> {
     pub cases: Vec<Case<T>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub journeys: Vec<crate::journey::Journey>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub api: Vec<crate::api::Scenario<T>>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -134,6 +136,8 @@ pub struct Claim {
     pub cases: Vec<Observation>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub journeys: Vec<crate::journey::JourneyResult>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub api: Vec<crate::api::ScenarioResult>,
 }
 
 #[derive(Serialize)]

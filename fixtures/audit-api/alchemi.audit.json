@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "requirements": [
+    {
+      "id": "CART",
+      "title": "Reserve four seats once, even after a retry, and keep them on an invalid update",
+      "cases": [
+        {"module":"src/handler.mjs","export":"eligible","args":[4],"expect":true}
+      ],
+      "api": [
+        {
+          "module": "src/handler.mjs",
+          "export": "handler",
+          "steps": [
+            {"method":"GET","path":"/cart","expect":{"status":200,"json":{"seats":0}}},
+            {"method":"PUT","path":"/cart","json":{"quantity":4},"expect":{"status":204,"empty":true}},
+            {"method":"GET","path":"/cart","expect":{"status":200,"json":{"seats":4}}},
+            {"method":"PUT","path":"/cart","json":{"quantity":4},"expect":{"status":204,"empty":true}},
+            {"method":"PUT","path":"/cart","json":{"quantity":5},"expect":{"status":422,"empty":true}},
+            {"method":"GET","path":"/cart","expect":{"status":200,"json":{"seats":4}}}
+          ]
+        }
+      ]
+    }
+  ]
+}

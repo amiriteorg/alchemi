@@ -1,3 +1,4 @@
+mod api;
 mod browser;
 pub mod challenge;
 mod checklist;
@@ -378,6 +379,44 @@ impl Project {
             .iter()
             .any(|c| c.name == "test" && c.status == Status::Passed);
         for req in &requirements {
+            for (i, scenario) in req.api.iter().enumerate() {
+                if scenario.status != Status::Failed {
+                    continue;
+                }
+                let missed = passed_tests && scenario.steps.iter().any(|s| s.witnessed());
+                let failures = scenario
+                    .steps
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, s)| s.status == Status::Failed)
+                    .map(|(n, s)| {
+                        format!(
+                            "step {} {} ({})",
+                            n + 1,
+                            s.method.label(),
+                            s.mismatches.join(", ")
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let (rule, title) = if missed {
+                    (
+                        "testing.missed-api",
+                        "Project tests passed despite a failed API scenario",
+                    )
+                } else {
+                    ("api.response", "API response differed from the contract")
+                };
+                issues.push(Issue {
+                    priority: Priority::Blocker,
+                    rule: rule.into(),
+                    file: scenario.module.clone(),
+                    line: 1,
+                    title: title.into(),
+                    evidence: format!("{} API {} · {failures}", req.id, i+1),
+                    action: "Replay the requests in order and assert each response in an integration test.".into(),
+                });
+            }
             for (index, case) in req.cases.iter().enumerate() {
                 if let Some(scale) = &case.scaling
                     && scale.timing_failure()

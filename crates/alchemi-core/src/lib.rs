@@ -1,4 +1,5 @@
 //! Shared report types and policy. This crate has no filesystem or process access.
+pub mod api;
 pub mod audit;
 pub mod challenge;
 pub mod journey;
