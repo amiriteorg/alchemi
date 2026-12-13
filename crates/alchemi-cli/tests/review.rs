@@ -627,3 +627,122 @@ fn ci_emits_committed_findings_once_and_keeps_removed_locations_off_the_head() {
         assert!(!path.exists());
     }
 }
+
+#[test]
+fn emitted_imports_are_scoped_to_each_git_snapshot() {
+    let dir = project(&[
+        (
+            "pkg/tsconfig.json",
+            r#"{"compilerOptions":{"rootDir":"src","outDir":"dist"},"include":["src/**/*.ts"]}"#,
+        ),
+        ("pkg/src/app.ts", "export const x=1;"),
+        ("pkg/test/app.test.mjs", "import '../dist/app.js';"),
+    ]);
+    let p = dir.path();
+    fs::write(p.join("pkg/src/app.ts"), "export const x=2;").unwrap();
+    let r = review(p, &[], 0);
+    assert_eq!(r["behavior"], "unverified");
+    assert_eq!(r["existing"], 0);
+    assert_eq!(
+        r["impact"]["tests"],
+        serde_json::json!(["pkg/test/app.test.mjs"])
+    );
+    git(
+        p,
+        &[
+            "-c",
+            "user.name=Tests",
+            "-c",
+            "user.email=test@example.invalid",
+            "-c",
+            "commit.gpgSign=false",
+            "commit",
+            "-qam",
+            "update source",
+        ],
+    );
+    fs::write(p.join("pkg/tsconfig.json"),r#"{"compilerOptions":{"rootDir":"src","outDir":"dist","noEmit":true},"comment":"PRIVATE_CONFIG"}"#).unwrap();
+    let lost = review(p, &[], 1);
+    assert_eq!(
+        lost["impact"]["changed"],
+        serde_json::json!(["pkg/tsconfig.json"])
+    );
+    assert_eq!(lost["impact"]["tests"], r["impact"]["tests"]);
+    assert!(
+        lost["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["rule"] == "change.missing-module" && f["file"] == "pkg/test/app.test.mjs")
+    );
+    let committed = review(p, &["--base", "HEAD^", "--head", "HEAD"], 0);
+    assert_eq!(committed["snapshotId"], r["snapshotId"]);
+    assert_eq!(committed["impact"], r["impact"]);
+    git(p, &["restore", "pkg/tsconfig.json"]);
+    fs::write(
+        p.join("pkg/test/app.test.mjs"),
+        "import '../dist/PRIVATE_typo.js';",
+    )
+    .unwrap();
+    let typo = review(p, &[], 1);
+    assert!(
+        typo["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["rule"] == "change.unresolved-import")
+    );
+}
+
+#[test]
+fn cargo_tests_reach_embedded_and_manifest_relative_helpers() {
+    let dir = project(&[
+        (
+            "Cargo.toml",
+            "[package]\nname='cli'\n[[bin]]\nname='runner'\npath='src/main.rs'\n",
+        ),
+        ("src/main.rs", "mod worker; fn main() {}"),
+        (
+            "src/worker.rs",
+            r#"const X:&str=concat!(include_str!("worker.py"),"");"#,
+        ),
+        ("src/worker.py", "x=0"),
+        ("fixtures/generate.py", "x=0"),
+        (
+            "tests/flow.rs",
+            r#"#[test] fn flow(){ Command::new(env!("CARGO_BIN_EXE_runner")).arg(concat!(env!("CARGO_MANIFEST_DIR"),"/fixtures/generate.py")); }"#,
+        ),
+    ]);
+    let p = dir.path();
+    for file in ["src/worker.py", "fixtures/generate.py"] {
+        fs::write(p.join(file), "x=1 # PRIVATE_TEXT").unwrap();
+        let r = review(p, &[], 0);
+        assert_eq!(r["existing"], 0);
+        assert_eq!(r["behavior"], "unverified");
+        assert_eq!(r["impact"]["tests"], serde_json::json!(["tests/flow.rs"]));
+        if file.starts_with("src/") {
+            assert_eq!(
+                r["impact"]["dependents"],
+                serde_json::json!(["src/main.rs", "src/worker.rs"])
+            );
+        }
+        git(p, &["restore", file]);
+    }
+    fs::remove_file(p.join("src/worker.py")).unwrap();
+    let r = review(p, &[], 1);
+    assert_eq!(r["findings"][0]["rule"], "change.missing-module");
+    assert_eq!(r["findings"][0]["file"], "src/worker.rs");
+    assert_eq!(r["impact"]["tests"][0], "tests/flow.rs");
+}
+
+#[test]
+fn build_metadata_under_tests_is_not_a_test() {
+    let dir = project(&[("tests/tsconfig.json", "{}"), ("tests/test.js", "")]);
+    fs::remove_file(dir.path().join("tests/tsconfig.json")).unwrap();
+    let result = review(dir.path(), &[], 0);
+    assert_eq!(
+        result["impact"]["changed"],
+        serde_json::json!(["tests/tsconfig.json"])
+    );
+    assert_eq!(result["impact"]["tests"], serde_json::json!([]));
+}

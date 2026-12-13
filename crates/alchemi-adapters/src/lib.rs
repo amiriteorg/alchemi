@@ -9,6 +9,7 @@ pub mod python;
 pub mod repair;
 pub mod reports;
 pub mod review;
+mod rust_links;
 pub mod schema;
 pub mod specialists;
 

@@ -331,3 +331,60 @@ fn separate_projects_cannot_reuse_each_others_metadata() {
     run(b.path(), cache.path(), &[], false);
     assert_eq!(run(a.path(), cache.path(), &[], true)["reused"], 1);
 }
+
+#[test]
+fn build_metadata_relinks_unchanged_sources_and_tests() {
+    let tmp = tempdir().unwrap();
+    let cache = tempdir().unwrap();
+    let root = tmp.path();
+    for dir in ["src", "tests"] {
+        fs::create_dir(root.join(dir)).unwrap();
+    }
+    let config = root.join("tsconfig.json");
+    let layout =
+        r#"{"compilerOptions":{"rootDir":"src","outDir":"dist"},"comment":"PRIVATE_CONFIG"}"#;
+    fs::write(&config, layout).unwrap();
+    fs::write(root.join("src/a.ts"), "export function fee(){return 1;}").unwrap();
+    fs::write(
+        root.join("tests/a.test.mjs"),
+        "import {fee} from '../dist/a.js'; fee();",
+    )
+    .unwrap();
+    fs::write(root.join("Cargo.toml"), "[package]\nname='runner'\n").unwrap();
+    fs::write(root.join("src/main.rs"), "fn main(){}").unwrap();
+    fs::write(
+        root.join("tests/run.rs"),
+        r#"const BIN:&str=env!("CARGO_BIN_EXE_runner");"#,
+    )
+    .unwrap();
+    let cold = run(root, cache.path(), &[], true);
+    assert_eq!(
+        cold["files"]["tests/a.test.mjs"]["calls"][0]["target"]["file"],
+        "src/a.ts"
+    );
+    assert_eq!(
+        cold["files"]["tests/run.rs"]["imports"][0]["target"],
+        "src/main.rs"
+    );
+    let warm = run(root, cache.path(), &["--focus", "src/a.ts"], true);
+    assert_eq!(warm["reused"], 6);
+    assert_eq!(warm["impact"]["tests"], json!(["tests/a.test.mjs"]));
+    fs::remove_file(&config).unwrap();
+    let lost = run(root, cache.path(), &[], true);
+    assert_eq!(lost["removed"], 1);
+    assert_eq!(lost["reused"], 5);
+    assert!(lost["files"]["tests/a.test.mjs"]["imports"][0]["target"].is_null());
+    assert!(lost["files"]["tests/a.test.mjs"]["calls"][0]["target"].is_null());
+    assert_eq!(lost["impact"]["tests"], warm["impact"]["tests"]);
+    fs::write(config, layout).unwrap();
+    let restored = run(root, cache.path(), &[], true);
+    assert_eq!(cold["files"], restored["files"]);
+    assert_eq!(cold["snapshotId"], restored["snapshotId"]);
+    fs::write(root.join("Cargo.toml"), "[package]\nname='other'\n").unwrap();
+    let changed = run(root, cache.path(), &[], true);
+    assert_eq!(changed["parsed"], 1);
+    assert_eq!(changed["reused"], 5);
+    assert_eq!(changed["impact"]["tests"], json!(["tests/run.rs"]));
+    assert!(changed["files"]["tests/run.rs"]["imports"][0]["target"].is_null());
+    assert!(!String::from_utf8_lossy(&fs::read(db(cache.path())).unwrap()).contains("PRIVATE_"));
+}

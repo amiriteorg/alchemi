@@ -19,3 +19,5 @@ tree-sitter-python = "0.25"
 # MIT. Parse Swift source without loading Xcode or compiling the project.
 tree-sitter-swift = "0.7.4"
 alchemi-graph.workspace = true
+# MIT. Extract Rust test/build dependencies without executing macros or Cargo.
+tree-sitter-rust = "0.24.2"

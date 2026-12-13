@@ -3,7 +3,7 @@ mod store;
 use crate::sources;
 use alchemi_adapters::index::Indexer;
 use alchemi_core::{fingerprint, source_sha256};
-use alchemi_graph::{impact, link};
+use alchemi_graph::{impact, link_with_build};
 use anyhow::{Context, Result, ensure};
 use rusqlite::TransactionBehavior;
 use serde::Serialize;
@@ -125,7 +125,8 @@ pub fn run(args: Args) -> Result<ExitCode> {
             .iter()
             .flat_map(|(p, h)| [p.as_str(), h.as_str()]),
     );
-    link(&mut cache.files).map_err(anyhow::Error::msg)?;
+    let build = alchemi_graph::build::Build::from_sources(&input).map_err(anyhow::Error::msg)?;
+    link_with_build(&mut cache.files, &build).map_err(anyhow::Error::msg)?;
     let mut updated = cache.save(&tx)?;
     let focus = args.focus.is_some();
     let seeds = args
