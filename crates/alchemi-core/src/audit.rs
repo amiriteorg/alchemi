@@ -1,0 +1,167 @@
+//! Version one of the repository audit. Only the input contract contains the oracle.
+use serde::{Deserialize, Serialize};
+
+#[derive(Default, Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Runtime {
+    #[default]
+    Node,
+    Python,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Spec<T> {
+    pub version: u8,
+    #[serde(default)]
+    pub runtime: Runtime,
+    pub requirements: Vec<Requirement<T>>,
+    #[serde(default)]
+    pub budgets: Budgets,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields, bound(deserialize = "T: Deserialize<'de>"))]
+pub struct Requirement<T> {
+    pub id: String,
+    pub title: String,
+    #[serde(default)]
+    pub cases: Vec<Case<T>>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Case<T> {
+    pub module: String,
+    pub export: String,
+    pub args: Vec<T>,
+    pub expect: T,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_median_ms: Option<f64>,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Budgets {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_module_bytes: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_function_lines: Option<usize>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Debug)]
+#[serde(rename_all = "lowercase")]
+pub enum Status {
+    Passed,
+    Failed,
+    Unverified,
+}
+
+impl Status {
+    pub fn combine(items: impl Iterator<Item = Self>) -> Self {
+        let mut result = None;
+        for status in items {
+            match status {
+                Self::Failed => return Self::Failed,
+                Self::Unverified => result = Some(status),
+                Self::Passed => {
+                    result.get_or_insert(status);
+                }
+            }
+        }
+        result.unwrap_or(Self::Unverified)
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Observation {
+    pub module: String,
+    pub export: String,
+    pub status: Status,
+    pub evidence: String,
+    pub samples: usize,
+    pub median_ms: Option<f64>,
+    pub max_median_ms: Option<f64>,
+}
+
+#[derive(Serialize)]
+pub struct Claim {
+    pub id: String,
+    pub title: String,
+    pub status: Status,
+    pub cases: Vec<Observation>,
+}
+
+#[derive(Serialize)]
+pub struct Check {
+    pub name: &'static str,
+    pub status: Status,
+    pub evidence: &'static str,
+}
+
+#[derive(Debug, Serialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(rename_all = "lowercase")]
+pub enum Priority {
+    Blocker,
+    Review,
+}
+
+#[derive(Serialize)]
+pub struct Issue {
+    pub priority: Priority,
+    pub rule: String,
+    pub file: String,
+    pub line: usize,
+    pub title: String,
+    pub evidence: String,
+    pub action: String,
+}
+
+#[derive(Serialize, Default)]
+pub struct Impact {
+    pub changed: Vec<String>,
+    pub dependents: Vec<String>,
+    pub tests: Vec<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Module {
+    pub file: String,
+    pub test: bool,
+    pub bytes: usize,
+    pub functions: usize,
+    pub imports: Vec<String>,
+    pub reached_by_test: Option<bool>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Summary {
+    pub source_files: usize,
+    pub test_files: usize,
+    pub passed: usize,
+    pub failed: usize,
+    pub unverified: usize,
+    pub blockers: usize,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Audit {
+    pub version: u8,
+    pub project: String,
+    pub snapshot_id: String,
+    pub runtime: Runtime,
+    pub image: Option<String>,
+    pub external_analyzers: Vec<&'static str>,
+    pub contract: &'static str,
+    pub verdict: &'static str,
+    pub summary: Summary,
+    pub checks: Vec<Check>,
+    pub requirements: Vec<Claim>,
+    pub issues: Vec<Issue>,
+    pub impact: Option<Impact>,
+    pub modules: Vec<Module>,
+}

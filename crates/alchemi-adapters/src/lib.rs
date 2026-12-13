@@ -1,5 +1,6 @@
 //! Local syntax checks. No target code, packages or configuration scripts are run.
 pub mod reports;
+pub mod review;
 
 use alchemi_core::{Category, Config, Finding, Layer, Location, Severity, fingerprint};
 use anyhow::{Context, Result, ensure};
@@ -138,6 +139,18 @@ impl AnalyzerAdapter for WebSyntax {
         grammar(file).is_some()
     }
     fn analyze(&mut self, file: &str, source: &str, config: &Config) -> Result<Vec<Finding>> {
+        self.inspect(file, source, config, |_| {})
+    }
+}
+
+impl WebSyntax {
+    fn inspect(
+        &mut self,
+        file: &str,
+        source: &str,
+        config: &Config,
+        mut observe: impl FnMut(Node),
+    ) -> Result<Vec<Finding>> {
         let language = grammar(file).context("unsupported file type")?;
         self.parser.set_language(&language)?;
         let tree = self.parser.parse(source, None).context("parse cancelled")?;
@@ -148,6 +161,7 @@ impl AnalyzerAdapter for WebSyntax {
         let mut findings = Vec::new();
         let mut counts = HashMap::<String, usize>::new();
         visit(tree.root_node(), |node| {
+            observe(node);
             let Some(rule) = check(node, source) else {
                 return;
             };

@@ -25,3 +25,7 @@ check-mcp: build
 .PHONY: check-sandbox
 check-sandbox: build-mcp
 	node --test packages/alchemi-mcp/test/sandbox.mjs
+
+.PHONY: check-audit
+check-audit:
+	"$(CARGO)" test --locked -p alchemi-cli --test audit -- --ignored

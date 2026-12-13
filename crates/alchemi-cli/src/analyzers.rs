@@ -27,6 +27,18 @@ pub struct Analyzers {
 }
 
 impl Analyzers {
+    pub fn selected(&self) -> Vec<&'static str> {
+        [
+            ("typescript", self.typescript.is_some()),
+            ("gitleaks", self.gitleaks_report.is_some()),
+            ("semgrep", self.semgrep_report.is_some()),
+            ("osv", self.osv_report.is_some()),
+        ]
+        .into_iter()
+        .filter_map(|(name, selected)| selected.then_some(name))
+        .collect()
+    }
+
     pub fn load(self, root: &Path) -> Result<Reports> {
         let mut reports = Reports::default();
         let normalize = |path: &str| relative(root, path);

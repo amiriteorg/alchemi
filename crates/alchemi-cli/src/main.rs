@@ -1,5 +1,6 @@
 mod agent;
 mod analyzers;
+mod audit;
 mod patch;
 mod report;
 mod sandbox;
@@ -26,6 +27,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Compare declared behavior with isolated examples and review the repository.
+    Audit(Box<audit::Args>),
     /// Internal, single-request bridge for the stdio MCP server.
     #[command(hide = true)]
     McpRequest {
@@ -58,6 +61,7 @@ enum Format {
 
 fn run() -> Result<ExitCode> {
     match Cli::parse().command {
+        Command::Audit(args) => audit::run(*args),
         Command::McpRequest {
             root,
             sandbox_image,

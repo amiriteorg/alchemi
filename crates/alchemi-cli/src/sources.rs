@@ -60,7 +60,7 @@ fn git(root: &Path, args: &[&str]) -> Result<Vec<u8>> {
     Ok(output.stdout)
 }
 
-fn changed(root: &Path, revision: &str) -> Result<HashSet<String>> {
+pub(crate) fn changed(root: &Path, revision: &str) -> Result<HashSet<String>> {
     ensure!(
         !revision.starts_with('-') && !revision.is_empty(),
         "expected a Git revision"
@@ -88,7 +88,7 @@ fn changed(root: &Path, revision: &str) -> Result<HashSet<String>> {
             "--no-renames",
             "--ignore-submodules=all",
             "--name-only",
-            "--diff-filter=ACMT",
+            "--diff-filter=ACMTD",
             "-z",
             base,
             "--",
@@ -111,6 +111,31 @@ pub fn files(
     mut reports: Reports,
 ) -> Result<Vec<(String, Vec<Finding>)>> {
     let selected = diff.map(|r| changed(root, r)).transpose()?;
+    let mut paths = Vec::new();
+    for path in inventory(root)? {
+        if !adapter.supports(&path) && !reports.contains(&path) {
+            continue;
+        }
+        let imported = reports.take(&path);
+        if selected.as_ref().is_none_or(|set| set.contains(&path)) {
+            paths.push((path, imported));
+        }
+    }
+    ensure!(
+        reports.is_empty(),
+        "diagnostic references a missing, excluded or symlinked file"
+    );
+    Ok(paths)
+}
+
+pub(crate) fn valid_relative_path(path: &str) -> bool {
+    path.len() <= 4096
+        && !path.contains(['\\', ':'])
+        && !path.chars().any(char::is_control)
+        && path.split('/').all(|part| !matches!(part, "" | "." | ".."))
+}
+
+pub(crate) fn inventory(root: &Path) -> Result<Vec<String>> {
     let walker = WalkBuilder::new(root)
         .hidden(false)
         .follow_links(false)
@@ -140,25 +165,8 @@ pub fn files(
             .to_str()
             .context("path is not UTF-8")?
             .replace(std::path::MAIN_SEPARATOR, "/");
-        if !adapter.supports(&path) && !reports.contains(&path) {
-            continue;
-        }
-        let imported = reports.take(&path);
-        if selected.as_ref().is_none_or(|set| set.contains(&path)) {
-            paths.push((path, imported));
-        }
+        paths.push(path);
     }
-    ensure!(
-        reports.is_empty(),
-        "diagnostic references a missing, excluded or symlinked file"
-    );
-    paths.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+    paths.sort_unstable();
     Ok(paths)
-}
-
-pub(crate) fn valid_relative_path(path: &str) -> bool {
-    path.len() <= 4096
-        && !path.contains(['\\', ':'])
-        && !path.chars().any(char::is_control)
-        && path.split('/').all(|part| !matches!(part, "" | "." | ".."))
 }

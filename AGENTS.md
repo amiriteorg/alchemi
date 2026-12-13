@@ -17,6 +17,8 @@ MIT OR Apache-2.0. Reviewers, work tracker, supported platform matrix and privac
   the Rust CLI and never mark a static preview verified. See [ADR 0003](docs/decisions/0003-stdio-mcp.md).
 - [ADR 0004](docs/decisions/0004-npm-sandbox.md) covers the optional npm runner. Only startup
   configuration selects a local engine and image. Never run candidate scripts on the host.
+- [ADR 0005](docs/decisions/0005-repository-audit.md) covers `alchemi audit`. Keep expected
+  answers out of runtime requests. Empty or unexecuted requirements cannot pass.
 - `fixtures/` contains intentional findings. Update CLI contract tests with changes to
   [documented output and exit codes](README.md). Never emit an unverified patch.
 - `assets/icon.svg` is used by the README. Keep that relative link valid.
@@ -34,6 +36,8 @@ two seconds for the three fixture projects together, excluding compilation.
 For MCP changes, install locked dependencies with `npm ci --prefix packages/alchemi-mcp --ignore-scripts`
 and run `make check-mcp` for the real stdio client tests. For sandbox changes, use
 `make check-sandbox` with the local socket and immutable image ID documented in the README.
+For audit changes, run `cargo test --locked -p alchemi-cli --test audit` and `make check-audit`
+with the Node and Python images and local engine socket documented in the README.
 CI, broader performance budgets, localization and design system are TBD.
 
 ## Security and operations

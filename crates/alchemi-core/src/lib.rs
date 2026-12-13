@@ -1,4 +1,6 @@
 //! Shared report types and policy. This crate has no filesystem or process access.
+pub mod audit;
+
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 

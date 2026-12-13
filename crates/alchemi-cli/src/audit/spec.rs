@@ -1,0 +1,170 @@
+use crate::sources;
+use alchemi_core::audit::{Requirement, Runtime, Spec};
+use anyhow::{Context, Result, ensure};
+use serde_json::Value;
+use std::{collections::HashSet, path::Path};
+
+pub type Contract = Spec<Value>;
+
+pub fn load(
+    root: &Path,
+    spec: Option<&Path>,
+    brief: Option<&Path>,
+    draft: bool,
+) -> Result<(Contract, &'static str)> {
+    let default = root.join("alchemi.audit.json");
+    let (contract, origin) = if let Some(path) =
+        spec.or((!draft && brief.is_none() && default.try_exists()?).then_some(default.as_path()))
+    {
+        let raw = sources::read(path).context("cannot read audit contract")?;
+        let contract = serde_json::from_str(&raw).map_err(|e| {
+            anyhow::anyhow!(
+                "invalid audit contract at line {}, column {}",
+                e.line(),
+                e.column()
+            )
+        })?;
+        (
+            contract,
+            if spec.is_some() {
+                "external"
+            } else {
+                "repository"
+            },
+        )
+    } else {
+        let readme = root.join("README.md");
+        let text = if brief.is_some() || readme.try_exists()? {
+            sources::read(brief.unwrap_or(&readme)).context("cannot read project brief")?
+        } else {
+            String::new()
+        };
+        (extract(&text), "draft")
+    };
+    validate(&contract)?;
+    Ok((contract, origin))
+}
+
+fn extract(text: &str) -> Contract {
+    let mut requirements = vec![];
+    let mut section = false;
+    let mut fence = None;
+    for line in text.lines().map(str::trim) {
+        if line.starts_with("```") || line.starts_with("~~~") {
+            let marker = &line[..3];
+            if fence == Some(marker) {
+                fence = None;
+            } else if fence.is_none() {
+                fence = Some(marker);
+            }
+            continue;
+        }
+        if fence.is_some() {
+            continue;
+        }
+        if line.starts_with('#') {
+            section = matches!(
+                line.trim_start_matches('#')
+                    .trim()
+                    .trim_end_matches(':')
+                    .to_ascii_lowercase()
+                    .as_str(),
+                "acceptance criteria"
+                    | "requirements"
+                    | "features"
+                    | "user stories"
+                    | "functional requirements"
+                    | "core features"
+            );
+            continue;
+        }
+        if !section || !["- ", "* ", "+ "].iter().any(|p| line.starts_with(p)) {
+            continue;
+        }
+        let bullet = line[2..].trim();
+        let title = ["[x] ", "[X] ", "[ ] "]
+            .iter()
+            .find_map(|p| bullet.strip_prefix(p))
+            .unwrap_or(bullet)
+            .trim();
+        if !title.is_empty() {
+            requirements.push(Requirement {
+                id: format!("REQ-{:03}", requirements.len() + 1),
+                title: title.into(),
+                cases: vec![],
+            });
+        }
+    }
+    Spec {
+        version: 1,
+        runtime: Runtime::Node,
+        requirements,
+        budgets: Default::default(),
+    }
+}
+
+fn validate(contract: &Contract) -> Result<()> {
+    ensure!(contract.version == 1, "unsupported audit contract version");
+    ensure!(
+        contract.requirements.len() <= 100,
+        "limit of 100 requirements exceeded"
+    );
+    ensure!(
+        contract.budgets.max_function_lines != Some(0)
+            && contract.budgets.max_module_bytes != Some(0),
+        "budgets must be positive"
+    );
+    let mut ids = HashSet::new();
+    let mut count = 0;
+    for req in &contract.requirements {
+        ensure!(
+            (1..=64).contains(&req.id.len())
+                && req
+                    .id
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c))
+                && ids.insert(&req.id),
+            "invalid or duplicate requirement ID"
+        );
+        ensure!(
+            !req.title.trim().is_empty()
+                && req.title.len() <= 1024
+                && !req.title.chars().any(char::is_control),
+            "invalid requirement title"
+        );
+        for case in &req.cases {
+            count += 1;
+            ensure!(count <= 32, "limit of 32 cases exceeded");
+            ensure!(
+                sources::valid_relative_path(&case.module)
+                    && !case.module.split('/').any(|p| p.starts_with('.')),
+                "invalid case module"
+            );
+            let ext = case.module.rsplit('.').next().unwrap_or_default();
+            ensure!(
+                match contract.runtime {
+                    Runtime::Node => matches!(ext, "js" | "cjs" | "mjs" | "ts" | "cts" | "mts"),
+                    Runtime::Python => ext == "py",
+                },
+                "case module must match the runtime"
+            );
+            ensure!(
+                (1..=128).contains(&case.export.len())
+                    && case
+                        .export
+                        .bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || b"_$".contains(&c)),
+                "invalid case export"
+            );
+            ensure!(
+                case.max_median_ms.is_none_or(|v| v > 0.0 && v.is_finite()),
+                "maxMedianMs must be positive"
+            );
+            ensure!(
+                serde_json::to_vec(case)?.len() <= 16384,
+                "case exceeds 16 KiB"
+            );
+        }
+    }
+    Ok(())
+}

@@ -1,0 +1,8 @@
+{
+  "name": "parcel-counter",
+  "private": true,
+  "scripts": {
+    "build": "node --check src/postage.mjs",
+    "test": "node --test test/cart.test.mjs"
+  }
+}

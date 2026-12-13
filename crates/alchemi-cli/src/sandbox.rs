@@ -8,7 +8,7 @@ use serde_json::Value;
 use std::{
     collections::BTreeMap,
     fs,
-    io::{Seek, Write},
+    io::{Read, Seek, Write},
     path::{Path, PathBuf},
     process::{Child, Command, ExitStatus, Stdio},
     thread,
@@ -213,18 +213,26 @@ impl Runner {
                 "--label=io.alchemi.sandbox=1",
                 "--tmpfs=/work:rw,nosuid,nodev,size=64m,mode=0700,uid=1000,gid=1000",
                 "--tmpfs=/tmp:rw,noexec,nosuid,nodev,size=32m,mode=1777",
-                "--entrypoint=node",
+                if stage == "python" {
+                    "--entrypoint=python3"
+                } else {
+                    "--entrypoint=node"
+                },
                 "--cidfile",
             ])
             .arg(temp.path().join(stage))
-            .arg(&self.image)
-            .args(["-e", include_str!("sandbox.cjs"), stage]);
+            .arg(&self.image);
+        match stage {
+            "node" => command.args(["-e", include_str!("audit/case.cjs")]),
+            "python" => command.args(["-I", "-B", "-c", include_str!("audit/case.py")]),
+            _ => command.args(["-e", include_str!("sandbox.cjs"), stage]),
+        };
         command
     }
 
-    fn stage(&self, temp: &TempDir, input: &Bundle, stage: &str) -> Result<bool, Failure> {
-        let status = self
-            .execute(temp, input, stage)
+    fn stage(&self, temp: &TempDir, data: &str, stage: &str) -> Result<bool, Failure> {
+        let (status, _) = self
+            .execute(temp, data, stage)
             .map_err(|_| Failure::Runtime)?;
         match status.code() {
             Some(0) => Ok(true),
@@ -234,11 +242,49 @@ impl Runner {
         }
     }
 
-    fn execute(&self, temp: &TempDir, input: &Bundle, stage: &str) -> Result<ExitStatus> {
+    pub fn npm(&self, data: &str, stage: &str) -> Result<bool, Failure> {
+        if !matches!(stage, "build" | "typecheck" | "test") {
+            return Err(Failure::Runtime);
+        }
+        let temp = tempdir().map_err(|_| Failure::Runtime)?;
+        self.stage(&temp, data, stage)
+    }
+
+    pub fn example(
+        &self,
+        runtime: alchemi_core::audit::Runtime,
+        data: &str,
+    ) -> Result<Option<Vec<u8>>> {
+        use alchemi_core::audit::Runtime;
+        let stage = match runtime {
+            Runtime::Python => "python",
+            Runtime::Node => "node",
+        };
+        let (status, bytes) = self.execute(&tempdir()?, data, stage)?;
+        match status.code() {
+            Some(0) => Ok(Some(bytes)),
+            Some(20) => Ok(None),
+            _ => bail!("example unavailable"),
+        }
+    }
+
+    fn execute(&self, temp: &TempDir, data: &str, stage: &str) -> Result<(ExitStatus, Vec<u8>)> {
         let mut stdin = tempfile::tempfile()?;
-        stdin.write_all(input.data.as_bytes())?;
+        stdin.write_all(data.as_bytes())?;
         stdin.rewind()?;
-        let mut child = self.stage_command(temp, stage).stdin(stdin).spawn()?;
+        let mut command = self.stage_command(temp, stage);
+        if matches!(stage, "node" | "python") {
+            command.stdout(Stdio::piped());
+        }
+        let mut child = command.stdin(stdin).spawn()?;
+        let reader = child.stdout.take().map(|pipe| {
+            thread::spawn(move || {
+                let mut bytes = Vec::new();
+                pipe.take(65537).read_to_end(&mut bytes)?;
+                ensure!(bytes.len() <= 65536, "excessive sandbox output");
+                Ok::<_, anyhow::Error>(bytes)
+            })
+        });
         let result = wait(&mut child, Duration::from_secs(10));
         if result.is_err()
             && let Ok(id) = fs::read_to_string(temp.path().join(stage))
@@ -250,7 +296,13 @@ impl Runner {
                 let _ = wait(&mut cleanup, Duration::from_secs(2));
             }
         }
-        result
+        let bytes = match reader {
+            Some(handle) => handle
+                .join()
+                .map_err(|_| anyhow::anyhow!("sandbox reader failed"))??,
+            None => Vec::new(),
+        };
+        Ok((result?, bytes))
     }
 
     pub fn verify(
@@ -266,14 +318,14 @@ impl Runner {
         let input =
             bundle(root, file, original, candidate, config).map_err(|_| Failure::Snapshot)?;
         let snapshot_id = fingerprint([self.image.as_str(), input.data.as_str()]);
-        let build = self.stage(&temp, &input, "build")?;
+        let build = self.stage(&temp, &input.data, "build")?;
         let typecheck = if build && input.typecheck {
-            Some(self.stage(&temp, &input, "typecheck")?)
+            Some(self.stage(&temp, &input.data, "typecheck")?)
         } else {
             None
         };
         let tests = if build && typecheck != Some(false) {
-            Some(self.stage(&temp, &input, "test")?)
+            Some(self.stage(&temp, &input.data, "test")?)
         } else {
             None
         };

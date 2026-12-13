@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "requirements": [
+    {
+      "id": "POST-1",
+      "title": "Orders below $50 cost $5 to ship",
+      "cases": [
+        {"module":"src/cart.mjs","export":"total","args":[49],"expect":54}
+      ]
+    },
+    {
+      "id": "POST-2",
+      "title": "Free shipping starts at $50",
+      "cases": [
+        {"module":"src/cart.mjs","export":"total","args":[50],"expect":50},
+        {"module":"src/cart.mjs","export":"total","args":[51],"expect":51,"maxMedianMs":10}
+      ]
+    }
+  ],
+  "budgets": {"maxModuleBytes": 2048, "maxFunctionLines": 25}
+}

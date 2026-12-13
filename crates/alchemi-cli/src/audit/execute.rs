@@ -1,0 +1,195 @@
+use super::spec::Contract;
+use crate::sandbox::Runner;
+use alchemi_core::audit::{Case, Check, Claim, Observation, Runtime, Status};
+use anyhow::{Result, ensure};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+
+pub type Files = BTreeMap<String, String>;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Reply {
+    values: Vec<Value>,
+    durations: Vec<f64>,
+}
+
+fn matches_value(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Array(a), Value::Array(b)) => {
+            a.len() == b.len() && a.iter().zip(b).all(|(x, y)| matches_value(x, y))
+        }
+        (Value::Object(a), Value::Object(b)) => {
+            a.len() == b.len()
+                && a.iter()
+                    .all(|(k, x)| b.get(k).is_some_and(|y| matches_value(x, y)))
+        }
+        (Value::Number(x), Value::Number(y)) if x.is_f64() || y.is_f64() => {
+            let (x_raw, y_raw) = (x.as_f64(), y.as_f64());
+            x_raw == y_raw
+                && (x.is_f64() && y.is_f64() || x_raw.is_some_and(|v| v.abs() < 9007199254740992.0))
+        }
+        _ => a == b,
+    }
+}
+
+fn observe(
+    runtime: Runtime,
+    case: &Case<Value>,
+    files: &Files,
+    runner: Option<&Runner>,
+) -> Observation {
+    let mut result = Observation {
+        module: case.module.clone(),
+        export: case.export.clone(),
+        status: Status::Unverified,
+        evidence: String::new(),
+        samples: 0,
+        median_ms: None,
+        max_median_ms: case.max_median_ms,
+    };
+    if !files.contains_key(&case.module) {
+        result.evidence =
+            "Module absent from the source snapshot. Check its path and ignore rules.".into();
+        return result;
+    }
+    let Some(runner) = runner else {
+        result.evidence = "Enable the local sandbox to run this example.".into();
+        return result;
+    };
+    let samples = if case.max_median_ms.is_some() { 5 } else { 1 };
+    let request = json!({"files":files,"module":case.module,"export":case.export,"args":case.args,"samples":samples});
+    let unavailable = "No valid evidence. Check the image, socket, time limit and result size.";
+    let mut reply = match runner.example(runtime, &request.to_string()) {
+        Ok(Some(bytes)) => serde_json::from_slice::<Reply>(&bytes).ok(),
+        Ok(None) => {
+            result.status = Status::Failed;
+            result.evidence =
+                "Import, call or JSON conversion failed. Check dependencies and the signature."
+                    .into();
+            return result;
+        }
+        Err(_) => None,
+    };
+    let Some(reply) = reply.as_mut().filter(|r| {
+        r.values.len() == samples
+            && r.durations.len() == samples
+            && r.durations
+                .iter()
+                .all(|n| n.is_finite() && *n >= 0.0 && *n <= 10000.0)
+    }) else {
+        result.evidence = unavailable.into();
+        return result;
+    };
+    result.samples = samples;
+    reply.durations.sort_by(f64::total_cmp);
+    let median = reply.durations[samples / 2];
+    result.median_ms = Some(median);
+    if let Some(actual) = reply
+        .values
+        .iter()
+        .find(|value| !matches_value(value, &case.expect))
+    {
+        result.status = Status::Failed;
+        result.evidence = match (&case.expect, actual) {
+            (Value::Number(a),Value::Number(b))=>format!("Expected {a}, received {b}. Check the boundary and reproduce this result."),
+            _=>"The returned JSON differs from the expected result. Check the returned type and fields.".into(),
+        };
+    } else if let Some(limit) = case.max_median_ms
+        && median > limit
+    {
+        result.status = Status::Failed;
+        result.evidence = format!(
+            "Median {median:.3} ms exceeds {limit} ms. Profile this call with the same input."
+        );
+    } else {
+        result.status = Status::Passed;
+        result.evidence = "All returned values matched the expected JSON.".into();
+    }
+    result
+}
+
+pub fn run(
+    spec: &Contract,
+    all: &Files,
+    runner: Option<&Runner>,
+) -> Result<(Vec<Check>, Vec<Claim>)> {
+    let files: Files = all
+        .iter()
+        .filter(|(path, _)| {
+            !path.split('/').any(|p| p.starts_with('.'))
+                && path.ends_with(".py") == (spec.runtime == Runtime::Python)
+        })
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    if runner.is_some() {
+        ensure!(
+            files.len() <= 1000
+                && files.iter().map(|(k, v)| k.len() + v.len()).sum::<usize>() <= 8 * 1024 * 1024,
+            "sandbox limit exceeded (1000 files or 8 MiB)"
+        );
+    }
+    let mut checks = vec![];
+    if let Some(manifest) = files.get("package.json") {
+        let package: Value = serde_json::from_str(manifest)
+            .map_err(|_| anyhow::anyhow!("invalid root package.json"))?;
+        let data = runner.map(|_| serde_json::to_string(&files)).transpose()?;
+        for name in ["build", "typecheck", "test"] {
+            let Some(script) = package["scripts"].get(name) else {
+                continue;
+            };
+            let (status, evidence) = if script.as_str().is_none_or(|s| s.trim().is_empty()) {
+                (Status::Failed, "The declared script is empty or invalid.")
+            } else if matches!(
+                script.as_str().map(str::trim),
+                Some("true" | "exit 0" | ":")
+            ) {
+                (
+                    Status::Unverified,
+                    "This script only signals success. Replace it with a real check.",
+                )
+            } else if let (Some(runner), Some(data)) = (runner, &data) {
+                match runner.npm(data, name) {
+                    Ok(true) => (
+                        Status::Passed,
+                        "The declared npm script exited successfully.",
+                    ),
+                    Ok(false) => (
+                        Status::Failed,
+                        "The npm script failed in a fresh offline container. Reproduce with the pinned image.",
+                    ),
+                    Err(_) => (
+                        Status::Unverified,
+                        "Check the Docker engine, image and stage deadline.",
+                    ),
+                }
+            } else {
+                (
+                    Status::Unverified,
+                    "Enable the local sandbox to run this script.",
+                )
+            };
+            checks.push(Check {
+                name,
+                status,
+                evidence,
+            });
+        }
+    }
+    let mut requirements = vec![];
+    for req in &spec.requirements {
+        let cases: Vec<_> = req
+            .cases
+            .iter()
+            .map(|case| observe(spec.runtime, case, &files, runner))
+            .collect();
+        requirements.push(Claim {
+            id: req.id.clone(),
+            title: req.title.clone(),
+            status: Status::combine(cases.iter().map(|case| case.status)),
+            cases,
+        });
+    }
+    Ok((checks, requirements))
+}

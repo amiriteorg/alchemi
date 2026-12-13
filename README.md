@@ -6,6 +6,8 @@ Alchemi checks local code changes and returns findings that a developer, coding 
 
 The default scan checks JavaScript, TypeScript, JSX, and TSX locally with Tree-sitter. It needs no API key, model, or project dependencies. You can also run the TypeScript compiler explicitly or import existing analyzer reports.
 
+Use [audit](#audit-a-generated-project) to check product requirements against independent examples, find gaps in project tests and enforce performance budgets.
+
 ## Try it
 
 With Rust installed through rustup, a C compiler, and Git available, run from a clone of this repository.
@@ -32,6 +34,73 @@ This example intentionally exits **1**. It finds the image without alternative t
 | 2 | Invalid input or incomplete scan. See stderr. |
 
 JSON is the default. It contains an array sorted by relative path and source position. SARIF carries the same IDs in `partialFingerprints["alchemi/v1"]`. Built-in IDs hash the rule, relative path, enclosing symbol when available, syntax tokens and duplicate occurrence. Blank lines and comments above a match leave its ID unchanged. Moving a file or changing matched tokens can change it.
+
+## Audit a generated project
+
+A test suite can pass while the product breaks a promise. In [Parcel Counter](fixtures/audit-store), the shop promises free shipping starting at $50. Its tests cover $15 and $80. The [acceptance contract](fixtures/audit-store/alchemi.audit.json) also tries $49, $50 and $51. The middle example returns **55 instead of 50**.
+
+Start with a local review. Project code stays idle by default.
+
+```sh
+./target/release/alchemi audit fixtures/audit-store
+./target/release/alchemi audit /path/to/project --diff HEAD --format html > audit.html
+./target/release/alchemi audit /path/to/project --brief product.md --draft > acceptance.json
+```
+
+The first command exits **2** with two unverified requirements. Open the HTML file locally to filter requirements, inspect findings, review imports and print the full report. The draft command exits **0** on successful conversion. It reads Markdown list items under headings such as Features, Requirements, User stories or Acceptance criteria. Checked boxes still need examples. Edit the draft and keep it outside the generated project so the implementation cannot redefine your acceptance criteria.
+
+### Run examples
+
+Use a trusted local Docker engine and a trusted image containing the runtime and any offline dependencies. The example uses Docker Desktop on macOS. Substitute the absolute socket path for your engine, often `/var/run/docker.sock` on Linux.
+
+```sh
+docker pull node:24-alpine
+export ALCHEMI_DOCKER_SOCKET="$HOME/.docker/run/docker.sock"
+export ALCHEMI_SANDBOX_IMAGE="$(docker image inspect --format '{{.Id}}' node:24-alpine)"
+./target/release/alchemi audit fixtures/audit-store \
+  --docker-socket "$ALCHEMI_DOCKER_SOCKET" --sandbox-image "$ALCHEMI_SANDBOX_IMAGE" \
+  --format html > parcel-audit.html
+```
+
+The audit intentionally exits **1**. The project build and tests pass. Finding `testing.missed-case` connects the failure to a suggested regression test in [cart.test.mjs](fixtures/audit-store/test/cart.test.mjs). To try your own project, replace the directory and add `--spec acceptance.json`. Both execution flags are required. No contract, environment variable or README can turn on execution.
+
+### Write a contract
+
+```json
+{
+  "version": 1,
+  "runtime": "node",
+  "requirements": [
+    {
+      "id": "POST-2",
+      "title": "Free shipping starts at $50",
+      "cases": [
+        {"module":"src/cart.mjs","export":"total","args":[50],"expect":50,"maxMedianMs":10}
+      ]
+    }
+  ],
+  "budgets": {"maxModuleBytes":2048,"maxFunctionLines":25}
+}
+```
+
+- Supply `--spec` to override the root `alchemi.audit.json`. Without either, the audit drafts unverified claims from `README.md`. Use `--brief` to select a different Markdown document. Both formats are data only.
+- Each unique ID needs a title. Every case calls one exported function using positional JSON arguments. Expected values are required, including explicit `null`. Nested objects and arrays are compared by value. Async functions are supported. Use exact, representable JSON numbers.
+- `node` is the default. Use JS or TypeScript directly loadable by the pinned Node version. Declared root npm `build`, `typecheck` and `test` scripts run separately in fresh containers. The status measures the exit code. Recognized no-op scripts such as `exit 0` stay unverified. For Python, set `"runtime": "python"`, supply an importable module like `shop/cart.py`, use a Python image and name a module-level function. Python runs examples only.
+- Optional `maxMedianMs` runs five calls in one container with fresh arguments. Every result must match and the median call time must meet the budget. This excludes module load and container startup. Expect machine noise and shared module state. Without a budget Alchemi calls once.
+- Optional source budgets apply to non-test modules. Bytes cover web and Python sources. Function line limits and syntax review cover web sources only. Import paths from tests indicate potential coverage. Aliases, computed imports and dynamic execution can escape this analysis. `--diff REV` adds changed files, dependent modules and affected tests to the full audit, including references to deleted files.
+- Combine audit with the same [report imports](#combine-existing-reports) and [trusted TypeScript compiler](#typescript-diagnostics) as scan. Review which external tools were selected. Imported results can be stale.
+
+### Interpret an audit
+
+| Exit | Verdict | Meaning |
+| --- | --- | --- |
+| 0 | `passed` | At least one requirement, every requirement and declared check passed, no blockers. |
+| 1 | `failed` | A failed example, failed project check or blocker takes priority over gaps. |
+| 2 | `incomplete` | No requirements, missing examples, unavailable execution or another unverified check. Invalid inputs also exit 2 with an error on stderr. |
+
+Text is the default. `--format json` returns a versioned object with `verdict`, `summary`, `checks`, `requirements`, `issues`, `modules`, optional diff `impact` and a `snapshotId` for the selected sources, contract, disabled rules and image. Blockers include parse errors, high or critical findings, exceeded budgets and measured examples missed by passing project tests. Reviews flag possible stubs, skipped tests, swallowed errors, disabled rules and gaps in test imports. A passing verdict applies only to the selected checks and examples. Reviewers still own the specification, coverage and release decision.
+
+The runner sends a bounded source snapshot and the example inputs into a disposable container. Expected answers stay in the CLI. Reports may contain paths, requirement text, package metadata and numeric mismatches. Keep sensitive data out of examples. See [audit isolation, limits and failure modes](docs/decisions/0005-repository-audit.md) before enabling execution.
 
 ## Built-in rules
 
@@ -170,6 +239,10 @@ make check   # formatting, Clippy, unit and end-to-end tests
 make build   # optimized binary
 make check-typescript   # optional, requires Node and TYPESCRIPT as above
 make check-mcp          # build and exercise the server with an SDK client
+# With the Node image and socket configured as above
+docker pull python:3.13-alpine
+export ALCHEMI_PYTHON_IMAGE="$(docker image inspect --format '{{.Id}}' python:3.13-alpine)"
+make check-audit        # exercise Node and Python examples in Docker
 ```
 
 See the [architecture decision](docs/decisions/0001-local-scan.md) and [fixture tests](crates/alchemi-cli/tests/scan.rs). The [external diagnostics decision](docs/decisions/0002-external-diagnostics.md) describes the trust boundaries. Browser-based UX checks are planned.
