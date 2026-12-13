@@ -1,11 +1,11 @@
 # Git hooks may run without the interactive shell's rustup environment.
-export PATH := $(PATH):$(HOME)/.cargo/bin
+CARGO ?= $(shell command -v cargo || printf '%s' "$$HOME/.cargo/bin/cargo")
 
 .PHONY: check build
 check:
-	cargo fmt --all --check
-	cargo clippy --locked --workspace --all-targets -- -D warnings
-	cargo test --locked --workspace
+	"$(CARGO)" fmt --all --check
+	"$(CARGO)" clippy --locked --workspace --all-targets -- -D warnings
+	"$(CARGO)" test --locked --workspace
 
 build:
-	cargo build --locked --release --workspace
+	"$(CARGO)" build --locked --release --workspace
