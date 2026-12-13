@@ -5,3 +5,4 @@ fixtures/arena/* text eol=lf
 fixtures/checkout/checkout.test.js text eol=lf
 fixtures/math/sum.ts text eol=lf
 fixtures/profile/avatar.tsx text eol=lf
+fixtures/specialists/* text eol=lf

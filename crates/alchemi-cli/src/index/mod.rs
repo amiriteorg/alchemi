@@ -49,7 +49,7 @@ struct Report {
     files: Option<alchemi_graph::Files>,
 }
 
-fn snapshot(root: &Path) -> Result<BTreeMap<String, String>> {
+pub(crate) fn snapshot(root: &Path) -> Result<BTreeMap<String, String>> {
     let mut files = BTreeMap::new();
     let mut bytes = 0;
     for (i, item) in

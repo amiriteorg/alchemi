@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/alchemi-core", "crates/alchemi-adapters", "crates/alchemi-cli", "crates/alchemi-graph"]
+members = ["crates/alchemi-core", "crates/alchemi-adapters", "crates/alchemi-cli", "crates/alchemi-graph", "crates/alchemi-router"]
 resolver = "3"
 
 [workspace.package]
@@ -9,6 +9,7 @@ license = "MIT OR Apache-2.0"
 repository = "https://github.com/amiriteorg/alchemi"
 
 [workspace.dependencies]
+alchemi-router = { path = "crates/alchemi-router" }
 alchemi-graph = { path = "crates/alchemi-graph" }
 alchemi-core = { path = "crates/alchemi-core" }
 alchemi-adapters = { path = "crates/alchemi-adapters" }

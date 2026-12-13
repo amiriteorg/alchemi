@@ -89,12 +89,7 @@ impl TryFrom<Document> for Config {
         }
         let project = doc.project.unwrap_or_default();
         if let Some(guard) = &project.required_route_guard
-            && (!(1..=128).contains(&guard.len())
-                || !guard.bytes().enumerate().all(|(i, c)| {
-                    c.is_ascii_alphabetic()
-                        || matches!(c, b'_' | b'$')
-                        || (i > 0 && c.is_ascii_digit())
-                }))
+            && !Self::valid_route_guard(guard)
         {
             return Err("required_route_guard must be a simple ASCII middleware name");
         }
@@ -116,6 +111,13 @@ impl TryFrom<Document> for Config {
 }
 
 impl Config {
+    pub fn valid_route_guard(guard: &str) -> bool {
+        (1..=128).contains(&guard.len())
+            && guard.bytes().enumerate().all(|(i, c)| {
+                c.is_ascii_alphabetic() || matches!(c, b'_' | b'$') || (i > 0 && c.is_ascii_digit())
+            })
+    }
+
     pub fn same_policy(&self, other: &Self) -> bool {
         self.disabled_rules == other.disabled_rules
             && self.required_route_guard == other.required_route_guard

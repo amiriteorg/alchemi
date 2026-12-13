@@ -2,6 +2,9 @@
 
 ## 0.1.0 (unreleased)
 
+- Inspect linked functions across web, Python and Swift with four static
+  passes, paired citations and optional local triage. Run
+  `alchemi arena run --specialists` to check the labeled examples.
 - Run `alchemi index` with an external SQLite cache to trace web, Python and
   Swift definitions, imports, calls, route handlers and affected tests.
   Repeated runs reuse unchanged syntax and refresh cross-file links.

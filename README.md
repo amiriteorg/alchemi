@@ -10,6 +10,7 @@ The built-in reviewer works offline with JavaScript, TypeScript, JSX, TSX and Py
 | --- | --- |
 | A pull request or local changes | [Review a Git change](#review-a-git-change) to find new problems, affected tests and regressions. |
 | A self-hosted GitHub review job | [Preview a PR summary](#review-a-pull-request) or update one comment with links to the reviewed lines. |
+| A call that needs closer review | [Inspect linked functions](#inspect-linked-functions) and see evidence at both ends of a call. |
 | A change to a shared function | [Index the project](#index-a-project) and find possible callers and affected tests. |
 | A new Alchemi build | [Run the local Arena benchmark](#benchmark-the-built-in-web-rules) against labeled examples. |
 | Source code without Git history | [Scan local web files](#try-it) or [audit a directory](#audit-a-generated-project). |
@@ -198,6 +199,68 @@ For `--format sarif --report-version 2`, the run has
 and `category` in `properties`. SARIF stays at 2.1.0. Fingerprints, source hash
 restrictions, scan exit codes and MCP responses are unchanged. The config
 and report versions are independent. See [ADR 0041](docs/decisions/0041-project-init.md).
+
+## Inspect linked functions
+
+Use `inspect` to see why a call deserves review. Each JSON finding cites
+the caller and the helper or handler, with file, symbol, declaration line
+and evidence line. For example, the loop at `app.ts:3` in the
+[sample project](fixtures/specialists) calls `loadItem`. Its request is
+at `logic.ts:2`. Measure how often it runs before deciding to batch calls.
+
+```sh
+./target/release/alchemi inspect fixtures/specialists --guard authorize
+./target/release/alchemi inspect fixtures/specialists --focus Worker.swift
+./target/release/alchemi inspect . --diff HEAD --pass efficiency
+./target/release/alchemi arena run --specialists
+```
+
+| Pass | What the reviewer looks for |
+| --- | --- |
+| `efficiency` | A web or Python loop calls a helper containing a recognized request or database call. |
+| `simplification` | Two consecutive functions each forward their only parameter unchanged in a single return. |
+| `apple` | A Swift function explicitly marked `@MainActor` calls a helper containing `Thread.sleep`. |
+| `security` | A literal web route registers a named handler without the explicit middleware requested with `--guard NAME`. Check global policy too. |
+
+The first three run by default. Supply `--guard NAME` to include the
+fourth. Repeat `--pass` to select specific passes. When selecting passes,
+use `--guard` and `--pass security` together. The command parses the entire
+current project in memory. Use either `--focus relative/path` or
+`--diff REV` to keep findings with either citation in scope. Deleted
+files have no current citations. No cache, model or sandbox is required.
+These are static leads. Use an audit to verify behavior.
+
+Exit **0** means no matches in scope, **1** means findings, and **2**
+means invalid input or incomplete analysis. The specialist Arena is a
+separate offline benchmark with eight labeled sites and negative controls.
+It exits **0** on an exact match and **1** on a difference.
+
+### Optional local triage
+
+On Unix, point a pass at a trusted, already running llama.cpp server.
+For example, start it in a separate terminal with a local GGUF file
+and a private socket directory outside the checkout.
+
+```sh
+SOCKET="$(mktemp -d)/review.sock"
+echo "$SOCKET"
+llama-server --offline --host "$SOCKET" --no-webui --model /trusted/model.gguf
+```
+
+Use the printed absolute path in your review terminal.
+
+```sh
+./target/release/alchemi inspect fixtures/specialists --pass efficiency \
+  --model efficiency=/absolute/path/review.sock --max-model-calls 2
+```
+
+The model can choose a predefined next step or abstain. It receives
+the pass description and two flags about the call graph. Source text,
+names, paths and route values stay out of requests. The default limit
+is four attempts per invocation, configurable from zero to eight.
+A failed or skipped request leaves the static findings available in JSON
+with `triageIncomplete: true` and exit **2**. See
+[ADR 0047](docs/decisions/0047-specialist-review.md) for limits and validation.
 
 ## Index a project
 
