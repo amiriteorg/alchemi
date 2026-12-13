@@ -2,6 +2,9 @@
 
 ## 0.1.0 (unreleased)
 
+- Run `alchemi index` with an external SQLite cache to trace web, Python and
+  Swift definitions, imports, calls, route handlers and affected tests.
+  Repeated runs reuse unchanged syntax and refresh cross-file links.
 - Add four default web syntax checks for dynamic code, HTML assignments,
   credential literals and legacy digests. Opt into route middleware checks
   with `project.required_route_guard` in version 2.

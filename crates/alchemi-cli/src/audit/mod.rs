@@ -7,7 +7,7 @@ pub mod compare;
 mod edits;
 mod execute;
 pub mod explore;
-mod graph;
+use alchemi_graph::imports as graph;
 mod invariant;
 mod render;
 pub mod repair;

@@ -10,6 +10,7 @@ The built-in reviewer works offline with JavaScript, TypeScript, JSX, TSX and Py
 | --- | --- |
 | A pull request or local changes | [Review a Git change](#review-a-git-change) to find new problems, affected tests and regressions. |
 | A self-hosted GitHub review job | [Preview a PR summary](#review-a-pull-request) or update one comment with links to the reviewed lines. |
+| A change to a shared function | [Index the project](#index-a-project) and find possible callers and affected tests. |
 | A new Alchemi build | [Run the local Arena benchmark](#benchmark-the-built-in-web-rules) against labeled examples. |
 | Source code without Git history | [Scan local web files](#try-it) or [audit a directory](#audit-a-generated-project). |
 | A web feature with acceptance criteria | [Test the same flow on desktop and mobile](#test-a-browser-flow-from-a-checklist) directly from Markdown. |
@@ -197,6 +198,43 @@ For `--format sarif --report-version 2`, the run has
 and `category` in `properties`. SARIF stays at 2.1.0. Fingerprints, source hash
 restrictions, scan exit codes and MCP responses are unchanged. The config
 and report versions are independent. See [ADR 0041](docs/decisions/0041-project-init.md).
+
+## Index a project
+
+Use a private cache directory outside the project. The first run parses
+each supported source. Further runs read the current files, reparse only
+new or changed content and update links across the whole project.
+
+```sh
+CACHE="$(mktemp -d)"
+./target/release/alchemi index fixtures/graph --cache "$CACHE" --summary
+./target/release/alchemi index fixtures/graph --cache "$CACHE" --focus web/price.ts
+```
+
+The [sample](fixtures/graph) has nine web, Python and Swift files. The
+second invocation reuses all nine and shows three. Follow the call to
+`price` in `web/api.ts` back to its definition in `web/price.ts`. The
+affected test is `web/tests/api.test.ts`. A target gives the candidate
+file and one-based line. Ambiguous calls have no target.
+
+- By default, `impact.changed` lists additions, edits and removals since
+  the last successful refresh. The first run lists every selected file.
+  `impact.dependents` includes unchanged files whose links changed.
+- With `--focus PATH`, the impact calculation treats that relative source
+  as the change and reports its current dependents and tests. The index
+  still refreshes every file. Counts always cover the entire project.
+- Use `--summary` to omit the detailed file map. Exit **0** means the
+  refresh succeeded. Exit **2** indicates an incomplete index. A syntax
+  error leaves the previous snapshot available for the next run.
+
+The local SQLite database contains file names, digests, symbol and module
+names, line numbers and call links. Treat it as private. Routes include
+method and handler information without URL strings. No code runs and no
+data leaves the machine. Indexing uses Tree-sitter syntax across web,
+Python and Swift. It cannot confirm runtime dispatch, target membership or
+test coverage. Other commands continue to work without a cache.
+See [ADR 0046](docs/decisions/0046-incremental-graph.md) for storage,
+limits and the reproducible single-file edit benchmark.
 
 ## Audit a generated project
 

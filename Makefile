@@ -185,3 +185,7 @@ check-swift:
 .PHONY: check-apple
 check-apple:
 	"$(CARGO)" test --locked -p alchemi-cli --test apple -- --include-ignored --test-threads=1
+
+.PHONY: check-index
+check-index:
+	"$(CARGO)" test --locked --release -p alchemi-cli --test index -- --ignored --nocapture

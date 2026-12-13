@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "runtime": "python",
+  "pythonTests": "unittest",
+  "requirements": [
+    {
+      "id": "PRICE",
+      "title": "The example handler returns twice the unit count",
+      "cases": [
+        {"module":"python/api.py","export":"total","args":[],"expect":4}
+      ]
+    }
+  ]
+}

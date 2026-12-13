@@ -11,7 +11,7 @@ pub struct Review {
     pub findings: Vec<Finding>,
 }
 
-fn import(node: Node, source: &str) -> Option<String> {
+pub(super) fn specifier<'a>(node: Node, source: &'a str) -> Option<&'a str> {
     let literal = match node.kind() {
         "import_statement" | "export_statement" => node.child_by_field_name("source")?,
         "call_expression"
@@ -27,7 +27,11 @@ fn import(node: Node, source: &str) -> Option<String> {
     if literal.kind() != "string" {
         return None;
     }
-    let path = &source[literal.start_byte() + 1..literal.end_byte() - 1];
+    Some(&source[literal.start_byte() + 1..literal.end_byte() - 1])
+}
+
+fn import(node: Node, source: &str) -> Option<String> {
+    let path = specifier(node, source)?;
     (path.starts_with("./") || path.starts_with("../")).then(|| path.to_owned())
 }
 
