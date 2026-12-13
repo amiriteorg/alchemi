@@ -81,6 +81,9 @@ For [local Git review](docs/decisions/0038-local-git-review.md), run `make check
 with Node, Python and browser images, socket and locked MCP dependencies, then `make check-mcp`.
 Keep review independent of external reports. Compare both snapshots against the same
 operator contract and leave static behavior unverified.
+For [committed PR review](docs/decisions/0039-pull-request-feedback.md), also run
+`make check-github-review` with Node 22+, Node image and socket. Keep Git and execution
+in the Rust CLI. Use simulated publication in tests. Require explicit opt-in for GitHub writes.
 For repair changes, run `make check-repair` with the Node, Python and browser images.
 For [review challenges](docs/decisions/0021-review-challenges.md), run `make check-review-challenge`
 with the Node and Python images, socket and locked MCP dependencies. Keep review locations separate

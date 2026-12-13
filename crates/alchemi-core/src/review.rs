@@ -68,6 +68,10 @@ impl Comparison {
 pub struct Report {
     pub version: u8,
     pub base_commit: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub head_commit: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target_commit: Option<String>,
     pub baseline_id: String,
     pub snapshot_id: String,
     pub verdict: &'static str,

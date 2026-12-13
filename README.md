@@ -9,6 +9,7 @@ The built-in reviewer works offline with JavaScript, TypeScript, JSX, TSX and Py
 | What you have | Where to start |
 | --- | --- |
 | A pull request or local changes | [Review a Git change](#review-a-git-change) to find new problems, affected tests and regressions. |
+| A self-hosted GitHub review job | [Preview a PR summary](#review-a-pull-request) or update one comment with links to the reviewed lines. |
 | Source code without Git history | [Scan local web files](#try-it) or [audit a directory](#audit-a-generated-project). |
 | A web feature with acceptance criteria | [Test the same flow on desktop and mobile](#test-a-browser-flow-from-a-checklist) directly from Markdown. |
 | A button that looks successful even when broken | [Check the result before, after and without the action](#verify-that-an-action-changes-the-result). |
@@ -47,12 +48,40 @@ cargo build --locked --release
 Open `review.html` locally. Omit `--format` for terminal output or use `--format json` for automation. A static review always reports `behavior: unverified`.
 
 - **Working changes** use the final file contents on disk, including staged edits, unstaged edits, deletions and nonignored untracked files. `HEAD` is the default base.
-- **Committed pull requests** need a different base. Put a trusted Alchemi binary on the CI runner and check out the PR with its base history available locally. Run the following in the PR checkout. Keep the exit status when saving the report as a CI artifact.
+- **Committed changes** use `--head` to read both snapshots from local Git objects. Uncommitted files and local rule overrides stay out of the result. Add `--merge-base` to focus on changes since the branches diverged.
+
+### Review a pull request
+
+Put a trusted Alchemi binary on the runner. Provide the target and proposed commits with their history in a local repository. For a PR checkout where `HEAD` is the proposed commit, run the following at its root.
 
 ```sh
-base=$(git merge-base origin/main HEAD) || exit 2
-alchemi review . --base "$base" --format json > review.json
+alchemi review . --base origin/main --head HEAD --merge-base --format json > review.json
 ```
+
+The report records the common ancestor as `baseCommit`, the target tip as `targetCommit` and the proposed commit as `headCommit`. Without `--merge-base`, Alchemi compares the two tips directly and omits `targetCommit`. Use the actual PR head SHA when CI checks out a synthetic merge. Missing history or multiple best common ancestors give exit 2. Alchemi never fetches missing commits.
+
+**Preview a GitHub comment offline.** The optional [GitHub adapter](tools/github-review.mjs) uses Node 22 or later and the release binary in the same trusted Alchemi installation. It takes both full, lowercase commit IDs from your job and writes Markdown to stdout. This example replays a previous Alchemi PR from a clone with full history. It exits 1 because the change includes intentional test fixtures.
+
+```sh
+make build
+node tools/github-review.mjs --root . --repo amiriteorg/alchemi --pr 2 \
+  --base a10885ad793bf933deadd871064755a36afc1e18 \
+  --head d0af850954c8568ebab05613ec48e47dec00a26a > review.md
+```
+
+The summary links removed declarations to the base and other findings to the head. It includes affected tests and marks static behavior unverified. For an isolated comparison, add an absolute `--spec` outside the reviewed repository, a pinned `--sandbox-image` and an absolute `--docker-socket` as in the [pricing example](#catch-a-regression-despite-passing-tests). Only the operator selects these inputs.
+
+**Publish from a trusted job.** Run the following on PR open and updates. Supply the repository, PR number, target tip and head SHA from trusted job metadata. Install Alchemi separately from the reviewed checkout. Serialize jobs per PR. Keep the script, binary, runtime, Git configuration and credentials outside contributor control.
+
+```sh
+node "$ALCHEMI_HOME/tools/github-review.mjs" --root "$LOCAL_REPO" \
+  --repo "$REPOSITORY" --pr "$PR_NUMBER" --base "$BASE_SHA" --head "$HEAD_SHA" \
+  --publish
+```
+
+Only `--publish` enables GitHub requests. Inject `ALCHEMI_GITHUB_TOKEN` at runtime for a dedicated GitHub.com account with a fine-grained token scoped to that repository and [Pull requests write access](https://docs.github.com/en/rest/issues/comments#create-an-issue-comment). The adapter identifies [the authenticated user](https://docs.github.com/en/rest/users/users#get-the-authenticated-user) and updates only its marked discussion comment. Identical runs leave the comment alone. Publication includes paths, commit IDs, check IDs and results. Review a preview before enabling it. The adapter sends no source, case values or raw diagnostics.
+
+The adapter preserves the review exit status. Invalid input, stale or closed PRs and publication failures exit 2. A push racing a write can leave a comment for the previous commit. Rerun with fresh IDs. See [operating limits and rollback](docs/decisions/0039-pull-request-feedback.md).
 
 Alchemi compares built-in findings across both snapshots, flags removed exports and tests, and checks for broken local imports even in unchanged callers. It follows imports in both versions to find dependent files and affected tests. Import paths estimate reachability. They cannot establish which lines a test executes.
 
@@ -94,7 +123,7 @@ The example expects exit **1**. The project tests pass in both versions. Select 
 
 For your own project, pass a trusted `--spec` from outside the checkout with both runner flags. Alchemi evaluates each snapshot once in isolation. Unparsed source, missing checks, skipped tests or unexecuted requirements prevent a clean comparison. Keep the contract under independent control and repeat timing-sensitive runs before drawing conclusions.
 
-Review covers the [supported web extensions](#scan-boundaries), Python source, root `package.json` and `tsconfig.json`, plus supported site assets for browser contracts. Generated directories and ignored untracked files are excluded. Both snapshots must fit the [review limits](docs/decisions/0038-local-git-review.md). Reports include paths, check identifiers and hashes. Inspect them before sharing. Alchemi writes to stdout and leaves the checkout and PR conversation untouched.
+Review covers the [supported web extensions](#scan-boundaries), Python source, root `package.json` and `tsconfig.json`, plus supported site assets for browser contracts. Generated directories and ignored untracked files are excluded. Both snapshots must fit the [review limits](docs/decisions/0038-local-git-review.md). Reports include paths, check identifiers and hashes. Inspect them before sharing. The Rust CLI writes to stdout and leaves the checkout and PR conversation untouched.
 
 ## Try it
 
@@ -2231,6 +2260,7 @@ make check-strengthen   # requires Node, Python and pytest images, the socket an
 make check-http-compare # requires Node, Python and browser images, the socket and locked MCP dependencies
 make check-compare      # requires Node and Python images, the socket and locked MCP dependencies
 make check-review       # requires Node, Python and browser images, socket and locked MCP dependencies
+make check-github-review # Node 22+, Node image and socket. Uses a simulated GitHub API
 make check-suggestions  # requires Node, Python and browser images, socket and locked MCP dependencies
 make check-repair       # requires all three images, the socket and locked MCP dependencies
 ```
