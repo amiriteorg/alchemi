@@ -395,9 +395,9 @@ server.registerTool("alchemi_audit", {
     });
     const edits=reviewRepairs && result.reviewInputs?.suggestions ?
       {id:result.reviewInputs.id,items:result.reviewInputs.suggestions}:undefined;
-    if(edits) for(const r of result.requirements){
+    for(const r of result.requirements){
       r.journeys?.forEach((j,i)=>protectedOutcomes.set(r.id+" journey "+(i+1),j.status));
-      if(!r.cases.length && !r.api?.length && !r.journeys?.length)protectedOutcomes.set(r.id,"unverified");
+      if(edits && !r.cases.length && !r.api?.length && !r.journeys?.length)protectedOutcomes.set(r.id,"unverified");
     }
     latestAudit = { edits, review, snapshot: result.snapshotId, verdict: result.verdict, suite, checks: new Map(result.checks.map(c=>[c.name,c.status])), scaling, protectedOutcomes, table: tableOutcomes(result), eligible };
   }

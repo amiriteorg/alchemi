@@ -281,7 +281,7 @@ fn text(out: &mut impl Write, a: &Audit) -> io::Result<()> {
                 "  Checklist line {}   {}   {}",
                 e.line,
                 source,
-                count(lines.len(), "additional example")
+                count(lines.len() + e.scenarios.len(), "additional example")
             )?;
         }
         let gap = a
@@ -420,6 +420,31 @@ fn text(out: &mut impl Write, a: &Audit) -> io::Result<()> {
                 j.status,
                 j.evidence
             )?;
+            if let Some(s) = entry.and_then(|e| {
+                e.scenarios.iter().find(|s| {
+                    (s.first_journey..s.first_journey + s.viewports.len()).contains(&(index + 1))
+                })
+            }) {
+                writeln!(out, "    Checklist journey at line {}", s.line)?;
+                if j.load_ms.is_some() {
+                    if let Some(step) = s.steps.get(j.completed_steps) {
+                        writeln!(
+                            out,
+                            "    Failed action at line {} ({})",
+                            step.line, step.action
+                        )?;
+                    }
+                    for check in &s.assertions {
+                        if j.mismatches.contains(&check.id) {
+                            writeln!(
+                                out,
+                                "    Failed assertion at line {} (#{})",
+                                check.line, check.id
+                            )?;
+                        }
+                    }
+                }
+            }
             if let (Some(load), Some(overflow), Some(axe)) =
                 (j.load_ms, j.overflow_px, &j.accessibility)
             {

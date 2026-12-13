@@ -12,6 +12,7 @@ The default scan checks JavaScript, TypeScript, JSX, and TSX locally with Tree-s
 | A Snyk Open Source npm export | [Check dependency paths](#check-snyk-dependency-paths), see missing lockfiles and review reported fixes. |
 | SARIF or GitHub review comments | [Match source files](#match-sarif-to-the-checkout), [group findings by line](#review-sarif-and-github-comments-together) and [challenge tests at the reviewed lines](#challenge-tests-at-review-locations). |
 | A suggested edit on a pull request | [Test one inline suggestion](#verify-an-inline-suggestion) and compare the original, edit and repeat. |
+| A web feature with acceptance criteria | [Test the same flow on desktop and mobile](#test-a-browser-flow-from-a-checklist) directly from Markdown. |
 | A generated site with no test plan | [Explore pages and controls](#explore-a-site-without-a-contract) on phone and desktop. |
 | A product brief, checklist or README | [Audit](#audit-a-generated-project) the [README promises](#check-readme-promises), [checklist](#audit-the-original-checklist) and [documented calls](#check-readme-examples). |
 | Invalid inputs accepted by a green test suite | [Check rejected inputs](#check-rejected-inputs) and require the expected error class. |
@@ -242,6 +243,63 @@ with the box checked. The audit then exits **2**.
 - Pass the same `--checklist` to `repair` or `challenge` with the audit's
   `--snapshot` ID. Even a checkbox edit changes the snapshot. See
   [checklist matching and limits](docs/decisions/0011-acceptance-checklists.md).
+
+### Test a browser flow from a checklist
+
+Turn a product requirement into steps you can review in a pull request.
+The ticket counter's [price calculation](fixtures/checklists/basic-tickets.json)
+passes. The [checklist](fixtures/checklists/tickets.md) asks what a customer
+actually sees after changing the quantity.
+
+````md
+# Ticket counter
+
+- [x] `TICKETS` Three tickets at $12 each cost $36
+
+  ```journey
+  Given I open "index.html" on desktop and mobile
+  When I fill "quantity" with "3"
+  And I click "calculate"
+  Then "amount" shows "$36"
+  ```
+````
+
+With the [browser image and socket](#check-behavior-in-a-browser), run the
+calculation alone and then add the checklist.
+
+```sh
+check_tickets() {
+  ./target/release/alchemi audit fixtures/audit-browser \
+    --spec fixtures/checklists/basic-tickets.json \
+    --docker-socket "$ALCHEMI_DOCKER_SOCKET" --sandbox-image "$ALCHEMI_BROWSER_IMAGE" "$@"
+}
+check_tickets
+check_tickets --checklist fixtures/checklists/tickets.md --format html > tickets.html || test $? = 1
+```
+
+Open `tickets.html` and choose **View checks**. Both screens completed
+the click on line 8 but failed the visible result on line 9. Mobile also
+overflowed by 130 CSS pixels. A missing button would instead fail at
+line 8 and leave the assertion marked **Not run**. Use the same
+`--spec` and `--checklist` with [repair](#verify-a-repair) to test a change
+against both screens and the original calculation.
+
+- On a built site without an audit contract, use `audit SITE --checklist FILE`
+  with the browser runner. Without execution flags the checks stay unverified.
+  Add `--draft` to print the converted checklist, including inputs and answers.
+- Put one or more fenced `journey` blocks below a bullet, after any function
+  table. Start each with `Given I open "index.html"` followed by `on desktop`,
+  `on mobile` or `on desktop and mobile`. Each viewport gets a fresh browser.
+- Use `When I` for the first action and `And I` for subsequent actions.
+  Choose `fill "id" with "value"`, `click "id"`, `press "Enter"` or
+  `wait for "id"`. Skip actions when checking the initial page.
+- Finish with `Then "id" shows "text"`. Use `And "id" shows "text"` for
+  additional elements in that same final state. Quote values as JSON
+  strings. Use HTML IDs without a leading hash. Keep titles free of private
+  data because they appear in local reports.
+- This is a [strict checklist format](docs/decisions/0032-browser-checklists.md).
+  The browser limits apply, and a paired scenario uses two of the 32
+  available execution slots. Unsupported lines stop conversion.
 
 ### Write a contract
 
@@ -1398,7 +1456,10 @@ Add `--audit-checklist /absolute/path/to/acceptance.md` alongside `--audit-spec`
 to include [independent acceptance examples](#audit-the-original-checklist).
 The agent receives requirement IDs and checklist line numbers. Checklist
 titles, example arguments and expected values stay out of MCP evidence.
-The same checklist applies to repairs and mutation challenges.
+For [browser scenarios](#test-a-browser-flow-from-a-checklist), the agent
+also receives action types, assertion target IDs and viewport results.
+Use the browser image for these checks. The same checklist applies to
+repairs and mutation challenges.
 
 Pass `--compare-against /absolute/path/to/reference` with `--audit-spec`,
 `--sandbox-image` and `--docker-socket` to enable `alchemi_compare_behavior`.
@@ -1797,6 +1858,7 @@ make check-examples     # requires Node and Python images, the socket and locked
 make check-openapi      # requires Node and Python images, the socket and locked MCP dependencies
 make check-schemas      # requires Node and Python images, the socket and locked MCP dependencies
 make check-api          # requires Node and Python images, the socket and locked MCP dependencies
+make check-scenarios    # requires the browser image, socket and locked MCP dependencies
 make check-checklist    # requires Node and Python images, the socket and locked MCP dependencies
 make check-scaling      # requires Node and Python images, the socket and locked MCP dependencies
 make check-node-tests   # requires the Node image, socket and locked MCP dependencies

@@ -95,6 +95,9 @@ preserve original test identities across challenges, repairs and test generation
 For Python changes, run `make check-python` with the Python and pytest images, local socket and MCP dependencies.
 For workload scaling changes, run `make check-scaling` with the Node and Python images,
 local socket and locked MCP dependencies. See [ADR 0010](docs/decisions/0010-workload-scaling.md).
+For [browser checklists](docs/decisions/0032-browser-checklists.md), run
+`cargo test --locked -p alchemi-cli --test scenarios`, `make check-scenarios`,
+`make check-checklist` and `make check-browser`. Keep every viewport in the repair proof.
 For [acceptance checklist](docs/decisions/0011-acceptance-checklists.md) changes, run
 `make check-checklist` with the same dependencies as scaling. Keep checklist examples additive.
 For [OpenAPI example imports](docs/decisions/0028-openapi-examples.md), run

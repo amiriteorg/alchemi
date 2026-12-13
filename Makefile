@@ -55,6 +55,11 @@ check-scaling: build-mcp
 	"$(CARGO)" test --locked -p alchemi-cli --test scaling -- --ignored --test-threads=1
 	node --test packages/alchemi-mcp/test/scaling.mjs
 
+.PHONY: check-scenarios
+check-scenarios: build-mcp
+	"$(CARGO)" test --locked -p alchemi-cli --test scenarios -- --ignored --test-threads=1
+	node --test packages/alchemi-mcp/test/scenarios.mjs
+
 .PHONY: check-checklist
 check-checklist: build-mcp
 	"$(CARGO)" test --locked -p alchemi-cli --test checklist -- --ignored --test-threads=1

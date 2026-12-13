@@ -2,7 +2,7 @@
 use crate::audit::Status;
 use serde::{Deserialize, Serialize};
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Journey {
     pub page: String,
@@ -18,14 +18,14 @@ pub struct Journey {
     pub max_layout_shift: Option<f64>,
 }
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Viewport {
     Desktop,
     Mobile,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, tag = "action", rename_all = "camelCase")]
 pub enum Step {
     Fill { id: String, value: String },
@@ -34,7 +34,7 @@ pub enum Step {
     WaitFor { id: String },
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub enum Key {
     Enter,
     Tab,
@@ -46,7 +46,7 @@ pub enum Key {
     ArrowRight,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ExpectedText {
     pub id: String,

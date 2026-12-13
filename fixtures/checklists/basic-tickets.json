@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "requirements": [
+    {
+      "id": "TICKETS",
+      "title": "Three tickets at $12 each cost $36",
+      "cases": [
+        {
+          "module": "price.mjs",
+          "export": "total",
+          "args": [
+            3
+          ],
+          "expect": 36
+        }
+      ]
+    }
+  ]
+}

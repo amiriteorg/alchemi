@@ -382,6 +382,31 @@ pub struct ChecklistEntry {
     pub requested_id: Option<String>,
     /// Source lines for the last N cases of this requirement, in order.
     pub example_lines: Vec<usize>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub scenarios: Vec<ChecklistScenario>,
+}
+
+/// One authored scenario may run twice. No inputs or expected text belong here.
+#[derive(Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChecklistScenario {
+    pub line: usize,
+    pub first_journey: usize,
+    pub viewports: Vec<crate::journey::Viewport>,
+    pub steps: Vec<ChecklistStep>,
+    pub assertions: Vec<ChecklistAssertion>,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize)]
+pub struct ChecklistStep {
+    pub line: usize,
+    pub action: &'static str,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize)]
+pub struct ChecklistAssertion {
+    pub line: usize,
+    pub id: String,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize)]

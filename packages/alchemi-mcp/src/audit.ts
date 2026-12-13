@@ -47,10 +47,16 @@ const journey = z.object({
 
 const requirementId = z.string().regex(/^[A-Za-z0-9._-]{1,64}$/);
 const line = z.number().int().positive();
+const browserScenario = z.strictObject({
+  line, firstJourney: line.max(32), viewports: z.array(z.enum(["desktop", "mobile"])).min(1).max(2),
+  steps: z.array(z.strictObject({ line, action: z.enum(["fill", "click", "press", "waitFor"]) })).max(16),
+  assertions: z.array(z.strictObject({ line, id: z.string().regex(/^[A-Za-z0-9_:.-]{1,128}$/) })).min(1).max(8),
+});
 const checklist = z.strictObject({
   id: z.string().regex(/^[a-f0-9]{64}$/),
   entries: z.array(z.strictObject({
     requirementId, requestedId: requirementId.nullable(), line, exampleLines: z.array(line).max(32),
+    scenarios: z.array(browserScenario).min(1).max(32).optional(),
     kind: z.enum(["added", "linked", "changed", "ambiguous"]),
   })).min(1).max(100),
 });
@@ -142,11 +148,47 @@ function consistentChecklist(report: Audit): boolean {
           (e.kind === "changed") !== (e.requestedId !== e.requirementId)) return false;
       requested.add(e.requestedId);
     } else if (e.kind === "changed") return false;
-    if (e.kind !== "linked" && (e.exampleLines.length !== r.cases.length || r.journeys?.length || r.api?.length)) return false;
+    const journeys = r.journeys ?? [];
+    const appended = e.scenarios?.reduce((n,s) => n+s.viewports.length, 0) ?? 0;
+    let offset = journeys.length - appended;
+    if (offset < 0 || (e.kind !== "linked" &&
+        (offset || e.exampleLines.length !== r.cases.length || r.api?.length))) return false;
     last = e.line;
     for (const n of e.exampleLines) {
       if (n <= last) return false;
       last = n;
+    }
+    for (const s of e.scenarios ?? []) {
+      if (report.runtime !== "node" || s.firstJourney !== offset+1 || s.line <= last ||
+          (s.viewports.length === 2 && s.viewports.join() !== "desktop,mobile")) return false;
+      last = s.line;
+      for (const {line} of [...s.steps, ...s.assertions]) {
+        if (line <= last) return false;
+        last = line;
+      }
+      const ids = new Set(s.assertions.map(a => a.id));
+      if (ids.size !== s.assertions.length) return false;
+      const page = journeys[offset]?.page;
+      for (const view of s.viewports) {
+        const j = journeys[offset++];
+        if (!j || j.page !== page || j.viewport !== view || j.assertions !== ids.size ||
+            j.completedSteps > s.steps.length || j.mismatches.some(id => !ids.has(id)) ||
+            new Set(j.mismatches).size !== j.mismatches.length ||
+            j.maxLoadMs !== null || j.maxLcpMs !== null || j.maxLayoutShift !== null) return false;
+        if (j.loadMs === null) {
+          if (j.status !== "unverified" || j.completedSteps || j.mismatches.length ||
+              [j.overflowPx,j.pageErrors,j.blockedRequests,j.loadedAssets,j.accessibility,
+               j.worstInteractionMs,j.lcpMs,j.layoutShift].some(value => value !== null)) return false;
+          continue;
+        }
+        const stopped = j.completedSteps < s.steps.length;
+        if (!report.image || !j.loadedAssets?.includes(j.page) || !j.accessibility ||
+            j.overflowPx === null || j.pageErrors === null || j.blockedRequests === null ||
+            (stopped && j.mismatches.length)) return false;
+        const failed = stopped || j.mismatches.length || j.pageErrors || j.overflowPx ||
+          j.accessibility.some(v => v.impact === "serious" || v.impact === "critical");
+        if (j.status !== (failed ? "failed" : j.blockedRequests ? "unverified" : "passed")) return false;
+      }
     }
   }
   return true;

@@ -94,3 +94,9 @@ snapshot for subsequent repairs and challenges.
 
 Run `make check-checklist` with the [development configuration](../../README.md#development)
 to exercise actual Node, Python and stdio client workflows.
+
+## Checklist journeys
+
+[ADR 0032](0032-browser-checklists.md) adds literal browser scenarios
+to checklist items. It preserves existing journeys and pairs the same
+steps with one or both viewports. Each run counts toward the audit limit.

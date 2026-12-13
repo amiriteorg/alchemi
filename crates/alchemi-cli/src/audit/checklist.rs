@@ -1,4 +1,5 @@
 //! Strict operator-supplied Markdown. Every non-heading line must be accounted for.
+mod scenario;
 use super::spec::Contract;
 use alchemi_core::{
     audit::{Case, Checklist, ChecklistEntry, Link, Requirement, Runtime},
@@ -13,6 +14,7 @@ struct Item {
     title: String,
     line: usize,
     examples: Vec<(usize, Case<Value>)>,
+    scenarios: Vec<scenario::Parsed>,
 }
 
 fn bullet(body: &str, line: usize) -> Result<Item> {
@@ -40,6 +42,7 @@ fn bullet(body: &str, line: usize) -> Result<Item> {
         title: title.into(),
         line,
         examples: vec![],
+        scenarios: vec![],
     })
 }
 
@@ -130,6 +133,15 @@ fn parse(text: &str) -> Result<Vec<Item>> {
                 "empty checklist table at line {n}"
             );
         }
+        while let Some((n, _)) = lines.next_if(|(_, s)| *s == "```journey") {
+            let parsed = scenario::parse(&mut lines, n)?;
+            examples += parsed.trace.viewports.len();
+            ensure!(
+                examples <= 32,
+                "checklist example limits exceeded at line {n}"
+            );
+            item.scenarios.push(parsed);
+        }
         items.push(item);
     }
     ensure!(
@@ -216,10 +228,20 @@ pub(super) fn merge(contract: &mut Contract, text: &str, standalone: bool) -> Re
             requirement_id: req.id.clone(),
             requested_id: item.id,
             example_lines: vec![],
+            scenarios: vec![],
         };
         for (line, case) in item.examples {
             req.cases.push(case);
             entry.example_lines.push(line);
+        }
+        for mut scenario in item.scenarios {
+            scenario.trace.first_journey = req.journeys.len() + 1;
+            for &viewport in &scenario.trace.viewports {
+                let mut journey = scenario.journey.clone();
+                journey.viewport = viewport;
+                req.journeys.push(journey);
+            }
+            entry.scenarios.push(scenario.trace);
         }
         entries.push(entry);
     }

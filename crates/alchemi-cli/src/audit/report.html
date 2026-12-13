@@ -77,13 +77,34 @@
 @media(max-width:820px){#coverage{gap:9px 14px;padding-top:14px}#coverage small{flex-basis:100%}}
 @media(max-width:410px){#coverage h2{font-size:15px}#coverage .track{flex-basis:50px}}
 @media print{#coverage .track{display:none}}
+.scenario{width:100%;margin:16px 0;border-spacing:0;border:1px solid var(--line);border-radius:14px;background:var(--well);table-layout:fixed;font-size:14px}
+.scenario caption{text-align:left;padding:0 2px 9px;color:var(--quiet);font:13px/1.5 var(--mono)}
+.scenario th,.scenario td{padding:10px 16px;font-weight:500;vertical-align:middle}
+.scenario th:first-child{text-align:left;width:48%}
+.scenario td{text-align:center}
+.scenario thead{color:var(--quiet)}
+.scenario tbody :is(th,td){border-top:1px solid var(--line)}
+.scenario small{display:inline-block;min-width:42px}
+.scenario tr:last-child>*{font-weight:650}
+.scenario tbody tr:last-child td:last-child{border-bottom-right-radius:13px}
+.scenario .passed{color:var(--green)}
+.scenario .failed{color:var(--red);background:var(--bad)}
+.scenario .unverified{color:var(--gold)}
+.scenario .idle{color:var(--quiet)}
+@media(max-width:600px){
+  .scenario{font-size:12px}
+  .scenario th,.scenario td{padding:9px 3px}
+  .scenario th:first-child{width:39%;padding-left:9px}
+  .scenario small{display:block;min-width:0}
+}
+@media print{.scenario{break-inside:avoid}.scenario .failed{background:transparent}}
 #checklist h2{margin:0}
 #checklist>.row{margin:24px 0 12px}
 #checklist progress{width:112px;height:9px;accent-color:var(--green)}
 .trace{display:grid;grid-template-columns:80px minmax(0,1fr) auto;align-items:center;gap:14px;padding:12px 16px;border:1px solid var(--line);margin:0;border-radius:0;background:var(--panel)}
 .trace+.trace{border-top:0}
-.trace:first-child{border-radius:14px 14px 0 0}
-.trace:last-child{border-radius:0 0 14px 14px}
+.trace:not(.trace+.trace){border-top-left-radius:14px;border-top-right-radius:14px}
+.trace:last-child{border-bottom-left-radius:14px;border-bottom-right-radius:14px}
 .trace .tag{justify-self:start}
 .trace small{display:block;margin-top:3px}
 .trace button{font-size:13px;padding:6px 10px}
@@ -326,9 +347,13 @@ function checklistView() {
     const req=requirements.find(r=>r.id===id);
     const item=el("div",null,"trace"), body=el("div"), button=el("button","View checks");
     const kind={linked:"Matched contract",added:"Additional requirement",changed:"Wording differs from "+e.requestedId+" · evaluated separately",ambiguous:"Multiple titles matched · evaluated separately"};
-    const basis=e.exampleLines.length?count(e.exampleLines.length,"checklist example"):
+    const authored=[];
+    if(e.exampleLines.length)authored.push(count(e.exampleLines.length,"checklist example"));
+    if(e.scenarios)authored.push(count(e.scenarios.length,"browser scenario"));
+    const basis=authored.length?authored.join(" · "):
       (req.cases.length || req.journeys?.length || req.api?.length)?"Contract checks only":"No checks yet";
     body.append(el("strong",req.title),el("small",["Line "+e.line,id,kind[e.kind],basis].join(" · ")));
+    button.id="view-checks-"+id;
     button.setAttribute("aria-label","View checks for "+id);
     button.onclick=()=>{
       select(0);
@@ -518,6 +543,47 @@ function rejection(row,c,id){
   else if(observed!==expected)row.append(el("p","Check which error the caller needs to handle."));
   if(c.inputCheck?.status==="failed")row.append(el("p","Changed argument positions · "+c.inputCheck.changedArgs.join(", ")));
 }
+function scenarioView(s,journeys){
+  const runs=journeys.slice(s.firstJourney-1,s.firstJourney-1+s.viewports.length);
+  const table=el("table",null,"scenario");
+  table.append(el("caption","Checklist line "+s.line+"  /  "+runs[0].page));
+  const head=table.createTHead().insertRow(), body=table.createTBody();
+  for(const name of ["Action",...runs.map(j=>j.viewport==="desktop"?"Desktop":"Mobile")]){
+    const cell=el("th",name);
+    cell.scope="col";head.append(cell);
+  }
+  function result(line,label,status,display){
+    const row=body.insertRow(),title=el("th");
+    title.scope="row";
+    if(line) title.append(el("small","L"+line+" "));
+    title.append(document.createTextNode(label));row.append(title);
+    for(const j of runs){
+      const state=status(j);
+      const labels={passed:"Passed",failed:"Failed",unverified:"Unverified",idle:"Not run"};
+      const cell=el("td",display && state!=="idle"?display(j):labels[state],state);
+      row.append(cell);
+    }
+  }
+  const labels={fill:"Fill field",click:"Click",press:"Press key",waitFor:"Wait for element"};
+  for(const [i,step] of s.steps.entries()){
+    result(step.line,labels[step.action],j=>j.loadMs===null || j.completedSteps<i?"idle":j.completedSteps===i?"failed":"passed");
+  }
+  for(const a of s.assertions){
+    result(a.line,"Check #"+a.id,j=>j.loadMs===null || j.completedSteps<s.steps.length?"idle":
+      j.mismatches.includes(a.id)?"failed":"passed");
+  }
+  if(runs.some(j=>j.loadMs!==null)){
+    const metric=(label,value,unit="",problem="failed")=>result(null,label,
+      j=>j.loadMs===null?"idle":value(j)?problem:"passed",j=>value(j)+unit);
+    metric("Overflow",j=>j.overflowPx," px");
+    if(runs.some(j=>j.pageErrors))metric("Page errors",j=>j.pageErrors);
+    const blockers=j=>j.accessibility?.filter(v=>v.impact==="serious"||v.impact==="critical").length;
+    if(runs.some(blockers))metric("Accessibility blockers",blockers);
+    if(runs.some(j=>j.blockedRequests))metric("Blocked requests",j=>j.blockedRequests,"","unverified");
+  }
+  result(null,"Full journey",j=>j.status);
+  return table;
+}
 function claim(r) {
   const box=el("details");
   box.id="claim-"+r.id;
@@ -588,6 +654,11 @@ function claim(r) {
     box.append(row);
   });
   api.forEach((s,i)=>box.append(apiView(s,i)));
+  for(const scenario of entry?.scenarios||[]){
+    const table=scenarioView(scenario,journeys);
+    table.caption.id="scenario-line-"+scenario.line;
+    box.append(table);
+  }
   journeys.forEach((j,i)=>{
     const row=el("div",undefined,"case "+j.status);
     const top=el("div",null,"row");

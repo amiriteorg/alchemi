@@ -68,3 +68,9 @@ MCP metadata may identify repository files. Review generated reports before shar
 
 Tests use a deliberately flawed ticket counter, temporary fixes and synthetic pages. Run
 `make check-browser` with the local image and socket. It also exercises the real MCP client.
+
+## Checklist journeys
+
+[ADR 0032](0032-browser-checklists.md) adds literal browser scenarios
+to checklist items. It preserves existing journeys and pairs the same
+steps with one or both viewports. Each run counts toward the audit limit.
