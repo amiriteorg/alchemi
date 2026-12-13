@@ -1,0 +1,415 @@
+//! First-party review of two in-memory snapshots. No external review service.
+mod base;
+
+use super::{Files, Format, Project, graph, render, review, snapshot, spec, validate_spec_path};
+use crate::{sandbox::Runner, sources};
+use alchemi_adapters::{AnalyzerAdapter, WebSyntax};
+use alchemi_core::{
+    Config,
+    audit::{Budgets, Impact, Issue, Priority, Status},
+    fingerprint,
+    repair::Run,
+    review::{Comparison, Report},
+};
+use anyhow::{Context, Result, ensure};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io::{self, Write},
+    path::PathBuf,
+    process::ExitCode,
+};
+
+#[derive(clap::Args)]
+pub struct Args {
+    #[arg(default_value = ".")]
+    path: PathBuf,
+    /// Compare the working tree with this local commit.
+    #[arg(long, default_value = "HEAD")]
+    base: String,
+    /// Also run both snapshots against this independent JSON contract.
+    #[arg(long,requires_all=["sandbox_image","docker_socket"])]
+    spec: Option<PathBuf>,
+    #[arg(long, requires = "spec")]
+    sandbox_image: Option<String>,
+    #[arg(long, requires = "spec")]
+    docker_socket: Option<PathBuf>,
+    #[arg(long, value_enum, default_value = "text")]
+    format: Format,
+}
+
+// Keep unresolved targets private. Match by importer and literal specifier
+// before emitting generic diagnostics, so two different typos cannot cancel.
+#[derive(Default)]
+pub(super) struct Imports(BTreeMap<(String, String), Vec<usize>>);
+
+impl Imports {
+    pub fn record(&mut self, file: &str, import: &str, line: usize) {
+        self.0
+            .entry((file.into(), import.into()))
+            .or_default()
+            .push(line);
+    }
+
+    fn introduced(self, prior: &Imports, known: &BTreeSet<String>, findings: &mut Vec<Issue>) {
+        let web = WebSyntax::default();
+        for (key, lines) in self.0 {
+            let count = prior.0.get(&key).map_or(0, Vec::len);
+            let (file, import) = key;
+            let py = file.ends_with(".py");
+            let resolve = if py {
+                graph::resolve_python
+            } else {
+                graph::resolve
+            };
+            let old = resolve(&file, &import, known);
+            for line in lines.into_iter().skip(count) {
+                if let Some(old) = &old {
+                    findings.push(missing(&file, line, old));
+                } else if !py
+                    && !import.contains(['?', '#', '\\'])
+                    && (std::path::Path::new(&import).extension().is_none()
+                        || web.supports(&import))
+                {
+                    findings.push(Issue {
+                        dependency: None,
+                        end_line: None,
+                        priority: Priority::Review,
+                        rule: "change.unresolved-import".into(),
+                        file: file.clone(),
+                        line,
+                        title: "New relative import has no local target".into(),
+                        evidence: "No matching source or index module was found.".into(),
+                        action: "Check the path and filename case or confirm that the build generates the module.".into(),
+                    });
+                }
+            }
+        }
+    }
+}
+
+fn missing(file: &str, line: usize, old: &str) -> Issue {
+    Issue {
+        dependency: None,
+        end_line: None,
+        priority: Priority::Blocker,
+        rule: "change.missing-module".into(),
+        file: file.into(),
+        line,
+        title: "An import lost its local module".into(),
+        evidence: format!(
+            "This import resolved to {old} in the base tree and has no current local target."
+        ),
+        action: "Restore the module or update this import and run its dependent tests.".into(),
+    }
+}
+
+fn identity(files: &Files) -> String {
+    fingerprint(files.iter().flat_map(|(k, v)| [k.as_str(), v.as_str()]))
+}
+
+fn union(a: Vec<String>, b: Vec<String>) -> Vec<String> {
+    a.into_iter()
+        .chain(b)
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect()
+}
+
+// A shifted diagnostic stays pre-existing. Consume each occurrence only once.
+fn additions(before: Vec<Issue>, after: Vec<Issue>) -> (Vec<Issue>, usize, usize) {
+    let mut counts = BTreeMap::new();
+    for issue in before {
+        *counts
+            .entry((issue.file, issue.rule, issue.evidence))
+            .or_insert(0usize) += 1;
+    }
+    let mut existing = 0;
+    let mut new = vec![];
+    for issue in after {
+        let key = (
+            issue.file.clone(),
+            issue.rule.clone(),
+            issue.evidence.clone(),
+        );
+        if let Some(n) = counts.get_mut(&key)
+            && *n > 0
+        {
+            *n -= 1;
+            existing += 1;
+        } else {
+            new.push(issue);
+        }
+    }
+    (new, existing, counts.values().sum())
+}
+
+fn removed_exports(before: &Files, after: &Files, changed: &[String], issues: &mut Vec<Issue>) {
+    let mut web = WebSyntax::default();
+    let mut py = alchemi_adapters::python::PythonSyntax::default();
+    for file in changed.iter().filter(|p| !graph::test_path(p)) {
+        let Some(old) = before.get(file) else {
+            continue;
+        };
+        let mut surface = |text: &str| {
+            if file.ends_with(".py") {
+                py.surface(text)
+            } else {
+                web.surface(file, text)
+            }
+        };
+        let Ok(prior) = surface(old) else { continue };
+        let Ok(current) = surface(after.get(file).map_or("", String::as_str)) else {
+            continue;
+        };
+        for (name, line) in prior.0 {
+            if !current.0.contains_key(&name) {
+                issues.push(Issue {
+                    dependency: None,
+                    end_line: None,
+                    priority: Priority::Review,
+                    rule: "change.removed-export".into(),
+                    file: file.clone(),
+                    line,
+                    title: "A public declaration disappeared".into(),
+                    evidence: "This public name from the base tree is no longer declared here."
+                        .into(),
+                    action: "Check consumers and re-exports before removing the old name.".into(),
+                });
+            }
+        }
+    }
+}
+
+fn compare(base_commit: String, before: &Files, after: &Files, budgets: &Budgets) -> Report {
+    let changed: BTreeSet<_> = before
+        .keys()
+        .chain(after.keys())
+        .filter(|p| before.get(*p) != after.get(*p))
+        .cloned()
+        .collect();
+    let mut old = vec![];
+    let mut new = vec![];
+    // Always use the built-in policy. A candidate cannot silence its own review.
+    let config = Config::default();
+    let mut prior = Imports::default();
+    let mut imports = Imports::default();
+    let (modules, left) = review(
+        before,
+        &config,
+        budgets,
+        true,
+        &None,
+        Some(&mut prior),
+        &mut old,
+    );
+    let known = modules.into_iter().map(|m| m.file).collect();
+    let (_, right) = review(
+        after,
+        &config,
+        budgets,
+        true,
+        &None,
+        Some(&mut imports),
+        &mut new,
+    );
+    let unparsed = old
+        .iter()
+        .chain(&new)
+        .filter(|i| i.rule == "syntax.parse")
+        .map(|i| i.file.clone())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    imports.introduced(&prior, &known, &mut new);
+    let a = left.affected(changed.clone());
+    let b = right.affected(changed);
+    let impact = Impact {
+        changed: b.changed,
+        tests: union(a.tests, b.tests),
+        dependents: union(a.dependents, b.dependents),
+    };
+    for file in &impact.changed {
+        if graph::test_path(file) && !after.contains_key(file) {
+            new.push(Issue {
+                dependency: None,
+                end_line: None,
+                priority: Priority::Review,
+                rule: "change.removed-test".into(),
+                file: file.clone(),
+                line: 1,
+                title: "A test file disappeared".into(),
+                evidence: "The base tree contained this test file.".into(),
+                action: "Confirm the scenarios moved or restore the missing coverage.".into(),
+            });
+        }
+    }
+    removed_exports(before, after, &impact.changed, &mut new);
+    let (mut findings, existing, resolved) = additions(old, new);
+    findings.sort_by(|a, b| {
+        (&a.priority, &a.file, a.line, &a.rule).cmp(&(&b.priority, &b.file, b.line, &b.rule))
+    });
+    Report {
+        version: 1,
+        base_commit,
+        baseline_id: identity(before),
+        snapshot_id: identity(after),
+        behavior: Status::Unverified,
+        verdict: "incomplete",
+        impact,
+        unparsed,
+        findings,
+        existing,
+        resolved,
+        comparison: None,
+    }
+}
+
+fn print(r: &Report, format: Format) -> Result<()> {
+    let mut out = io::stdout().lock();
+    match format {
+        Format::Html => return render::html(&mut out, include_str!("report.html"), r),
+        Format::Json => serde_json::to_writer_pretty(&mut out, r)?,
+        Format::Text => {
+            writeln!(
+                out,
+                "Alchemi review  /  {}  /  base {}",
+                r.verdict,
+                &r.base_commit[..12]
+            )?;
+            writeln!(
+                out,
+                "{} changed inputs · {} new findings · {} existing · {} no longer seen",
+                r.impact.changed.len(),
+                r.findings.len(),
+                r.existing,
+                r.resolved
+            )?;
+            for file in &r.unparsed {
+                writeln!(out, "Incomplete syntax analysis  {file}")?;
+            }
+            for item in &r.findings {
+                writeln!(
+                    out,
+                    "\n{} {}:{}  {}  {}\n  {}\n  {}",
+                    if item.rule.starts_with("change.removed-") {
+                        "Base"
+                    } else {
+                        "Current"
+                    },
+                    item.file,
+                    item.line,
+                    item.rule,
+                    item.title,
+                    item.evidence,
+                    item.action
+                )?;
+            }
+            for (name, paths) in [
+                ("Changed", &r.impact.changed),
+                ("Dependents", &r.impact.dependents),
+                ("Affected tests", &r.impact.tests),
+            ] {
+                if !paths.is_empty() {
+                    writeln!(out, "{name}  {}", paths.join(", "))?;
+                }
+            }
+            if let Some(c) = &r.comparison {
+                writeln!(out, "Behavior  {:?}", r.behavior)?;
+                for (name, list) in [
+                    ("Regressed", &c.regressions),
+                    ("Fixed", &c.fixed),
+                    ("Missing checks", &c.removed_checks),
+                ] {
+                    if !list.is_empty() {
+                        writeln!(out, "{name}  {}", list.join(", "))?;
+                    }
+                }
+                if c.suite_changed {
+                    writeln!(
+                        out,
+                        "Collected test identities changed. Check for lost coverage."
+                    )?;
+                }
+                for (k, v) in &c.current.outcomes {
+                    writeln!(out, "  {k}  {v:?}")?;
+                }
+                for (k, v) in &c.current.checks {
+                    writeln!(out, "  project {k}  {v:?}")?;
+                }
+            } else {
+                writeln!(
+                    out,
+                    "Static review only. Behavior unverified. Supply --spec with a local sandbox to run both snapshots."
+                )?;
+            }
+        }
+    }
+    writeln!(out)?;
+    Ok(())
+}
+
+pub fn run(args: Args) -> Result<ExitCode> {
+    let root = args
+        .path
+        .canonicalize()
+        .context("cannot open review root")?;
+    let id = base::resolve(&root, &args.base)?;
+    let defaults = Budgets::default();
+    let mut project = None;
+    if let Some(path) = args.spec {
+        validate_spec_path(&root, Some(&path))?;
+        let documents = spec::Documents::default();
+        let loaded = spec::load(&root, Some(&path), None, None, &documents, false)?;
+        let runner = Runner::new(
+            args.sandbox_image.context("missing image")?,
+            args.docker_socket.context("missing socket")?,
+        )?;
+        project = Some(Project {
+            root: root.clone(),
+            spec: loaded.spec,
+            contract: loaded.contract,
+            config: sources::config(&root)?,
+            runner: Some(runner),
+            spec_path: Some(path),
+            brief_path: None,
+            documents,
+            examples: None,
+            openapi: None,
+            checklist_path: None,
+            checklist: None,
+        });
+    }
+    let assets = project.as_ref().is_some_and(Project::has_journeys);
+    let before = base::load(&root, &id, assets)?;
+    let after = base::working_tree(&root, &before, assets)?;
+    ensure!(
+        !before.is_empty() || !after.is_empty(),
+        "no supported review inputs"
+    );
+    let budgets = project.as_ref().map_or(&defaults, |p| &p.spec.budgets);
+    let mut report = compare(id, &before, &after, budgets);
+    if let Some(p) = project {
+        let evaluate = |files: &Files| -> Result<Run> {
+            let audit = p.evaluate(files, None, vec![], vec![])?;
+            p.check_fresh(&after)?;
+            Ok(Run::from_audit(&audit))
+        };
+        let original = evaluate(&before)?;
+        let current = evaluate(&after)?;
+        report.baseline_id = original.snapshot_id.clone();
+        report.snapshot_id = current.snapshot_id.clone();
+        report.comparison = Some(Comparison::new(
+            p.runner.as_ref().unwrap().image.clone(),
+            original,
+            current,
+        ));
+    }
+    ensure!(
+        base::resolve(&root, &args.base)? == report.base_commit
+            && base::working_tree(&root, &before, assets)? == after,
+        "review inputs changed, rerun on a stable checkout"
+    );
+    let code = report.decide();
+    print(&report, args.format)?;
+    Ok(ExitCode::from(code))
+}

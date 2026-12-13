@@ -1,6 +1,7 @@
 mod api;
 mod browser;
 pub mod challenge;
+pub mod change;
 mod checklist;
 pub mod compare;
 mod edits;
@@ -75,16 +76,19 @@ enum Format {
     Html,
 }
 
+fn supported(adapter: &WebSyntax, path: &str, browser: bool) -> bool {
+    (browser && browser::asset(path))
+        || adapter.supports(path)
+        || path.ends_with(".py")
+        || matches!(path, "package.json" | "tsconfig.json")
+}
+
 fn snapshot(root: &Path, paths: &[String], browser: bool) -> Result<Files> {
     let adapter = WebSyntax::default();
     let mut files = Files::new();
     let mut size = 0;
     for path in paths {
-        if !(browser && browser::asset(path))
-            && !adapter.supports(path)
-            && !path.ends_with(".py")
-            && !matches!(path.as_str(), "package.json" | "tsconfig.json")
-        {
+        if !supported(&adapter, path, browser) {
             continue;
         }
         ensure!(
@@ -128,6 +132,7 @@ fn review(
     budgets: &Budgets,
     python: bool,
     changed: &Option<BTreeSet<String>>,
+    mut unresolved: Option<&mut change::Imports>,
     issues: &mut Vec<Issue>,
 ) -> (Vec<Module>, graph::Graph) {
     let mut adapter = WebSyntax::default();
@@ -196,17 +201,18 @@ fn review(
             match result {
                 Ok(result) => {
                     module.functions = result.functions;
-                    module.imports = result
-                        .imports
-                        .iter()
-                        .filter_map(|s| {
-                            if python_file {
-                                graph::resolve_python(file, s, &known)
-                            } else {
-                                graph::resolve(file, s, &known)
-                            }
-                        })
-                        .collect();
+                    let resolve = if python_file {
+                        graph::resolve_python
+                    } else {
+                        graph::resolve
+                    };
+                    for (import, line) in result.imports.iter().zip(result.import_lines) {
+                        if let Some(target) = resolve(file, import, &known) {
+                            module.imports.push(target);
+                        } else if let Some(imports) = unresolved.as_deref_mut() {
+                            imports.record(file, import, line);
+                        }
+                    }
                     module.imports.sort();
                     module.imports.dedup();
                     issues.extend(result.issues);
@@ -373,6 +379,7 @@ impl Project {
             &spec.budgets,
             spec.runtime == Runtime::Python,
             &changed,
+            None,
             &mut issues,
         );
         if spec.runtime == Runtime::Python

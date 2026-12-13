@@ -8,6 +8,7 @@ pub mod explore;
 pub mod invariant;
 pub mod journey;
 pub mod repair;
+pub mod review;
 pub mod scaling;
 pub mod strengthen;
 pub mod table;

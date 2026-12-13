@@ -5,6 +5,7 @@ use alchemi_core::audit::{Issue, Priority};
 #[derive(Default)]
 pub struct Review {
     pub imports: Vec<String>,
+    pub import_lines: Vec<usize>,
     pub functions: usize,
     pub issues: Vec<Issue>,
     pub findings: Vec<Finding>,
@@ -81,6 +82,7 @@ impl Review {
     ) {
         if let Some(path) = import(node, source) {
             self.imports.push(path);
+            self.import_lines.push(node.start_position().row + 1);
         }
         let line = node.start_position().row + 1;
         let mut add = |priority, rule: &str, title: &str, evidence: String, action: &str| {
@@ -194,6 +196,76 @@ impl Review {
             }
             _ => {}
         }
+    }
+}
+
+/// Explicit public names and their declaration lines. Names stay in memory.
+#[derive(Default)]
+pub struct Surface(pub std::collections::BTreeMap<String, usize>);
+
+impl Surface {
+    pub(super) fn observe(&mut self, n: Node, source: &str) {
+        let line = n.start_position().row + 1;
+        let mut add = |name: Node| {
+            if matches!(name.kind(), "identifier" | "type_identifier") {
+                self.0.insert(source[name.byte_range()].to_owned(), line);
+            }
+        };
+        match n.kind() {
+            "export_statement" if n.parent().is_some_and(|p| p.kind() == "program") => {
+                if n.children(&mut n.walk())
+                    .any(|child| child.kind() == "default")
+                {
+                    self.0.insert("default".into(), line);
+                } else if let Some(decl) = n.child_by_field_name("declaration") {
+                    if let Some(name) = decl.child_by_field_name("name") {
+                        add(name)
+                    }
+                    for item in decl.named_children(&mut decl.walk()) {
+                        if item.kind() == "variable_declarator"
+                            && let Some(name) = item.child_by_field_name("name")
+                        {
+                            add(name)
+                        }
+                    }
+                } else {
+                    for clause in n
+                        .named_children(&mut n.walk())
+                        .filter(|c| c.kind() == "export_clause")
+                    {
+                        for item in clause.named_children(&mut clause.walk()) {
+                            if let Some(name) = item
+                                .child_by_field_name("alias")
+                                .or_else(|| item.child_by_field_name("name"))
+                            {
+                                add(name)
+                            }
+                        }
+                    }
+                }
+            }
+            "function_definition" | "class_definition"
+                if n.parent().is_some_and(|p| {
+                    p.kind() == "module"
+                        || (p.kind() == "decorated_definition"
+                            && p.parent().is_some_and(|t| t.kind() == "module"))
+                }) && let Some(name) = n.child_by_field_name("name")
+                    && !source[name.byte_range()].starts_with('_') =>
+            {
+                add(name)
+            }
+            _ => {}
+        }
+    }
+}
+
+impl WebSyntax {
+    pub fn surface(&mut self, file: &str, source: &str) -> Result<Surface> {
+        let mut names = Surface::default();
+        self.inspect(file, source, &Config::default(), |n| {
+            names.observe(n, source)
+        })?;
+        Ok(names)
     }
 }
 

@@ -27,6 +27,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Review local changes against a Git commit with built-in checks and optional isolated audits.
+    Review(audit::change::Args),
     /// Compare declared behavior with isolated examples and review the repository.
     Audit(Box<audit::Args>),
     /// Explore local pages and exercise visible controls on mobile and desktop without a contract.
@@ -74,6 +76,7 @@ enum Format {
 
 fn run() -> Result<ExitCode> {
     match Cli::parse().command {
+        Command::Review(args) => audit::change::run(args),
         Command::Audit(args) => audit::run(*args),
         Command::Explore(args) => audit::explore::run(args),
         Command::Compare(args) => audit::compare::run(*args),

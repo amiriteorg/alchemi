@@ -17,7 +17,7 @@ pub struct Loaded {
     pub openapi: Option<alchemi_core::api::OpenApi>,
 }
 
-#[derive(Clone, clap::Args)]
+#[derive(Clone, Default, clap::Args)]
 pub(super) struct Markdown {
     /// Check literal calls in JavaScript, TypeScript or Python Markdown fences.
     #[arg(long)]
@@ -27,7 +27,7 @@ pub(super) struct Markdown {
     pub promises: bool,
 }
 
-#[derive(Clone, clap::Args)]
+#[derive(Clone, Default, clap::Args)]
 pub(super) struct Documents {
     #[command(flatten)]
     pub markdown: Markdown,

@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { consistentReview, reviewReport } from "./review.js";
 import { consistentDependencies } from "./dependency.js";
 import { execFile } from "node:child_process";
 import { isAbsolute } from "node:path";
@@ -19,6 +20,7 @@ import { apiOutcomes, tableOutcomes, auditReport, consistentChecks, consistentOp
 const { values } = parseArgs({
   options: { root: { type: "string" }, binary: { type: "string" },
     "compare-against": { type: "string" }, "compare-api": { type: "boolean" }, "compare-performance": { type: "boolean" },
+    "review-base": { type: "string" }, "review-spec": { type: "string" },
     "enable-exploration": { type: "boolean" },
     "enable-strengthening": { type: "boolean" },
     "enable-review-challenges": { type: "boolean" },
@@ -58,6 +60,14 @@ if (sandboxEnabled) {
     process.exit(2);
   }
   bridgeArgs.push("--sandbox-image", sandboxImage, "--docker-socket", dockerSocket);
+}
+
+const base = values["review-base"];
+const reviewSpec = values["review-spec"];
+if ((base!==undefined && (!base || base.startsWith("-"))) ||
+    (reviewSpec!==undefined && (!base || !isAbsolute(reviewSpec) || !sandboxEnabled))) {
+  console.error("Supply --review-base and, for execution, an absolute --review-spec, image and socket.");
+  process.exit(2);
 }
 
 const explore = values["enable-exploration"];
@@ -239,6 +249,7 @@ function success(data: Record<string, unknown>): CallToolResult {
 let comparison: ReturnType<typeof compareInputs> | undefined;
 let latestAudit: { edits?: { id:string; items:Suggestion[] }; review?: ReviewContext; snapshot: string; verdict: "passed" | "failed"; suite?: Suite; checks: Map<string,string>; scaling: Measurements; protectedOutcomes: Map<string, string>; table: Map<string, string>; eligible: Set<string> } | undefined;
 type Request =
+  | { operation: "review" }
   | { operation: "explore"; page: string | undefined }
   | { operation: "audit" }
   | { operation: "repair"; diff: string; snapshot: string }
@@ -250,6 +261,14 @@ type Request =
 
 function invocation(input: Request) {
   switch (input.operation) {
+    case "review": {
+      if (!base) throw new ToolError("Missing review base.");
+      const args=["review",root,"--base",base,"--format","json"];
+      if (reviewSpec && sandboxImage && dockerSocket) {
+        args.push("--spec",reviewSpec,"--sandbox-image",sandboxImage,"--docker-socket",dockerSocket);
+      }
+      return {args, timeout:reviewSpec ? 900_000 : 60_000, allowReport:true};
+    }
     case "explore": {
       if (!explore || !sandboxImage || !dockerSocket) throw new ToolError("Missing browser configuration.");
       return { args: ["explore", root, "--format", "json", "--sandbox-image", sandboxImage, "--docker-socket", dockerSocket,
@@ -336,6 +355,19 @@ const server = new McpServer({ name: "alchemi", version: "0.1.0" });
 const annotations = { readOnlyHint: true, destructiveHint: false, openWorldHint: false };
 const latest = new Map<string, { finding: z.infer<typeof finding>; snapshot: string }>();
 const unknownFinding = "Unknown or expired finding. Run alchemi_check_diff first.";
+
+if (base) server.registerTool("alchemi_review", {
+  description:"Review working changes against the configured local Git commit. Identify new findings, dependents and tests. " +
+    (reviewSpec?"Run both versions against the same isolated contract.":"Static only. Behavior stays unverified."),
+  annotations: {...annotations, readOnlyHint:!reviewSpec},
+  inputSchema:z.strictObject({}), outputSchema:reviewReport,
+}, async (_, {signal})=>request({operation:"review"},signal,(raw,code)=>{
+  const report=reviewReport.parse(raw);
+  if (!consistentReview(report,code,base,reviewSpec?sandboxImage:undefined)) {
+    return failure("Inconsistent local Git review. Check the Alchemi binary.");
+  }
+  return success(report);
+}));
 
 if (explore && sandboxImage) server.registerTool("alchemi_explore_site", {
   description: "Open local HTML pages in isolated mobile and desktop Chromium. Exercise up to four controls " +

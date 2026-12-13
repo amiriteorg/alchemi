@@ -66,6 +66,9 @@ impl PythonSyntax {
         self.inspect(source, |node| {
             if matches!(node.kind(), "import_statement" | "import_from_statement") {
                 imports(node, source, &mut review.imports, &mut remaining);
+                review
+                    .import_lines
+                    .resize(review.imports.len(), node.start_position().row + 1);
             }
             review.observe(node, file, source, max_lines);
         })?;
@@ -157,6 +160,14 @@ impl PythonSyntax {
             }
         })?;
         Ok(edits)
+    }
+}
+
+impl PythonSyntax {
+    pub fn surface(&mut self, source: &str) -> Result<super::review::Surface> {
+        let mut names = super::review::Surface::default();
+        self.inspect(source, |n| names.observe(n, source))?;
+        Ok(names)
     }
 }
 
