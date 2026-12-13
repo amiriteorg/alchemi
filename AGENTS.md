@@ -138,13 +138,19 @@ For [README promises](docs/decisions/0025-readme-promises.md), run `make check-e
 `make check-browser` and `make check-compare`. Keep checked bullets without examples unverified.
 For [documented calls](docs/decisions/0013-documented-examples.md), run `make check-examples`
 with the same dependencies as scaling. Never evaluate Markdown snippets.
-CI, broader performance budgets, localization and design system are TBD.
+[PR checks](.github/workflows/check.yml) run `make check` and `make check-package`
+on Ubuntu. The latter builds and smoke-tests a temporary unsigned CLI package with Python 3.
+Run `actionlint`, `zizmor --offline .github/workflows/check.yml` and
+`./.agents/bin/eng audit-actions` for workflow changes. Keep PR jobs read-only.
+Broader performance budgets, localization and design system are TBD.
 
 ## Security and operations
 
-Before shipping, a person must define the threat model and trust boundaries, assign data
-ownership and name release approvers. All three are TBD. Release channels, formats, signing,
-deployment, migration, backups and rollback are also TBD.
+Before shipping, a person must review and approve the [draft threat model and trust
+boundaries](docs/decisions/0040-ci-and-trust-boundaries.md), assign data ownership and
+name release approvers. These decisions are pending. The [release plan](docs/release.md)
+describes the candidate archive, proposed channel, signing and rollback. Distribution,
+deployment, migration and backup policy remain subject to human approval.
 
 - Never commit credentials, tokens or private keys. Use runtime injection.
 - Privileged, destructive or production operations require explicit human approval.

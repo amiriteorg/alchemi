@@ -16,6 +16,10 @@
       {
         "name": "release build",
         "run": "make build"
+      },
+      {
+        "name": "CLI package rehearsal",
+        "run": "make check-package"
       }
     ]
   },

@@ -1,0 +1,34 @@
+name: Alchemi
+
+on:
+  pull_request:
+  merge_group:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: alchemi-check-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  check:
+    name: Rust and CLI package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Check out the proposed revision
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Install the pinned toolchain and components
+        run: rustup toolchain install --no-self-update
+
+      - name: Check formatting, Clippy and locked workspace tests
+        run: make check
+
+      - name: Rehearse the CLI package without publishing
+        run: make check-package

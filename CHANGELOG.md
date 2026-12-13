@@ -1,0 +1,15 @@
+# Changelog
+
+## 0.1.0 (unreleased)
+
+- Review working changes and pinned Git commits, trace impacted modules and
+  tests, and compare behavior in isolated Node, Python and browser runs.
+- Scan web sources locally and export JSON or SARIF. Import existing reports
+  without launching external scanners.
+- Check acceptance examples, challenge passing tests and verify candidate
+  repairs in memory. Use the optional stdio MCP adapter for agent workflows.
+- Preview a GitHub PR summary locally or explicitly publish from a trusted job.
+
+The candidate archive contains the native CLI and license files. Install
+adapters and sandbox images separately. No public binary has been approved
+by this release plan.
