@@ -1,0 +1,6 @@
+FROM python:3.13-slim-bookworm@sha256:f0fa218d5b06f9b9235024fa061cde2cb141f726de52134471053d2d9b5324a3 AS python
+FROM ghcr.io/realm/swiftlint:0.65.1@sha256:f47e083201e47a136cda5ae847595bfe00226c444ca226fa74fa5dc648a9b057
+COPY --from=python /usr/local/ /usr/local/
+COPY --chmod=0555 osv-scanner /usr/local/bin/
+COPY db/ /opt/alchemi/db/
+ENV OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY=/opt/alchemi/db

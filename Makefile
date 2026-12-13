@@ -177,3 +177,7 @@ check-package:
 .PHONY: check-analyzers
 check-analyzers:
 	"$(CARGO)" test --locked -p alchemi-cli --test analyzers -- --include-ignored --test-threads=1
+
+.PHONY: check-swift
+check-swift:
+	"$(CARGO)" test --locked -p alchemi-cli --test swift -- --include-ignored --test-threads=1

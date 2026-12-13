@@ -16,6 +16,9 @@ MIT OR Apache-2.0. Reviewers, work tracker, supported platform matrix and privac
 - [ADR 0042](docs/decisions/0042-local-analyzers.md) covers optional local scanners.
   Run `make check-analyzers` with the fixture image and local socket as documented
   there. Keep image selection with the operator and reuse the offline adapters.
+- [ADR 0043](docs/decisions/0043-swift-reports.md) covers SwiftLint and SwiftURL.
+  Run `cargo test --locked -p alchemi-cli --test swift` and `make check-swift`
+  with the separate Swift fixture image. Validate clean package records too.
 - `crates/alchemi-adapters` implements syntax checks and report normalization. Keep filesystem, Git
   and compiler execution in `crates/alchemi-cli`. See [ADR 0001](docs/decisions/0001-local-scan.md)
   and [ADR 0002](docs/decisions/0002-external-diagnostics.md).

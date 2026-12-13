@@ -1,6 +1,7 @@
 """Fixed entry point in a disposable, offline scanner image."""
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -9,6 +10,39 @@ import sys
 def require(condition):
     if not condition:
         raise SystemExit(2)
+
+
+def align_swift_urls(locks):
+    # OSV-Scanner 2.7.1 does case-sensitive lookups even for GitHub URLs.
+    # Only adjust the disposable copy and only when the cache is unambiguous.
+    import zipfile
+    cache = Path(os.environ["OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY"])
+    aliases = {}
+    with zipfile.ZipFile(cache / "osv-scalibr/SwiftURL/all.zip") as archive:
+        for entry in archive.infolist():
+            if entry.is_dir():
+                continue
+            for affected in json.loads(archive.read(entry)).get("affected", []):
+                package = affected.get("package", {})
+                if package.get("ecosystem") == "SwiftURL":
+                    name = package["name"]
+                    if name.isascii() and name.lower().startswith("github.com/"):
+                        aliases.setdefault(name.lower(), set()).add(name)
+    for path in locks:
+        lock = json.loads(path.read_bytes())
+        changed = False
+        for pin in lock["pins"]:
+            url = pin["location"]
+            if not url.startswith("https://") or not url.isascii():
+                continue
+            name = url.removeprefix("https://").removesuffix(".git")
+            matches = aliases.get(name.lower(), set())
+            require(len(matches) <= 1)
+            if matches and name not in matches:
+                pin["location"] = "https://" + next(iter(matches)) + ".git"
+                changed = True
+        if changed:
+            path.write_text(json.dumps(lock), encoding="utf-8")
 
 
 files = json.load(sys.stdin)
@@ -30,7 +64,18 @@ elif tool == "semgrep":
                "--disable-version-check", "--disable-nosem", "--metrics=off", "--oss-only",
                "--no-git-ignore", "--no-rewrite-rule-ids", "--strict", "--jobs=1",
                "--max-target-bytes=2097152", "--json", "."]
+elif tool == "swiftlint":
+    command = ["/usr/bin/swiftlint", "lint", "--quiet", "--reporter", "json", "--no-cache",
+               "--disable-sourcekit", "--only-rule", "force_cast", "--only-rule", "force_try",
+               "--only-rule", "force_unwrapping"]
+    for name in files:
+        source = Path(name).read_text(encoding="utf-8")
+        require(not re.search(r"swiftlint:\s*(disable|enable)", source))
+        command.append("./" + name)
 elif tool == "osv":
+    locks = [Path(name) for name in files if Path(name).name == "Package.resolved"]
+    if locks:
+        align_swift_urls(locks)
     command = ["/usr/local/bin/osv-scanner", "scan", "source", "--offline",
                "--format", "json", "--all-packages", "--verbosity", "error"]
     command.extend("--lockfile=./" + name for name in files)
@@ -45,6 +90,9 @@ report = json.loads(child.stdout)
 if tool == "gitleaks":
     require(isinstance(report, list) and child.returncode == (23 if report else 0))
     require(not child.stderr)
+elif tool == "swiftlint":
+    require(isinstance(report, list) and not child.stderr)
+    require(child.returncode == (2 if any(v["severity"] == "Error" for v in report) else 0))
 elif tool == "semgrep":
     require(child.returncode == 0 and not report["errors"] and not report.get("skipped_rules"))
     scanned = set(report["paths"]["scanned"])

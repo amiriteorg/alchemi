@@ -1,0 +1,57 @@
+{
+  "results": [
+    {
+      "source": {
+        "path": "Package.resolved",
+        "type": "lockfile"
+      },
+      "packages": [
+        {
+          "package": {
+            "name": "github.com/example/sample",
+            "version": "1.0.0",
+            "ecosystem": "SwiftURL",
+            "purl": "pkg:swift/github.com%2Fexample%2Fsample@1.0.0"
+          },
+          "groups": [
+            {
+              "ids": [
+                "TEST-SWIFT-1"
+              ],
+              "aliases": [
+                "TEST-SWIFT-1"
+              ],
+              "max_severity": ""
+            }
+          ],
+          "vulnerabilities": [
+            {
+              "affected": [
+                {
+                  "package": {
+                    "ecosystem": "SwiftURL",
+                    "name": "github.com/example/sample"
+                  },
+                  "versions": [
+                    "1.0.0"
+                  ]
+                }
+              ],
+              "id": "TEST-SWIFT-1",
+              "modified": "2025-01-01T00:00:00Z",
+              "published": "2025-01-01T00:00:00Z",
+              "schema_version": "1.6.0",
+              "summary": "PRIVATE_SUMMARY"
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "experimental_config": {
+    "licenses": {
+      "summary": false,
+      "allowlist": null
+    }
+  }
+}
