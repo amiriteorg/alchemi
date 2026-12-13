@@ -11,7 +11,7 @@ The default scan checks JavaScript, TypeScript, JSX, and TSX locally with Tree-s
 | Source code or a Git diff | [Scan local changes](#try-it) and [combine existing reports](#combine-existing-reports). |
 | A Snyk Open Source npm export | [Check dependency paths](#check-snyk-dependency-paths), see missing lockfiles and review reported fixes. |
 | SARIF or GitHub review comments | [Match source files](#match-sarif-to-the-checkout), [group findings by line](#review-sarif-and-github-comments-together) and [challenge tests at the reviewed lines](#challenge-tests-at-review-locations). |
-| A suggested edit on a pull request | [Test one inline suggestion](#verify-an-inline-suggestion) and compare the original, edit and repeat. |
+| Suggested edits on a pull request | [Test one suggestion](#verify-an-inline-suggestion) or [verify a combination and check what each edit contributes](#verify-several-review-suggestions-together). |
 | A web feature with acceptance criteria | [Test the same flow on desktop and mobile](#test-a-browser-flow-from-a-checklist) directly from Markdown. |
 | A button that looks successful even when broken | [Check the result before, after and without the action](#verify-that-an-action-changes-the-result). |
 | A save confirmation | Check the edit after a [reload](#check-that-a-saved-edit-survives-reload) or a [browser restart](#check-a-new-visit-after-restarting-the-browser). |
@@ -1609,6 +1609,7 @@ The client starts the process. It communicates over stdin and stdout. There is n
 | `alchemi_challenge_tests` (opt-in) | Latest audit’s `snapshotId` and, in review mode, `reviewId` | [Test strength](#challenge-a-passing-test-suite) and repeated examples the suite missed |
 | `alchemi_strengthen_tests` (opt-in) | Latest audit’s `snapshotId` and, in review mode, `reviewId` | [Regression test evidence](#generate-regression-tests), including before and after trials and a patch ID on success |
 | `alchemi_verify_suggestion` (opt-in) | Latest failed audit’s `snapshotId`, `reviewInputs.id` as `reviewId` and a listed `commentId` string | [Evidence for one imported edit](#verify-an-inline-suggestion) |
+| `alchemi_verify_suggestions` (opt-in) | The same two pinned IDs and two to four listed strings in `commentIds` | [Combined repair and individual omission results](#verify-several-review-suggestions-together) |
 | `alchemi_verify_repair` (opt-in) | Latest failed audit’s `snapshotId` and a `unifiedDiff` | [Repair evidence](#verify-a-repair) for the submitted change |
 
 Ask your agent to **audit the project, explain which requirements lack evidence and identify the tests affected by my changes**. The audit reads the whole checkout and leaves the diff cache intact. By default it runs statically, even when patch verification uses Docker. Append `--audit-spec` and an absolute path to a trusted JSON contract to select independent requirements. With that option **and** both Docker options below, calling the audit tool runs the configured examples and eligible project scripts in isolation. Keep this contract outside the checkout. The client cannot choose a path, command, runtime image or expected answer.
@@ -1642,6 +1643,11 @@ with `--audit-github-reviews`, `--audit-spec`, the image and socket. Omit
 `--enable-repairs`. Run `alchemi_audit` and choose a decimal comment ID
 from `reviewInputs.suggestions` on a failed requirement. The tool accepts
 only the three IDs above and returns evidence without patch text.
+
+Add `--enable-review-sets` alongside `--enable-review-repairs` for
+`alchemi_verify_suggestions`. Use the same `snapshotId` and `reviewId`
+with `"commentIds":["401","402"]` for the pricing example. Allow enough
+time for up to eleven complete audits. This tool also returns evidence only.
 
 For [reviewed lines](#challenge-tests-at-review-locations), use
 `--enable-review-challenges` with review imports, `--audit-spec`, the image and
@@ -1964,6 +1970,65 @@ Use the same review files and SARIF settings for both commands. Changes
 to pinned inputs or an unavailable selection exit 2. External findings
 need a fresh review after any change. Alchemi leaves the checkout and
 review threads untouched. See [suggestion handling](docs/decisions/0031-review-suggestions.md).
+
+### Verify several review suggestions together
+
+Two [synthetic review comments](fixtures/reports/pricing-reviews.json)
+fix separate boundary errors in [a price calculator](fixtures/combined-reviews).
+The project's own tests pass before either fix. Comment 401 starts the
+bulk discount at ten items. Comment 402 gives free shipping at exactly $40.
+Comment 403 just swaps the factors in a multiplication.
+
+Use the [local Node image and socket](#run-examples). The example creates
+a temporary Git checkout and fills in the fixture's placeholder revision.
+
+```sh
+sample=$(mktemp -d)
+cp -R fixtures/combined-reviews "$sample/project"
+git -C "$sample/project" init -q
+git -C "$sample/project" add .
+git -C "$sample/project" -c user.name=Example -c user.email=demo@example.invalid \
+  -c commit.gpgSign=false commit -qm Original
+jq --arg head "$(git -C "$sample/project" rev-parse HEAD)" 'map(.commit_id=$head)' \
+  fixtures/reports/pricing-reviews.json > "$sample/comments.json"
+
+check_quote() {
+  action=$1
+  shift
+  ./target/release/alchemi "$action" "$sample/project" \
+    --spec fixtures/combined-reviews/alchemi.audit.json \
+    --github-reviews "$sample/comments.json" --sandbox-image "$ALCHEMI_SANDBOX_IMAGE" \
+    --docker-socket "$ALCHEMI_DOCKER_SOCKET" "$@"
+}
+check_quote audit --suggestions --format json > "$sample/audit.json" || test $? = 1
+
+verify_quote() {
+  check_quote repair --snapshot "$(jq -er .snapshotId "$sample/audit.json")" \
+    --review-id "$(jq -er .reviewInputs.id "$sample/audit.json")" \
+    --suggestion 401 --suggestion 402 "$@"
+}
+verify_quote --format html > "$sample/combined.html"
+verify_quote --suggestion 403 --format html > "$sample/redundant.html" || test $? = 1
+verify_quote --format patch > "$sample/quote.patch"
+git -C "$sample/project" apply --check "$sample/quote.patch"
+```
+
+Open `combined.html` and `redundant.html` in `$sample`. Both combinations
+pass two complete audits. Only the first can produce a patch. **Edits**
+shows which original checks fail twice when each suggestion is left out.
+The extra edit makes no difference to the tested behavior, so the second
+command exits **1**. The project stays unchanged.
+
+![The price calculator passes both candidate runs. Removing suggestion 403 leaves every check green, so Alchemi withholds the patch.](assets/combined-suggestions.png)
+
+Repeat `--suggestion` for two to four distinct, non-overlapping comments.
+Alchemi applies them in memory using the original line numbers, then runs
+up to eleven audits. The same [repair limits](#verify-a-repair) apply.
+A selection conflict, inconsistent runs, a crash without a repeatable
+comparison, or missing evidence exits **2**. A rejected or incomplete set
+never emits a patch. Check the [decision and limits](docs/decisions/0037-combined-suggestions.md)
+before interpreting “required”. This checks each edit in the selected
+combination against the supplied requirements. Other combinations may work.
 
 ### Match SARIF to the checkout
 

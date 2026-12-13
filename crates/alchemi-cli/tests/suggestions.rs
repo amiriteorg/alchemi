@@ -47,20 +47,7 @@ fn git(root: &Path, args: &[&str]) -> String {
     String::from_utf8(r.stdout).unwrap().trim().into()
 }
 
-fn setup(python: bool) -> (TempDir, Value) {
-    let dir = copy(if python {
-        "python-library"
-    } else {
-        "audit-store"
-    });
-    let root = dir.path();
-    if python {
-        fs::write(
-            root.join("library/rates.py"),
-            "def fee(days):\n    return 0 if days < 7 else 2\n",
-        )
-        .unwrap();
-    }
+fn commit_fixture(root: &Path) -> String {
     git(root, &["init", "-q"]);
     git(root, &["add", "."]);
     git(
@@ -77,7 +64,24 @@ fn setup(python: bool) -> (TempDir, Value) {
             "test",
         ],
     );
-    let head = git(root, &["rev-parse", "HEAD"]);
+    git(root, &["rev-parse", "HEAD"])
+}
+
+fn setup(python: bool) -> (TempDir, Value) {
+    let dir = copy(if python {
+        "python-library"
+    } else {
+        "audit-store"
+    });
+    let root = dir.path();
+    if python {
+        fs::write(
+            root.join("library/rates.py"),
+            "def fee(days):\n    return 0 if days < 7 else 2\n",
+        )
+        .unwrap();
+    }
+    let head = commit_fixture(root);
     let mut reviews: Value =
         serde_json::from_slice(&fs::read(fixture("reports/postage-reviews.json")).unwrap())
             .unwrap();
@@ -107,14 +111,26 @@ fn cli(root: &Path, op: &str, live: bool) -> Command {
             .arg("--docker-socket")
             .arg(std::env::var("ALCHEMI_DOCKER_SOCKET").unwrap());
     } else if op == "repair" {
-        c.args([
-            "--sandbox-image",
-            &format!("sha256:{}", "0".repeat(64)),
-            "--docker-socket",
-            "/tmp/missing-suggestion.sock",
-        ]);
+        missing_runner(&mut c);
     }
     c
+}
+
+fn missing_runner(c: &mut Command) {
+    c.args([
+        "--sandbox-image",
+        &format!("sha256:{}", "0".repeat(64)),
+        "--docker-socket",
+        "/tmp/missing-suggestion.sock",
+    ]);
+}
+
+// The image is part of the snapshot ID even when no container can start.
+// Use the same absent runner for both sides of offline repair checks.
+fn pinned_preview(p: &Path) -> Value {
+    let mut c = cli(p, "audit", false);
+    missing_runner(&mut c);
+    report(c.arg("--suggestions"), 2)
 }
 
 fn run(c: &mut Command, code: i32) -> String {
@@ -131,7 +147,12 @@ fn run(c: &mut Command, code: i32) -> String {
         assert!(!text.contains(secret) && !err.contains(secret));
     }
     if !c.get_args().any(|v| v == "patch") {
-        assert!(!text.contains("return subtotal") && !text.contains("return 0 if"));
+        assert!(
+            !text.contains("const bulk")
+                && !text.contains("const shipping")
+                && !text.contains("return subtotal")
+                && !text.contains("return 0 if")
+        );
     }
     text
 }
@@ -204,8 +225,9 @@ fn listing_edits_preserves_existing_reports_and_excludes_ambiguous_or_ineligible
     let items = mixed["reviewInputs"]["suggestions"].as_array().unwrap();
     assert_eq!(items.len(), 2);
     assert_eq!(items[0]["commentId"], u64::MAX.to_string());
+    let pinned = pinned_preview(p);
     for id in ["501", "502", "503", "504", "505", "999"] {
-        assert!(run(repair(p, &mixed, id, false).args(["--format", "patch"]), 2).is_empty());
+        assert!(run(repair(p, &pinned, id, false).args(["--format", "patch"]), 2).is_empty());
     }
 }
 
@@ -213,7 +235,7 @@ fn listing_edits_preserves_existing_reports_and_excludes_ambiguous_or_ineligible
 fn both_pins_and_the_original_reviewed_blobs_are_required() {
     let (dir, mut data) = setup(false);
     let p = dir.path();
-    let first = audit(p, false);
+    let first = pinned_preview(p);
     for args in [
         vec![],
         vec!["--suggestion", "301"],
@@ -228,7 +250,7 @@ fn both_pins_and_the_original_reviewed_blobs_are_required() {
     data[0]["body"] = json!("```suggestion\n  return PRIVATE_CHANGED;\n```");
     fs::write(p.join("comments.json"), data.to_string()).unwrap();
     assert!(run(&mut repair(p, &first, "301", false), 2).is_empty());
-    let second = audit(p, false);
+    let second = pinned_preview(p);
     assert_ne!(first["reviewInputs"]["id"], second["reviewInputs"]["id"]);
     assert_eq!(first["snapshotId"], second["snapshotId"]);
     assert!(
@@ -318,10 +340,17 @@ fn offline_viewer_separates_an_unverified_edit_from_a_rejected_repair() {
         repair(p, &before, "302", true).args(["--format", "html"]),
         1,
     );
+    let combined = pricing();
+    let proof = audit(combined.path(), true);
+    let html = run(
+        pair(combined.path(), &proof).args(["--suggestion", "403", "--format", "html"]),
+        1,
+    );
     let site = tempdir().unwrap();
     let root = site.path();
     fs::write(root.join("index.html"), preview).unwrap();
     fs::write(root.join("repair.html"), after).unwrap();
+    fs::write(root.join("combined.html"), html).unwrap();
     let checks = json!({"version":1,"requirements":[{"id":"VIEW","title":"Review suggested edits","journeys":[
         {"page":"index.html","viewport":"mobile",
          "steps":[{"action":"fill","id":"query","value":"missing"},{"action":"click","id":"review-suggestions"}],
@@ -331,7 +360,11 @@ fn offline_viewer_separates_an_unverified_edit_from_a_rejected_repair() {
          "expect":[{"id":"headline","text":"Repair rejected"},{"id":"summary","text":"Showing 2 of 5 checks"}]},
         {"page":"repair.html","viewport":"desktop",
          "steps":[{"action":"click","id":"changes"},{"action":"click","id":"changes"}],
-         "expect":[{"id":"summary","text":"Showing 5 of 5 checks"}]}
+         "expect":[{"id":"summary","text":"Showing 5 of 5 checks"}]},
+        {"page":"combined.html","viewport":"mobile",
+         "steps":[{"action":"click","id":"changes"}],
+         "expect":[{"id":"headline","text":"Repair rejected"},{"id":"edit-401","text":"REQUIRED"},
+           {"id":"edit-403","text":"UNNECESSARY"},{"id":"summary","text":"Showing 2 of 5 checks"}]}
     ]}]});
     fs::write(root.join("alchemi.audit.json"), checks.to_string()).unwrap();
     let mut c = cmd(root, env!("CARGO_BIN_EXE_alchemi"));
@@ -345,4 +378,161 @@ fn offline_viewer_separates_an_unverified_edit_from_a_rejected_repair() {
         assert_eq!(j["overflowPx"], 0);
         assert_eq!(j["blockedRequests"], 0);
     }
+}
+
+fn pricing() -> TempDir {
+    let dir = copy("combined-reviews");
+    let p = dir.path();
+    let head = commit_fixture(p);
+    let data = fs::read_to_string(fixture("reports/pricing-reviews.json")).unwrap();
+    fs::write(
+        p.join("comments.json"),
+        data.replace(&"0".repeat(40), &head),
+    )
+    .unwrap();
+    dir
+}
+
+fn pair(root: &Path, before: &Value) -> Command {
+    let mut c = repair(root, before, "401", true);
+    c.args(["--suggestion", "402"]);
+    c
+}
+
+#[test]
+#[ignore = "uses the pinned Node image"]
+fn a_combined_patch_requires_both_repeated_omission_checks() {
+    let dir = pricing();
+    let p = dir.path();
+    let a = audit(p, true);
+    let r = report(&mut pair(p, &a), 0);
+    assert_eq!(r["mode"], "suggestions");
+    assert_eq!(r["verified"], true);
+    assert_eq!(r["attempts"][0]["confirmation"]["verdict"], "passed");
+    assert_eq!(
+        r["suggestions"],
+        json!(a["reviewInputs"]["suggestions"].as_array().unwrap()[..2])
+    );
+    for (i, key) in ["BULK case 1", "SHIP case 1"].iter().enumerate() {
+        let o = &r["omissions"][i];
+        assert_eq!(o["commentId"], r["suggestions"][i]["commentId"]);
+        assert_eq!(o["status"], "required");
+        assert_eq!(o["runs"][0], o["runs"][1]);
+        assert_eq!(o["runs"][0]["suiteId"], r["baseline"]["suiteId"]);
+        assert!(
+            o["runs"][0]["mismatches"]
+                .as_array()
+                .unwrap()
+                .contains(&json!(key))
+        );
+    }
+    let patch = run(
+        repair(p, &a, "402", true).args(["--suggestion", "401", "--format", "patch"]),
+        0,
+    );
+    assert_eq!(
+        alchemi_core::fingerprint([patch.as_str()]),
+        r["submissionId"]
+    );
+    fs::write(p.join("verified.patch"), patch).unwrap();
+    git(p, &["apply", "--check", "verified.patch"]);
+    let extra = |fmt: &str| {
+        run(
+            pair(p, &a).args(["--suggestion", "403", "--format", fmt]),
+            1,
+        )
+    };
+    let rejected: Value = serde_json::from_str(&extra("json")).unwrap();
+    assert_eq!(rejected["attempts"][0]["confirmation"]["verdict"], "passed");
+    assert_eq!(rejected["verified"], false);
+    assert_eq!(rejected["omissions"][2]["status"], "unnecessary");
+    assert!(extra("patch").is_empty());
+    assert!(git(p, &["diff", "HEAD"]).is_empty());
+}
+
+#[test]
+fn conflicting_repeated_unavailable_or_excessive_selections_stop_before_execution() {
+    let (dir, _) = setup(false);
+    let p = dir.path();
+    let a = pinned_preview(p);
+    for (more, reason) in [
+        (vec!["302"], "overlap"),
+        (vec!["301"], "repeated"),
+        (vec!["999"], "missing"),
+        (vec!["302", "303", "304", "305"], "one to four"),
+    ] {
+        let mut c = repair(p, &a, "301", false);
+        for id in more {
+            c.args(["--suggestion", id]);
+        }
+        let result = c.args(["--format", "patch"]).output().unwrap();
+        assert_eq!(result.status.code(), Some(2));
+        assert!(result.stdout.is_empty());
+        let err = String::from_utf8(result.stderr).unwrap();
+        assert!(err.contains(reason), "{err}");
+    }
+}
+
+#[test]
+#[ignore = "uses the pinned Node image"]
+fn a_crash_after_omission_cannot_justify_an_edit() {
+    let dir = pricing();
+    let root = dir.path();
+    let file = root.join("comments.json");
+    let comments = fs::read_to_string(&file)
+        .unwrap()
+        .replace("shipping = subtotal", "shipping = bulk || subtotal");
+    fs::write(file, comments).unwrap();
+    let a = audit(root, true);
+    let r = report(&mut pair(root, &a), 2);
+    assert_eq!(r["attempts"][0]["confirmation"]["verdict"], "passed");
+    assert_eq!(r["omissions"][0]["status"], "inconclusive");
+    assert_eq!(r["verdict"], "incomplete");
+    assert_eq!(r["verified"], false);
+    assert!(run(pair(root, &a).args(["--format", "patch"]), 2).is_empty());
+}
+
+#[test]
+#[ignore = "uses the pinned Node image"]
+fn edits_across_modules_can_also_restore_failing_project_tests() {
+    let dir = copy("combined-reviews");
+    let p = dir.path();
+    fs::write(p.join("src/quote.mjs"),"import { fee } from './fee.mjs';\nexport function quote(quantity) {\n  const price = quantity > 10 ? 4 : 5;\n  const subtotal = quantity * price;\n  return { subtotal, shipping: fee(subtotal) };\n}\n").unwrap();
+    fs::write(
+        p.join("src/fee.mjs"),
+        "export function fee(subtotal) {\n  return subtotal > 40 ? 0 : 5;\n}\n",
+    )
+    .unwrap();
+    let tests = p.join("test/quote.test.mjs");
+    let mut suite = fs::read_to_string(&tests).unwrap();
+    suite.push_str("test('boundary', () => assert.equal(quote(8).shipping, 0));\n");
+    fs::write(tests, suite).unwrap();
+    let head = commit_fixture(p);
+    let mut data: Value =
+        serde_json::from_slice(&fs::read(fixture("reports/pricing-reviews.json")).unwrap())
+            .unwrap();
+    data.as_array_mut().unwrap().truncate(2);
+    data[0]["commit_id"] = json!(head);
+    data[0]["line"] = json!(3);
+    data[1]["commit_id"] = json!(head);
+    data[1]["path"] = json!("src/fee.mjs");
+    data[1]["line"] = json!(2);
+    data[1]["body"] = json!("```suggestion\n  return subtotal >= 40 ? 0 : 5;\n```");
+    fs::write(p.join("comments.json"), data.to_string()).unwrap();
+    let a = audit(p, true);
+    let r = report(&mut pair(p, &a), 0);
+    assert_eq!(
+        r["attempts"][0]["files"],
+        json!(["src/fee.mjs", "src/quote.mjs"])
+    );
+    assert_eq!(r["baseline"]["checks"]["node:test"], "failed");
+    assert_eq!(
+        r["omissions"][1]["runs"][0]["checks"]["node:test"],
+        "failed"
+    );
+    assert_eq!(
+        r["omissions"][0]["runs"][0]["checks"]["node:test"],
+        "passed"
+    );
+    assert_eq!(r["verified"], true);
 }

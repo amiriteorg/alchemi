@@ -1,4 +1,4 @@
-//! Turn one current right-side range into an in-memory, reversible edit.
+//! Turn current right-side ranges into an in-memory, reversible edit.
 use super::{Files, edits};
 use alchemi_adapters::reports::Proposal;
 use alchemi_core::{audit::Suggestion, fingerprint};
@@ -23,8 +23,8 @@ fn replacement(source: &str, first: usize, last: usize, value: &str) -> Option<S
     (result != source).then_some(result)
 }
 
-pub(super) fn prepare(files: &Files, proposal: Proposal) -> Result<(Suggestion, String)> {
-    let path = proposal.file;
+fn prepare(files: &Files, proposal: &Proposal) -> Result<Suggestion> {
+    let path = proposal.file.clone();
     ensure!(edits::eligible(&path), "unsupported suggestion target");
     let source = files
         .get(&path)
@@ -32,15 +32,14 @@ pub(super) fn prepare(files: &Files, proposal: Proposal) -> Result<(Suggestion, 
     let text = replacement(source, proposal.line, proposal.end, &proposal.replacement)
         .context("unsupported or unchanged suggestion")?;
     let diff = edits::canonical(files, &Files::from([(path.clone(), text)]))?;
-    let item = Suggestion {
-        comment_id: proposal.id,
+    Ok(Suggestion {
+        comment_id: proposal.id.clone(),
         source: proposal.source,
         file: path,
         line: proposal.line,
         end_line: proposal.end,
         diff_id: fingerprint([diff.as_str()]),
-    };
-    Ok((item, diff))
+    })
 }
 
 pub(super) fn previews(files: &Files, items: Vec<Proposal>) -> Result<Vec<Suggestion>> {
@@ -53,11 +52,64 @@ pub(super) fn previews(files: &Files, items: Vec<Proposal>) -> Result<Vec<Sugges
                 .context("suggestion targets exceed 64 MiB combined")?;
         }
         // A non-applicable comment remains visible as an ordinary finding.
-        if let Ok((item, _)) = prepare(files, proposal) {
+        if let Ok(item) = prepare(files, &proposal) {
             previews.push(item);
         }
     }
     Ok(previews)
+}
+
+pub(super) struct Selection {
+    pub items: Vec<Suggestion>,
+    proposals: Vec<Proposal>,
+}
+
+impl Selection {
+    pub fn new(files: &Files, mut available: Vec<Proposal>, ids: &[u64]) -> Result<Self> {
+        ensure!(
+            (1..=4).contains(&ids.len()),
+            "select one to four suggestions"
+        );
+        let mut proposals = Vec::new();
+        let mut items = Vec::new();
+        for id in ids {
+            let key = id.to_string();
+            let index = available
+                .iter()
+                .position(|p| p.id == key)
+                .context("missing, unsupported or repeated suggestion")?;
+            let proposal = available.swap_remove(index);
+            items.push(prepare(files, &proposal)?);
+            proposals.push(proposal);
+        }
+        // Edit bottom-up so a multiline replacement cannot shift another range.
+        proposals.sort_by(|a, b| a.file.cmp(&b.file).then_with(|| b.line.cmp(&a.line)));
+        for pair in proposals.windows(2) {
+            ensure!(
+                pair[0].file != pair[1].file || pair[1].end < pair[0].line,
+                "suggestions overlap in the original file"
+            );
+        }
+        Ok(Self { items, proposals })
+    }
+
+    pub fn compose(&self, files: &Files, omit: Option<&str>) -> Result<Files> {
+        let mut changed = Files::new();
+        for p in &self.proposals {
+            if Some(p.id.as_str()) == omit {
+                continue;
+            }
+            let source = changed.get(&p.file).unwrap_or(&files[&p.file]);
+            let text = replacement(source, p.line, p.end, &p.replacement)
+                .context("could not combine selected suggestions")?;
+            changed.insert(p.file.clone(), text);
+        }
+        ensure!(
+            changed.iter().all(|(path, text)| text != &files[path]),
+            "suggestions cancel out"
+        );
+        Ok(changed)
+    }
 }
 
 #[cfg(test)]

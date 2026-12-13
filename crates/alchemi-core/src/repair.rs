@@ -254,6 +254,90 @@ impl VerifiedRepair {
     }
 }
 
+/// A fresh audit with exactly one selected comment omitted. Only stable
+/// comparisons count. A crash or budget failure cannot establish necessity.
+#[derive(Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Control {
+    pub snapshot_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub suite_id: Option<String>,
+    pub valid: bool,
+    pub checks: BTreeMap<&'static str, Status>,
+    pub failures: Vec<String>,
+    pub mismatches: Vec<String>,
+}
+
+impl Control {
+    pub fn collect(before: &Run, audit: &Audit) -> Self {
+        let run = Run::from_audit(audit);
+        let evidence = crate::challenge::Evidence::collect(audit);
+        let valid = !run.incomplete()
+            && run.suite_id == before.suite_id
+            && run.checks.keys().eq(before.checks.keys())
+            && audit.checks.iter().all(|check| {
+                check.status == Status::Passed
+                    || (check.is_test()
+                        && before.checks.get(check.name) == Some(&Status::Failed)
+                        && !evidence.mismatches.is_empty())
+            })
+            && run.outcomes.keys().eq(before.outcomes.keys())
+            && run.verdict
+                == if evidence.failures.is_empty() {
+                    "passed"
+                } else {
+                    "failed"
+                }
+            && evidence.prerequisites;
+        Self {
+            snapshot_id: run.snapshot_id,
+            suite_id: run.suite_id,
+            valid,
+            checks: run.checks,
+            failures: evidence.failures,
+            mismatches: evidence.mismatches,
+        }
+    }
+}
+
+#[derive(Serialize, PartialEq, Debug)]
+#[serde(rename_all = "lowercase")]
+pub enum Contribution {
+    Required,
+    Unnecessary,
+    Inconclusive,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Omission {
+    pub comment_id: String,
+    pub runs: [Control; 2],
+    pub status: Contribution,
+}
+
+impl Omission {
+    pub fn assess(comment_id: String, runs: [Control; 2], original: &[String]) -> Self {
+        let [a, b] = &runs;
+        let status = if a != b
+            || !a.valid
+            || a.failures != a.mismatches
+            || !a.mismatches.iter().all(|key| original.contains(key))
+        {
+            Contribution::Inconclusive
+        } else if a.mismatches.is_empty() {
+            Contribution::Unnecessary
+        } else {
+            Contribution::Required
+        };
+        Self {
+            comment_id,
+            runs,
+            status,
+        }
+    }
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Report {
@@ -264,6 +348,12 @@ pub struct Report {
     pub review_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub suggestion: Option<crate::audit::Suggestion>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub suggestions: Vec<crate::audit::Suggestion>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub original_mismatches: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub omissions: Vec<Omission>,
     pub baseline: Run,
     pub mode: &'static str,
     pub attempts: Vec<Attempt>,
@@ -275,6 +365,36 @@ pub struct Report {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_a_repeated_original_mismatch_can_support_an_edit() {
+        let control = |key: &str| Control {
+            snapshot_id: "omission".into(),
+            suite_id: None,
+            checks: BTreeMap::new(),
+            valid: true,
+            failures: vec![key.into()],
+            mismatches: vec![key.into()],
+        };
+        let assess = |a, b| Omission::assess("42".into(), [a, b], &["boundary".into()]).status;
+        assert_eq!(
+            assess(control("boundary"), control("boundary")),
+            Contribution::Required
+        );
+        assert_eq!(
+            assess(control("other"), control("other")),
+            Contribution::Inconclusive
+        );
+        assert_eq!(
+            assess(control("boundary"), control("other")),
+            Contribution::Inconclusive
+        );
+        let mut missed = control("boundary");
+        missed.mismatches.clear();
+        let mut again = control("boundary");
+        again.mismatches.clear();
+        assert_eq!(assess(missed, again), Contribution::Inconclusive);
+    }
+
     #[test]
     fn green_requires_identical_suite_and_fresh_input() {
         let make = |snapshot: &str| Run {
