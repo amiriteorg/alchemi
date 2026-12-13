@@ -88,6 +88,10 @@ For workload scaling changes, run `make check-scaling` with the Node and Python 
 local socket and locked MCP dependencies. See [ADR 0010](docs/decisions/0010-workload-scaling.md).
 For [acceptance checklist](docs/decisions/0011-acceptance-checklists.md) changes, run
 `make check-checklist` with the same dependencies as scaling. Keep checklist examples additive.
+For [OpenAPI example imports](docs/decisions/0028-openapi-examples.md), run
+`cargo test --locked -p alchemi-cli --test openapi`, `make check-openapi` and `make check-browser`
+with Node, Python and browser images, local socket and locked MCP dependencies. Keep examples
+additive and unsupported operations unverified. Never fetch server URLs or remote references.
 For [HTTP scenario](docs/decisions/0012-http-scenarios.md) changes, run `make check-api` with
 the same dependencies as scaling. Keep the listener and client on disposable container loopback.
 For [README promises](docs/decisions/0025-readme-promises.md), run `make check-examples`,

@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "runtime": "python",
+  "pythonTests": "unittest",
+  "requirements": [
+    {"id":"SMALL","title":"Small orders pay five credits","cases":[
+      {"module":"quote.py","export":"fee","args":[1],"expect":5}
+    ]}
+  ]
+}

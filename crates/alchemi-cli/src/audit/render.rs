@@ -173,6 +173,17 @@ fn text(out: &mut impl Write, a: &Audit) -> io::Result<()> {
             &list.id[..12]
         )?;
     }
+    if let Some(doc) = &a.openapi {
+        let covered = doc.entries.iter().filter(|e| e.gap.is_none()).count();
+        let requests = doc.entries.iter().map(|e| e.examples).sum();
+        writeln!(
+            out,
+            "\nOpenAPI   {covered} of {} operations with examples   {}   {}",
+            doc.entries.len(),
+            count(requests, "request"),
+            &doc.id[..12]
+        )?;
+    }
     if let Some(docs) = &a.examples {
         let promises: Vec<_> = docs
             .entries
@@ -235,7 +246,16 @@ fn text(out: &mut impl Write, a: &Audit) -> io::Result<()> {
                 count(lines.len(), "additional example")
             )?;
         }
-        if let Some(e) = block.filter(|e| e.promise_line.is_some() && e.example_lines.is_empty()) {
+        let gap = a
+            .openapi
+            .as_ref()
+            .and_then(|doc| doc.entries.iter().find(|e| e.requirement_id == r.id))
+            .and_then(|e| e.gap);
+        if let Some(message) = gap {
+            writeln!(out, "  {message}")?;
+        } else if let Some(e) =
+            block.filter(|e| e.promise_line.is_some() && e.example_lines.is_empty())
+        {
             if let Some(line) = e.unsupported_line {
                 writeln!(
                     out,

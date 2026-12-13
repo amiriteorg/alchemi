@@ -387,6 +387,7 @@ pub(super) fn prepare(args: Selection) -> Result<Experiment> {
         contract,
         checklist,
         examples,
+        openapi,
     } = spec::load(
         &root,
         args.spec.as_deref(),
@@ -408,6 +409,7 @@ pub(super) fn prepare(args: Selection) -> Result<Experiment> {
         spec_path: args.spec,
         documents: args.documents,
         examples,
+        openapi,
         checklist_path: args.checklist,
         checklist,
         brief_path: None,

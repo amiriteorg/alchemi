@@ -427,6 +427,8 @@ pub struct Audit {
     pub checklist: Option<Checklist>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub examples: Option<Examples>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub openapi: Option<crate::api::OpenApi>,
     pub verdict: &'static str,
     pub summary: Summary,
     pub checks: Vec<Check>,

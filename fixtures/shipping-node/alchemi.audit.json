@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "nodeTests": {"minTests": 2},
+  "requirements": [
+    {"id":"SMALL","title":"Small orders pay five credits","cases":[
+      {"module":"src/quote.mjs","export":"fee","args":[1],"expect":5}
+    ]}
+  ]
+}

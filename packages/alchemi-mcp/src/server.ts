@@ -14,7 +14,7 @@ import { consistentStrength, strengthReport } from "./strengthen.js";
 import { challengeLimit, challengeReport, consistentChallenge, reviewContext, type ReviewContext } from "./challenge.js";
 import type { Measurements } from "./scaling.js";
 import { consistentRepair, repairReport } from "./repair.js";
-import { apiOutcomes, tableOutcomes, auditReport, consistentChecks, consistentReviews, type Suite } from "./audit.js";
+import { apiOutcomes, tableOutcomes, auditReport, consistentChecks, consistentOpenApi, consistentReviews, type Suite } from "./audit.js";
 
 const { values } = parseArgs({
   options: { root: { type: "string" }, binary: { type: "string" },
@@ -32,6 +32,8 @@ const { values } = parseArgs({
     "audit-review-id": { type: "string" },
     "audit-github-reviews": { type: "string" },
     "audit-checklist": { type: "string" },
+    "audit-openapi": { type: "string" },
+    "audit-handler": { type: "string" },
     "audit-examples": { type: "string" },
     "audit-promises": { type: "boolean" },
     "audit-spec": { type: "string" }, "sandbox-image": { type: "string" }, "docker-socket": { type: "string" } },
@@ -78,7 +80,20 @@ if (auditExamples !== undefined && (!isAbsolute(auditExamples) || !auditSpec)) {
   console.error("Supply --audit-spec and an absolute path for --audit-examples.");
   process.exit(2);
 }
+const openapi = values["audit-openapi"];
+const handler = values["audit-handler"];
+if (openapi !== undefined || handler !== undefined) {
+  const parts = handler?.split(":");
+  if (!auditSpec || !openapi || !isAbsolute(openapi) || !parts || parts.length !== 2 ||
+      !parts[0] || parts[0].length > 4096 || parts[0].split("/").some(p=>!p || p.startsWith(".")) ||
+      /[\\\x00-\x1f]/.test(parts[0]) || !/\.(?:[cm]?[jt]s|py)$/.test(parts[0]) ||
+      !/^[a-zA-Z0-9_$]{1,128}$/.test(parts[1]!) || values["compare-against"] !== undefined) {
+    console.error("Supply --audit-spec, an absolute --audit-openapi file and --audit-handler MODULE:EXPORT. Keep function comparisons separate.");
+    process.exit(2);
+  }
+}
 const documentArgs = [
+  ...(openapi && handler ? ["--openapi",openapi,"--handler",handler] : []),
   ...(auditChecklist ? ["--checklist", auditChecklist] : []),
   ...(auditExamples ? ["--examples", auditExamples] : []),
   ...(auditPromises ? ["--promises"] : []),
@@ -312,6 +327,7 @@ server.registerTool("alchemi_audit", {
   description: "Review repository requirements, tests, findings and change impact against HEAD. " +
     (imports ? "Includes operator-supplied review evidence and lines flagged by multiple sources. " : "") +
     (auditSpec ? "Checks declared rejection classes without exposing exception messages. " : "") +
+    (openapi ? "Replays supported OpenAPI examples and identifies coverage gaps by operation line. " : "") +
     (auditPromises ? "Requires examples for each recognized feature bullet. " : "") +
     (snyk ? "Includes offline Snyk npm findings and lockfile coverage. " : "") +
     (auditExamples ? "Checks documented calls and identifies unsupported examples by line. " : "") +
@@ -329,6 +345,7 @@ server.registerTool("alchemi_audit", {
   if ((reviewId && result.reviewInputs?.id !== reviewId) ||
       !consistentDependencies(result, snyk ? snykScope : undefined, snykId) ||
       !consistentReviews(result, sarif.length, github !== undefined, integrity) ||
+      Boolean(result.openapi) !== Boolean(openapi) || !consistentOpenApi(result,handler) ||
       Boolean(result.examples) !== Boolean(auditExamples) ||
       Boolean(result.examples?.entries.some(e => e.promiseLine !== undefined)) !== auditPromises ||
       Boolean(result.checklist) !== Boolean(auditChecklist) || !consistentChecks(result) || code !== expectedCode || result.image !== expectedImage ||

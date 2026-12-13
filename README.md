@@ -17,6 +17,7 @@ The default scan checks JavaScript, TypeScript, JSX, and TSX locally with Tree-s
 | Correct return values but corrupted caller data | [Check for changes to arguments](#check-for-changes-to-arguments) and verify a fix. |
 | Correct examples but fragile behavior | [Check equivalent inputs](#check-equivalent-inputs) by reordering, repeating or swapping values. |
 | Pricing, eligibility or delivery rules | [Check every input combination](#check-every-input-combination) in a decision table. |
+| An OpenAPI 3 JSON document | [Replay documented requests](#replay-openapi-examples) against a local handler and review operations without usable examples. |
 | A running behavior to verify | Check [HTTP scenarios](#check-an-http-api), [browser journeys](#check-behavior-in-a-browser) and [performance as input grows](#check-performance-as-input-grows). |
 | An AI rewrite of a working project | [Compare outputs](#compare-a-rewrite-with-a-working-version) on supplied examples and generated edge cases, then [check for slowdowns](#check-for-slowdowns-in-a-rewrite). |
 | An npm test script that exits successfully | [Verify Node test collection](#verify-node-test-collection) and catch skipped or missing tests. |
@@ -662,6 +663,59 @@ Add an `api` array to a requirement. Each entry describes one scenario.
   `CART api 1 step 3`. MCP uses the same contract with its existing operator
   opt-in. See [HTTP isolation and limits](docs/decisions/0012-http-scenarios.md).
 
+### Replay OpenAPI examples
+
+The [shipping API](fixtures/reports/shipping.openapi.json) promises free shipping
+for four items. Both [Node tests](fixtures/shipping-node/test/quote.test.mjs)
+pass. The handler returns HTTP 200 but charges shipping at exactly four items.
+Use the [local Node image and socket](#run-examples) to see the failed JSON
+check, then verify the boundary fix in memory.
+
+```sh
+shipping_audit_api() {
+  ./target/release/alchemi "$1" fixtures/shipping-node \
+    --openapi fixtures/reports/shipping.openapi.json --handler src/quote.mjs:handler \
+    --sandbox-image "$ALCHEMI_SANDBOX_IMAGE" --docker-socket "$ALCHEMI_DOCKER_SOCKET" \
+    --format "$2"
+}
+shipping_audit_api audit html > shipping-api.html
+shipping_audit_api repair patch > shipping-api.patch
+```
+
+The audit exits **1**. Open the report and choose **View operations**.
+The first POST example fails on the response body. The second matches
+the documented 422 response. The GET checks a path and query parameter.
+The repair verifies the change twice before emitting the patch. The
+[Python WSGI version](fixtures/shipping-python) passes the same examples.
+
+```sh
+./target/release/alchemi audit fixtures/shipping-python \
+  --openapi fixtures/reports/shipping.openapi.json --handler quote.py:application \
+  --sandbox-image "$ALCHEMI_PYTHON_IMAGE" --docker-socket "$ALCHEMI_DOCKER_SOCKET"
+```
+
+- Supply a local [OpenAPI 3.0 or 3.1 JSON document](https://spec.openapis.org/oas/v3.1.1.html)
+  and a repository-relative handler. Alchemi adds these requirements to the
+  selected contract. With no JSON contract, it can start from the document
+  alone. The handler extension then selects Node or Python.
+- Give JSON media types and scalar path or query parameters an explicit
+  `example`. For several requests, use named `examples` with matching names
+  on the response side. Matching by name is an Alchemi convention. Each
+  example runs in a fresh container. Use [HTTP scenarios](#check-an-http-api)
+  when requests need to share state.
+- An operation with missing, ambiguous or unsupported examples stays
+  unverified. Choose **Review gaps** to find the operation lines. The report
+  counts operations with examples separately from actual passes. It shows
+  source lines, status codes and mismatch categories while omitting routes
+  and payloads. A static preview cannot pass.
+- Pass the same options to `repair`, `challenge` or `strengthen` with
+  `--snapshot ID` from the last executed audit. A changed document invalidates
+  the ID. Keep `--draft`, expanded contracts and test patches private because
+  they can contain inputs and expected responses.
+- Alchemi ignores server URLs, never retrieves remote references and
+  does not validate schemas or infer answers from types.
+  See [example pairing and limits](docs/decisions/0028-openapi-examples.md).
+
 ### Check behavior in a browser
 
 The [ticket counter](fixtures/audit-browser) gets the price right when called as a function. Its form still shows the initial total after the customer changes the quantity. On a phone, the page also extends 130 CSS pixels past the viewport. The [example contract](fixtures/audit-browser/alchemi.audit.json) checks all three behaviors.
@@ -1184,6 +1238,11 @@ Ask your agent to **audit the project, explain which requirements lack evidence 
 
 The audit tool returns IDs in place of free-form requirement titles. Paths, export names, numeric mismatches and diagnostic metadata may reach your coding client. The server rejects reports over 1 MiB or 200 findings. Use the CLI for larger reports.
 
+To [replay OpenAPI examples](#replay-openapi-examples), supply
+`--audit-openapi /absolute/path/to/api.json --audit-handler src/quote.mjs:handler`
+alongside `--audit-spec`. These startup settings also apply to enabled repair,
+challenge and test generation tools. Use a separate session for function comparisons.
+
 For [npm dependency evidence](#check-snyk-dependency-paths), use
 `--audit-snyk /absolute/path/to/export.json`. Add `--audit-snyk-scope all` for
 every inventoried npm lockfile or keep the default `listed`. An optional
@@ -1560,6 +1619,7 @@ make check-rejections   # requires Node and Python images, socket and locked MCP
 make check-invariants   # requires Node and Python images, the socket and locked MCP dependencies
 make check-inputs       # requires Node and Python images, the socket and locked MCP dependencies
 make check-examples     # requires Node and Python images, the socket and locked MCP dependencies
+make check-openapi      # requires Node and Python images, the socket and locked MCP dependencies
 make check-api          # requires Node and Python images, the socket and locked MCP dependencies
 make check-checklist    # requires Node and Python images, the socket and locked MCP dependencies
 make check-scaling      # requires Node and Python images, the socket and locked MCP dependencies

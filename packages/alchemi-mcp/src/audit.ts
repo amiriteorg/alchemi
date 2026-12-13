@@ -89,6 +89,23 @@ export const auditReport = z.object({
   }).optional(),
   checklist: checklist.optional(),
   examples: examples.optional(),
+  openapi: z.strictObject({
+    id: z.string().regex(/^[a-f0-9]{64}$/),
+    entries: z.array(z.strictObject({
+      requirementId, pathIndex: line.max(100), line: line.max(2097152),
+      method: z.enum(["GET","POST","PUT","PATCH","DELETE","HEAD","OPTIONS","TRACE"]),
+      examples: count.max(32), gap: z.enum([
+        "Supply explicit JSON or scalar parameter examples.",
+        "Provide a JSON example for every response or one bodyless status.",
+        "Pair distinct request and response examples by matching names.",
+        "Use simple scalar path parameters or form query parameters.",
+        "Inline the example or use a direct local component reference.",
+        "Reduce the number or size of examples in this operation.",
+        "Use a supported HTTP method for replay.",
+        "Use a self-contained operation without authentication or callbacks.",
+      ]).optional(),
+    })).min(1).max(100),
+  }).optional(),
   summary: z.object({ sourceFiles: count, testFiles: count, browserAssets: count.optional(), passed: count, failed: count,
     unverified: count, blockers: count }),
   requirements: z.array(z.object({
@@ -214,9 +231,34 @@ function consistentError(report: Audit, c: Audit["requirements"][number]["cases"
     c.status === (observed === expected && c.inputCheck?.status !== "failed" ? "passed" : "failed");
 }
 
+// Imported requirements are appended in path and method order. Every example
+// runs in a fresh scenario. An operation with a gap cannot carry observations.
+export function consistentOpenApi(report: Audit, handler?: string): boolean {
+  if (!report.openapi) return handler === undefined;
+  const entries = report.openapi.entries;
+  if (entries.length > report.requirements.length) return false;
+  const claims = report.requirements.slice(-entries.length);
+  let path = 0, method = "";
+  for (const [i,e] of entries.entries()) {
+    const r = claims[i]!;
+    if (e.pathIndex < path || e.pathIndex > path+1 || (e.pathIndex===path && method>=e.method) ||
+        e.requirementId !== "OAS-"+e.pathIndex+"-"+e.method || r.id !== e.requirementId ||
+        r.cases.length || r.table || r.invariants || r.journeys?.length ||
+        (r.api?.length ?? 0) !== e.examples || !!e.gap !== !e.examples ||
+        (e.gap && r.status !== "unverified")) return false;
+    for (const s of r.api ?? []) {
+      handler ??= s.module+":"+s.export;
+      if (s.module+":"+s.export !== handler || s.steps.length !== 1 || s.steps[0]!.method !== e.method) return false;
+    }
+    path = e.pathIndex;
+    method = e.method;
+  }
+  return true;
+}
+
 export function consistentChecks(report: z.infer<typeof auditReport>): boolean {
   if (new Set(report.requirements.map(r => r.id)).size !== report.requirements.length ||
-      !consistentChecklist(report) || !consistentExamples(report)) return false;
+      !consistentChecklist(report) || !consistentExamples(report) || !consistentOpenApi(report)) return false;
   const counts = { passed: 0, failed: 0, unverified: 0 };
   let slots = 0;
   for (const r of report.requirements) {

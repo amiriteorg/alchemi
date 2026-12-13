@@ -14,16 +14,29 @@ pub struct Loaded {
     pub contract: &'static str,
     pub checklist: Option<Checklist>,
     pub examples: Option<Examples>,
+    pub openapi: Option<alchemi_core::api::OpenApi>,
 }
 
 #[derive(Clone, clap::Args)]
-pub(super) struct Documents {
+pub(super) struct Markdown {
     /// Check literal calls in JavaScript, TypeScript or Python Markdown fences.
     #[arg(long)]
     pub examples: Option<PathBuf>,
     /// Require feature bullets in README.md (or --examples FILE) and check their indented examples.
     #[arg(long)]
     pub promises: bool,
+}
+
+#[derive(Clone, clap::Args)]
+pub(super) struct Documents {
+    #[command(flatten)]
+    pub markdown: Markdown,
+    /// Replay documented examples from a local OpenAPI 3.0/3.1 JSON file.
+    #[arg(long, requires = "handler")]
+    pub openapi: Option<PathBuf>,
+    /// Local Node HTTP or Python WSGI export for OpenAPI examples.
+    #[arg(long, requires = "openapi", value_name = "MODULE:EXPORT")]
+    pub handler: Option<String>,
 }
 
 pub fn load(
@@ -36,11 +49,13 @@ pub fn load(
 ) -> Result<Loaded> {
     let readme = root.join("README.md");
     let examples = documents
+        .markdown
         .examples
         .as_deref()
-        .or(documents.promises.then_some(readme.as_path()));
+        .or(documents.markdown.promises.then_some(readme.as_path()));
     super::validate_spec_path(root, checklist)?;
     super::validate_spec_path(root, examples)?;
+    super::validate_spec_path(root, documents.openapi.as_deref())?;
     let default = root.join("alchemi.audit.json");
     let (mut contract, origin) = if let Some(path) =
         spec.or((!draft && brief.is_none() && default.try_exists()?).then_some(default.as_path()))
@@ -65,6 +80,8 @@ pub fn load(
         (extract(""), "checklist")
     } else if examples.is_some() {
         (extract(""), "examples")
+    } else if documents.openapi.is_some() && brief.is_none() {
+        (extract(""), "openapi")
     } else {
         let text = if brief.is_some() || readme.try_exists()? {
             sources::read(brief.unwrap_or(&readme)).context("cannot read project brief")?
@@ -91,9 +108,33 @@ pub fn load(
             let infer = origin == "examples"
                 || (origin == "checklist"
                     && contract.requirements.iter().all(|r| r.cases.is_empty()));
-            merge_examples(&mut contract, &text, infer, documents.promises)
+            merge_examples(&mut contract, &text, infer, documents.markdown.promises)
         })
         .transpose()?;
+    let openapi = if let Some(path) = &documents.openapi {
+        let (module, export) = documents
+            .handler
+            .as_deref()
+            .and_then(|v| v.split_once(':'))
+            .context("expected --handler MODULE:EXPORT")?;
+        if origin == "openapi"
+            || (matches!(origin, "examples" | "checklist" | "draft")
+                && contract.requirements.iter().all(|r| r.cases.is_empty()))
+        {
+            contract.runtime = if module.ends_with(".py") {
+                Runtime::Python
+            } else {
+                Runtime::Node
+            };
+        }
+        validate_target(contract.runtime, module, export)?;
+        let text = sources::read(path).context("cannot read OpenAPI document")?;
+        let (trace, requirements) = alchemi_adapters::openapi::document(&text, module, export)?;
+        contract.requirements.extend(requirements);
+        Some(trace)
+    } else {
+        None
+    };
     validate(&contract)?;
     super::table::check_conflicts(&contract)?;
     Ok(Loaded {
@@ -101,6 +142,7 @@ pub fn load(
         contract: origin,
         checklist: trace,
         examples,
+        openapi,
     })
 }
 

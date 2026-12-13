@@ -257,6 +257,7 @@ struct Project {
     brief_path: Option<PathBuf>,
     documents: spec::Documents,
     examples: Option<Examples>,
+    openapi: Option<alchemi_core::api::OpenApi>,
     checklist_path: Option<PathBuf>,
     checklist: Option<Checklist>,
 }
@@ -313,6 +314,7 @@ impl Project {
             .into_iter()
             .chain(trace.as_deref())
             .chain(docs.as_deref())
+            .chain(self.openapi.as_ref().map(|api| api.id.as_str()))
             .chain(files.iter().flat_map(|(k, v)| [k.as_str(), v.as_str()])),
         );
         Ok(snapshot_id)
@@ -324,6 +326,7 @@ impl Project {
             contract: origin,
             checklist,
             examples,
+            openapi,
         } = spec::load(
             &self.root,
             self.spec_path.as_deref(),
@@ -336,6 +339,7 @@ impl Project {
             origin == self.contract
                 && checklist == self.checklist
                 && examples == self.examples
+                && openapi == self.openapi
                 && serde_json::to_string(&current)? == serde_json::to_string(&self.spec)?
                 && sources::config(&self.root)?.disabled_rules == self.config.disabled_rules
                 && snapshot(
@@ -596,6 +600,7 @@ impl Project {
             contract: self.contract,
             checklist: self.checklist.clone(),
             examples: self.examples.clone(),
+            openapi: self.openapi.clone(),
             review_inputs: None,
             snyk_inputs: None,
             external_analyzers,
@@ -618,6 +623,7 @@ pub fn run(args: Args) -> Result<ExitCode> {
         contract,
         checklist,
         examples,
+        openapi,
     } = spec::load(
         &root,
         args.spec.as_deref(),
@@ -649,6 +655,7 @@ pub fn run(args: Args) -> Result<ExitCode> {
         spec_path: args.spec,
         documents: args.documents,
         examples,
+        openapi,
         checklist_path: args.checklist,
         checklist,
         brief_path: args.brief,
@@ -677,7 +684,10 @@ pub fn run(args: Args) -> Result<ExitCode> {
         "diagnostic references a missing, excluded or symlinked file"
     );
     let mut report = project.evaluate(&files, changed, issues, external_analyzers)?;
-    if project.runner.is_some() || inputs.as_ref().is_some_and(|i| i.sarif_integrity.is_some()) {
+    if project.runner.is_some()
+        || project.openapi.is_some()
+        || inputs.as_ref().is_some_and(|i| i.sarif_integrity.is_some())
+    {
         project.check_fresh(&files)?;
     }
     args.analyzers.reviews.check_imports(root, &inputs)?;

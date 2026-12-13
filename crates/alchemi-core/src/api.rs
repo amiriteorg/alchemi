@@ -98,3 +98,22 @@ impl StepResult {
 pub fn key(id: &str, scenario: usize, step: usize) -> String {
     format!("{id} api {} step {}", scenario + 1, step + 1)
 }
+
+/// Source order is defined by sorted path keys, never by raw route names in evidence.
+#[derive(Clone, PartialEq, Eq, Serialize)]
+pub struct OpenApi {
+    pub id: String,
+    pub entries: Vec<Operation>,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Operation {
+    pub requirement_id: String,
+    pub path_index: usize,
+    pub line: usize,
+    pub method: &'static str,
+    pub examples: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gap: Option<&'static str>,
+}

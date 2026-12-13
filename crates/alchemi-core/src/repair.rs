@@ -313,6 +313,7 @@ mod tests {
                 external_analyzers: vec![],
                 checklist: None,
                 examples: None,
+                openapi: None,
                 contract: "external",
                 verdict: if passed { "passed" } else { "failed" },
                 summary: Summary {

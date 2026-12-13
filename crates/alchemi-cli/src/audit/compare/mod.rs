@@ -29,7 +29,7 @@ pub struct Args {
     #[arg(long)]
     checklist: Option<PathBuf>,
     #[command(flatten)]
-    documents: spec::Documents,
+    documents: spec::Markdown,
     /// Require this candidate audit snapshot.
     #[arg(long)]
     snapshot: Option<String>,
@@ -70,12 +70,17 @@ struct Side {
 impl Side {
     fn load(root: PathBuf, args: &Args, expected: Option<&str>) -> Result<Self> {
         validate_spec_path(&root, args.spec.as_deref())?;
+        let documents = spec::Documents {
+            markdown: args.documents.clone(),
+            openapi: None,
+            handler: None,
+        };
         let loaded = spec::load(
             &root,
             args.spec.as_deref(),
             None,
             args.checklist.as_deref(),
-            &args.documents,
+            &documents,
             false,
         )?;
         let project = Project {
@@ -91,8 +96,9 @@ impl Side {
             brief_path: None,
             checklist_path: args.checklist.clone(),
             checklist: loaded.checklist,
-            documents: args.documents.clone(),
+            documents,
             examples: loaded.examples,
+            openapi: loaded.openapi,
         };
         let files = snapshot(
             &project.root,

@@ -2,6 +2,7 @@
 pub mod challenge;
 mod distinct;
 pub mod examples;
+pub mod openapi;
 pub mod python;
 pub mod repair;
 pub mod reports;

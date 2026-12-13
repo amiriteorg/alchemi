@@ -28,12 +28,25 @@
   .rejection div+div{padding:9px 0 0;border:0;border-top:1px solid var(--line)}
 }
 @media print{.rejection{break-inside:avoid}}
-#dependencies:not([hidden]){grid-column:1/-1;border-top:1px solid var(--rim);padding-top:16px;display:flex;align-items:center;gap:8px 18px;flex-wrap:wrap}
-#dependencies strong{font-size:15px;letter-spacing:-.02em}
-#dependencies span{flex:1 1 235px;font-size:14px;color:var(--quiet)}
-#dependencies button{min-height:44px;font-size:14px;border-radius:22px}
-#dependencies button:hover{border-color:var(--gold)}
-#dependencies .partial{color:var(--gold)}
+.review-strip:not([hidden]){grid-column:1/-1;border-top:1px solid var(--rim);padding-top:16px;display:flex;align-items:center;gap:8px 18px;flex-wrap:wrap}
+.review-strip strong{font-size:15px;letter-spacing:-.02em}
+.review-strip span{flex:1 1 235px;font-size:14px;color:var(--quiet)}
+.review-strip button{min-height:44px;font-size:14px;border-radius:22px}
+.review-strip button:hover{border-color:var(--gold)}
+.review-strip .partial{color:var(--gold)}
+.review-strip button[aria-pressed=true]{border-color:currentColor}
+.operation{margin:14px 0 0;list-style:none;border:1px solid var(--line);border-radius:14px;background:var(--well);padding:0;overflow:hidden}
+.operation li{display:grid;grid-template-columns:32px 1fr 1fr auto;align-items:center;gap:6px 12px;padding:12px 15px;font-size:14px}
+.operation li+li{border-top:1px solid var(--line)}
+.operation small{display:block;color:var(--quiet)}
+.operation .failed strong{color:var(--red)}
+.operation li>p{margin:0;grid-column:2/-1}
+.operation .tag{justify-self:end}
+@media(max-width:600px){
+  .operation li{grid-template-columns:1fr 1fr;padding:12px}
+  .operation .tag{grid-row:1;grid-column:2}
+  .operation li>p{grid-column:1/-1}
+}
 .packages{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-top:12px}
 .packages code{padding:4px 9px;border-radius:8px;background:var(--well);border:1px solid var(--line);font-size:13px}
 .packages strong{font-size:14px;margin-right:4px}
@@ -41,8 +54,8 @@
 #lockfiles summary{display:flex;align-items:center;justify-content:space-between;font-weight:550;gap:12px}
 #lockfiles .missing{color:var(--gold)}
 #lockfiles code{user-select:all}
-@media(max-width:500px){#dependencies button{width:100%;margin-top:4px}}
-@media print{#dependencies button{display:none}}
+@media(max-width:500px){.review-strip button{width:100%;margin-top:4px}}
+@media print{.review-strip button{display:none}}
 #coverage{grid-column:1/-1;border-top:1px solid var(--rim);padding-top:18px;display:flex;align-items:center;gap:14px 20px;flex-wrap:wrap}
 #coverage[hidden]{display:none}
 #coverage h2{margin:0;font-size:16px;letter-spacing:-.02em}
@@ -158,7 +171,8 @@ details.imported{padding-block:12px}
 <section class="hero">
 <div><div class="eyebrow" id="verdict"></div><h1 id="project"></h1><p id="scope"></p></div>
 <div class="stats" id="stats"><div class="eyebrow">Requirements</div></div>
-<div id="dependencies" hidden></div>
+<div id="dependencies" class="review-strip" hidden></div>
+<div id="openapi" class="review-strip" hidden></div>
 <section id="coverage" aria-label="Promise coverage" hidden></section>
 </section>
 <section id="checklist" aria-label="Acceptance checklist" hidden></section>
@@ -316,6 +330,50 @@ function checklistView() {
   }
   panel.hidden=false;
 }
+const operations=new Map(report.openapi?.entries.map(e=>[e.requirementId,e]));
+const omissions=new Set([...operations.keys()].filter(id=>operations.get(id).gap));
+function operationCoverage(){
+  if(!operations.size)return;
+  const panel=byId("openapi");
+  const covered=operations.size-omissions.size;
+  const total=[...operations.values()].reduce((sum,e)=>sum+e.examples,0);
+  const label=covered+" of "+count(operations.size,"operation")+" with examples · "+count(total,"request");
+  panel.append(el("strong","OpenAPI"),el("span",label,omissions.size?"partial":""));
+  function control(value,text){
+    const button=el("button",text);
+    button.id="review-"+value;
+    button.value=value;
+    button.setAttribute("aria-controls","content");
+    button.onclick=()=>{
+      select(0,button.getAttribute("aria-pressed")==="true"?"":value);
+      statusFilter.focus({preventScroll:true});
+      byId("toolbar").scrollIntoView({block:"start"});
+    };
+    panel.append(button);
+  }
+  if(omissions.size)control("omissions","Review "+count(omissions.size,"gap"));
+  if(covered)control("openapi","View operations");
+  panel.hidden=false;
+}
+const mismatchLabels={status:"HTTP status",json:"JSON body",contentType:"Content-Type",empty:"unexpected body"};
+function operationView(scenarios){
+  const list=el("ol",null,"operation");
+  list.setAttribute("aria-label","Documented requests");
+  for(const [index,s] of scenarios.entries()){
+    const step=s.steps[0], row=el("li",null,step.status);
+    const expected=el("div"),observed=el("div");
+    expected.append(el("small","Expected"),el("span",step.expectedStatus+(step.expectsJson?" · JSON":" · empty")));
+    observed.append(el("small","Observed"),el("span",step.actualStatus===null?(image?"No result":"Not run"):step.actualStatus+" · "+step.elapsedMs+" ms"));
+    row.append(el("code","#"+(index+1)),expected,observed,tag(step.status));
+    if(step.mismatches.length){
+      const reason=el("p");
+      reason.append(el("strong","Mismatch · "+step.mismatches.map(k=>mismatchLabels[k]).join(", ")));
+      row.append(reason);
+    }else if(step.status==="unverified")row.append(hint(s.evidence));
+    list.append(row);
+  }
+  return list;
+}
 function apiView(s,index) {
   const panel=el("div",null,"case "+s.status), header=el("div",null,"row");
   header.append(el("code","API "+(index+1)+"  /  "+s.module+"  /  "+s.export),tag(s.status));
@@ -333,7 +391,7 @@ function apiView(s,index) {
     };
     stats.append(button);
   }
-  const labels={status:"HTTP status",json:"JSON body",contentType:"Content-Type",empty:"unexpected body"};
+  const labels=mismatchLabels;
   s.steps.forEach((step,i)=>{
     const row=el("li",null,step.status), body=el("div");
     const expected="Expected "+step.expectedStatus+(step.expectsJson?" · JSON":" · empty body");
@@ -420,7 +478,8 @@ function rejection(row,c,id){
 function claim(r) {
   const box=el("details");
   box.id="claim-"+r.id;
-  box.open = r.status !== "passed" || statusFilter.value==="rejections";
+  const operation=operations.get(r.id);
+  box.open = r.status !== "passed" || statusFilter.value==="rejections" || (operation && statusFilter.value==="openapi");
   const entry=links.get(r.id), block=examples.get(r.id), lines=entry?.exampleLines||block?.exampleLines||[];
   const journeys=r.journeys||[], api=r.api||[];
   const totals=[block?.promiseLine?"Promise line "+block.promiseLine:r.id];
@@ -429,9 +488,18 @@ function claim(r) {
   const rejected=r.cases.filter(c=>c.errorCheck).length;
   if(r.cases.length>rejected) totals.push(count(r.cases.length-rejected,"example"));
   if(rejected) totals.push(count(rejected,"rejection check"));
-  if(api.length) totals.push(count(api.length,"API scenario"));
+  if(operation && api.length)totals.push(api[0].module+" / "+api[0].export);
+  else if(api.length) totals.push(count(api.length,"API scenario"));
   if(journeys.length) totals.push(count(journeys.length,"browser journey"));
   box.append(line("summary",r.status,r.title,totals.join("  /  ")));
+  if(operation){
+    if(operation.gap){
+      const gap=hint(operation.gap);
+      gap.id="gap-"+r.id;
+      box.append(gap);
+    }else box.append(operationView(api));
+    return box;
+  }
   if(gaps.has(r.id)) {
     box.append(hint(block.unsupportedLine?
       "Unsupported example on line "+block.unsupportedLine+". Use one local import and literal calls with expected results.":
@@ -635,7 +703,7 @@ function source(m) {
   return box;
 }
 function draw(all=false) {
-  for(const stat of document.querySelectorAll("#stats button,#coverage button")){
+  for(const stat of document.querySelectorAll("#stats button,#coverage button,#openapi button")){
     stat.setAttribute("aria-pressed",String(section===0 && stat.value===statusFilter.value));
   }
   content.replaceChildren();
@@ -646,13 +714,15 @@ function draw(all=false) {
     const visible=list.filter(x=>{
       if(all)return true;
       const source=issueSources.get(x);
-      if(n===0 && filter==="gaps"){if(!gaps.has(x.id))return false}
+      if(n===0 && filter==="openapi"){if(!operations.has(x.id))return false}
+      else if(n===0 && filter==="omissions"){if(!omissions.has(x.id))return false}
+      else if(n===0 && filter==="gaps"){if(!gaps.has(x.id))return false}
       else if(n===0 && filter==="rejections"){if(!hasRejections(x))return false}
       else if(n===0 && filter==="promises"){if(!promises.has(x.id))return false}
       else if(byLine){if(!shared.has(x))return false}
       else if(n===1 && filter.startsWith("from:")){if(filter!=="from:"+source)return false}
       else if(filter && filter!==(x.status||x.priority||(x.test?"test":"source")))return false;
-      return !term || source?.toLowerCase().includes(term) || JSON.stringify(x).toLowerCase().includes(term);
+      return !term || (n===0 && operations.get(x.id)?.gap?.toLowerCase().includes(term)) || source?.toLowerCase().includes(term) || JSON.stringify(x).toLowerCase().includes(term);
     });
     if(byLine)visible.sort((a,b)=>shared.get(a)-shared.get(b));
     const heading=el("h2",sections[n]+" ("+visible.length+")");
@@ -702,6 +772,8 @@ function select(n,filter=""){
   if(n===0 && requirements.some(hasRejections))statusFilter.add(new Option("Rejection checks","rejections"));
   if(n===0 && promises.size)statusFilter.add(new Option("Promises","promises"));
   if(n===0 && gaps.size)statusFilter.add(new Option("Missing examples","gaps"));
+  if(n===0 && operations.size)statusFilter.add(new Option("OpenAPI","openapi"));
+  if(n===0 && omissions.size)statusFilter.add(new Option("API gaps","omissions"));
   if(n===1 && shared.size)statusFilter.add(new Option("Shared lines","shared"));
   if(n===1 && (npm || totalsBySource.size>1)){
     const group=el("optgroup");
@@ -726,6 +798,7 @@ byId("print").onclick=()=>window.print();
 window.onbeforeprint=()=>{draw(true);document.querySelectorAll("details").forEach(d=>d.open=true)};
 window.onafterprint=()=>draw();
 coverageView();
+operationCoverage();
 checklistView();
 select(0);
 </script>

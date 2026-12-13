@@ -419,6 +419,7 @@ pub fn run(args: Args) -> Result<ExitCode> {
         contract,
         checklist,
         examples,
+        openapi,
     } = spec::load(
         &root,
         args.spec.as_deref(),
@@ -440,6 +441,7 @@ pub fn run(args: Args) -> Result<ExitCode> {
         spec_path: args.spec,
         documents: args.documents,
         examples,
+        openapi,
         checklist_path: args.checklist,
         checklist,
         brief_path: None,

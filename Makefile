@@ -119,3 +119,8 @@ check-rejections: build-mcp
 check-dependencies: build-mcp
 	"$(CARGO)" test --locked -p alchemi-cli --test dependencies -- --ignored --test-threads=1
 	node --test packages/alchemi-mcp/test/dependencies.mjs
+
+.PHONY: check-openapi
+check-openapi: build-mcp
+	"$(CARGO)" test --locked -p alchemi-cli --test openapi -- --ignored --test-threads=1
+	node --test packages/alchemi-mcp/test/openapi.mjs

@@ -490,3 +490,46 @@ fn dependency_review_resets_filters_and_searches_introducing_packages() {
         assert_eq!(journey["blockedRequests"], 0);
     }
 }
+
+#[test]
+#[ignore = "checks OpenAPI operation evidence in isolated Chromium"]
+fn operation_filters_distinguish_missing_examples_from_static_checks() {
+    let dir = tempdir().unwrap();
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures");
+    let mut doc: Value =
+        serde_json::from_slice(&fs::read(fixtures.join("reports/shipping.openapi.json")).unwrap())
+            .unwrap();
+    doc["paths"]["/PRIVATE_NEW"] =
+        json!({"get":{"responses":{"200":{"description":"No example"}}}});
+    let input = dir.path().join("input.json");
+    fs::write(&input, doc.to_string()).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_alchemi"))
+        .arg("audit")
+        .arg(fixtures.join("shipping-node"))
+        .arg("--openapi")
+        .arg(&input)
+        .args(["--handler", "src/quote.mjs:handler", "--format", "html"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    assert!(!String::from_utf8_lossy(&output.stdout).contains("PRIVATE_"));
+    fs::write(dir.path().join("index.html"), output.stdout).unwrap();
+    save(
+        dir.path(),
+        &json!({"version":1,"requirements":[{"id":"OPENAPI","title":"Review documented HTTP examples","journeys":[
+            {"page":"index.html","viewport":"mobile",
+             "steps":[{"action":"click","id":"section-1"},{"action":"fill","id":"query","value":"no matches"},
+                 {"action":"click","id":"review-omissions"}],
+             "expect":[{"id":"results-0","text":"Requirements (1)"},{"id":"gap-OAS-1-GET","text":"Provide a JSON example for every response or one bodyless status."}]},
+            {"page":"index.html","viewport":"desktop",
+             "steps":[{"action":"click","id":"review-openapi"},{"action":"fill","id":"query","value":"POST"}],
+             "expect":[{"id":"results-0","text":"Requirements (1)"}]}
+        ]}]}),
+    );
+    let result = audit(dir.path(), true, 0);
+    for journey in result["requirements"][0]["journeys"].as_array().unwrap() {
+        assert_eq!(journey["accessibility"], json!([]));
+        assert_eq!(journey["overflowPx"], 0);
+        assert_eq!(journey["blockedRequests"], 0);
+    }
+}
