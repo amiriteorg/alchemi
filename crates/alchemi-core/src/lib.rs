@@ -3,6 +3,7 @@ pub mod api;
 pub mod audit;
 pub mod challenge;
 pub mod compare;
+pub mod explore;
 pub mod journey;
 pub mod repair;
 pub mod scaling;

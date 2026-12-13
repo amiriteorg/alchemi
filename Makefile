@@ -79,3 +79,8 @@ check-strengthen: build-mcp
 check-compare: build-mcp
 	"$(CARGO)" test --locked -p alchemi-cli --test compare -- --ignored --test-threads=1
 	node --test packages/alchemi-mcp/test/compare.mjs
+
+.PHONY: check-explore
+check-explore: build-mcp
+	"$(CARGO)" test --locked -p alchemi-cli --test explore -- --ignored --test-threads=1
+	node --test packages/alchemi-mcp/test/explore.mjs

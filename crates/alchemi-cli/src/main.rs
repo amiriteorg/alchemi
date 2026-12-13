@@ -29,6 +29,8 @@ struct Cli {
 enum Command {
     /// Compare declared behavior with isolated examples and review the repository.
     Audit(Box<audit::Args>),
+    /// Explore local pages and exercise visible controls on mobile and desktop without a contract.
+    Explore(audit::explore::Args),
     /// Compare function behavior across two local projects, including nearby inputs.
     Compare(Box<audit::compare::Args>),
     /// Challenge project tests with isolated, repeatable changes to implementation logic.
@@ -70,6 +72,7 @@ enum Format {
 fn run() -> Result<ExitCode> {
     match Cli::parse().command {
         Command::Audit(args) => audit::run(*args),
+        Command::Explore(args) => audit::explore::run(args),
         Command::Compare(args) => audit::compare::run(*args),
         Command::Challenge(args) => audit::challenge::run(args),
         Command::Strengthen(args) => audit::strengthen::run(args),

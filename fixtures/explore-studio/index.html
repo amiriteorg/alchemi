@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Saturday studio</title>
+  <style>
+    body { font: 18px system-ui; margin: 24px auto; max-width: 640px; padding: 0 16px; }
+    button, a { display: inline-block; font: inherit; margin: 8px 0; padding: 12px; }
+    output { display: block; margin-top: 16px; }
+    #schedule:not([hidden]) { width: 600px; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Saturday studio</h1>
+    <p>Reserve a place at the next drawing workshop.</p>
+    <button id="reserve">Reserve a place</button>
+    <button id="scheduleButton">Show schedule</button>
+    <button id="cancel">Cancel reservation</button>
+    <output id="message">No reservation</output>
+    <section id="schedule" hidden><h2>Sessions</h2><p>Drawing starts at 11.</p></section>
+    <a href="directions.html">Get directions</a>
+  </main>
+  <script>
+    document.querySelector("#reserve").onclick = () => {
+      document.querySelector("#message").textContent = "Reserved";
+    };
+    document.querySelector("#scheduleButton").onclick = () => {
+      document.querySelector("#schedule").hidden = false;
+    };
+  </script>
+</body>
+</html>

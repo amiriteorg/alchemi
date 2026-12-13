@@ -48,6 +48,8 @@ For audit changes, run `cargo test --locked -p alchemi-cli --test audit` and `ma
 with the Node and Python images and local engine socket documented in the README.
 For browser changes, run `cargo test --locked -p alchemi-cli --test browser` and `make check-browser`
 with the local browser image, socket and locked MCP dependencies documented in the README.
+For [site exploration](docs/decisions/0016-site-exploration.md) changes, run `make check-explore`
+with the same browser setup. Report observed effects separately from acceptance checks.
 For repair changes, run `make check-repair` with the Node, Python and browser images.
 For challenge changes, run `make check-challenge` with the Node and browser images.
 For [regression test generation](docs/decisions/0014-regression-tests.md), run `make check-strengthen`

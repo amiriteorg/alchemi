@@ -77,13 +77,154 @@ async function visibleText(locator) {
   });
 }
 
-async function run(browser, { files, page: entry, viewport, steps, targets }) {
+// Runs in a separate JS world. Text, URLs and input values stay inside Chromium.
+async function inspectSite(limit,width) {
+  function visible(element) {
+    return element.checkVisibility({opacityProperty:true,visibilityProperty:true}) &&
+      element.getClientRects().length > 0 && !element.closest("[inert]");
+  }
+  const controls = [];
+  let total = 0, excludedLinks = 0;
+  const selector = 'a[href],button,[role="button"],input:is([type="submit"],[type="button"],[type="reset"],[type="checkbox"]),summary';
+  const candidates = document.querySelectorAll(selector);
+  if (candidates.length > 2000) throw Error();
+  for (const element of candidates) {
+    if (!visible(element) || element.matches(":disabled") || element.closest('[aria-disabled="true"]')) continue;
+    const link = element.matches("a[href]");
+    if (link) {
+      let url;
+      try { url = new URL(element.getAttribute("href"), document.baseURI); } catch {}
+      if (url?.origin !== location.origin || url?.protocol !== "https:" || element.hasAttribute("download")) {
+        excludedLinks++;
+        continue;
+      }
+    }
+    total++;
+    if (controls.length >= limit) continue;
+    const path = [];
+    for (let e = element; e && e !== document.documentElement; e = e.parentElement) {
+      if (path.length === 64) throw Error();
+      const position = Array.prototype.indexOf.call(e.parentElement.children, e) + 1;
+      if (position < 1 || position > 65535) throw Error();
+      path.unshift(position);
+    }
+    const kind = link ? "link" : element.matches('summary,input[type="checkbox"]') ? "toggle" : "button";
+    controls.push({path,kind,tabStop:null});
+  }
+  const text = document.body && (visible(document.body) || getComputedStyle(document.body).display === "contents")
+    ? document.body.innerText.trim() : "";
+  const media = document.querySelectorAll("img,canvas,svg,video,audio,iframe,input,textarea,select,button");
+  const blank = !text && ![...media].some(visible);
+  let fragmentMissing = false;
+  if (location.hash.length > 1) {
+    let name;
+    try { name = decodeURIComponent(location.hash.slice(1)); } catch {}
+    fragmentMissing = !name || (name.toLowerCase() !== "top" &&
+      !document.getElementById(name) && !document.getElementsByName(name).length);
+  }
+  const fields = document.querySelectorAll("details,dialog,input,textarea,select,[aria-pressed],[aria-expanded],[aria-selected],[aria-checked]");
+  if (fields.length > 2000 || text.length > 1000000) throw Error();
+  const states = [...fields].filter(visible).map(e => [
+    e.value,e.checked,e.open,e.disabled,
+    ...["aria-pressed","aria-expanded","aria-selected","aria-checked"].map(a=>e.getAttribute(a)),
+  ]);
+  const bytes = new TextEncoder().encode(JSON.stringify([text, states]));
+  const digest = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes))).join(".");
+  return {overflowPx:Math.max(0,document.documentElement.scrollWidth-width),controls,total,excludedLinks,blank,fragmentMissing,digest};
+}
+
+async function inspect(page, limit, width) {
+  const session = await page.context().newCDPSession(page);
+  try {
+    const { frameTree } = await session.send("Page.getFrameTree");
+    const { executionContextId } = await session.send("Page.createIsolatedWorld", {
+      frameId:frameTree.frame.id, worldName:"alchemi-explore",
+    });
+    const result = await session.send("Runtime.evaluate", {
+      contextId:executionContextId, returnByValue:true, awaitPromise:true,
+      expression:"(" + inspectSite.toString() + ")(..." + JSON.stringify([limit,width]) + ")",
+    });
+    if (result.exceptionDetails || !result.result.value) throw Error();
+    return result.result.value;
+  } finally { await session.detach(); }
+}
+
+function controlSelector(path) {
+  return ":root"+path.map(i=>" > :nth-child("+i+")").join("");
+}
+
+// Use real Tab events, including any roving focus or traps implemented by the page.
+async function tabStops(page, controls) {
+  const selectors=controls.map(c=>controlSelector(c.path));
+  const reached=()=>page.locator("css=:focus").evaluateAll((nodes,selectors)=>
+    selectors.findIndex(s=>nodes.some(node=>node.matches(s))),selectors);
+  const start=page.url();
+  for(let n=0;n<=32 && controls.some(c=>c.tabStop===null);n++) {
+    if(n)await page.keyboard.press("Tab");
+    if(page.url()!==start)break;
+    const i=await reached();
+    if(i>=0 && controls[i].tabStop===null)controls[i].tabStop=n;
+  }
+}
+
+async function explorePage(page, options, stats, size) {
+  await page.waitForTimeout(125);
+  const {limit, pick} = options;
+  const initial = await inspect(page,limit,size.width);
+  const baseline = stats();
+  if (pick === undefined) {
+    const {violations,lcpMs,layoutShift} = await measure(page);
+    if (size.width === 1440) await tabStops(page, initial.controls);
+    const final = stats();
+    return {controls:initial.controls, total:initial.total, excludedLinks:initial.excludedLinks,
+      blank:initial.blank, violations, lcpMs, layoutShift, loadMs:baseline.loadMs,
+      overflowPx:initial.overflowPx, pageErrors:final.pageErrors, blockedRequests:final.blockedRequests};
+  }
+  const found = initial.controls[pick];
+  if (!found || found.kind !== options.kind || JSON.stringify(found.path) !== JSON.stringify(options.path)) {
+    return {effect:"unstable"};
+  }
+  const target = page.locator("css="+controlSelector(found.path));
+  const start = page.url();
+  // A quiet observation separates spontaneous updates from effects of the interaction.
+  await page.waitForTimeout(150);
+  const before = await inspect(page,limit,size.width);
+  if (start !== page.url() || initial.digest !== before.digest ||
+      JSON.stringify(found) !== JSON.stringify(before.controls[pick])) return {effect:"unstable"};
+  let clicked = false;
+  try {
+    if (size.width === 390) await target.tap();
+    else await target.click();
+    clicked = true;
+  } catch {}
+  await page.waitForTimeout(300);
+  const end = stats();
+  if (end.missingPage) return {effect:"missingPage"};
+  if (end.pageErrors > baseline.pageErrors) return {effect:"pageError"};
+  if (end.blockedRequests > baseline.blockedRequests) return {effect:"blocked"};
+  if (!clicked) return {effect:"unreachable"};
+  if (baseline.pageErrors || baseline.blockedRequests) return {effect:"unstable"};
+  const url = new URL(page.url());
+  if (url.origin !== origin || url.protocol !== "https:") return {effect:"blocked"};
+  const after = await inspect(page,limit,size.width);
+  if (after.blank) return {effect:"blank"};
+  if (after.overflowPx > initial.overflowPx) return {effect:"overflow"};
+  // An empty fragment is common in placeholder links and cannot show a destination.
+  if (url.href !== start && (url.hash || url.href.split("#")[0] !== start.split("#")[0])) {
+    if (after.fragmentMissing && (before.digest === after.digest || url.pathname !== new URL(start).pathname)) return {effect:"missingFragment"};
+    return {effect:"navigated"};
+  }
+  return {effect:before.digest === after.digest ? "unchanged" : "responded"};
+}
+
+async function run(browser, { files, page: entry, viewport, steps, targets, explore }) {
   const mobile = viewport === "mobile";
   const size = mobile ? { width:390, height:844 } : { width:1440, height:900 };
   const context = await browser.newContext({
     viewport:size, isMobile:mobile, hasTouch:mobile, serviceWorkers:"block", acceptDownloads:false,
   });
   const loaded = new Set();
+  let missingPage = false;
   let blockedRequests = 0, pageErrors = 0, completedSteps = 0;
   await context.route("**/*", async route => {
     const req = route.request();
@@ -93,6 +234,8 @@ async function run(browser, { files, page: entry, viewport, steps, targets }) {
     if (file?.endsWith("/") || file === "") file += "index.html";
     const type = types.get(file?.split(".").pop());
     if (url.origin !== origin || req.method() !== "GET" || !type || !Object.hasOwn(files, file)) {
+      if (explore && url.origin === origin && req.method() === "GET" && req.isNavigationRequest() &&
+          req.frame() === page.mainFrame() && !Object.hasOwn(files, file)) missingPage = true;
       blockedRequests++;
       return route.abort("blockedbyclient");
     }
@@ -107,6 +250,7 @@ async function run(browser, { files, page: entry, viewport, steps, targets }) {
   });
   const page = await context.newPage();
   page.setDefaultTimeout(1100);
+  if (explore) page.on("download", () => blockedRequests++);
   page.on("pageerror", () => pageErrors++);
   page.on("dialog", dialog => { pageErrors++; return dialog.dismiss(); });
   context.on("page", popup => { blockedRequests++; return popup.close(); });
@@ -116,6 +260,9 @@ async function run(browser, { files, page: entry, viewport, steps, targets }) {
     waitUntil:"load", timeout:2200,
   });
   const loadMs = Math.ceil(performance.now() - start);
+  if (explore) {
+    return explorePage(page, explore, () => ({pageErrors,blockedRequests,missingPage,loadMs}), size);
+  }
   const overflow = () => page.evaluate(width =>
     Math.max(0, document.documentElement.scrollWidth - width), size.width);
   let overflowPx = await overflow();

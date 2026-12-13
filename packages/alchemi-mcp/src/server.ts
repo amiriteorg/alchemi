@@ -7,6 +7,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
+import { consistentExploration, exploration, sitePage } from "./explore.js";
 import { compareLimit, compareInputs, compareReport, consistentComparison } from "./compare.js";
 import { consistentStrength, strengthReport } from "./strengthen.js";
 import { challengeLimit, challengeReport, consistentChallenge } from "./challenge.js";
@@ -17,6 +18,7 @@ import { apiOutcomes, auditReport, consistentChecks, type Suite } from "./audit.
 const { values } = parseArgs({
   options: { root: { type: "string" }, binary: { type: "string" },
     "compare-against": { type: "string" },
+    "enable-exploration": { type: "boolean" },
     "enable-strengthening": { type: "boolean" },
     "enable-challenges": { type: "boolean" },
     "enable-repairs": { type: "boolean" },
@@ -42,6 +44,12 @@ if (sandboxEnabled) {
     process.exit(2);
   }
   bridgeArgs.push("--sandbox-image", sandboxImage, "--docker-socket", dockerSocket);
+}
+
+const explore = values["enable-exploration"];
+if (explore && !sandboxEnabled) {
+  console.error("Site exploration requires --sandbox-image and --docker-socket.");
+  process.exit(2);
 }
 
 const auditSpec = values["audit-spec"];
@@ -122,6 +130,7 @@ function success(data: Record<string, unknown>): CallToolResult {
 let comparison: ReturnType<typeof compareInputs> | undefined;
 let latestAudit: { snapshot: string; verdict: "passed" | "failed"; suite?: Suite; scaling: Measurements; api: Map<string, string>; eligible: Set<string> } | undefined;
 type Request =
+  | { operation: "explore"; page: string | undefined }
   | { operation: "audit" }
   | { operation: "repair"; diff: string; snapshot: string }
   | { operation: "compare" | "challenge" | "strengthen"; snapshot: string }
@@ -130,6 +139,11 @@ type Request =
 
 function invocation(input: Request) {
   switch (input.operation) {
+    case "explore": {
+      if (!explore || !sandboxImage || !dockerSocket) throw new ToolError("Missing browser configuration.");
+      return { args: ["explore", root, "--format", "json", "--sandbox-image", sandboxImage, "--docker-socket", dockerSocket,
+        ...(input.page ? ["--page=" + input.page] : [])], timeout: (input.page ? 2 : 16)*9*15_000, allowReport: true };
+    }
     case "audit":
       return { args: auditArgs, timeout: auditSpec && sandboxEnabled ? 450_000 : sandboxEnabled ? 45_000 : 30_000, allowReport: true };
     case "compare":
@@ -200,6 +214,20 @@ const server = new McpServer({ name: "alchemi", version: "0.1.0" });
 const annotations = { readOnlyHint: true, destructiveHint: false, openWorldHint: false };
 const latest = new Map<string, { finding: z.infer<typeof finding>; snapshot: string }>();
 const unknownFinding = "Unknown or expired finding. Run alchemi_check_diff first.";
+
+if (explore && sandboxImage) server.registerTool("alchemi_explore_site", {
+  description: "Open local HTML pages in isolated mobile and desktop Chromium. Exercise up to four controls " +
+    "per view, check keyboard focus and flag visible failures. No acceptance contract required.",
+  annotations: { ...annotations, readOnlyHint: false },
+  inputSchema: z.strictObject({page: sitePage.optional()}),
+  outputSchema: exploration,
+}, async ({page}, {signal}) => request({operation:"explore",page}, signal, (raw,code) => {
+  const report=exploration.parse(raw);
+  if (!consistentExploration(report,code,sandboxImage,page)) {
+    return failure("Inconsistent site exploration evidence. Check the Alchemi binary.");
+  }
+  return success(report);
+}));
 
 server.registerTool("alchemi_audit", {
   description: "Review repository requirements, tests, findings and change impact against HEAD. " +

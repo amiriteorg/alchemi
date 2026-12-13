@@ -5,6 +5,7 @@ mod checklist;
 pub mod compare;
 mod edits;
 mod execute;
+pub mod explore;
 mod graph;
 mod render;
 pub mod repair;

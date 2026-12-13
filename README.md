@@ -6,7 +6,15 @@ Alchemi checks local code changes and returns findings that a developer, coding 
 
 The default scan checks JavaScript, TypeScript, JSX, and TSX locally with Tree-sitter. It needs no API key, model, or project dependencies. You can also run the TypeScript compiler explicitly or import existing analyzer reports.
 
-Use [audit](#audit-a-generated-project) to check product requirements against [documented calls](#check-readme-examples) and [the original checklist](#audit-the-original-checklist), exercise [HTTP APIs](#check-an-http-api) and [browser journeys](#check-behavior-in-a-browser), find gaps in project tests and [check performance as input grows](#check-performance-as-input-grows). Use [compare](#compare-a-rewrite-with-a-working-version) to find behavior changes between a rewrite and a working version. Use [challenge](#challenge-a-passing-test-suite) to discover regressions a passing test suite would miss. Use [strengthen](#generate-regression-tests) to generate and verify tests that catch them. Use [repair](#verify-a-repair) to generate a targeted fix or test an agent’s proposed diff against the same requirements.
+| What you have | Where to start |
+| --- | --- |
+| Source code or a Git diff | [Scan local changes](#try-it) and [combine existing reports](#combine-existing-reports). |
+| A generated site with no test plan | [Explore pages and controls](#explore-a-site-without-a-contract) on phone and desktop. |
+| A product brief, checklist or README | [Audit](#audit-a-generated-project) the [original promises](#audit-the-original-checklist) and [documented calls](#check-readme-examples). |
+| A running behavior to verify | Check [HTTP scenarios](#check-an-http-api), [browser journeys](#check-behavior-in-a-browser) and [performance as input grows](#check-performance-as-input-grows). |
+| An AI rewrite of a working project | [Compare outputs](#compare-a-rewrite-with-a-working-version) on supplied examples and generated edge cases. |
+| Passing tests | [Challenge](#challenge-a-passing-test-suite) the suite and [generate regression tests](#generate-regression-tests) for missed cases. |
+| A failed requirement | [Repair](#verify-a-repair) the failure or verify an agent’s proposed fix. |
 
 ## Try it
 
@@ -396,6 +404,62 @@ For a static site, point `audit` at the directory containing the rendered HTML a
 - Timing budgets are optional. `maxLoadMs` measures entry navigation through load. `maxLcpMs` and `maxLayoutShift` check largest contentful paint and cumulative layout shift observed in the final document. These are brief lab samples. Missing required measurements and blocked requests leave a journey unverified unless a failure already takes precedence.
 - Use only local static resources. Remote services, other origins and arbitrary code in steps are unsupported. A journey with no browser image stays unverified. For MCP, use the same image with the startup `--audit-spec` and `--docker-socket` options. See [browser runtime and trust boundaries](docs/decisions/0006-browser-journeys.md).
 
+### Explore a site without a contract
+
+Use `explore` when you have generated HTML but no list of expected results.
+Point it at a static site or the **built output directory** of a framework.
+It discovers HTML pages, takes desktop and phone measurements and activates
+visible controls. Alchemi never installs the site's packages or starts a
+development server.
+
+With the [browser image and socket](#check-behavior-in-a-browser), try the
+[workshop signup page](fixtures/explore-studio). It has no test suite, README
+or Alchemi contract.
+
+```sh
+./target/release/alchemi explore fixtures/explore-studio \
+  --docker-socket "$ALCHEMI_DOCKER_SOCKET" --sandbox-image "$ALCHEMI_BROWSER_IMAGE" \
+  --format html > workshop.html
+```
+
+This exits **1**. Open the report locally, choose **Needs attention** and
+select **Expand all**. Both views start with zero horizontal overflow.
+
+| Control | Observed behavior | What to inspect |
+| --- | --- | --- |
+| Reserve a place | Text changed on both views | Add a journey checking the actual confirmation. |
+| Show schedule | The expanded panel overflows on mobile twice | Make the 600 px panel fit the available width. |
+| Cancel reservation | Two attempts showed no feedback in either view | Check the handler and whether a previous step is required. |
+| Get directions | Both views requested a missing local page twice | Check the destination or include the missing file. |
+
+Each view starts with a fresh offline Chromium container. Each click or tap
+starts from the initial page in another fresh container. On desktop, Alchemi
+also checks whether Tab reaches each sampled control within 32 presses.
+A click that works with a mouse can still leave keyboard access unverified.
+The report includes the rendered CSS selector, page, viewport, effect,
+repeat outcomes, initial layout and load measurements and axe rules.
+
+| Exit | Result | Meaning |
+| --- | --- | --- |
+| 0 | `clear` | No blocking or incomplete checks in this sample. Review lower-impact axe findings separately. |
+| 1 | `failed` | At least one blank page, overflow, error, serious or critical axe violation or reproduced interaction failure. |
+| 2 | `incomplete` or error | Missing evidence, limited coverage, unresolved feedback, blocked requests, stale snapshot or invalid input. |
+
+- Select up to eight pages with repeated `--page index.html` arguments.
+  Without a selection all eligible HTML pages run. Larger sites require
+  an explicit selection. Use `--limit N` for the first 1–8 eligible controls
+  in document order per view, default 4. Controls beyond the limit leave
+  the view incomplete. External and download links are counted separately
+  and stay outside the sample.
+- Text is the default. Use `--format json` for automation. On a rerun, use
+  `--snapshot ID` to reject changes to the site, page selection, image or
+  limit. Paths and numeric control positions appear in reports. Page text,
+  input values, URLs and logs stay out of the evidence.
+- A visual-only animation or delayed effect can look silent. A changed
+  label can still display the wrong price. Use [acceptance journeys](#check-behavior-in-a-browser)
+  for multi-step flows, input values and expected results. See the
+  [exploration design and limits](docs/decisions/0016-site-exploration.md).
+
 ### Interpret an audit
 
 | Exit | Verdict | Meaning |
@@ -692,7 +756,7 @@ npm ci --prefix packages/alchemi-mcp --ignore-scripts
 make build-mcp
 ```
 
-For clients that use `mcpServers`, add this entry to the client configuration. Replace both example paths with absolute paths. The first points into this Alchemi installation. The second selects a trusted Git checkout with at least one commit.
+For clients that use `mcpServers`, add this entry to the client configuration. Replace both example paths with absolute paths. The first points into this Alchemi installation. For Git-based tools, the second path selects a trusted checkout with at least one commit. For site exploration, point it at a built site directory.
 
 ```json
 {
@@ -714,6 +778,7 @@ The client starts the process. It communicates over stdin and stdout. There is n
 | Tool | Arguments | Result |
 | --- | --- | --- |
 | `alchemi_audit` | None | Requirement IDs and evidence, project checks, findings and affected tests against HEAD |
+| `alchemi_explore_site` (opt-in) | Optional relative HTML `page` | [Rendered controls and page health](#explore-a-site-without-a-contract) on mobile and desktop |
 | `alchemi_check_diff` | Optional `paths` array of exact relative file names and optional `depth` of `"fast"` | Number of changed web files scanned and their built-in findings |
 | `alchemi_explain_finding` | `findingId` from the last check | Evidence, impact and guidance for that finding |
 | `alchemi_verify_patch` | `findingId` and `unifiedDiff` for the same file | Static comparison by default, plus optional isolated npm checks |
@@ -725,6 +790,14 @@ The client starts the process. It communicates over stdin and stdout. There is n
 Ask your agent to **audit the project, explain which requirements lack evidence and identify the tests affected by my changes**. The audit reads the whole checkout and leaves the diff cache intact. By default it runs statically, even when patch verification uses Docker. Append `--audit-spec` and an absolute path to a trusted JSON contract to select independent requirements. With that option **and** both Docker options below, calling the audit tool runs the configured examples and eligible project scripts in isolation. Keep this contract outside the checkout. The client cannot choose a path, command, runtime image or expected answer.
 
 The audit tool returns IDs in place of free-form requirement titles. Paths, export names, numeric mismatches and diagnostic metadata may reach your coding client. The server rejects reports over 1 MiB or 200 findings. Use the CLI for larger reports.
+
+For a static site, start the server with `--root` pointing to its built
+directory. Supply `--enable-exploration`, `--sandbox-image` with the local
+browser image ID and `--docker-socket`. No `--audit-spec` is needed for
+`alchemi_explore_site`. Ask the agent to **explore the site, identify
+controls that fail on phones and flag anything that needs an acceptance
+test**. Allow several minutes for larger sites. The client can select one
+relative HTML page. The four-control limit per view is fixed.
 
 Use `--audit-examples /absolute/path/to/usage.md` alongside `--audit-spec`
 to include [documented calls](#check-readme-examples) in audits, repair
@@ -857,6 +930,7 @@ make check-checklist    # requires Node and Python images, the socket and locked
 make check-scaling      # requires Node and Python images, the socket and locked MCP dependencies
 make check-python       # also requires ALCHEMI_PYTEST_IMAGE and locked MCP dependencies
 make check-browser      # with ALCHEMI_BROWSER_IMAGE and locked MCP dependencies installed
+make check-explore      # requires the same browser image, socket and locked MCP dependencies
 make check-challenge    # requires Node and browser images, the socket and locked MCP dependencies
 make check-strengthen   # requires Node, Python and pytest images, the socket and locked MCP dependencies
 make check-compare      # requires Node and Python images, the socket and locked MCP dependencies

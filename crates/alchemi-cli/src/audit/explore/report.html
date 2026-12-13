@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-@NONCE@'; style-src 'nonce-@NONCE@'; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Alchemi · Site exploration</title>
+<style nonce="@NONCE@">
+@STYLE@
+button,select,summary{min-height:44px}
+h2{margin:0}
+#pages{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(420px,100%),1fr));gap:16px;align-items:start}
+#pages>article{margin:0;min-width:0}
+#pages details{margin:0;padding:10px 0;border:none;border-top:1px solid var(--line);border-radius:0}
+#pages article>p,#meta p{font-size:14px}
+#pages article>p:last-of-type{margin-bottom:16px}
+#pages h3{margin:5px 0 8px}
+#pages .mono{margin:12px 0;color:var(--quiet)}
+summary.item{align-items:center}
+#pages .tag{white-space:normal}
+#scope{margin-top:22px}
+#selection{margin-bottom:14px}
+#facts{margin-top:24px}
+#facts p{font-size:14px}
+#controls{margin:20px 0 8px}
+#controls .row{gap:8px}
+#pages li{margin-bottom:6px}
+ul{padding-left:20px}
+@media(max-width:500px){
+  #pages .item{display:grid;grid-template-columns:1fr auto;gap:4px}
+  .item>:nth-child(2){grid-column:1;grid-row:2}
+  .item:after{grid-column:2;grid-row:1 / 3}
+  .item .tag{justify-self:start}
+}
+@media print{#pages{display:block}#controls,#selection{display:none}#pages>article{margin-bottom:12px;break-inside:auto}}
+</style>
+</head>
+<body>
+<header><b class="brand">Alchemi</b><small id="snapshot"></small><button id="print">Print report</button></header>
+<main>
+<section class="hero">
+<div><div class="eyebrow">Site exploration</div><h1 id="headline"></h1><p id="reason"></p></div>
+<div class="stats">
+<div class="stat passed"><strong id="passed"></strong>Clear</div>
+<div class="stat failed"><strong id="failed"></strong>Failed</div>
+<div class="stat unverified"><strong id="unverified"></strong>Incomplete</div>
+</div>
+</section>
+<noscript>Enable local JavaScript or request text output.</noscript>
+<section id="scope" aria-label="Exploration scope">
+<div class="row"><h2>Page results</h2><small id="coverage"></small></div>
+<div class="tools" id="controls">
+<div class="row">
+<select id="viewport" aria-label="Viewport"><option value="all">Both viewports</option><option value="mobile">Mobile</option><option value="desktop">Desktop</option></select>
+<select id="filter" aria-label="Show controls"><option value="all">All controls</option><option value="issues">Needs attention</option><option value="blocked">Incomplete only</option></select>
+</div>
+<button id="expand">Expand all</button>
+</div>
+<p class="muted" id="selection" aria-live="polite"></p>
+<div id="pages"></div>
+</section>
+<details id="facts">
+<summary class="row">Scope and reproducibility</summary>
+<p>Mobile uses a 390 × 844 touch viewport. Desktop uses a 1440 × 900 viewport. Each control starts from the original page. Apparent failures and silent clicks get a second attempt. A response can still be wrong. Use an acceptance journey to check the actual outcome.</p>
+<p>Selectors use one-based child positions in the rendered document. No page text or form values appear here. External and download links are outside the sample.</p>
+<p class="mono" id="meta"></p>
+</details>
+</main>
+<footer>Local Chromium observations · No product requirements were inferred</footer>
+<script type="application/json" id="report" nonce="@NONCE@">@DATA@</script>
+<script nonce="@NONCE@">
+"use strict";
+const get=id=>document.getElementById(id);
+function el(tag,text,cls){
+  const node=document.createElement(tag);
+  if(text!==undefined)node.textContent=text;
+  if(cls)node.className=cls;
+  return node;
+}
+const r=JSON.parse(get("report").textContent),s=r.summary;
+const count=(n,label)=>n+" "+label+(n===1?"":"s");
+const effect={responded:"Responded",navigated:"Navigated",missingPage:"Missing page",missingFragment:"Missing anchor",pageError:"Page error",overflow:"Overflow",unreachable:"Unreachable",blank:"Blank page",blocked:"Blocked",unchanged:"No feedback",unstable:"Unstable",unavailable:"No result"};
+const status=k=>["responded","navigated"].includes(k)?"passed":["blocked","unchanged","unavailable","unstable","missingFragment"].includes(k)?"unverified":"failed";
+const labels={passed:"Clear",unverified:"Incomplete",failed:"Failed"};
+get("snapshot").textContent="SNAPSHOT  /  "+r.snapshotId.slice(0,12);
+get("headline").textContent=s.failed?count(s.failed,"view")+" failed":s.unverified?"Exploration incomplete":"All sampled views clear";
+get("reason").textContent=count(s.actions,"control")+" sampled across "+count(r.views.length,"view")+". "+s.skipped+" beyond the limit. "+s.excludedLinks+" links excluded.";
+for(const k of Object.keys(labels))get(k).textContent=s[k];
+get("coverage").textContent=r.views.length/2+" of "+count(r.pagesAvailable,"page")+" · "+r.limit+" controls per view";
+get("meta").textContent="Snapshot / "+r.snapshotId+"   Image / "+r.image;
+const viewport=get("viewport"),filter=get("filter"),pages=get("pages"),expand=get("expand");
+function label(){expand.textContent=pages.querySelector("details:not([open])")?"Expand all":"Collapse all"}
+function draw(){
+  pages.replaceChildren();
+  let shown=0;
+  for(const view of r.views){
+    if(viewport.value!=="all" && viewport.value!==view.viewport)continue;
+    const card=el("article"),head=el("div",undefined,"row"),v=view.reading;
+    head.append(el("small",view.viewport==="mobile"?"MOBILE / 390 PX":"DESKTOP / 1440 PX"),el("span",labels[view.status],"tag "+view.status));
+    card.append(head,el("h3",view.page));
+    pages.append(card);
+    if(!v){card.append(el("p","No valid browser reading. Check the image, socket and deadline."));continue}
+    const issues=[];
+    if(v.blank)issues.push("No visible content detected. Check startup and rendering.");
+    if(v.pageErrors)issues.push(count(v.pageErrors,"page error or dialog")+". Inspect startup scripts.");
+    if(v.overflowPx)issues.push(v.overflowPx+" px horizontal overflow. Check fixed widths.");
+    if(v.blockedRequests)issues.push(count(v.blockedRequests,"blocked request")+". Check offline dependencies.");
+    for(const a of v.violations)issues.push("axe."+a.rule+" · "+a.impact+" · "+count(a.nodes,"node"));
+    if(v.total>v.controls.length)issues.push(count(v.total-v.controls.length,"control")+" beyond the limit.");
+    if(issues.length){const list=el("ul");for(const text of issues)list.append(el("li",text));card.append(list)}
+    const metrics=[v.loadMs+" ms load",v.lcpMs===null?null:v.lcpMs+" ms LCP",v.layoutShift===null?null:v.layoutShift.toFixed(3)+" CLS"];
+    card.append(el("p",metrics.filter(Boolean).join("  ·  "),"mono"));
+    let n=0;
+    for(const [i,action] of view.actions.entries()){
+      const target=v.controls[i],focusMiss=view.viewport==="desktop" && target.tabStop===null;
+      const state=focusMiss && status(action.effect)==="passed"?"unverified":status(action.effect);
+      if(filter.value==="issues" && state==="passed" || filter.value==="blocked" && state!=="unverified")continue;
+      const box=el("details"),top=el("summary",undefined,"item");
+      top.append(el("span",effect[action.effect],"tag "+state),el("span","#"+(i+1)+" · "+target.kind+(focusMiss?" · Check focus":"")));
+      box.append(top,el("p",action.advice),el("p","Attempts / "+action.runs.map(k=>effect[k]).join(" → "),"muted"),
+        el("p",":root"+target.path.map(k=>" > :nth-child("+k+")").join(""),"mono"));
+      if(view.viewport==="desktop")box.append(el("p",focusMiss?"No focus within 32 Tab presses. Check keyboard access.":target.tabStop?"Reached after "+target.tabStop+(target.tabStop===1?" Tab press":" Tab presses")+".":"Focused at entry."));
+      box.ontoggle=label;card.append(box);shown++;n++;
+    }
+    if(!n)card.append(el("p",v.total?"No controls match the filter.":"No eligible controls.","muted"));
+  }
+  get("selection").textContent="Showing "+shown+" of "+count(s.actions,"sampled control")+" · "+count(pages.childElementCount,"view");
+  expand.disabled=!shown;label();
+}
+viewport.onchange=filter.onchange=draw;
+expand.onclick=()=>{
+  const open=!!pages.querySelector("details:not([open])");
+  pages.querySelectorAll("details").forEach(d=>d.open=open);label();
+};
+draw();
+get("print").onclick=()=>window.print();
+let restore;
+window.onbeforeprint=()=>{
+  const v=viewport.value,f=filter.value,facts=get("facts").open;
+  const opened=[...pages.querySelectorAll("details")].map(d=>d.open);
+  viewport.value=filter.value="all";draw();
+  document.querySelectorAll("details").forEach(d=>d.open=true);
+  restore=()=>{viewport.value=v;filter.value=f;draw();get("facts").open=facts;pages.querySelectorAll("details").forEach((d,i)=>d.open=opened[i]);label()};
+};
+window.onafterprint=()=>restore?.();
+</script>
+</body>
+</html>
