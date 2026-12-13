@@ -2,7 +2,7 @@
 
 # Alchemi
 
-Alchemi checks local code changes and returns findings that a developer, coding agent, or CI job can act on. Each finding includes a file, line range, evidence, impact, and stable ID.
+Alchemi checks whether an AI-generated project does what it promises. Start with a local scan, then [test the requirements](#audit-a-generated-project), [challenge passing tests](#challenge-a-passing-test-suite) or [compare a rewrite](#compare-a-rewrite-with-a-working-version). Developers, coding agents and CI can inspect the evidence without uploading source code.
 
 The default scan checks JavaScript, TypeScript, JSX, and TSX locally with Tree-sitter. It needs no API key, model, or project dependencies. You can also run the TypeScript compiler explicitly or import existing analyzer reports.
 
@@ -74,6 +74,13 @@ export ALCHEMI_SANDBOX_IMAGE="$(docker image inspect --format '{{.Id}}' node:24-
 ```
 
 The audit intentionally exits **1**. The project build and tests pass. Finding `testing.missed-case` connects the failure to a suggested regression test in [cart.test.mjs](fixtures/audit-store/test/cart.test.mjs). To try your own project, replace the directory and add `--spec acceptance.json`. Both execution flags are required. No contract, environment variable or README can turn on execution.
+
+<details>
+<summary>View the offline audit for Parcel Counter</summary>
+
+![The build and tests passed, but the $50 order cost $55. The expanded requirement shows the failing input boundary alongside the passing case.](assets/parcel-audit.png)
+
+</details>
 
 ### Check README examples
 
@@ -553,6 +560,11 @@ repeat outcomes, initial layout and load measurements and axe rules.
   [exploration design and limits](docs/decisions/0016-site-exploration.md).
 
 ### Interpret an audit
+
+Use `--format html > audit.html` to open a self-contained Graphite Liquid Glass report offline.
+Select a requirement total to filter by status and select it again to clear the filter.
+Search works within the current section. Project checks stay visible below requirements.
+Reports respect reduced transparency preferences and print the full evidence on a light background.
 
 | Exit | Verdict | Meaning |
 | --- | --- | --- |

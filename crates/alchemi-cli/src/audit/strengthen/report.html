@@ -10,9 +10,9 @@
 .hero{grid-template-columns:1fr 1fr}
 #comparison{display:grid;gap:14px}
 .bar{display:flex;gap:4px;margin-top:6px}
-.bar i{height:15px;flex:1;border:1px solid #aeb8b3;border-radius:3px}
-.bar .caught{background:var(--gold);border-color:var(--gold)}
-.bar .uncertain{border:2px dashed white}
+.bar i{height:9px;flex:1;border:1px solid var(--quiet);border-radius:6px}
+.bar .caught{background:var(--green);border-color:var(--green)}
+.bar .uncertain{border:2px dashed var(--ink)}
 .row h2{margin:0}
 .row.head{margin:28px 0 12px}
 .results{display:grid;gap:10px}
@@ -42,7 +42,7 @@ details[open]{padding-bottom:18px}
 </style>
 </head>
 <body>
-<header><b class="brand">Alchemi</b><small id="snapshot"></small><button id="print">Print report</button></header>
+<header><b class="brand">@MARK@Alchemi</b><small id="snapshot"></small><button id="print">@PRINT_ICON@Print report</button></header>
 <main>
 <section class="hero">
 <div><div class="eyebrow" id="verdict"></div><h1 id="headline"></h1><p id="reason"></p></div>

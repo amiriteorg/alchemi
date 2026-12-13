@@ -280,14 +280,23 @@ fn audit_viewer_renders_with_its_content_security_policy() {
     fs::write(dir.path().join("index.html"), output.stdout).unwrap();
     save(
         dir.path(),
-        &json!({"version":1,"requirements":[{"id":"VIEWER","title":"The report shows the project","journeys":[{
-            "page":"index.html","viewport":"mobile","expect":[{"id":"project","text":source.path().file_name().unwrap().to_str().unwrap()}]
-        }]}]}),
+        &json!({"version":1,"requirements":[{"id":"VIEWER","title":"Filter requirements by status","journeys":[
+            {"page":"index.html","viewport":"mobile",
+             "steps":[{"action":"click","id":"show-failed"}],
+             "expect":[{"id":"project","text":source.path().file_name().unwrap().to_str().unwrap()},
+                       {"id":"results-0","text":"Requirements (0)"}]},
+            {"page":"index.html","viewport":"desktop",
+             "steps":[{"action":"click","id":"show-failed"},{"action":"click","id":"show-failed"}],
+             "expect":[{"id":"results-0","text":"Requirements (1)"}]}
+        ]}]}),
     );
     let result = audit(dir.path(), true, 0);
-    let journey = &result["requirements"][0]["journeys"][0];
+    let journeys = result["requirements"][0]["journeys"].as_array().unwrap();
     assert_eq!(result["summary"]["browserAssets"], 1);
-    assert_eq!(journey["accessibility"], json!([]));
-    assert_eq!(journey["overflowPx"], 0);
-    assert_eq!(journey["blockedRequests"], 0);
+    assert_eq!(journeys.len(), 2);
+    for journey in journeys {
+        assert_eq!(journey["accessibility"], json!([]));
+        assert_eq!(journey["overflowPx"], 0);
+        assert_eq!(journey["blockedRequests"], 0);
+    }
 }

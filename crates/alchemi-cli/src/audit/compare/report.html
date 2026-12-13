@@ -44,7 +44,7 @@ details{padding-block:12px}
 </style>
 </head>
 <body>
-<header><b class="brand">Alchemi</b><small id="runtime"></small><button id="print">Print report</button></header>
+<header><b class="brand">@MARK@Alchemi</b><small id="runtime"></small><button id="print">@PRINT_ICON@Print report</button></header>
 <main>
 <section class="hero">
 <div><div id="state" class="eyebrow"></div><h1 id="headline"></h1><p id="reason"></p></div>
@@ -155,7 +155,7 @@ function performancePanel(){
         for(const [name,m] of sides){
           const times=m.runs.map(run=>run.levels[i].medianMs),line=el("p");
           line.append(el("span",name),el("strong",times.map(ms).join(" / ")));
-          col.append(line,bar(Math.max(...times),max,name==="Reference"?"#646b65":trend==="slower"?"var(--red)":trend==="unclear"?"#986300":"var(--green)"));
+          col.append(line,bar(Math.max(...times),max,name==="Reference"?"var(--quiet)":trend==="slower"?"var(--red)":trend==="unclear"?"var(--gold)":"var(--green)"));
           m.runs.forEach((run,j)=>{
             const l=run.levels[i];
             info.append(el("p",name+" "+(j+1)+" · Median "+ms(l.medianMs)+" ms · Interval "+l.medianIntervalMs.map(ms).join("–")+" ms · p95 "+ms(l.p95Ms)+" ms · MAD "+ms(l.madMs)+" ms"));

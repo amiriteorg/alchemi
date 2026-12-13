@@ -1,4 +1,13 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <rect width="64" height="64" rx="14" fill="#d97706"/>
-  <text x="32" y="32" dy="0.35em" text-anchor="middle" font-family="ui-sans-serif, system-ui, -apple-system, sans-serif" font-size="32" font-weight="600" fill="#ffffff">A</text>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none" aria-hidden="true">
+  <defs>
+    <linearGradient id="glass" x2=".8" y2="1">
+      <stop stop-color="#656971"/><stop offset=".46" stop-color="#282b31"/><stop offset="1" stop-color="#14161a"/>
+    </linearGradient>
+    <linearGradient id="metal" x1="0" y1="0" x2=".8" y2="1">
+      <stop stop-color="#fff"/><stop offset=".5" stop-color="#e4e6eb"/><stop offset="1" stop-color="#9298a2"/>
+    </linearGradient>
+  </defs>
+  <rect x="1" y="1" width="62" height="62" rx="18" fill="url(#glass)" stroke="url(#metal)" stroke-opacity=".62" stroke-width="2"/>
+  <path d="M12 49 29 15Q32 9 35 15L52 49H44L32 24 20 49Z" fill="url(#metal)"/>
+  <path d="M32 36 39 49H25Z" fill="#ffda91"/>
 </svg>
