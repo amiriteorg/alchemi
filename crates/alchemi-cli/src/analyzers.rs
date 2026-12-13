@@ -1,9 +1,11 @@
 mod dependency;
 mod imports;
+mod local;
 use crate::sources;
 use alchemi_adapters::reports::Reports;
 use anyhow::{Context, Result, bail, ensure};
 use clap::Args;
+use local::Tool;
 use std::{
     io::Read,
     path::{Component, Path, PathBuf},
@@ -14,6 +16,8 @@ use std::{
 
 #[derive(Args)]
 pub struct Analyzers {
+    #[command(flatten)]
+    local: local::Local,
     /// Run Node with this trusted TypeScript lib/typescript.js and the root tsconfig.json.
     #[arg(long, value_name = "COMPILER_JS")]
     typescript: Option<PathBuf>,
@@ -64,6 +68,7 @@ pub struct Reviews {
 }
 
 pub struct Loaded {
+    pub local: local::Inputs,
     pub reports: Reports,
     pub reviews: Option<alchemi_core::audit::ReviewInputs>,
     pub dependencies: Option<alchemi_core::dependency::SnykInputs>,
@@ -73,9 +78,18 @@ impl Analyzers {
     pub fn selected(&self) -> Vec<&'static str> {
         [
             ("typescript", self.typescript.is_some()),
-            ("gitleaks", self.gitleaks_report.is_some()),
-            ("semgrep", self.semgrep_report.is_some()),
-            ("osv", self.osv_report.is_some()),
+            (
+                "gitleaks",
+                self.gitleaks_report.is_some() || self.local.has(Tool::Gitleaks),
+            ),
+            (
+                "semgrep",
+                self.semgrep_report.is_some() || self.local.has(Tool::Semgrep),
+            ),
+            (
+                "osv",
+                self.osv_report.is_some() || self.local.has(Tool::Osv),
+            ),
             ("snyk", self.snyk_report.is_some()),
             ("sarif", !self.reviews.sarif_report.is_empty()),
             ("github", self.reviews.github_reviews.is_some()),
@@ -121,7 +135,9 @@ impl Analyzers {
         }
         let dependencies = self.dependencies(root, &mut reports)?;
         let reviews = self.reviews.load(root, &mut reports)?;
+        let local = self.local.run(root, self, &mut reports)?;
         Ok(Loaded {
+            local,
             reports,
             reviews,
             dependencies,

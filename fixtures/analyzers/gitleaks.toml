@@ -1,0 +1,5 @@
+# Synthetic rule for the isolated parity test only.
+[[rules]]
+id = "example-token"
+description = "Synthetic marker"
+regex = "PRIVATE_TEST_MARKER"

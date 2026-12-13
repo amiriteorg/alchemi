@@ -173,3 +173,7 @@ check-github-review: build
 .PHONY: check-package
 check-package:
 	PATH="$(dir $(CARGO)):$$PATH" python3 tools/package_cli.py
+
+.PHONY: check-analyzers
+check-analyzers:
+	"$(CARGO)" test --locked -p alchemi-cli --test analyzers -- --include-ignored --test-threads=1
