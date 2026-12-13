@@ -12,7 +12,7 @@ fn name(node: Node, source: &str) -> String {
     source[n.byte_range()].split_whitespace().collect()
 }
 
-fn imports(node: Node, source: &str, out: &mut Vec<String>, remaining: &mut usize) {
+pub(super) fn imports(node: Node, source: &str, out: &mut Vec<String>, remaining: &mut usize) {
     // Limit expansion of a shared module prefix across a long list of imported names.
     let mut push = |value: String| {
         if let Some(size) = remaining.checked_sub(value.len() + 1) {

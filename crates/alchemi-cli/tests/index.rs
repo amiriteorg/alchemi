@@ -1,0 +1,333 @@
+use rusqlite::Connection;
+use serde_json::{Value, json};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+};
+use tempfile::tempdir;
+
+fn run(root: &Path, cache: &Path, flags: &[&str], ok: bool) -> Value {
+    let output = Command::new(env!("CARGO_BIN_EXE_alchemi"))
+        .arg("index")
+        .arg(root)
+        .arg("--cache")
+        .arg(cache)
+        .args(flags)
+        .output()
+        .unwrap();
+    for stream in [&output.stdout, &output.stderr] {
+        assert!(!String::from_utf8_lossy(stream).contains("PRIVATE_"));
+    }
+    assert_eq!(
+        output.status.code(),
+        Some(if ok { 0 } else { 2 }),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    if ok {
+        serde_json::from_slice(&output.stdout).unwrap()
+    } else {
+        assert!(output.stdout.is_empty());
+        Value::Null
+    }
+}
+
+fn db(cache: &Path) -> PathBuf {
+    fs::read_dir(cache).unwrap().next().unwrap().unwrap().path()
+}
+
+#[test]
+fn mixed_graph_is_reusable_and_private() {
+    let cache = tempdir().unwrap();
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/graph");
+    let cold = run(&root, cache.path(), &[], true);
+    assert_eq!(cold["parsed"], 9);
+    assert_eq!(cold["reused"], 0);
+    let web = &cold["files"]["web/api.ts"];
+    assert_eq!(web["imports"][0]["target"], "web/price.ts");
+    assert_eq!(web["calls"][0]["target"]["file"], "web/price.ts");
+    assert_eq!(web["calls"][0]["caller"], "total");
+    assert_eq!(
+        web["routes"][0],
+        json!({"method":"POST","line":3,"handler":"total"})
+    );
+    let py = &cold["files"]["python/api.py"];
+    assert_eq!(
+        py["routes"][0],
+        json!({"method":"GET","line":15,"handler":"total"})
+    );
+    assert!(
+        py["calls"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|call| call["target"]["file"] == "python/pricing.py")
+    );
+    let swift = &cold["files"]["swift/Summary.swift"];
+    assert_eq!(swift["symbols"][0]["name"], "Summary");
+    assert_eq!(
+        swift["calls"][0]["target"],
+        json!({"file":"swift/Price.swift","line":3})
+    );
+    assert_eq!(
+        cold["files"]["swift/Price.swift"]["imports"][0]["name"],
+        "Foundation"
+    );
+    let warm = run(&root, cache.path(), &["--focus", "web/price.ts"], true);
+    assert_eq!(warm["parsed"], 0);
+    assert_eq!(warm["reused"], 9);
+    assert_eq!(warm["snapshotId"], cold["snapshotId"]);
+    assert_eq!(warm["impact"]["tests"], json!(["web/tests/api.test.ts"]));
+    assert_eq!(warm["impact"]["dependents"], json!(["web/api.ts"]));
+    assert_eq!(warm["files"].as_object().unwrap().len(), 3);
+    let py_focus = run(&root, cache.path(), &["--focus", "python/pricing.py"], true);
+    assert_eq!(py_focus["impact"]["tests"], json!(["python/test_api.py"]));
+    let path = db(cache.path());
+    assert!(!String::from_utf8_lossy(&fs::read(&path).unwrap()).contains("PRIVATE_"));
+    let conn = Connection::open(path).unwrap();
+    assert_eq!(
+        conn.query_row("SELECT count(*) FROM routes", [], |row| row
+            .get::<_, i64>(0))
+            .unwrap(),
+        2
+    );
+}
+
+#[test]
+fn single_edit_deletion_and_failed_parse_are_atomic() {
+    let tmp = tempdir().unwrap();
+    let cache = tempdir().unwrap();
+    let path = tmp.path();
+    let source = path.join("lib.ts");
+    fs::write(&source, "export function one(){return 1}").unwrap();
+    fs::write(path.join("app.ts"), "import {one} from './lib'; one();").unwrap();
+    fs::write(path.join(".gitignore"), "skip.ts").unwrap();
+    fs::write(path.join("skip.ts"), "broken {{{").unwrap();
+    let initial = run(path, cache.path(), &[], true);
+    fs::write(&source, "export function two(){return 1}").unwrap();
+    let edit = run(path, cache.path(), &[], true);
+    assert_eq!(edit["parsed"], 1);
+    assert_eq!(edit["reused"], 1);
+    assert_ne!(initial["snapshotId"], edit["snapshotId"]);
+    assert!(edit["files"]["app.ts"]["calls"][0].get("target").is_none());
+    assert_eq!(edit["impact"]["dependents"], json!(["app.ts"]));
+    fs::write(&source, "export function one(){return 1}").unwrap();
+    fs::write(path.join("z.ts"), "const PRIVATE_FAIL = ;").unwrap();
+    run(path, cache.path(), &[], false);
+    fs::remove_file(path.join("z.ts")).unwrap();
+    assert_eq!(run(path, cache.path(), &[], true)["parsed"], 1);
+    fs::remove_file(&source).unwrap();
+    let deleted = run(path, cache.path(), &[], true);
+    assert_eq!(deleted["removed"], 1);
+    assert_eq!(deleted["parsed"], 0);
+    assert_eq!(deleted["impact"]["dependents"], json!(["app.ts"]));
+    assert!(
+        deleted["files"]["app.ts"]["imports"][0]
+            .get("target")
+            .is_none()
+    );
+    fs::write(path.join("lib.js"), "export function one(){}").unwrap();
+    let added = run(path, cache.path(), &[], true);
+    assert_eq!(
+        added["files"]["app.ts"]["calls"][0]["target"]["file"],
+        "lib.js"
+    );
+    assert_eq!(added["parsed"], 1);
+}
+
+#[test]
+fn refuses_project_cache_unknown_focus_and_damaged_records() {
+    let tmp = tempdir().unwrap();
+    let cache = tempdir().unwrap();
+    fs::write(tmp.path().join("a.js"), "start()").unwrap();
+    run(tmp.path(), tmp.path(), &[], false);
+    assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 1);
+    run(tmp.path(), cache.path(), &["--focus", "missing.ts"], false);
+    let summary = run(tmp.path(), cache.path(), &["--summary"], true);
+    assert_eq!(summary["parsed"], 1);
+    assert!(summary.get("files").is_none());
+    let path = db(cache.path());
+    Connection::open(&path)
+        .unwrap()
+        .execute("UPDATE files SET facts='{}'", [])
+        .unwrap();
+    run(tmp.path(), cache.path(), &[], false);
+    fs::write(path, b"PRIVATE_FOREIGN").unwrap();
+    run(tmp.path(), cache.path(), &[], false);
+    assert_eq!(fs::read(db(cache.path())).unwrap(), b"PRIVATE_FOREIGN");
+}
+
+#[test]
+#[ignore = "release benchmark, run make check-index"]
+fn benchmark_single_edit() {
+    use std::time::Instant;
+    let project = tempdir().unwrap();
+    let root = project.path();
+    let warm = tempdir().unwrap();
+    for i in 0..250 {
+        let dir = root.join(format!("module{i}"));
+        fs::create_dir(&dir).unwrap();
+        fs::write(
+            dir.join("price.ts"),
+            include_str!("../../../fixtures/graph/web/price.ts"),
+        )
+        .unwrap();
+        fs::write(
+            dir.join("api.ts"),
+            include_str!("../../../fixtures/graph/web/api.ts"),
+        )
+        .unwrap();
+        fs::write(
+            dir.join("Price.swift"),
+            include_str!("../../../fixtures/graph/swift/Price.swift"),
+        )
+        .unwrap();
+        fs::write(
+            dir.join("pricing.py"),
+            include_str!("../../../fixtures/graph/python/pricing.py"),
+        )
+        .unwrap();
+    }
+    let measure = |cache: &Path| {
+        let start = Instant::now();
+        let data = run(root, cache, &["--summary"], true);
+        (start.elapsed().as_micros(), data)
+    };
+    assert_eq!(measure(warm.path()).1["parsed"], 1000);
+    assert_eq!(measure(warm.path()).1["parsed"], 0);
+    let mut full = vec![];
+    let mut edits = vec![];
+    for change in 0..21 {
+        let cold = tempdir().unwrap();
+        fs::write(
+            root.join("module0/price.ts"),
+            format!(
+                "export function price(count: number) {{ return count * {}; }}\n",
+                3 + change % 2
+            ),
+        )
+        .unwrap();
+        let ((cold_us, baseline), (warm_us, incremental)) = if change % 2 == 0 {
+            (measure(cold.path()), measure(warm.path()))
+        } else {
+            let edit = measure(warm.path());
+            (measure(cold.path()), edit)
+        };
+        assert_eq!(baseline["parsed"], 1000);
+        assert_eq!(incremental["parsed"], 1);
+        assert_eq!(incremental["reused"], 999);
+        assert_eq!(
+            incremental["impact"]["dependents"],
+            json!(["module0/api.ts"])
+        );
+        for key in ["snapshotId", "symbols", "imports", "routes", "calls"] {
+            assert_eq!(baseline[key], incremental[key]);
+        }
+        full.push(cold_us);
+        edits.push(warm_us);
+    }
+    for (mode, mut times) in [("rebuild", full), ("edit", edits)] {
+        let raw = times.clone();
+        times.sort_unstable();
+        println!(
+            "{}",
+            json!({"mode":mode,"samplesUs":raw,"p50":times[10],"p95":times[19],
+            "medianIntervalUs":[times[5],times[15]],"machine":std::env::consts::ARCH,"os":std::env::consts::OS})
+        );
+        if mode == "edit" {
+            assert!(times[19] < 200_000, "single-edit p95 exceeded 200 ms");
+        }
+    }
+}
+
+#[test]
+fn ambiguous_swift_targets_invalidate_unchanged_callers_and_tests() {
+    let root = tempdir().unwrap();
+    let cache = tempdir().unwrap();
+    let project = root.path();
+    fs::write(
+        project.join("First.swift"),
+        "func value() -> Int { return 1 }\n",
+    )
+    .unwrap();
+    fs::write(
+        project.join("Display.swift"),
+        "func show() -> Int { return value() }\n",
+    )
+    .unwrap();
+    fs::write(
+        project.join("DisplayTests.swift"),
+        "func testShow() { show() }\n",
+    )
+    .unwrap();
+    run(project, cache.path(), &[], true);
+    let second = project.join("Second.swift");
+    fs::write(&second, "func value(_ i: Int) -> Int { return i }\n").unwrap();
+    let changed = run(project, cache.path(), &[], true);
+    assert_eq!(changed["parsed"], 1);
+    assert!(
+        changed["files"]["Display.swift"]["calls"][0]
+            .get("target")
+            .is_none()
+    );
+    assert_eq!(changed["impact"]["dependents"], json!(["Display.swift"]));
+    assert_eq!(changed["impact"]["tests"], json!(["DisplayTests.swift"]));
+    fs::remove_file(second).unwrap();
+    let restored = run(project, cache.path(), &[], true);
+    assert_eq!(restored["parsed"], 0);
+    assert_eq!(restored["impact"]["tests"], json!(["DisplayTests.swift"]));
+    let fresh = tempdir().unwrap();
+    assert_eq!(
+        restored["files"],
+        run(project, fresh.path(), &[], true)["files"]
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn project_aliases_symlinks_and_linked_caches_never_redirect_writes() {
+    use std::os::unix::fs::symlink;
+    let project = tempdir().unwrap();
+    let other = tempdir().unwrap();
+    let cache = tempdir().unwrap();
+    fs::write(project.path().join("app.js"), "start();").unwrap();
+    let outside = other.path().join("skip.ts");
+    fs::write(&outside, "PRIVATE_INVALID {{{").unwrap();
+    symlink(&outside, project.path().join("bad.ts")).unwrap();
+    let alias = other.path().join("alias");
+    symlink(project.path(), &alias).unwrap();
+    run(project.path(), &alias, &[], false);
+    assert_eq!(run(project.path(), cache.path(), &[], true)["indexed"], 1);
+    let path = db(cache.path());
+    fs::remove_file(&path).unwrap();
+    symlink(&outside, &path).unwrap();
+    run(project.path(), cache.path(), &[], false);
+    fs::remove_file(&path).unwrap();
+    fs::hard_link(&outside, &path).unwrap();
+    run(project.path(), cache.path(), &[], false);
+    assert_eq!(fs::read_to_string(outside).unwrap(), "PRIVATE_INVALID {{{");
+}
+
+#[test]
+fn separate_projects_cannot_reuse_each_others_metadata() {
+    let a = tempdir().unwrap();
+    let b = tempdir().unwrap();
+    let cache = tempdir().unwrap();
+    for dir in [&a, &b] {
+        fs::write(dir.path().join("lib.js"), "export const work = () => 1;").unwrap();
+    }
+    let initial = run(a.path(), cache.path(), &[], true);
+    let first = db(cache.path());
+    let other = run(b.path(), cache.path(), &[], true);
+    assert_eq!(other["parsed"], 1);
+    assert_eq!(initial["snapshotId"], other["snapshotId"]);
+    let second = fs::read_dir(cache.path())
+        .unwrap()
+        .map(|p| p.unwrap().path())
+        .find(|p| p != &first)
+        .unwrap();
+    fs::copy(&first, &second).unwrap();
+    run(b.path(), cache.path(), &[], false);
+    assert_eq!(run(a.path(), cache.path(), &[], true)["reused"], 1);
+}

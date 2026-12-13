@@ -8,3 +8,4 @@ publish = false
 
 [dependencies]
 alchemi-core.workspace = true
+serde = { version = "1", features = ["derive"] }

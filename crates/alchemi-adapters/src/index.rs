@@ -1,0 +1,196 @@
+//! Extract named syntax sites only. No raw arguments, source bodies or route paths.
+use super::{grammar, python, review, visit};
+use alchemi_graph::{Call, Facts, Import, Route, Site};
+use anyhow::{Context, Result, ensure};
+use tree_sitter::{Node, Parser};
+
+#[derive(Default)]
+pub struct Indexer(Parser);
+
+fn language(file: &str) -> Option<tree_sitter::Language> {
+    match file.rsplit_once('.')?.1 {
+        "py" => Some(tree_sitter_python::LANGUAGE.into()),
+        "swift" => Some(tree_sitter_swift::LANGUAGE.into()),
+        _ => grammar(file),
+    }
+}
+
+fn identifier(n: Node, src: &str) -> Option<String> {
+    if !matches!(
+        n.kind(),
+        "identifier" | "type_identifier" | "simple_identifier" | "property_identifier"
+    ) {
+        return None;
+    }
+    let name = &src[n.byte_range()];
+    (name.len() <= 256 && !name.chars().any(char::is_control)).then(|| name.to_owned())
+}
+
+fn definition(n: Node, src: &str) -> Option<String> {
+    match n.kind() {
+        "function_declaration"
+        | "generator_function_declaration"
+        | "class_declaration"
+        | "method_definition"
+        | "protocol_declaration"
+        | "interface_declaration"
+        | "type_alias_declaration"
+        | "function_definition"
+        | "class_definition" => (),
+        "variable_declarator"
+            if matches!(
+                n.child_by_field_name("value")?.kind(),
+                "function_expression" | "arrow_function"
+            ) => {}
+        _ => return None,
+    }
+    identifier(n.child_by_field_name("name")?, src)
+}
+
+fn caller(mut n: Node, src: &str) -> Option<String> {
+    for _ in 0..64 {
+        n = n.parent()?;
+        if let Some(name) = definition(n, src) {
+            return Some(name);
+        }
+    }
+    None
+}
+
+fn route(n: Node, callee: Node, method: &str, src: &str) -> Option<Route> {
+    if !matches!(
+        method,
+        "put" | "get" | "post" | "delete" | "patch" | "head" | "options" | "all"
+    ) {
+        return None;
+    }
+    let receiver = callee.child_by_field_name("object")?;
+    if !matches!(&src[receiver.byte_range()], "app" | "router") {
+        return None;
+    }
+    let args = n.child_by_field_name("arguments")?;
+    let mut cursor = args.walk();
+    let mut values = args.named_children(&mut cursor).filter(|v| !v.is_extra());
+    if values.next()?.kind() != "string" {
+        return None;
+    }
+    let handler = if n.kind() == "call" {
+        let decorator = n.parent()?;
+        if decorator.kind() != "decorator" {
+            return None;
+        }
+        definition(decorator.parent()?.child_by_field_name("definition")?, src)
+    } else {
+        identifier(values.last()?, src)
+    };
+    Some(Route {
+        line: n.start_position().row + 1,
+        method: method.to_ascii_uppercase(),
+        handler,
+    })
+}
+
+fn call(n: Node, swift: bool, src: &str, out: &mut Facts) -> Option<()> {
+    let callee = if swift {
+        n.named_child(0)?
+    } else {
+        n.child_by_field_name("function")?
+    };
+    let (name, direct) = match callee.kind() {
+        "member_expression" => (
+            identifier(callee.child_by_field_name("property")?, src)?,
+            false,
+        ),
+        "attribute" => (
+            identifier(callee.child_by_field_name("attribute")?, src)?,
+            false,
+        ),
+        "navigation_expression" => {
+            let suffix = callee.child_by_field_name("suffix")?;
+            (identifier(suffix.named_child(0)?, src)?, false)
+        }
+        _ => (identifier(callee, src)?, true),
+    };
+    if !direct && let Some(entry) = route(n, callee, &name, src) {
+        out.routes.push(entry);
+    }
+    out.calls.push(Call {
+        name,
+        line: n.start_position().row + 1,
+        direct,
+        caller: caller(n, src),
+        target: None,
+    });
+    Some(())
+}
+
+impl Indexer {
+    pub fn supports(file: &str) -> bool {
+        language(file).is_some()
+    }
+
+    pub fn extract(&mut self, file: &str, source: &str) -> Result<Facts> {
+        self.0
+            .set_language(&language(file).context("unsupported graph input")?)?;
+        let tree = self
+            .0
+            .parse(source, None)
+            .context("graph parse cancelled")?;
+        ensure!(
+            !tree.root_node().has_error(),
+            "syntax error or unsupported syntax"
+        );
+        let python = file.ends_with(".py");
+        let swift = file.ends_with(".swift");
+        let mut out = Facts::default();
+        let mut remaining = 2 * 1024 * 1024;
+        visit(tree.root_node(), |node| {
+            if out.len() > 50_000 || remaining == 0 {
+                return;
+            }
+            let line = node.start_position().row + 1;
+            if let Some(name) = definition(node, source) {
+                out.symbols.push(Site { name, line });
+            }
+            if matches!(node.kind(), "call" | "call_expression") {
+                call(node, swift, source, &mut out);
+            }
+            let mut names = vec![];
+            if python && matches!(node.kind(), "import_statement" | "import_from_statement") {
+                python::imports(node, source, &mut names, &mut remaining);
+            } else if swift && node.kind() == "import_declaration" {
+                for part in node
+                    .named_children(&mut node.walk())
+                    .filter(|n| n.kind() == "identifier")
+                {
+                    names.push(source[part.byte_range()].to_owned());
+                }
+            } else if !python
+                && !swift
+                && let Some(name) = review::specifier(node, source)
+            {
+                names.push(name.to_owned());
+            }
+            for name in names {
+                if name.len() <= 1024
+                    && !name.is_empty()
+                    && !name.starts_with('/')
+                    && name
+                        .chars()
+                        .all(|c| c.is_alphanumeric() || "_-@./$".contains(c))
+                {
+                    out.imports.push(Import {
+                        name,
+                        line,
+                        target: None,
+                    });
+                }
+            }
+        });
+        ensure!(
+            out.len() <= 50_000 && remaining > 0,
+            "file graph exceeds size limit"
+        );
+        Ok(out)
+    }
+}

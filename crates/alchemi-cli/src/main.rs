@@ -2,6 +2,7 @@ mod agent;
 mod analyzers;
 mod arena;
 mod audit;
+mod index;
 mod init;
 mod patch;
 mod report;
@@ -29,6 +30,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Update a local SQLite graph of symbols, calls, imports and routes.
+    Index(index::Args),
     /// Score local checks against versioned fixtures.
     #[command(subcommand)]
     Arena(arena::Command),
@@ -101,6 +104,7 @@ enum Format {
 fn run() -> Result<ExitCode> {
     match Cli::parse().command {
         Command::Arena(arena::Command::Run) => arena::run(),
+        Command::Index(args) => index::run(args),
         Command::Init { path, dry_run } => {
             init::run(&path, dry_run)?;
             Ok(ExitCode::SUCCESS)

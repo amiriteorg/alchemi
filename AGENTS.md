@@ -26,6 +26,11 @@ MIT OR Apache-2.0. Reviewers, work tracker, supported platform matrix and privac
   the embedded benchmark. Run `cargo test --locked -p alchemi-cli --test policy --test arena`,
   `make check-mcp check-sandbox check-audit check-review` and `target/release/alchemi arena run`.
   Preserve source privacy and bind previews to the configured middleware policy.
+- [ADR 0046](docs/decisions/0046-incremental-graph.md) covers the optional index.
+  `crates/alchemi-graph` owns in-memory linking and shared import resolution.
+  SQLite belongs in the CLI. Keep cached sites out of repair proof. Run
+  `cargo test --locked -p alchemi-cli --test index` and `make check-index`.
+  For shared import changes repeat the audit, review, repair, challenge and MCP suites.
 - `crates/alchemi-adapters` implements syntax checks and report normalization. Keep filesystem, Git
   and compiler execution in `crates/alchemi-cli`. See [ADR 0001](docs/decisions/0001-local-scan.md)
   and [ADR 0002](docs/decisions/0002-external-diagnostics.md).

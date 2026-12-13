@@ -17,6 +17,8 @@ percent-encoding = "2"
 serde_json.workspace = true
 serde = { version = "1", features = ["derive"] }
 tempfile = "3"
+# MIT wrapper, public domain SQLite. Local, transactional graph persistence.
+rusqlite = { version = "0.44", default-features = false, features = ["bundled"] }
 
 [[bin]]
 name = "alchemi"
