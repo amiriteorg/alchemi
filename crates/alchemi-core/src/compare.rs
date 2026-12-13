@@ -34,6 +34,7 @@ pub enum Observation {
     Missing,
     Unstable,
     Conflict,
+    Mutated,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize)]
@@ -48,6 +49,7 @@ pub enum Outcome {
 #[serde(rename_all = "camelCase")]
 pub enum Comparison {
     Same,
+    ChangedArgs,
     Higher,
     Lower,
     ShorterArray,
@@ -65,6 +67,8 @@ pub struct Probe {
     pub module: String,
     pub export: String,
     pub variation: Option<Variation>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub preserve_args: bool,
     pub reference: Observation,
     pub candidate: Observation,
     pub comparison: Option<Comparison>,
@@ -74,6 +78,7 @@ impl Probe {
     pub fn outcome(&self) -> Outcome {
         use Observation::*;
         match (self.reference, self.candidate, self.comparison) {
+            (Returned, Mutated, Some(Comparison::ChangedArgs)) => Outcome::Changed,
             (Returned, Returned, Some(Comparison::Same)) => Outcome::Matched,
             (Returned, Returned, Some(_)) => Outcome::Changed,
             _ => Outcome::Inconclusive,
@@ -204,9 +209,11 @@ impl Report {
         let mut over_budget = false;
         let complete = !workloads.is_empty()
             && workloads.iter().all(|w| {
-                [&w.reference, &w.candidate]
-                    .iter()
-                    .all(|m| m.runs.len() == RUNS && m.mismatch_sizes.is_empty())
+                [&w.reference, &w.candidate].iter().all(|m| {
+                    m.runs.len() == RUNS
+                        && m.mismatch_sizes.is_empty()
+                        && m.mutated_sizes.is_empty()
+                })
             });
         for w in &mut workloads {
             w.trends = None;

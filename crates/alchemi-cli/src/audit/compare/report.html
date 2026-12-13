@@ -73,7 +73,7 @@ details{padding-block:12px}
 <details id="facts">
 <summary class="row">How to read this report</summary>
 <p>Each available function ran twice per input in separate offline containers for each project. A change requires repeatable JSON on both sides. A reference answer that contradicts a supplied example makes that comparison unclear.</p>
-<p id="limits">The sample covers function outputs only. Tests, browser journeys, HTTP scenarios and performance budgets require a separate audit. Review the intended behavior before adopting reference answers.</p>
+<p id="limits">The sample covers function outputs and any requested input preservation checks. Tests, browser journeys, HTTP scenarios and performance budgets require a separate audit. Review the intended behavior before adopting reference answers.</p>
 <p id="image" class="mono"></p>
 </details>
 </main>
@@ -92,7 +92,7 @@ const r=JSON.parse(get("report").textContent),s=r.summary;
 const count=(n,label)=>n+" "+label+(n===1?"":"s");
 get("runtime").textContent=r.runtime.toUpperCase()+"  /  COMPARE";
 get("state").textContent={changed:"Review differences",matched:"Sample matched",incomplete:"Incomplete comparison"}[r.verdict];
-get("headline").textContent=s.changed?count(s.changed,"output")+" changed":s.inconclusive?"Comparison incomplete":"All sampled outputs match";
+get("headline").textContent=s.changed?count(s.changed,"call")+" changed":s.inconclusive?"Comparison incomplete":"All sampled outputs match";
 get("reason").textContent=s.inconclusive?"Resolve unclear calls before exporting examples.":s.changed?"Check whether the rewrite should preserve the reference behavior.":"Both projects returned the same JSON on every sampled call.";
 for(const k of ["matched","changed","inconclusive"])get(k).textContent=s[k];
 get("seeds").textContent=count(s.seeds,"supplied example")+" in both projects";
@@ -115,9 +115,9 @@ function performancePanel(){
   const panel=get("performance");
   panel.hidden=false;
   panel.append(el("h2","Workload performance"));
-  get("limits").textContent="The comparison covers sampled outputs and declared scaling workloads. Audit project tests, HTTP, browser journeys and source quality separately.";
+  get("limits").textContent="The comparison covers sampled calls and declared scaling workloads. Audit project tests, HTTP, browser journeys and source quality separately.";
   if(!r.performance.length){
-    panel.append(el("p","Timing skipped until all sampled outputs match."));
+    panel.append(el("p","Timing skipped until all sampled behavior matches."));
     return;
   }
   const measured=!!r.performance[0].trends;
@@ -130,14 +130,16 @@ function performancePanel(){
     matched:["Sample matched","No material slowdown","Sampled outputs match and the candidate met the scaling budgets."]
   }[r.verdict];
   ["state","headline","reason"].forEach((id,i)=>get(id).textContent=hero[i]);
-  panel.append(el("p",measured?"Median call times in milliseconds for two passes. Bars show the slower median on a common scale for each workload. Shorter is faster.":"Timing withheld because some scaled answers could not be verified.","muted"));
+  panel.append(el("p",measured?"Median call times in milliseconds for two passes. Bars show the slower median on a common scale for each workload. Shorter is faster.":"Timing withheld because some scaled calls failed verification.","muted"));
   const label={faster:"Faster",slower:"Slower",withinTolerance:"Within tolerance",unclear:"Unclear"};
   const reason={growth:"growth budget exceeded",tail:"p95 budget exceeded",withinBudget:"within budget",uncertain:"budget unclear",mismatch:"incorrect result",callFailed:"scaled call failed",unavailable:"unavailable"};
   for(const w of r.performance){
     const t=r.trials[w.trial-1],box=el("article"),grid=el("div",undefined,"levels");
     box.append(el("h3",t.requirementId+" · Case "+t.case+" · "+t.export),el("small",t.module));
     const sides=[["Reference",w.reference],["Candidate",w.candidate]];
-    const status=m=>reason[m.reason]+(m.mismatchSizes.length?" at size "+m.mismatchSizes.join(", "):"");
+    const status=m=>m.mutatedSizes
+      ? "changed inputs at size "+m.mutatedSizes.join(", ")+(m.mismatchSizes.length?" and returned incorrect results at size "+m.mismatchSizes.join(", "):"")
+      : reason[m.reason]+(m.mismatchSizes.length?" at size "+m.mismatchSizes.join(", "):"");
     box.append(el("p",sides.map(([name,m])=>name+" "+status(m)).join(" · ")));
     const limits=[];
     if(w.candidate.maxGrowth!==null)limits.push("Growth limit "+w.candidate.maxGrowth+"×");
@@ -178,8 +180,8 @@ function performancePanel(){
 }
 if(r.performance)performancePanel();
 const actions={increment:"Add one",decrement:"Subtract one",zero:"Set to zero",toggle:"Flip boolean",shorten:"Remove last element",extend:"Repeat last element",empty:"Empty value",reverse:"Reverse order"};
-const observed={returned:"Stable JSON",failed:"Call failed twice",missing:"Missing module",unstable:"Inconsistent runs",conflict:"Disagrees with example"};
-const change={higher:"The candidate returned a higher number.",lower:"The candidate returned a lower number.",longerArray:"The candidate returned a longer array.",shorterArray:"The candidate returned a shorter array.",objectKeys:"The returned object has different top-level fields.",jsonType:"The returned JSON type changed.",value:"The returned value changed."};
+const observed={mutated:"Changed caller inputs twice",returned:"Stable JSON",failed:"Call failed twice",missing:"Missing module",unstable:"Inconsistent runs",conflict:"Disagrees with example"};
+const change={changedArgs:"The candidate changed caller data. The reference preserved it.",higher:"The candidate returned a higher number.",lower:"The candidate returned a lower number.",longerArray:"The candidate returned a longer array.",shorterArray:"The candidate returned a shorter array.",objectKeys:"The returned object has different top-level fields.",jsonType:"The returned JSON type changed.",value:"The returned value changed."};
 const labels={changed:"Changed",matched:"Matched",inconclusive:"Unclear"};
 const rows=r.trials.map((t,i)=>{
   const box=el("details"),top=el("summary",undefined,"item"),title=el("div"),v=t.variation;
@@ -189,10 +191,10 @@ const rows=r.trials.map((t,i)=>{
   const runs=el("div",undefined,"case");
   for(const [name,value] of [["Reference",t.reference],["Candidate",t.candidate]]){
     const col=el("div");
-    col.append(el("small",name),el("p",observed[value]));
+    col.append(el("small",name),el("p",t.preserveArgs && value==="returned"?"Stable JSON · inputs preserved":observed[value]));
     runs.append(col);
   }
-  const action=t.result==="inconclusive"?"Check the example, supported input range, dependencies and determinism.":t.result==="matched"?"Both implementations returned equal JSON.":!v?"The candidate disagrees with a supplied example. Run the audit to inspect it.":s.inconclusive?"Review this difference once the unclear calls are resolved.":"Use --format spec to inspect this input and the reference answer in a private contract.";
+  const action=t.reference==="mutated"?"The reference violated the input preservation rule. Check the contract before comparison.":t.result==="inconclusive"?"Check the example, supported input range, dependencies and determinism.":t.result==="matched"?"Both implementations returned equal JSON.":!v?"The candidate disagrees with a supplied example. Run the audit to inspect it.":s.inconclusive?"Review this difference once the unclear calls are resolved.":"Use --format spec to inspect this input and the reference answer in a private contract.";
   box.append(top,runs);
   if(t.result==="changed")box.append(el("p",change[t.comparison],"difference"));
   box.append(el("p",action,"muted"));

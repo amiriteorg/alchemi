@@ -5,7 +5,7 @@ import { z } from "zod";
 export const challengeLimit = 3;
 const id = z.string().regex(/^[a-f0-9]{64}$/);
 const count = z.number().int().nonnegative();
-const examples = z.array(z.string().regex(/^[A-Za-z0-9._-]{1,64} ((case|journey) [1-9][0-9]?|api [1-9][0-9]? step [1-8])$/)).max(32);
+const examples = z.array(z.string().regex(/^[A-Za-z0-9._-]{1,64} (case [1-9][0-9]?( inputs)?|journey [1-9][0-9]?|api [1-9][0-9]? step [1-8])$/)).max(32);
 const run = z.strictObject({
   suiteId: id.optional(), test: z.enum(["passed", "failed", "unverified"]), prerequisites: z.boolean(), complete: z.boolean(),
   failures: examples, mismatches: examples,
@@ -50,7 +50,11 @@ export function reviewContext(a: Audit): ReviewContext | undefined {
   if (!targets.length || targets.some(t=>!t.endLine || t.endLine<t.line)) return;
   const outcomes = new Set<string>();
   for (const r of a.requirements) {
-    r.cases.forEach((_,i)=>outcomes.add(r.id+" case "+(i+1)));
+    r.cases.forEach((c,i)=>{
+      const key=r.id+" case "+(i+1);
+      outcomes.add(key);
+      if(c.inputCheck) outcomes.add(key+" inputs");
+    });
     r.journeys?.forEach((_,i)=>outcomes.add(r.id+" journey "+(i+1)));
     r.api?.forEach((s,i)=>s.steps.forEach((_,j)=>outcomes.add(r.id+" api "+(i+1)+" step "+(j+1))));
   }
@@ -78,7 +82,7 @@ function consistentTargets(r: z.infer<typeof challengeReport>, ready: boolean, e
 // Check the evidence before an agent can present a sample as fully detected.
 export function consistentChallenge(
   report: z.infer<typeof challengeReport>, code: number, snapshot: string, image: string, suite?: Suite,
-  api: ReadonlyMap<string, string> = new Map(), expected?: ReviewContext,
+  protectedOutcomes: ReadonlyMap<string, string> = new Map(), expected?: ReviewContext,
 ): boolean {
   const { baseline, trials, summary } = report;
   if (report.snapshotId !== snapshot || report.image !== image) return false;
@@ -87,7 +91,7 @@ export function consistentChallenge(
         suite.collected < report.nodeTests.minTests || suite.collected > 10000) return false;
   } else if (report.nodeTests || report.pythonTests !== suite?.framework) return false;
   for (const run of [...baseline, ...trials.flatMap(t => t.runs)]) {
-    if ([...run.failures, ...run.mismatches].some(k => (expected && !expected.outcomes.has(k)) || (k.includes(" api ") && !api.has(k)))) return false;
+    if ([...run.failures, ...run.mismatches].some(k => (expected && !expected.outcomes.has(k)) || ((k.includes(" api ") || k.endsWith(" inputs")) && !protectedOutcomes.has(k)))) return false;
   }
   const ready = baseline.length === 2 && baseline[0]?.suiteId === baseline[1]?.suiteId &&
     !!suite === !!baseline[0]?.suiteId && baseline.every(r =>

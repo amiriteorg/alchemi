@@ -16,6 +16,9 @@ export type Suite = z.infer<typeof suiteSchema>;
 
 const observation = z.object({
   module: path, export: z.string(), status, evidence: z.string(), samples: count,
+  inputCheck: z.strictObject({
+    status, changedArgs: z.array(count.positive().max(16)).max(16),
+  }).optional(),
   scaling: measurement.optional(),
   medianMs: z.number().nullable(), maxMedianMs: z.number().nullable(),
 });
@@ -124,7 +127,7 @@ function consistentExamples(report: Audit): boolean {
     const r = tail[i];
     if (!r || r.table || r.id !== e.requirementId || r.id !== "DOC-L" + e.line || links.has(r.id) ||
         e.line <= last || r.journeys?.length || r.api?.length || e.exampleLines.length !== r.cases.length ||
-        r.cases.some(c => c.scaling || c.maxMedianMs !== null)) return false;
+        r.cases.some(c => c.inputCheck || c.scaling || c.maxMedianMs !== null)) return false;
     last = e.line;
     if (e.unsupportedLine !== undefined) {
       if (e.unsupportedLine < last || r.cases.length || r.status !== "unverified") return false;
@@ -152,7 +155,7 @@ function consistentTable(r: Audit["requirements"][number], checklistSlots: numbe
   for (const [i,cell] of t.cells.entries()) {
     const c = r.cases[offset+i]!;
     if (cell.row > t.rowCount || cell.positions.length !== t.shape.length ||
-        c.module !== first.module || c.export !== first.export || c.scaling || c.maxMedianMs !== null) return false;
+        c.module !== first.module || c.export !== first.export || c.inputCheck || c.scaling || c.maxMedianMs !== null) return false;
     rows.add(cell.row);
     let next = i;
     for (let j = t.shape.length - 1; j >= 0; j--) {
@@ -197,6 +200,14 @@ export function consistentChecks(report: z.infer<typeof auditReport>): boolean {
     if (status !== r.status) return false;
     counts[status]++;
     for (const c of r.cases) {
+      if (c.inputCheck) {
+        const {status, changedArgs} = c.inputCheck;
+        if (changedArgs.some((v,i)=> i && v<=changedArgs[i-1]!) ||
+            (c.samples === 0 ? status !== "unverified" || changedArgs.length || c.medianMs !== null || c.status === "passed"
+              : !report.image || c.samples !== (c.maxMedianMs === null ? 1 : 5) || c.medianMs === null || c.medianMs < 0 ||
+                status !== (changedArgs.length ? "failed" : "passed")) ||
+            (status === "failed" && (c.status !== "failed" || c.scaling))) return false;
+      } else if (c.scaling?.mutatedSizes) return false;
       if (c.status === "passed" && (!report.image || c.samples !== (c.maxMedianMs === null ? 1 : 5) ||
           c.medianMs === null || c.medianMs < 0 || (c.maxMedianMs !== null && c.medianMs > c.maxMedianMs))) return false;
       if (c.scaling && (!report.image || !c.samples || c.status !== c.scaling.status ||

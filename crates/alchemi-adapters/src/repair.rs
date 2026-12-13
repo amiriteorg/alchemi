@@ -9,6 +9,38 @@ pub struct Edit {
 }
 
 impl WebSyntax {
+    /// Only copy when the call result is consumed. Copying an unused
+    /// in-place sort would silently discard the result.
+    pub fn copying_calls(&mut self, file: &str, source: &str) -> Result<Vec<Edit>> {
+        let mut edits = vec![];
+        self.inspect(file, source, &Config::default(), |n| {
+            if n.kind() == "call_expression"
+                && edits.len() < 6
+                && n.parent().is_some_and(|p| {
+                    matches!(
+                        p.kind(),
+                        "return_statement"
+                            | "arrow_function"
+                            | "subscript_expression"
+                            | "variable_declarator"
+                    )
+                })
+                && let Some(f) = n.child_by_field_name("function")
+                && f.kind() == "member_expression"
+                && let Some(prop) = f.child_by_field_name("property")
+                && matches!(&source[prop.byte_range()], "sort" | "reverse")
+                && let Some(obj) = f.child_by_field_name("object")
+                && obj.kind() == "identifier"
+            {
+                edits.push(Edit {
+                    span: obj.byte_range(),
+                    replacement: format!("{}.slice()", &source[obj.byte_range()]),
+                });
+            }
+        })?;
+        Ok(edits)
+    }
+
     /// Look for a comparison at the failing numeric input, or a stale form property.
     pub fn candidates(
         &mut self,

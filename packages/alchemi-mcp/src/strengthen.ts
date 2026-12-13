@@ -39,10 +39,10 @@ function validControls(checks: z.infer<typeof controls>, fail: boolean, suite?: 
 // Recompute detection, preservation and the outcomes of both assertion controls.
 export function consistentStrength(
   report: Evidence, code: number, snapshot: string, image: string, eligible: ReadonlySet<string>,
-  api: ReadonlyMap<string, string>, suite?: Suite, review?: ReviewContext,
+  protectedOutcomes: ReadonlyMap<string, string>, suite?: Suite, review?: ReviewContext,
 ): boolean {
   const {before, after, tests, replays, verified, diffId} = report;
-  if (!consistentChallenge(before, exit[before.verdict], snapshot, image, suite, api, review) ||
+  if (!consistentChallenge(before, exit[before.verdict], snapshot, image, suite, protectedOutcomes, review) ||
       report.originalCount !== (suite?.collected ?? null) || verified !== !!diffId) return false;
   const incomplete = before.verdict === "incomplete" || after?.verdict === "incomplete";
   if (code !== (incomplete ? 2 : verified ? 0 : 1)) return false;
@@ -52,7 +52,7 @@ export function consistentStrength(
       after.snapshotId === snapshot || before.summary.available !== after.summary.available ||
       !isDeepStrictEqual(after.review,before.review) || !isDeepStrictEqual(after.nodeTests,before.nodeTests) || after.pythonTests !== before.pythonTests ||
       report.candidateCount !== (candidate?.collected ?? null) ||
-      !consistentChallenge(after, exit[after.verdict], after.snapshotId, image, candidate, api, review)) return false;
+      !consistentChallenge(after, exit[after.verdict], after.snapshotId, image, candidate, protectedOutcomes, review)) return false;
   const gaps = before.trials.filter(t => t.witnesses.length);
   const known = new Set(gaps.flatMap(t => t.witnesses));
   if (new Set(tests.map(t => t.file)).size !== tests.length || replays.length !== gaps.length ||

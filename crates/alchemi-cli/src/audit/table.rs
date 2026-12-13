@@ -167,6 +167,7 @@ fn compile(table: &mut Table<Value>, cases: &mut Vec<Case<Value>>, left: &mut us
             export: table.export.clone(),
             args,
             expect,
+            preserve_args: false,
             max_median_ms: None,
             scaling: None,
         });

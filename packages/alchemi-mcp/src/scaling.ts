@@ -15,7 +15,8 @@ export const measurement = z.strictObject({
   maxGrowth: z.number().positive().nullable(), maxP95Ms: z.number().positive().nullable(),
   warmups: z.literal(3), floorMs: z.literal(0.1),
   status: z.enum(["passed", "failed", "unverified"]),
-  reason: z.enum(["withinBudget", "growth", "tail", "uncertain", "mismatch", "unavailable", "callFailed"]),
+  reason: z.enum(["withinBudget", "growth", "tail", "uncertain", "mismatch", "mutation", "unavailable", "callFailed"]),
+  mutatedSizes: z.array(size).min(1).max(3).optional(),
   mismatchSizes: z.array(size).max(3), runs: z.array(trial).max(2),
 });
 type Measurement = z.infer<typeof measurement>;
@@ -40,8 +41,9 @@ export function consistentMeasurement(m: Measurement): boolean {
       x / Math.max(m.floorMs, run.levels[0]!.samplesMs[i]!)));
     if (!near(run.growth, ratios[10]!) || !bracket(run.growthInterval, ratios)) return false;
   }
-  if (mismatchSizes.length) return runs.length < 2 && reason === "mismatch" && status === "failed" &&
-    mismatchSizes.every((s, i) => m.sizes.includes(s) && (!i || s > mismatchSizes[i-1]!));
+  const subset = (xs:number[]) => xs.every((s, i) => m.sizes.includes(s) && (!i || s > xs[i-1]!));
+  if (m.mutatedSizes || mismatchSizes.length) return runs.length < 2 && status === "failed" &&
+    reason === (m.mutatedSizes ? "mutation" : "mismatch") && subset(mismatchSizes) && subset(m.mutatedSizes ?? []);
   if (runs.length < 2) return (reason === "unavailable" && status === "unverified") ||
     (reason === "callFailed" && status === "failed");
   if (maxGrowth && runs.every(r => r.growthInterval[0]! > maxGrowth)) return reason === "growth" && status === "failed";

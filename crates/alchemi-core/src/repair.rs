@@ -41,6 +41,9 @@ impl Run {
                 if let Some(data) = &c.scaling {
                     scaling.insert(key.clone(), data.clone());
                 }
+                if let Some(check) = &c.input_check {
+                    outcomes.insert(format!("{key} inputs"), check.status);
+                }
                 outcomes.insert(key, c.status);
             }
             for (i, j) in r.journeys.iter().enumerate() {
@@ -336,6 +339,7 @@ mod tests {
                         median_ms: None,
                         max_median_ms: None,
                         scaling: None,
+                        input_check: None,
                         output_mismatch: !passed,
                     }],
                 }],

@@ -6,15 +6,16 @@ import type { auditReport } from "./audit.js";
 export const compareLimit = 4;
 const id = z.string().regex(/^[a-f0-9]{64}$/);
 const count = z.number().int().nonnegative();
-const observation = z.enum(["returned", "missing", "unstable", "failed"]);
+const observation = z.enum(["returned", "missing", "unstable", "failed", "mutated"]);
 const trial = z.strictObject({
   requirementId: z.string(), case: count.positive(), module: z.string(), export: z.string(),
   variation: z.strictObject({
     argument: count.positive().max(16), depth: count.max(4),
     change: z.enum(["increment","decrement","zero","toggle","shorten","extend","empty","reverse"]),
   }).nullable(),
+  preserveArgs: z.literal(true).optional(),
   reference: z.union([observation,z.literal("conflict")]), candidate: observation,
-  comparison: z.enum(["same","higher","lower","shorterArray","longerArray","objectKeys","jsonType","value"]).nullable(),
+  comparison: z.enum(["same","higher","lower","shorterArray","longerArray","objectKeys","jsonType","value","changedArgs"]).nullable(),
   result: z.enum(["matched", "changed", "inconclusive"]),
 });
 const workload = z.strictObject({
@@ -32,7 +33,7 @@ export const compareReport = z.strictObject({
 
 export function compareInputs(audit: z.infer<typeof auditReport>) {
   const calls = audit.requirements.flatMap(r => r.cases.map((c, i) => ({
-    requirementId:r.id, case:i+1, module:c.module, export:c.export,
+    requirementId:r.id, case:i+1, module:c.module, export:c.export, preserveArgs:!!c.inputCheck,
   })));
   const workloads = audit.requirements.flatMap(r => r.cases).flatMap((c,i) =>
     c.scaling ? [{trial:i+1, config:c.scaling}] : []);
@@ -62,7 +63,7 @@ function performanceVerdict(report: z.infer<typeof compareReport>, inputs: Retur
   for (const [i,w] of rows.entries()) {
     const { trial, config } = inputs.workloads[i]!;
     if (w.trial !== trial || [w.reference,w.candidate].some(m =>
-        !consistentMeasurement(m) || m.input !== config.input || !isDeepStrictEqual(m.sizes,config.sizes) ||
+        (m.mutatedSizes && !inputs.calls[trial-1]?.preserveArgs) || !consistentMeasurement(m) || m.input !== config.input || !isDeepStrictEqual(m.sizes,config.sizes) ||
         m.maxGrowth !== config.maxGrowth || m.maxP95Ms !== config.maxP95Ms)) return;
     if (complete ? !w.trends || w.trends.some((value,j) => value !== trend(w,j,identical)) : w.trends !== null) return;
   }
@@ -82,10 +83,13 @@ export function consistentComparison(
   for (const [i,t] of report.trials.entries()) {
     const seed = t.variation === null;
     if (seed !== (i < calls.length)) return false;
-    const source = {requirementId:t.requirementId, case:t.case, module:t.module, export:t.export};
+    const source = {requirementId:t.requirementId, case:t.case, module:t.module, export:t.export, preserveArgs:!!t.preserveArgs};
     if (seed ? !isDeepStrictEqual(calls[i],source) : !calls.some(c=>isDeepStrictEqual(c,source))) return false;
     if (!seed && t.reference === "conflict") return false;
-    if ((t.comparison !== null) !== (t.reference === "returned" && t.candidate === "returned")) return false;
+    if (!t.preserveArgs && (t.reference === "mutated" || t.candidate === "mutated")) return false;
+    const mutated = t.reference === "returned" && t.candidate === "mutated";
+    if ((t.comparison === "changedArgs") !== mutated ||
+        (t.comparison !== null) !== (mutated || (t.reference === "returned" && t.candidate === "returned"))) return false;
     const result = t.comparison === null ? "inconclusive" : t.comparison === "same" ? "matched" : "changed";
     if (result !== t.result || (result === "changed" && snapshot === report.referenceSnapshotId)) return false;
     if (seed) summary.seeds++;

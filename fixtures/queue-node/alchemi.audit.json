@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "runtime": "node",
+  "nodeTests": {"minTests":1},
+  "requirements": [{
+    "id": "QUEUE",
+    "title": "Select the first ticket alphabetically without reordering the queue",
+    "cases": [
+      {"module":"src/queue.mjs","export":"first","args":[["C","A","B"]],"expect":"A","preserveArgs":true}
+    ]
+  }]
+}

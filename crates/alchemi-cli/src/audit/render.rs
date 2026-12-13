@@ -198,6 +198,17 @@ fn text(out: &mut impl Write, a: &Audit) -> io::Result<()> {
                 };
                 write!(out, "  [{origin} line {}]", lines[index])?;
             }
+            if let Some(check) = &c.input_check {
+                use alchemi_core::audit::Status;
+                match check.status {
+                    Status::Passed if c.scaling.is_some() => {
+                        write!(out, "  Seed inputs preserved")?
+                    }
+                    Status::Passed => write!(out, "  Inputs preserved")?,
+                    Status::Unverified => write!(out, "  Inputs unverified")?,
+                    Status::Failed => {} // Positions are already in the failure message.
+                }
+            }
             if let Some(ms) = c.median_ms {
                 write!(out, "  {ms:.3} ms (n={})", c.samples)?;
             }

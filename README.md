@@ -12,6 +12,7 @@ The default scan checks JavaScript, TypeScript, JSX, and TSX locally with Tree-s
 | SARIF or GitHub review comments | [Group findings by line](#review-sarif-and-github-comments-together) and [challenge tests at the reviewed lines](#challenge-tests-at-review-locations). |
 | A generated site with no test plan | [Explore pages and controls](#explore-a-site-without-a-contract) on phone and desktop. |
 | A product brief, checklist or README | [Audit](#audit-a-generated-project) the [original promises](#audit-the-original-checklist) and [documented calls](#check-readme-examples). |
+| Correct return values but corrupted caller data | [Check for changes to arguments](#check-for-changes-to-arguments) and verify a fix. |
 | Pricing, eligibility or delivery rules | [Check every input combination](#check-every-input-combination) in a decision table. |
 | A running behavior to verify | Check [HTTP scenarios](#check-an-http-api), [browser journeys](#check-behavior-in-a-browser) and [performance as input grows](#check-performance-as-input-grows). |
 | An AI rewrite of a working project | [Compare outputs](#compare-a-rewrite-with-a-working-version) on supplied examples and generated edge cases, then [check for slowdowns](#check-for-slowdowns-in-a-rewrite). |
@@ -216,6 +217,52 @@ with the box checked. The audit then exits **2**.
 - Optional `maxMedianMs` runs five calls in one container with fresh arguments. Every result must match and the median call time must meet the budget. This excludes module load and container startup. Expect machine noise and shared module state. Without this budget the seed case runs once.
 - Optional source budgets apply to non-test modules. Bytes cover web and Python sources. Python contracts also enable Python syntax, function line limits and local import analysis. Import paths from tests indicate potential coverage. Aliases, computed imports and dynamic execution can escape this analysis. `--diff REV` adds changed files, dependent modules and affected tests to the full audit, including references to deleted files.
 - Combine audit with the same [report imports](#combine-existing-reports) and [trusted TypeScript compiler](#typescript-diagnostics) as scan. Review which external tools were selected. Imported results can be stale.
+
+### Check for changes to arguments
+
+The [Node queue](fixtures/queue-node) and [Python queue](fixtures/queue-python)
+both return ticket `A`. Their tests pass. Both also sort the caller's queue,
+so the next consumer sees the tickets in the wrong order. Add `preserveArgs`
+to a function case when the caller must keep the original data.
+
+```json
+{
+  "module": "src/queue.mjs", "export": "first",
+  "args": [["C", "A", "B"]], "expect": "A", "preserveArgs": true
+}
+```
+
+With the [local Node image and socket](#run-examples), try this from the checkout.
+
+```sh
+./target/release/alchemi audit fixtures/queue-node \
+  --docker-socket "$ALCHEMI_DOCKER_SOCKET" --sandbox-image "$ALCHEMI_SANDBOX_IMAGE" \
+  --format html > queue.html
+./target/release/alchemi repair fixtures/queue-node \
+  --docker-socket "$ALCHEMI_DOCKER_SOCKET" --sandbox-image "$ALCHEMI_SANDBOX_IMAGE" \
+  --format patch > queue.patch
+```
+
+The audit exits **1** and identifies argument 1. The repair sorts a copy and
+exits **0** after two successful candidate audits. Try `fixtures/queue-python`
+with the [Python image](#check-python-projects) to verify a `sorted()` repair.
+
+- Use 1–16 arguments including at least one array or object. Omitted or false
+  keeps output-only behavior. Each check compares nested values and array
+  order after the function returns or resolves. It cannot catch temporary
+  changes undone before return, later background work or side effects elsewhere.
+- `inputCheck.status` covers the supplied call. `changedArgs` lists the one-based
+  positions changed in any sample. A preview stays `unverified`. Scaling
+  also checks every warmup and timed call. `scaling.mutatedSizes` identifies
+  affected workloads and prevents a speed verdict. No argument contents are
+  included in this evidence.
+- A [comparison](#compare-a-rewrite-with-a-working-version) applies the rule
+  to generated inputs too. A reference that changes inputs makes the comparison
+  incomplete. If only the candidate changes inputs twice, look for `changedArgs`
+  in the trial's `comparison` field. Exported examples retain `preserveArgs`.
+- [Test challenges](#challenge-a-passing-test-suite) label repeated violations
+  such as `QUEUE case 1 inputs`. [Generated tests](#generate-regression-tests)
+  check the result and post-call arguments together. See the [design and limits](docs/decisions/0022-input-preservation.md).
 
 ### Check every input combination
 
@@ -639,15 +686,15 @@ The second comparison exits **0** with six matches.
 
 | Exit | Text, JSON and offline HTML | `--format spec` |
 | --- | --- | --- |
-| 0 | All sampled outputs matched. | Wrote an expanded v1 contract with new examples. |
-| 1 | At least one repeatable output change. | No new changed inputs to export. |
+| 0 | All sampled outputs and requested input checks matched. | Wrote an expanded v1 contract with new examples. |
+| 1 | A repeatable output or caller data change. | No new changed inputs to export. |
 | 2 | Incomplete comparison or invalid inputs. | No output. Incomplete evidence or an invalid expanded contract. |
 
 - Use a reviewed `--spec` for both projects. Omit it to use the reference
   directory's `alchemi.audit.json`. Add shared `--examples` and `--checklist`
   documents as needed. Export folds those cases into the contract. Supply
   just the exported JSON when replaying it.
-- Alchemi compares the output of every function case and up to eight
+- Alchemi compares outputs and requested input checks for every function case and up to eight
   additional inputs. `--limit 0` runs only the supplied cases. The maximum
   is 16 additional inputs. Variations include adjacent integers, flipped
   booleans, shorter strings and reversed arrays, including nested values.
@@ -702,7 +749,7 @@ image, hardware and contract for reruns. Timings depend on the machine.
   1.25 times the reference's upper bound and that upper bound plus 0.5 ms.
   The reverse test identifies a speedup. If a slowdown remains possible,
   the result is unclear. Otherwise the candidate is within tolerance.
-- JSON keeps output counts in `summary`. The optional `performance` array
+- JSON keeps behavioral comparison counts in `summary`. The optional `performance` array
   links each workload to a one-based `trial` and includes both measurements,
   individual samples and a `trends` entry per size. The array is empty
   when behavior prevented timing. `trends` is null when scaling evidence
@@ -772,8 +819,8 @@ late, the tests still pass and `BULK case 1` fails twice. Adding a test for
 Alchemi runs the original twice, then changes one operator at a time in memory.
 It replays the full test command and any configured acceptance examples in fresh
 offline containers. The checkout stays unchanged. A change that survives may be
-equivalent. A **confirmed gap** requires a repeated output mismatch in a function
-example, HTTP step or browser journey while the project tests stay green.
+equivalent. A **confirmed gap** requires a repeated mismatch in a function
+result, protected input, HTTP step or browser journey while the project tests stay green.
 
 | Exit | Result | Interpretation |
 | --- | --- | --- |
@@ -826,7 +873,8 @@ checks still participate in the audit but cannot supply a generated test.
 
 - Alchemi runs the original audit twice. It records only passing behavior
   and checks that observation against the acceptance example. The generated
-  test compares a SHA-256 digest of the result on each run.
+  test compares a SHA-256 digest of the result on each run. With `preserveArgs`
+  the digest also covers the arguments after the call.
 - Reversing each assertion must fail the original suite twice. This catches
   scripts that skip new files. On each previously missed change, reversing
   the relevant assertions must restore two passing runs. For `nodeTests` and `pythonTests`,
@@ -903,8 +951,8 @@ For your own project, use `--spec /path/to/acceptance.json` with an independentl
 reviewed contract. Pass `--snapshot ID` from an audit using the same contract and image
 to reject stale inputs. Without `--patch`, Alchemi tries up to six small changes to
 numeric comparisons (including API request boundaries), form properties,
-overflowing fixed widths and repeated
-array searches when a scaling budget fails. To verify an
+overflowing fixed widths, repeated array searches when a scaling budget fails,
+and selected in-place sorts or reversals when input preservation fails. To verify an
 agent's change, use `--patch file.diff` or `--patch -` for stdin. Use LF unified diffs
 with exact context, `--- a/path` and `+++ b/path` headers and `diff --git` separators
 between files. Both input and reconstructed output must fit 64 KiB. Change up to four
@@ -1261,6 +1309,7 @@ make check-mcp          # build and exercise the server with an SDK client
 docker pull python:3.13-alpine
 export ALCHEMI_PYTHON_IMAGE="$(docker image inspect --format '{{.Id}}' python:3.13-alpine)"
 make check-audit        # exercise Node and Python examples in Docker
+make check-inputs       # requires Node and Python images, the socket and locked MCP dependencies
 make check-examples     # requires Node and Python images, the socket and locked MCP dependencies
 make check-api          # requires Node and Python images, the socket and locked MCP dependencies
 make check-checklist    # requires Node and Python images, the socket and locked MCP dependencies

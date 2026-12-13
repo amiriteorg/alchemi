@@ -43,7 +43,7 @@ export function consistentRepair(
   }
   if (!verified) return true;
   if ([...requiredOutcomes].some(([key, status]) => baseline.outcomes[key] !== status) ||
-      Object.keys(baseline.outcomes).some(k => k.includes(" api ") && !requiredOutcomes.has(k))) return false;
+      Object.keys(baseline.outcomes).some(k => (k.includes(" api ") || k.endsWith(" inputs")) && !requiredOutcomes.has(k))) return false;
   if (!sameWorkloads(audited, baseline.scaling ?? {})) return false;
   if (auditedChecks && (auditedChecks.size !== Object.keys(baseline.checks).length ||
       [...auditedChecks].some(([name,status]) => baseline.checks[name] !== status))) return false;

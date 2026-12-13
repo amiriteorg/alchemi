@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "runtime": "python",
+  "pythonTests": "unittest",
+  "requirements": [{
+    "id": "QUEUE",
+    "title": "Select the first ticket alphabetically without reordering the queue",
+    "cases": [
+      {"module":"tickets.py","export":"first","args":[["C","A","B"]],"expect":"A","preserveArgs":true}
+    ]
+  }]
+}

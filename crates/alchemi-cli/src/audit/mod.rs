@@ -493,17 +493,24 @@ impl Project {
                         action: scale.evidence(),
                     });
                 }
-                if passed_tests && case.output_mismatch {
+                if passed_tests && (case.output_mismatch || case.mutated()) {
                     let affected = graph.affected(BTreeSet::from([case.module.clone()]));
-                    let action = match affected.tests.first() {
-                        Some(path) => format!(
-                            "Add a regression test for {} in {path} or another test of this behavior.",
+                    let action = if case.mutated() {
+                        format!(
+                            "Save a copy of the arguments before calling {}. Assert that they are unchanged after the call.",
                             case.export
-                        ),
-                        None => format!(
-                            "Add a regression test for {} using this example.",
-                            case.export
-                        ),
+                        )
+                    } else {
+                        match affected.tests.first() {
+                            Some(path) => format!(
+                                "Add a regression test for {} in {path} or another test of this behavior.",
+                                case.export
+                            ),
+                            None => format!(
+                                "Add a regression test for {} using this example.",
+                                case.export
+                            ),
+                        }
                     };
                     issues.push(Issue {
                         end_line: None,

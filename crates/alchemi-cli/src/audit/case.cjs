@@ -11,11 +11,12 @@ for (const [file, text] of Object.entries(files)) {
 async function invoke() {
   const fs = require("node:fs");
   const { pathToFileURL } = require("node:url");
-  const { module: file, export: key, args, samples, batches, order } = JSON.parse(fs.readFileSync(0, "utf8"));
+  const { isDeepStrictEqual } = require("node:util");
+  const { module: file, export: key, args, samples, batches, order, checkInputs } = JSON.parse(fs.readFileSync(0, "utf8"));
   const mod = await import(pathToFileURL(file));
   const fn = Object.hasOwn(mod, key) ? mod[key] : mod.default?.[key];
   if (typeof fn !== "function") throw Error();
-  const values = [], durations = [];
+  const values = [], durations = [], changedArgs = checkInputs ? [] : undefined;
   const now = process.hrtime.bigint.bind(process.hrtime);
   const encode = value => JSON.stringify(value, (_, v) => {
     if (["undefined", "function", "symbol"].includes(typeof v) ||
@@ -23,13 +24,17 @@ async function invoke() {
     return v;
   });
   for (let i = 0; i < samples; i++) {
-    const input = structuredClone(order ? batches[order[i]] : args);
+    const original = order ? batches[order[i]] : args;
+    const input = structuredClone(original);
     const start = now();
     const result = await fn(...input);
     durations.push(Number(now() - start) / 1e6);
+    if (checkInputs) {
+      changedArgs.push(original.flatMap((v, j) => isDeepStrictEqual(v, input[j]) ? [] : [j + 1]));
+    }
     values.push(JSON.parse(encode(result)));
   }
-  fs.writeFileSync(3, JSON.stringify({values, durations}));
+  fs.writeFileSync(3, JSON.stringify({values, durations, changedArgs}));
   process.exit(0);
 }
 const child = spawnSync(process.execPath, ["-e", "(" + invoke.toString() + ")().catch(()=>process.exit(20))"], {

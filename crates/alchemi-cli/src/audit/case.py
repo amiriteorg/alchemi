@@ -10,6 +10,18 @@ import signal
 import sys
 import time
 
+# Python considers True == 1. A boolean replacing a number changes JSON type.
+def same(before, after):
+    if type(before) is not type(after):
+        return False
+    if isinstance(before, dict):
+        return (before.keys() == after.keys()
+                and all(same(v, after[k]) for k, v in before.items()))
+    if isinstance(before, list):
+        return len(before) == len(after) and all(same(a, b) for a, b in zip(before, after))
+    return before == after
+
+
 request = json.load(sys.stdin)
 for filename, content in request.pop("files").items():
     path = Path(filename)
@@ -31,7 +43,7 @@ try:
     if Path(module.__file__).resolve() != target.resolve():
         sys.exit(125)
     function = getattr(module, request["export"])
-    values, durations = [], []
+    values, durations, changed = [], [], []
     for i in range(request["samples"]):
         source = request["batches"][request["order"][i]] if "order" in request else request["args"]
         args = copy.deepcopy(source)
@@ -40,8 +52,13 @@ try:
         if inspect.isawaitable(value):
             value = asyncio.run(value)
         durations.append((time.perf_counter_ns() - start) / 1e6)
+        if request.get("checkInputs"):
+            changed.append([j + 1 for j, v in enumerate(source) if not same(v, args[j])])
         values.append(copy.deepcopy(value))
-    message = json.dumps(dict(values=values, durations=durations), allow_nan=False)
+    reply = dict(values=values, durations=durations)
+    if request.get("checkInputs"):
+        reply["changedArgs"] = changed
+    message = json.dumps(reply, allow_nan=False)
 except Exception:
     sys.exit(20)
 with os.fdopen(channel, "w") as stream:

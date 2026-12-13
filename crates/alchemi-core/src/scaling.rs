@@ -103,6 +103,7 @@ pub enum Reason {
     Tail,
     Uncertain,
     Mismatch,
+    Mutation,
     Unavailable,
     CallFailed,
 }
@@ -119,6 +120,8 @@ pub struct Measurement {
     pub status: Status,
     pub reason: Reason,
     pub mismatch_sizes: Vec<usize>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub mutated_sizes: Vec<usize>,
     pub runs: Vec<Run>,
 }
 
@@ -134,11 +137,17 @@ impl Measurement {
             status: Status::Unverified,
             reason: Reason::Unavailable,
             mismatch_sizes: vec![],
+            mutated_sizes: vec![],
             runs: vec![],
         }
     }
 
     pub fn assess(&mut self) {
+        if !self.mutated_sizes.is_empty() {
+            self.status = Status::Failed;
+            self.reason = Reason::Mutation;
+            return;
+        }
         if !self.mismatch_sizes.is_empty() {
             self.status = Status::Failed;
             self.reason = Reason::Mismatch;
@@ -174,6 +183,13 @@ impl Measurement {
             Reason::Growth=>"Both runs exceeded the time growth budget. Check for repeated scans inside loops.".into(),
             Reason::Tail=>"Both runs exceeded the p95 time budget at the largest size. Profile the slow calls.".into(),
             Reason::Uncertain=>"Timing evidence overlaps a budget or differs between runs. Repeat on an idle machine.".into(),
+            Reason::Mutation => {
+                let mut detail = format!("Caller data changed at workload sizes {:?}.", self.mutated_sizes);
+                if !self.mismatch_sizes.is_empty() {
+                    detail.push_str(&format!(" Incorrect output at sizes {:?}.", self.mismatch_sizes));
+                }
+                detail + " Copy inputs before modifying them."
+            }
             Reason::Mismatch=>format!("Incorrect output at workload sizes {:?}. Check the algorithm before optimizing.",self.mismatch_sizes),
             Reason::Unavailable=>"Scaling measurements are incomplete. Check the image, runtime deadline and reply size.".into(),
             Reason::CallFailed=>"A scaled call failed or could not return JSON. Check the larger inputs.".into(),

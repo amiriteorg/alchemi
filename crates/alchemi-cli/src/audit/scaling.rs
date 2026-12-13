@@ -115,7 +115,7 @@ pub(super) fn measure_sides<const N: usize>(
             }
             let files = sides[index];
             let request = json!({"files":files,"module":case.module,"export":case.export,
-            "batches":inputs,"order":order,"samples":order.len()});
+            "checkInputs":case.preserve_args,"batches":inputs,"order":order,"samples":order.len()});
             let reply = match runner.example(runtime, &request.to_string()) {
                 Ok(Some(bytes)) => serde_json::from_slice::<Reply>(&bytes).ok(),
                 Ok(None) => {
@@ -125,12 +125,22 @@ pub(super) fn measure_sides<const N: usize>(
                 }
                 Err(_) => None,
             };
-            let Some(reply) = reply.filter(|r| r.valid(order.len())) else {
+            let Some(reply) =
+                reply.filter(|r| r.valid(order.len(), case.preserve_args.then_some(case)))
+            else {
                 continue;
             };
             let mut times = [[0.0; SAMPLES]; LEVELS];
             for (i, &level) in order.iter().enumerate() {
                 let size = config.sizes[level];
+                if reply
+                    .changed_args
+                    .as_ref()
+                    .is_some_and(|rows| !rows[i].is_empty())
+                    && !result.mutated_sizes.contains(&size)
+                {
+                    result.mutated_sizes.push(size);
+                }
                 if !matches_value(&reply.values[i], &config.expected[level])
                     && !result.mismatch_sizes.contains(&size)
                 {
@@ -141,7 +151,8 @@ pub(super) fn measure_sides<const N: usize>(
                     times[level][round - WARMUPS] = reply.durations[i];
                 }
             }
-            if !result.mismatch_sizes.is_empty() {
+            if !result.mismatch_sizes.is_empty() || !result.mutated_sizes.is_empty() {
+                result.mutated_sizes.sort_unstable();
                 result.mismatch_sizes.sort_unstable();
                 continue;
             }

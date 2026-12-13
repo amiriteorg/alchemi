@@ -125,27 +125,37 @@ impl Side {
             .context("missing comparison runner")?;
         let data = json!({
             "files":files, "module":call.seed.module, "export":call.seed.export,
-            "args":call.args, "samples":1
+            "args":call.args, "samples":1, "checkInputs":call.seed.preserve_args
         })
         .to_string();
-        let run = || -> Result<Option<Value>> {
+        let run = || -> Result<Option<(Value, Vec<usize>)>> {
             let Some(bytes) = runner.example(project.spec.runtime, &data)? else {
                 return Ok(None);
             };
             let mut reply: execute::Reply = serde_json::from_slice(&bytes)
                 .ok()
                 .context("invalid comparison response")?;
-            ensure!(reply.valid(1), "invalid comparison samples");
+            ensure!(
+                reply.valid(1, call.seed.preserve_args.then_some(call.seed)),
+                "invalid comparison samples"
+            );
             ensure!(
                 reply.values.iter().all(inputs::representable),
                 "comparison output outside the safe numeric range"
             );
-            Ok(reply.values.pop())
+            let changed = reply
+                .changed_args
+                .and_then(|mut rows| rows.pop())
+                .unwrap_or_default();
+            Ok(reply.values.pop().map(|value| (value, changed)))
         };
         let first = run()?;
         let second = run()?;
         match (first, second) {
-            (Some(a), Some(b)) if execute::matches_value(&a, &b) => {
+            (Some((a, x)), Some((b, y))) if x == y && execute::matches_value(&a, &b) => {
+                if !x.is_empty() {
+                    return Ok((Mutated, None));
+                }
                 if reference
                     && call.variation.is_none()
                     && !execute::matches_value(&a, &call.seed.expect)
@@ -223,12 +233,17 @@ fn compare(
             module: call.seed.module.clone(),
             export: call.seed.export.clone(),
             variation: call.variation,
+            preserve_args: call.seed.preserve_args,
             reference: left,
             candidate: right,
-            comparison: answer
-                .as_ref()
-                .zip(actual.as_ref())
-                .map(|(a, b)| describe(a, b)),
+            comparison: if left == Observation::Returned && right == Observation::Mutated {
+                Some(Comparison::ChangedArgs)
+            } else {
+                answer
+                    .as_ref()
+                    .zip(actual.as_ref())
+                    .map(|(a, b)| describe(a, b))
+            },
         };
         ensure!(
             reference.id != candidate.id || probe.outcome() != Outcome::Changed,
@@ -246,6 +261,7 @@ fn compare(
                     export: probe.export.clone(),
                     args: call.args.clone(),
                     expect: answer.context("missing reference observation")?,
+                    preserve_args: call.seed.preserve_args,
                     max_median_ms: None,
                     scaling: None,
                 }],
@@ -313,7 +329,7 @@ fn write_performance(out: &mut impl Write, workloads: &[Workload]) -> io::Result
     if workloads.is_empty() {
         return writeln!(
             out,
-            "Performance comparison skipped until sampled outputs match."
+            "Performance comparison skipped until sampled behavior matches."
         );
     }
     for w in workloads {
@@ -342,6 +358,13 @@ fn write_performance(out: &mut impl Write, workloads: &[Workload]) -> io::Result
             }
         } else {
             for (side, m) in [("Reference", &w.reference), ("Candidate", &w.candidate)] {
+                if !m.mutated_sizes.is_empty() {
+                    writeln!(
+                        out,
+                        "  {side} changed caller inputs at sizes {:?}",
+                        m.mutated_sizes
+                    )?;
+                }
                 if !m.mismatch_sizes.is_empty() {
                     writeln!(
                         out,
@@ -402,7 +425,9 @@ fn print(report: &Report, format: Format) -> Result<()> {
                     p.module,
                     p.export
                 )?;
-                if let Some(comparison) = p.comparison {
+                if p.comparison == Some(Comparison::ChangedArgs) {
+                    writeln!(out, "  Candidate changed caller inputs on both runs.")?;
+                } else if let Some(comparison) = p.comparison {
                     writeln!(out, "  Output   {comparison:?}")?;
                 }
                 writeln!(
@@ -424,7 +449,7 @@ fn print(report: &Report, format: Format) -> Result<()> {
             } else {
                 write!(
                     out,
-                    "Review changed behavior before adopting reference answers. Only sampled function outputs were compared."
+                    "Review changed behavior before adopting reference answers. Results cover sampled function outputs and requested input checks."
                 )?;
             }
         }

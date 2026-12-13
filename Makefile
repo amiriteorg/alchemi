@@ -99,3 +99,8 @@ check-node-tests: build-mcp
 check-review-challenge: build-mcp
 	"$(CARGO)" test --locked -p alchemi-cli --test review_challenge -- --ignored --test-threads=1
 	node --test packages/alchemi-mcp/test/review-challenge.mjs
+
+.PHONY: check-inputs
+check-inputs: build-mcp
+	"$(CARGO)" test --locked -p alchemi-cli --test inputs -- --include-ignored --test-threads=1
+	node --test packages/alchemi-mcp/test/inputs.mjs

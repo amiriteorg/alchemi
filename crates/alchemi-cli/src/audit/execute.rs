@@ -1,6 +1,6 @@
 use super::{browser, spec::Contract};
 use crate::sandbox::Runner;
-use alchemi_core::audit::{Case, Check, Claim, Observation, Runtime, Status};
+use alchemi_core::audit::{Case, Check, Claim, InputCheck, Observation, Runtime, Status};
 use anyhow::{Result, ensure};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -9,15 +9,34 @@ use std::collections::BTreeMap;
 pub type Files = BTreeMap<String, String>;
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct Reply {
+    pub(super) changed_args: Option<Vec<Vec<usize>>>,
     pub(super) values: Vec<Value>,
     pub(super) durations: Vec<f64>,
 }
 
 impl Reply {
-    pub(super) fn valid(&self, samples: usize) -> bool {
-        self.values.len() == samples
+    pub(super) fn valid(&self, samples: usize, checked: Option<&Case<Value>>) -> bool {
+        let inputs_valid = match (&self.changed_args, checked) {
+            (None, None) => true,
+            (Some(rows), Some(case)) => {
+                rows.len() == samples
+                    && rows.iter().all(|row| {
+                        row.windows(2).all(|p| p[0] < p[1])
+                            && row.iter().all(|&i| {
+                                i > 0
+                                    && case
+                                        .args
+                                        .get(i - 1)
+                                        .is_some_and(|v| v.is_array() || v.is_object())
+                            })
+                    })
+            }
+            _ => false,
+        };
+        inputs_valid
+            && self.values.len() == samples
             && self.durations.len() == samples
             && self
                 .durations
@@ -60,6 +79,10 @@ fn observe(
         median_ms: None,
         max_median_ms: case.max_median_ms,
         scaling: None,
+        input_check: case.preserve_args.then_some(InputCheck {
+            status: Status::Unverified,
+            changed_args: vec![],
+        }),
         output_mismatch: false,
     };
     if !files.contains_key(case.module.as_str()) {
@@ -72,7 +95,7 @@ fn observe(
         return result;
     };
     let samples = if case.max_median_ms.is_some() { 5 } else { 1 };
-    let request = json!({"files":files,"module":case.module,"export":case.export,"args":case.args,"samples":samples});
+    let request = json!({"files":files,"module":case.module,"export":case.export,"args":case.args,"samples":samples,"checkInputs":case.preserve_args});
     let unavailable = "No valid evidence. Check the image, socket, time limit and result size.";
     let mut reply = match runner.example(runtime, &request.to_string()) {
         Ok(Some(bytes)) => serde_json::from_slice::<Reply>(&bytes).ok(),
@@ -85,21 +108,57 @@ fn observe(
         }
         Err(_) => None,
     };
-    let Some(reply) = reply.as_mut().filter(|r| r.valid(samples)) else {
+    let Some(reply) = reply
+        .as_mut()
+        .filter(|r| r.valid(samples, case.preserve_args.then_some(case)))
+    else {
         result.evidence = unavailable.into();
         return result;
     };
+    if let (Some(check), Some(rows)) = (&mut result.input_check, &reply.changed_args) {
+        check.changed_args.extend(rows.iter().flatten());
+        check.changed_args.sort_unstable();
+        check.changed_args.dedup();
+        check.status = if check.changed_args.is_empty() {
+            Status::Passed
+        } else {
+            Status::Failed
+        };
+    }
     result.samples = samples;
     reply.durations.sort_by(f64::total_cmp);
     let median = reply.durations[samples / 2];
     result.median_ms = Some(median);
-    if let Some(actual) = reply
+    let mismatch = reply
         .values
         .iter()
-        .find(|value| !matches_value(value, &case.expect))
+        .find(|value| !matches_value(value, &case.expect));
+    result.output_mismatch = mismatch.is_some();
+    if let Some(check) = &result.input_check
+        && !check.changed_args.is_empty()
     {
         result.status = Status::Failed;
-        result.output_mismatch = true;
+        let output = if result.output_mismatch {
+            "differed"
+        } else {
+            "matched"
+        };
+        let args = match check.changed_args.as_slice() {
+            [position] => format!("Argument {position}"),
+            positions => format!(
+                "Arguments {}",
+                positions
+                    .iter()
+                    .map(usize::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        };
+        result.evidence = format!(
+            "{args} changed during the call. The output {output}. Work on a copy to preserve caller data."
+        );
+    } else if let Some(actual) = mismatch {
+        result.status = Status::Failed;
         result.evidence = match (&case.expect, actual) {
             (Value::Number(a),Value::Number(b))=>format!("Expected {a}, received {b}. Check the boundary and reproduce this result."),
             _=>"The returned JSON differs from the expected result. Check the returned type and fields.".into(),
@@ -287,4 +346,36 @@ pub fn run(
         });
     }
     Ok((checks, requirements))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn checked_replies_require_a_complete_ordered_set_of_mutable_positions() {
+        let case: Case<Value> = serde_json::from_value(json!({
+            "module":"app.js","export":"go","args":[[],0,{}],"expect":1,"preserveArgs":true
+        }))
+        .unwrap();
+        let reply = |rows: Value| {
+            serde_json::from_value::<Reply>(json!({
+                "values":[1,1],"durations":[1,1],"changedArgs":rows
+            }))
+            .unwrap()
+        };
+        assert!(reply(json!([[], [1, 3]])).valid(2, Some(&case)));
+        assert!(!reply(json!([[], []])).valid(2, None));
+        for rows in [
+            Value::Null,
+            json!([[]]),
+            json!([[0], []]),
+            json!([[3, 1], []]),
+            json!([[2], []]),
+            json!([[1, 1], []]),
+            json!([[], [4]]),
+        ] {
+            assert!(!reply(rows).valid(2, Some(&case)));
+        }
+    }
 }

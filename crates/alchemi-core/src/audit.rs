@@ -97,6 +97,8 @@ pub struct Case<T> {
     pub export: String,
     pub args: Vec<T>,
     pub expect: T,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub preserve_args: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_median_ms: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -138,7 +140,16 @@ impl Status {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct InputCheck {
+    pub status: Status,
+    pub changed_args: Vec<usize>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Observation {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub input_check: Option<InputCheck>,
     pub module: String,
     pub export: String,
     pub status: Status,
@@ -151,6 +162,18 @@ pub struct Observation {
     /// Record the actual comparison, independent of concurrent timing failures.
     #[serde(skip)]
     pub output_mismatch: bool,
+}
+
+impl Observation {
+    pub fn mutated(&self) -> bool {
+        self.input_check
+            .as_ref()
+            .is_some_and(|v| v.status == Status::Failed)
+            || self
+                .scaling
+                .as_ref()
+                .is_some_and(|v| !v.mutated_sizes.is_empty())
+    }
 }
 
 #[derive(Serialize)]

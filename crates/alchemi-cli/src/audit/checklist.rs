@@ -66,6 +66,7 @@ fn example(row: [&str; 4]) -> Result<Case<Value>> {
             .map_err(|_| anyhow::anyhow!("expected a JSON argument array"))?,
         expect: serde_json::from_str(expect)
             .map_err(|_| anyhow::anyhow!("expected a JSON result"))?,
+        preserve_args: false,
         max_median_ms: None,
         scaling: None,
     })

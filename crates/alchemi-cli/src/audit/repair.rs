@@ -72,6 +72,7 @@ fn read_patch(path: &Path) -> Result<String> {
 struct Signals {
     numbers: Vec<f64>,
     form: bool,
+    mutated: bool,
     scaling: bool,
     widths: Vec<u32>,
 }
@@ -109,6 +110,7 @@ fn targets(report: &Audit, spec: &spec::Contract, baseline: &Audit) -> BTreeMap<
             }
             for file in graph::reach(&graph, vec![c.module.clone()]) {
                 let signals = files.entry(file).or_default();
+                signals.mutated |= old.mutated();
                 if old.scaling.as_ref().is_some_and(|m| m.timing_failure()) {
                     signals.scaling = true;
                 } else {
@@ -181,10 +183,20 @@ fn suggestions(original: &Files, targets: &BTreeMap<String, Signals>) -> Vec<Fil
         };
         let changes = if file.ends_with(".css") {
             widths(source, &signals.widths)
-        } else if file.ends_with(".py") && !signals.numbers.is_empty() {
-            py.candidates(source, &signals.numbers).unwrap_or_default()
+        } else if file.ends_with(".py") {
+            let mut candidates = vec![];
+            if signals.mutated {
+                candidates.extend(py.copying_sorts(source).unwrap_or_default());
+            }
+            if !signals.numbers.is_empty() {
+                candidates.extend(py.candidates(source, &signals.numbers).unwrap_or_default());
+            }
+            candidates
         } else if syntax.supports(file) {
             let mut candidates = vec![];
+            if signals.mutated {
+                candidates.extend(syntax.copying_calls(file, source).unwrap_or_default());
+            }
             if signals.scaling {
                 candidates.extend(syntax.distinct_counts(file, source).unwrap_or_default());
             }

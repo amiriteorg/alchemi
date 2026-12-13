@@ -165,7 +165,7 @@ function success(data: Record<string, unknown>): CallToolResult {
 
 // Arguments come from launch configuration and the last validated audit. Diffs go through stdin.
 let comparison: ReturnType<typeof compareInputs> | undefined;
-let latestAudit: { review?: ReviewContext; snapshot: string; verdict: "passed" | "failed"; suite?: Suite; checks: Map<string,string>; scaling: Measurements; api: Map<string, string>; table: Map<string, string>; eligible: Set<string> } | undefined;
+let latestAudit: { review?: ReviewContext; snapshot: string; verdict: "passed" | "failed"; suite?: Suite; checks: Map<string,string>; scaling: Measurements; protectedOutcomes: Map<string, string>; table: Map<string, string>; eligible: Set<string> } | undefined;
 type Request =
   | { operation: "explore"; page: string | undefined }
   | { operation: "audit" }
@@ -298,14 +298,20 @@ server.registerTool("alchemi_audit", {
   const review = reviewChallenges ? reviewContext(result) : undefined;
   if ((review && result.verdict !== "incomplete") || (repairs && result.verdict === "failed" && result.summary.failed > 0) ||
       (!reviewChallenges && (challenges || strengthening) && result.verdict === "passed" && (result.runtime === "node" || suite))) {
-    const api = apiOutcomes(result);
-    const eligible = new Set(api.keys());
+    const protectedOutcomes = apiOutcomes(result);
+    const eligible = new Set(protectedOutcomes.keys());
     const scaling: Measurements = {};
     for (const r of result.requirements) r.cases.forEach((c, i) => {
-      if (!c.scaling) eligible.add(r.id + " case " + (i + 1));
-      if (c.scaling) scaling[r.id + " case " + (i + 1)] = c.scaling;
+      const key = r.id + " case " + (i + 1);
+      if (c.inputCheck) {
+        protectedOutcomes.set(key, c.status);
+        protectedOutcomes.set(key+" inputs", c.inputCheck.status);
+        if (!c.scaling) eligible.add(key+" inputs");
+      }
+      if (!c.scaling) eligible.add(key);
+      if (c.scaling) scaling[key] = c.scaling;
     });
-    latestAudit = { review, snapshot: result.snapshotId, verdict: result.verdict, suite, checks: new Map(result.checks.map(c=>[c.name,c.status])), scaling, api, table: tableOutcomes(result), eligible };
+    latestAudit = { review, snapshot: result.snapshotId, verdict: result.verdict, suite, checks: new Map(result.checks.map(c=>[c.name,c.status])), scaling, protectedOutcomes, table: tableOutcomes(result), eligible };
   }
   return success(result);
 }));
@@ -361,10 +367,10 @@ if (challenges && sandboxImage) server.registerTool("alchemi_challenge_tests", {
   const { snapshotId } = input;
   const audit = challengeAudit(input);
   if (!audit) return failure(challengeError);
-  const { suite, api, review } = audit;
+  const { suite, protectedOutcomes, review } = audit;
   return request({ operation: "challenge", snapshot: snapshotId, reviewId: review?.id }, signal, (raw, code) => {
     const report = challengeReport.parse(raw);
-    if (!consistentChallenge(report, code, snapshotId, sandboxImage, suite, api, review)) {
+    if (!consistentChallenge(report, code, snapshotId, sandboxImage, suite, protectedOutcomes, review)) {
       return failure("Inconsistent challenge evidence. Check the Alchemi binary.");
     }
     return success(report);
@@ -382,10 +388,10 @@ if (strengthening && sandboxImage) server.registerTool("alchemi_strengthen_tests
   const { snapshotId } = input;
   const audit = challengeAudit(input);
   if (!audit) return failure(challengeError);
-  const { suite, api, review, eligible } = audit;
+  const { suite, protectedOutcomes, review, eligible } = audit;
   return request({ operation: "strengthen", snapshot: snapshotId, reviewId: review?.id }, signal, (raw, code) => {
     const report = strengthReport.parse(raw);
-    if (!consistentStrength(report, code, snapshotId, sandboxImage, eligible, api, suite, review)) {
+    if (!consistentStrength(report, code, snapshotId, sandboxImage, eligible, protectedOutcomes, suite, review)) {
       return failure("Inconsistent test verification evidence. Check the Alchemi binary.");
     }
     return success(report);
@@ -404,10 +410,10 @@ if (repairs && sandboxImage) server.registerTool("alchemi_verify_repair", {
   if (latestAudit?.verdict !== "failed" || snapshotId !== latestAudit.snapshot) return failure("Run alchemi_audit first and use its latest failed snapshot.");
   if (Buffer.byteLength(unifiedDiff) > 65536) return failure("Diff exceeds 64 KiB.");
   const suiteId = latestAudit.suite?.id;
-  const { scaling, api, table, checks } = latestAudit;
+  const { scaling, protectedOutcomes, table, checks } = latestAudit;
   return request({ operation: "repair", diff: unifiedDiff, snapshot: latestAudit.snapshot }, signal, (raw, code) => {
     const report = repairReport.parse(raw);
-    if (!consistentRepair(report, code, snapshotId, sandboxImage, unifiedDiff, suiteId, scaling, new Map([...api, ...table]), checks)) {
+    if (!consistentRepair(report, code, snapshotId, sandboxImage, unifiedDiff, suiteId, scaling, new Map([...protectedOutcomes, ...table]), checks)) {
       return failure("Inconsistent repair evidence. Check the Alchemi binary.");
     }
     return success(report);

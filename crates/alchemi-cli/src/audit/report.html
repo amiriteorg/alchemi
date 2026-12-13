@@ -292,7 +292,13 @@ function claim(r) {
       row.append(el("small","Decision row "+cell.row+" · Input positions "+cell.positions.join(", ")));
     }
     row.append(el("p",c.evidence));
-    if(c.samples) row.append(el("small",(c.scaling?"Seed · ":"")+c.medianMs.toFixed(3)+" ms median · "+count(c.samples,"sample")+(c.maxMedianMs ? " · limit "+c.maxMedianMs+" ms" : "")));
+    const info=[];
+    if(c.inputCheck && c.inputCheck.status!=="failed"){
+      info.push(c.inputCheck.status==="unverified"?"Inputs unverified":c.scaling?"Seed inputs preserved":"Inputs preserved");
+    }
+    if(c.samples)info.push(c.medianMs.toFixed(3)+" ms median",count(c.samples,"sample"));
+    if(c.maxMedianMs)info.push("limit "+c.maxMedianMs+" ms");
+    if(info.length)row.append(el("small",(c.scaling && !c.inputCheck?"Seed · ":"")+info.join(" · ")));
     if(c.scaling) row.append(scalingView(c.scaling));
     box.append(row);
   });

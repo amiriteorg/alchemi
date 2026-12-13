@@ -102,6 +102,30 @@ impl PythonSyntax {
         Ok(())
     }
 
+    /// Rebind a local name instead of sorting the caller's list in place.
+    pub fn copying_sorts(&mut self, source: &str) -> Result<Vec<Edit>> {
+        let mut edits = vec![];
+        self.inspect(source, |n| {
+            if n.kind() == "call"
+                && edits.len() < 6
+                && n.parent()
+                    .is_some_and(|p| p.kind() == "expression_statement")
+                && let Some(f) = n.child_by_field_name("function")
+                && f.kind() == "attribute"
+                && let Some(obj) = f.child_by_field_name("object")
+                && obj.kind() == "identifier"
+                && &source[obj.end_byte()..n.end_byte()] == ".sort()"
+            {
+                let name = &source[obj.byte_range()];
+                edits.push(Edit {
+                    span: n.byte_range(),
+                    replacement: format!("{name} = sorted({name})"),
+                });
+            }
+        })?;
+        Ok(edits)
+    }
+
     pub fn candidates(&mut self, source: &str, numbers: &[f64]) -> Result<Vec<Edit>> {
         let mut edits = vec![];
         self.inspect(source, |n| {

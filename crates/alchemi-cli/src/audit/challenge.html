@@ -83,7 +83,7 @@ byId("headline").textContent=verdict==="incomplete"?"Evidence incomplete":
   s.confirmedGaps?count(s.confirmedGaps,"confirmed gap"):
   s.survived?count(s.survived,"change")+" to review":"All sampled changes detected";
 byId("scope").textContent=verdict==="gaps"&&s.confirmedGaps?
-  "The project tests passed twice while an acceptance example returned a different result. Add the missed example to the suite.":report.reason;
+  "The project tests passed twice while an acceptance check showed a change in behavior. Add the missed example to the suite.":report.reason;
 for(const [n,label,cls] of [[s.detected,"Detected","passed"],[s.survived,"Survived","failed"],[s.inconclusive,"Unclear","unverified"]]){
   const stat=el("div","","stat "+cls);
   stat.append(el("strong",n),el("span",label));
@@ -108,7 +108,7 @@ byId("filter").disabled=!trials.length;
 byId("sample").textContent=trials.length?"Sampled "+trials.length+" of "+count(s.available,"operator"):"No trials completed";
 byId("origin").textContent=suite+" · "+(report.contract==="draft"?"No executable contract":report.contract+" contract")+" · "+baseline.length+" baseline runs";
 byId("image").textContent="IMAGE  /  "+report.image.slice(7,19);
-byId("limits").textContent="A survivor may behave identically. A confirmed gap requires a repeated output mismatch. Detection means the test run failed on both runs.";
+byId("limits").textContent="A survivor may behave identically. A confirmed gap requires a repeated mismatch in output or caller data. Detection means the test run failed on both runs.";
 function card(t){
   const gap=t.witnesses.length>0;
   const item=el("details","",gap?"gap":"");

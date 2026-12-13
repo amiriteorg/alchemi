@@ -91,6 +91,7 @@ fn visit(v: &Value, path: &str, depth: usize, slots: &mut Vec<(String, usize)>) 
 
 pub fn sample(spec: &Contract, limit: u8) -> Vec<Input<'_>> {
     let mut calls = vec![];
+    // A previous output-only sample cannot establish input preservation.
     let mut seen = BTreeSet::new();
     let mut pools = vec![];
     for req in &spec.requirements {
@@ -99,6 +100,7 @@ pub fn sample(spec: &Contract, limit: u8) -> Vec<Input<'_>> {
             seen.insert((
                 &seed.module,
                 &seed.export,
+                seed.preserve_args,
                 Value::Array(args.clone()).to_string(),
             ));
             calls.push(Input {
@@ -129,7 +131,7 @@ pub fn sample(spec: &Contract, limit: u8) -> Vec<Input<'_>> {
                 *next.pointer_mut(&path).unwrap() = replacement;
                 let key = next.to_string();
                 if key.len() > 16384
-                    || seen.contains(&(&seed.module, &seed.export, key.clone()))
+                    || seen.contains(&(&seed.module, &seed.export, seed.preserve_args, key.clone()))
                     || !local.insert(key)
                 {
                     continue;
@@ -164,6 +166,7 @@ pub fn sample(spec: &Contract, limit: u8) -> Vec<Input<'_>> {
                 seen.insert((
                     &p.seed.module,
                     &p.seed.export,
+                    p.seed.preserve_args,
                     Value::Array(p.args.clone()).to_string(),
                 ))
             }) {
@@ -191,6 +194,22 @@ mod tests {
             &json!({"n": [9_007_199_254_740_991i64, null, 0.125]})
         ));
         assert!(!representable(&json!([{"n": -9_007_199_254_740_992i64}])));
+    }
+
+    #[test]
+    fn output_only_seeds_cannot_consume_guarded_comparisons() {
+        let spec: Contract = serde_json::from_value(json!({
+            "version":1,"requirements":[{"id":"R","title":"Queue","cases":[
+                {"module":"a.js","export":"f","args":[[1]],"expect":1},
+                {"module":"a.js","export":"f","args":[[1,2]],"expect":1,"preserveArgs":true}
+            ]}]
+        }))
+        .unwrap();
+        assert!(
+            sample(&spec, 2)
+                .iter()
+                .any(|c| c.seed.preserve_args && c.args == vec![json!([1])])
+        );
     }
 
     #[test]

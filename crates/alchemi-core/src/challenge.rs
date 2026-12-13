@@ -52,7 +52,11 @@ impl Evidence {
             }
             for (index, c) in r.cases.iter().enumerate() {
                 let id = format!("{} case {}", r.id, index + 1);
-                result.record(id, c.status, c.output_mismatch);
+                if c.mutated() {
+                    result.record(format!("{id} inputs"), c.status, true);
+                } else {
+                    result.record(id, c.status, c.output_mismatch);
+                }
             }
             for (index, j) in r.journeys.iter().enumerate() {
                 result.record(

@@ -268,6 +268,13 @@ pub(super) fn validate(contract: &Contract) -> Result<()> {
         }
         for case in &req.cases {
             count += 1;
+            if case.preserve_args {
+                ensure!(
+                    case.args.len() <= 16
+                        && case.args.iter().any(|a| a.is_array() || a.is_object()),
+                    "preserveArgs requires an array or object within at most 16 arguments"
+                );
+            }
             if let Some(config) = &case.scaling {
                 super::scaling::validate(case, config)?;
                 count += alchemi_core::scaling::RUNS;

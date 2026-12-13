@@ -36,7 +36,14 @@ pub fn select<'a>(spec: &'a Contract, before: &Report) -> Option<Vec<Plan<'a>>> 
             if c.scaling.is_none() && edits::eligible(&c.module) {
                 plans.push(Plan {
                     subject: Subject::Function(c),
-                    keys: vec![format!("{} case {}", req.id, i + 1)],
+                    keys: {
+                        let key = format!("{} case {}", req.id, i + 1);
+                        if c.preserve_args {
+                            vec![format!("{key} inputs"), key]
+                        } else {
+                            vec![key]
+                        }
+                    },
                 });
             }
         }
@@ -97,6 +104,11 @@ impl Subject<'_> {
 
     fn accepts(&self, observed: &Value) -> bool {
         match self {
+            Self::Function(c) if c.preserve_args => observed.as_array().is_some_and(|pair| {
+                pair.len() == 2
+                    && execute::matches_value(&pair[0], &c.expect)
+                    && execute::matches_value(&pair[1], &json!(c.args))
+            }),
             Self::Function(c) => execute::matches_value(observed, &c.expect),
             Self::Http(s) => observed.as_array().is_some_and(|rows| {
                 rows.len() == s.steps.len()
@@ -127,6 +139,9 @@ impl Subject<'_> {
             Runtime::Node => {
                 let source = quoted(&format!("./{module}"));
                 let observe = match self {
+                    Self::Function(c) if c.preserve_args => {
+                        "const observe = async (target, args) => [await target(...args), args];\n"
+                    }
                     Self::Function(_) => "const observe = (target, args) => target(...args);\n",
                     Self::Http(_) => include_str!("http.mjs"),
                 };
@@ -142,6 +157,9 @@ impl Subject<'_> {
                 ensure!(!stem.contains('.'), "unsupported Python module path");
                 let source = quoted(&stem.replace('/', "."));
                 let observe = match self {
+                    Self::Function(c) if c.preserve_args => {
+                        "\n\nasync def observe(target, args):\n    value = target(*args)\n    if inspect.isawaitable(value):\n        value = await value\n    return [value, args]\n"
+                    }
                     Self::Function(_) => {
                         "\n\ndef observe(target, args):\n    return target(*args)\n"
                     }
@@ -186,7 +204,7 @@ fn record(
     let result: execute::Reply = serde_json::from_slice(&bytes)
         .ok()
         .context("invalid recording")?;
-    ensure!(result.valid(1), "invalid recorder samples");
+    ensure!(result.valid(1, None), "invalid recorder samples");
     let encoded = result.values[0]
         .as_str()
         .context("invalid recorded value")?;
