@@ -53,6 +53,8 @@ For challenge changes, run `make check-challenge` with the Node and browser imag
 For Python changes, run `make check-python` with the Python and pytest images, local socket and MCP dependencies.
 For workload scaling changes, run `make check-scaling` with the Node and Python images,
 local socket and locked MCP dependencies. See [ADR 0010](docs/decisions/0010-workload-scaling.md).
+For [acceptance checklist](docs/decisions/0011-acceptance-checklists.md) changes, run
+`make check-checklist` with the same dependencies as scaling. Keep checklist examples additive.
 CI, broader performance budgets, localization and design system are TBD.
 
 ## Security and operations

@@ -295,6 +295,7 @@ mod tests {
                 runtime: Runtime::Node,
                 image: Some("runtime".into()),
                 external_analyzers: vec![],
+                checklist: None,
                 contract: "external",
                 verdict: if passed { "passed" } else { "failed" },
                 summary: Summary {

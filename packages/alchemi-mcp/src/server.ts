@@ -16,6 +16,7 @@ const { values } = parseArgs({
   options: { root: { type: "string" }, binary: { type: "string" },
     "enable-challenges": { type: "boolean" },
     "enable-repairs": { type: "boolean" },
+    "audit-checklist": { type: "string" },
     "audit-spec": { type: "string" }, "sandbox-image": { type: "string" }, "docker-socket": { type: "string" } },
 });
 const root = values.root ?? "";
@@ -39,13 +40,19 @@ if (sandboxEnabled) {
 }
 
 const auditSpec = values["audit-spec"];
+const auditChecklist = values["audit-checklist"];
+if (auditChecklist !== undefined && (!isAbsolute(auditChecklist) || !auditSpec)) {
+  console.error("Supply --audit-spec and an absolute path for --audit-checklist.");
+  process.exit(2);
+}
+const checklistArgs = auditChecklist ? ["--checklist", auditChecklist] : [];
 const auditArgs = ["audit", root, "--diff", "HEAD", "--format", "json"];
 if (auditSpec !== undefined) {
   if (!isAbsolute(auditSpec)) {
     console.error("Supply an absolute path for --audit-spec.");
     process.exit(2);
   }
-  auditArgs.push("--spec", auditSpec);
+  auditArgs.push("--spec", auditSpec, ...checklistArgs);
   // Existing patch verification permissions alone never enable audit execution.
   if (sandboxImage && dockerSocket) auditArgs.push("--sandbox-image", sandboxImage, "--docker-socket", dockerSocket);
 }
@@ -107,7 +114,7 @@ function invocation(input: Request) {
     case "repair":
     case "challenge": {
       if (!auditSpec || !dockerSocket || !sandboxImage) throw new ToolError("Missing runtime configuration.");
-      const args = [input.operation, root, "--spec", auditSpec, "--sandbox-image", sandboxImage, "--docker-socket", dockerSocket,
+      const args = [input.operation, root, "--spec", auditSpec, ...checklistArgs, "--sandbox-image", sandboxImage, "--docker-socket", dockerSocket,
         "--format", "json", "--snapshot", input.snapshot];
       if (input.operation === "repair") {
         return { args: [...args, "--patch", "-"], timeout: 1_350_000, stdin: input.diff, allowReport: true };
@@ -163,6 +170,7 @@ const unknownFinding = "Unknown or expired finding. Run alchemi_check_diff first
 
 server.registerTool("alchemi_audit", {
   description: "Review repository requirements, tests, findings and change impact against HEAD. " +
+    (auditChecklist ? "Includes the operator’s acceptance checklist and source line references. " : "") +
     (auditSpec && sandboxEnabled
       ? "Runs isolated project checks and the operator's configured examples."
       : "Static review only. Behavior stays unverified."),
@@ -173,7 +181,7 @@ server.registerTool("alchemi_audit", {
   const result = auditReport.parse(raw);
   const expectedCode = { passed: 0, failed: 1, incomplete: 2 }[result.verdict];
   const expectedImage = auditSpec ? sandboxImage ?? null : null;
-  if (!consistentChecks(result) || code !== expectedCode || result.image !== expectedImage ||
+  if (Boolean(result.checklist) !== Boolean(auditChecklist) || !consistentChecks(result) || code !== expectedCode || result.image !== expectedImage ||
       (auditSpec && result.contract !== "external") || (!expectedImage && result.verdict === "passed")) {
     return failure("Inconsistent audit response. Check the Alchemi binary.");
   }

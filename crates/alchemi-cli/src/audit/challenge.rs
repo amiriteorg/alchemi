@@ -23,6 +23,9 @@ pub struct Args {
     /// Optional independent JSON acceptance contract.
     #[arg(long)]
     spec: Option<PathBuf>,
+    /// Require every Markdown checklist item and run its additional examples.
+    #[arg(long)]
+    checklist: Option<PathBuf>,
     /// Require the snapshot ID from the last audit.
     #[arg(long)]
     snapshot: Option<String>,
@@ -235,7 +238,13 @@ pub fn run(args: Args) -> Result<ExitCode> {
         .context("cannot open challenge root")?;
     ensure!(root.is_dir(), "challenge path must be a directory");
     validate_spec_path(&root, args.spec.as_deref())?;
-    let (spec, contract) = spec::load(&root, args.spec.as_deref(), None, false)?;
+    let (spec, contract, checklist) = spec::load(
+        &root,
+        args.spec.as_deref(),
+        None,
+        args.checklist.as_deref(),
+        false,
+    )?;
     ensure!(
         spec.runtime == Runtime::Node || spec.python_tests.is_some(),
         "Python challenges require pythonTests in the audit contract"
@@ -247,6 +256,8 @@ pub fn run(args: Args) -> Result<ExitCode> {
         contract,
         runner: Some(Runner::new(args.sandbox_image, args.docker_socket)?),
         spec_path: args.spec,
+        checklist_path: args.checklist,
+        checklist,
         brief_path: None,
     };
     let files = snapshot(

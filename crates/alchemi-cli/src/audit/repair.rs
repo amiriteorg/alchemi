@@ -26,6 +26,9 @@ pub struct Args {
     /// Use an independent audit contract instead of alchemi.audit.json.
     #[arg(long)]
     spec: Option<PathBuf>,
+    /// Require every Markdown checklist item and run its additional examples.
+    #[arg(long)]
+    checklist: Option<PathBuf>,
     /// Verify a unified diff from a file or stdin (-). Omit to generate targeted repairs.
     #[arg(long)]
     patch: Option<PathBuf>,
@@ -359,10 +362,16 @@ pub fn run(args: Args) -> Result<ExitCode> {
         .context("cannot open repair root")?;
     ensure!(root.is_dir(), "repair path must be a directory");
     validate_spec_path(&root, args.spec.as_deref())?;
-    let (spec, contract) = spec::load(&root, args.spec.as_deref(), None, false)?;
+    let (spec, contract, checklist) = spec::load(
+        &root,
+        args.spec.as_deref(),
+        None,
+        args.checklist.as_deref(),
+        false,
+    )?;
     ensure!(
         contract != "draft",
-        "repair needs a reviewed JSON audit contract"
+        "repair needs a reviewed JSON audit contract or Markdown checklist"
     );
     let project = Project {
         config: sources::config(&root)?,
@@ -371,6 +380,8 @@ pub fn run(args: Args) -> Result<ExitCode> {
         contract,
         runner: Some(Runner::new(args.sandbox_image, args.docker_socket)?),
         spec_path: args.spec,
+        checklist_path: args.checklist,
+        checklist,
         brief_path: None,
     };
     let original = snapshot(

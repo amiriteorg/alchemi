@@ -31,6 +31,16 @@ const journey = z.object({
   })).max(256).nullable(),
 });
 
+const requirementId = z.string().regex(/^[A-Za-z0-9._-]{1,64}$/);
+const line = z.number().int().positive();
+const checklist = z.strictObject({
+  id: z.string().regex(/^[a-f0-9]{64}$/),
+  entries: z.array(z.strictObject({
+    requirementId, requestedId: requirementId.nullable(), line, exampleLines: z.array(line).max(32),
+    kind: z.enum(["added", "linked", "changed", "ambiguous"]),
+  })).min(1).max(100),
+});
+
 export const auditReport = z.object({
   version: z.literal(1),
   snapshotId: z.string().regex(/^[a-f0-9]{64}$/),
@@ -38,6 +48,7 @@ export const auditReport = z.object({
   runtime: z.enum(["node", "python"]),
   image: z.string().regex(/^sha256:[a-f0-9]{64}$/).nullable(),
   contract: z.enum(["draft", "repository", "external"]),
+  checklist: checklist.optional(),
   summary: z.object({ sourceFiles: count, testFiles: count, browserAssets: count.optional(), passed: count, failed: count,
     unverified: count, blockers: count }),
   requirements: z.array(z.object({
@@ -51,14 +62,56 @@ export const auditReport = z.object({
   impact: z.object({ changed: z.array(path), dependents: z.array(path), tests: z.array(path) }),
 });
 
+type Audit = z.infer<typeof auditReport>;
+
+function consistentChecklist(report: Audit): boolean {
+  if (!report.checklist) return true;
+  const byId = new Map(report.requirements.map(r => [r.id, r]));
+  if (report.contract !== "external" || byId.size !== report.requirements.length) return false;
+  const requested = new Set<string>();
+  let last = 0;
+  for (const e of report.checklist.entries) {
+    const r = byId.get(e.requirementId);
+    if (!r || e.line <= last || e.exampleLines.length > r.cases.length) return false;
+    byId.delete(e.requirementId);
+    if (e.requestedId) {
+      if (requested.has(e.requestedId) || e.kind === "ambiguous" ||
+          (e.kind === "changed") !== (e.requestedId !== e.requirementId)) return false;
+      requested.add(e.requestedId);
+    } else if (e.kind === "changed") return false;
+    if (e.kind !== "linked" && (e.exampleLines.length !== r.cases.length || r.journeys?.length)) return false;
+    last = e.line;
+    for (const n of e.exampleLines) {
+      if (n <= last) return false;
+      last = n;
+    }
+  }
+  return true;
+}
+
 export function consistentChecks(report: z.infer<typeof auditReport>): boolean {
+  if (!consistentChecklist(report)) return false;
+  const counts = { passed: 0, failed: 0, unverified: 0 };
   for (const r of report.requirements) {
+    const outcomes = [...r.cases, ...(r.journeys ?? [])].map(c => c.status);
+    const status = outcomes.includes("failed") ? "failed" :
+      (!outcomes.length || outcomes.includes("unverified")) ? "unverified" : "passed";
+    if (status !== r.status) return false;
+    counts[status]++;
     for (const c of r.cases) {
+      if (c.status === "passed" && (!report.image || c.samples !== (c.maxMedianMs === null ? 1 : 5) ||
+          c.medianMs === null || c.medianMs < 0 || (c.maxMedianMs !== null && c.medianMs > c.maxMedianMs))) return false;
       if (c.scaling && (!report.image || !c.samples || c.status !== c.scaling.status ||
           (c.status !== "passed" && (r.status === "passed" || report.verdict === "passed")) ||
           !consistentMeasurement(c.scaling))) return false;
     }
   }
+  if (counts.passed !== report.summary.passed || counts.failed !== report.summary.failed ||
+      counts.unverified !== report.summary.unverified) return false;
+  const verdict = counts.failed || report.summary.blockers || report.checks.some(c => c.status === "failed")
+    ? "failed" : (!report.requirements.length || counts.unverified || report.checks.some(c => c.status === "unverified"))
+    ? "incomplete" : "passed";
+  if (report.verdict !== verdict) return false;
   if (report.runtime === "node") return report.checks.every(c => !c.suite);
   if (!report.checks.length) return true;
   const [check] = report.checks;

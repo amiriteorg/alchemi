@@ -7,6 +7,16 @@
 <title>Alchemi · Repository audit</title>
 <style nonce="@NONCE@">
 @STYLE@
+#checklist h2{margin:0}
+#checklist>.row{margin:24px 0 12px}
+#checklist progress{width:112px;height:9px;accent-color:var(--green)}
+.trace{display:grid;grid-template-columns:80px minmax(0,1fr) auto;align-items:center;gap:14px;padding:12px 16px;border:1px solid var(--line);background:white}
+.trace+.trace{border-top:0}
+.trace .tag{justify-self:start}
+.trace small{display:block;margin-top:3px}
+.trace button{font-size:13px;padding:6px 10px}
+@media(max-width:600px){.trace{grid-template-columns:1fr auto;gap:6px}.trace>div{grid-column:1/-1;grid-row:2}.trace button{grid-column:2;grid-row:1}}
+@media print{.trace{break-inside:avoid}}
 .scaling{margin-top:16px;background:var(--paper);padding:14px;border-radius:8px}
 .trials{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,350px),1fr));gap:18px}
 .trials table{border-collapse:collapse;width:100%;font:12px/1.6 ui-monospace,Menlo,monospace;text-align:right}
@@ -23,6 +33,7 @@
 <div><div class="eyebrow" id="verdict"></div><h1 id="project"></h1><p id="scope"></p></div>
 <div class="stats" id="stats"></div>
 </section>
+<section id="checklist" aria-label="Acceptance checklist" hidden></section>
 <nav aria-label="Report sections"></nav>
 <div class="tools"><input type="search" aria-label="Search current section" placeholder="Search this section" id="query">
 <select id="status" aria-label="Filter results"></select></div>
@@ -103,11 +114,45 @@ function scalingView(m) {
     hint("Growth compares the largest and smallest workloads with a "+m.floorMs+" ms floor on the smallest time. Parentheses show the middle range of paired ratios."));
   return panel;
 }
+const links=new Map(report.checklist?.entries.map(e=>[e.requirementId,e]));
+function checklistView() {
+  if(!report.checklist) return;
+  const panel=byId("checklist"), header=el("div",null,"row"), meter=el("progress");
+  meter.max=links.size;
+  meter.value=requirements.filter(r=>links.has(r.id) && r.status==="passed").length;
+  meter.setAttribute("aria-label","Checklist items passed");
+  const stats=el("div",null,"row");
+  stats.append(meter,el("strong",meter.value+" of "+meter.max+" passed"));
+  header.append(el("h2","Acceptance checklist"),stats);
+  panel.append(header);
+  for(const [id,e] of links) {
+    const req=requirements.find(r=>r.id===id);
+    const item=el("div",null,"trace"), body=el("div"), button=el("button","View checks");
+    const kind={linked:"Matched contract",added:"Additional requirement",changed:"Wording differs from "+e.requestedId+" · evaluated separately",ambiguous:"Multiple titles matched · evaluated separately"};
+    const basis=e.exampleLines.length?count(e.exampleLines.length,"checklist example"):
+      (req.cases.length || req.journeys?.length)?"Contract checks only":"No checks yet";
+    body.append(el("strong",req.title),el("small",["Line "+e.line,id,kind[e.kind],basis].join(" · ")));
+    button.setAttribute("aria-label","View checks for "+id);
+    button.onclick=()=>{
+      select(0);
+      const target=byId("claim-"+id);
+      target.open=true;
+      target.querySelector("summary").focus();
+      target.scrollIntoView({block:"start"});
+    };
+    item.append(tag(req.status),body,button);
+    panel.append(item);
+  }
+  panel.hidden=false;
+}
 function claim(r) {
   const box=el("details");
+  box.id="claim-"+r.id;
   box.open = r.status !== "passed";
+  const entry=links.get(r.id), lines=entry?.exampleLines||[];
   const journeys=r.journeys||[];
   const totals=[r.id];
+  if(entry) totals.push("Checklist line "+entry.line);
   if(r.cases.length) totals.push(count(r.cases.length,"example"));
   if(journeys.length) totals.push(count(journeys.length,"browser journey"));
   box.append(line("summary",r.status,r.title,totals.join("  /  ")));
@@ -115,7 +160,8 @@ function claim(r) {
   r.cases.forEach((c,i)=>{
     const row=el("div",undefined,"case "+c.status);
     const top=el("div",null,"row");
-    top.append(el("code","#"+(i+1)+"  "+c.module+" / "+c.export),tag(c.status));
+    const source=lines[i-r.cases.length+lines.length];
+    top.append(el("code","#"+(i+1)+"  "+c.module+" / "+c.export+(source?"  ·  Checklist line "+source:"")),tag(c.status));
     row.append(top,el("p",c.evidence));
     if(c.samples) row.append(el("small",(c.scaling?"Seed · ":"")+c.medianMs.toFixed(3)+" ms median · "+count(c.samples,"sample")+(c.maxMedianMs ? " · limit "+c.maxMedianMs+" ms" : "")));
     if(c.scaling) row.append(scalingView(c.scaling));
@@ -211,6 +257,7 @@ query.oninput=statusFilter.onchange=()=>draw();
 byId("print").onclick=()=>window.print();
 window.onbeforeprint=()=>{draw(true);document.querySelectorAll("details").forEach(d=>d.open=true)};
 window.onafterprint=()=>draw();
+checklistView();
 select(0);
 </script>
 </body>

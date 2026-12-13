@@ -1,5 +1,5 @@
 use crate::sources;
-use alchemi_core::audit::{Requirement, Runtime, Spec};
+use alchemi_core::audit::{Checklist, Requirement, Runtime, Spec};
 use anyhow::{Context, Result, ensure};
 use serde_json::Value;
 use std::{collections::HashSet, path::Path};
@@ -10,10 +10,12 @@ pub fn load(
     root: &Path,
     spec: Option<&Path>,
     brief: Option<&Path>,
+    checklist: Option<&Path>,
     draft: bool,
-) -> Result<(Contract, &'static str)> {
+) -> Result<(Contract, &'static str, Option<Checklist>)> {
+    super::validate_spec_path(root, checklist)?;
     let default = root.join("alchemi.audit.json");
-    let (contract, origin) = if let Some(path) =
+    let (mut contract, origin) = if let Some(path) =
         spec.or((!draft && brief.is_none() && default.try_exists()?).then_some(default.as_path()))
     {
         let raw = sources::read(path).context("cannot read audit contract")?;
@@ -32,6 +34,8 @@ pub fn load(
                 "repository"
             },
         )
+    } else if checklist.is_some() {
+        (extract(""), "checklist")
     } else {
         let readme = root.join("README.md");
         let text = if brief.is_some() || readme.try_exists()? {
@@ -42,7 +46,15 @@ pub fn load(
         (extract(&text), "draft")
     };
     validate(&contract)?;
-    Ok((contract, origin))
+    let trace = if let Some(path) = checklist {
+        let text = sources::read(path).context("cannot read checklist")?;
+        let trace = super::checklist::merge(&mut contract, &text, origin == "checklist")?;
+        validate(&contract)?;
+        Some(trace)
+    } else {
+        None
+    };
+    Ok((contract, origin, trace))
 }
 
 fn extract(text: &str) -> Contract {
@@ -105,6 +117,13 @@ fn extract(text: &str) -> Contract {
     }
 }
 
+pub(super) fn valid_id(id: &str) -> bool {
+    (1..=64).contains(&id.len())
+        && id
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c))
+}
+
 fn validate(contract: &Contract) -> Result<()> {
     ensure!(
         contract.python_tests.is_none() || contract.runtime == Runtime::Python,
@@ -125,12 +144,7 @@ fn validate(contract: &Contract) -> Result<()> {
     let mut sweeps = 0;
     for req in &contract.requirements {
         ensure!(
-            (1..=64).contains(&req.id.len())
-                && req
-                    .id
-                    .bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c))
-                && ids.insert(&req.id),
+            valid_id(&req.id) && ids.insert(&req.id),
             "invalid or duplicate requirement ID"
         );
         ensure!(

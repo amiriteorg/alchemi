@@ -1,5 +1,6 @@
 mod browser;
 pub mod challenge;
+mod checklist;
 mod edits;
 mod execute;
 mod graph;
@@ -28,10 +29,13 @@ pub struct Args {
     /// Use an independently supplied JSON contract instead of alchemi.audit.json.
     #[arg(long,conflicts_with_all=["brief","draft"])]
     spec: Option<PathBuf>,
-    /// Extract claims from this Markdown brief instead of the repository contract.
+    /// Require every Markdown checklist item and run its additional examples.
     #[arg(long)]
+    checklist: Option<PathBuf>,
+    /// Extract claims from this Markdown brief instead of the repository contract.
+    #[arg(long, conflicts_with = "checklist")]
     brief: Option<PathBuf>,
-    /// Print an editable JSON contract from the brief or README and stop.
+    /// Print an editable JSON contract from the checklist, brief or README and stop.
     #[arg(long,conflicts_with_all=["sandbox_image","docker_socket","diff","format","Analyzers"])]
     draft: bool,
     /// Include changed files and affected tests without narrowing the audit.
@@ -228,6 +232,8 @@ struct Project {
     runner: Option<Runner>,
     spec_path: Option<PathBuf>,
     brief_path: Option<PathBuf>,
+    checklist_path: Option<PathBuf>,
+    checklist: Option<Checklist>,
 }
 
 fn validate_spec_path(root: &Path, path: Option<&Path>) -> Result<()> {
@@ -258,6 +264,13 @@ impl Project {
         let spec = &self.spec;
         let config = &self.config;
         let spec_text = serde_json::to_string(spec)?;
+        // Identical merged cases can have different sources. Include the
+        // original checklist digest and links only when explicitly selected.
+        let trace = self
+            .checklist
+            .as_ref()
+            .map(|list| serde_json::to_string(&(self.contract, list)))
+            .transpose()?;
         let snapshot_id = fingerprint(
             [
                 spec_text.as_str(),
@@ -268,20 +281,23 @@ impl Project {
                 &serde_json::to_string(&config.disabled_rules)?,
             ]
             .into_iter()
+            .chain(trace.as_deref())
             .chain(files.iter().flat_map(|(k, v)| [k.as_str(), v.as_str()])),
         );
         Ok(snapshot_id)
     }
 
     fn check_fresh(&self, original: &Files) -> Result<()> {
-        let (current, origin) = spec::load(
+        let (current, origin, checklist) = spec::load(
             &self.root,
             self.spec_path.as_deref(),
             self.brief_path.as_deref(),
+            self.checklist_path.as_deref(),
             false,
         )?;
         ensure!(
             origin == self.contract
+                && checklist == self.checklist
                 && serde_json::to_string(&current)? == serde_json::to_string(&self.spec)?
                 && sources::config(&self.root)?.disabled_rules == self.config.disabled_rules
                 && snapshot(
@@ -330,6 +346,21 @@ impl Project {
         let impact = changed.map(|set| graph.affected(set));
         let (checks, mut requirements) =
             execute::run(spec, files, self.runner.as_ref(), &mut issues)?;
+        // The output may include numeric differences for ordinary cases. Keep
+        // checklist answers out of every report, including missed-case findings.
+        if let Some(list) = &self.checklist {
+            for entry in &list.entries {
+                let claim = requirements
+                    .iter_mut()
+                    .find(|r| r.id == entry.requirement_id)
+                    .context("missing checklist target")?;
+                for case in claim.cases.iter_mut().rev().take(entry.example_lines.len()) {
+                    if case.output_mismatch {
+                        case.evidence = "Returned JSON differs from the checklist example.".into();
+                    }
+                }
+            }
+        }
         if let Some(changes) = &impact {
             for journey in requirements.iter_mut().flat_map(|r| &mut r.journeys) {
                 if let Some(files) = &journey.loaded_assets {
@@ -447,6 +478,7 @@ impl Project {
             runtime: spec.runtime,
             image: self.runner.as_ref().map(|r| r.image.clone()),
             contract: self.contract,
+            checklist: self.checklist.clone(),
             external_analyzers,
             verdict,
             summary,
@@ -462,10 +494,11 @@ impl Project {
 pub fn run(args: Args) -> Result<ExitCode> {
     let root = args.path.canonicalize().context("cannot open audit root")?;
     ensure!(root.is_dir(), "audit path must be a directory");
-    let (spec, contract) = spec::load(
+    let (spec, contract, checklist) = spec::load(
         &root,
         args.spec.as_deref(),
         args.brief.as_deref(),
+        args.checklist.as_deref(),
         args.draft,
     )?;
     validate_spec_path(&root, args.spec.as_deref())?;
@@ -486,6 +519,8 @@ pub fn run(args: Args) -> Result<ExitCode> {
         contract,
         runner,
         spec_path: args.spec,
+        checklist_path: args.checklist,
+        checklist,
         brief_path: args.brief,
     };
     let root = &project.root;

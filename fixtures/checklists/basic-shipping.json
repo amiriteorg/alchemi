@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "requirements": [
+    {
+      "id": "POST-1",
+      "title": "Orders below $50 cost $5 to ship",
+      "cases": [
+        {"module":"src/cart.mjs","export":"total","args":[49],"expect":54}
+      ]
+    }
+  ]
+}

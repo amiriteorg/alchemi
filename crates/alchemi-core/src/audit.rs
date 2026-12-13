@@ -194,6 +194,32 @@ pub struct Summary {
     pub blockers: usize,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Link {
+    Linked,
+    Added,
+    Changed,
+    Ambiguous,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChecklistEntry {
+    pub line: usize,
+    pub kind: Link,
+    pub requirement_id: String,
+    pub requested_id: Option<String>,
+    /// Source lines for the last N cases of this requirement, in order.
+    pub example_lines: Vec<usize>,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize)]
+pub struct Checklist {
+    pub id: String,
+    pub entries: Vec<ChecklistEntry>,
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Audit {
@@ -204,6 +230,8 @@ pub struct Audit {
     pub image: Option<String>,
     pub external_analyzers: Vec<&'static str>,
     pub contract: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub checklist: Option<Checklist>,
     pub verdict: &'static str,
     pub summary: Summary,
     pub checks: Vec<Check>,

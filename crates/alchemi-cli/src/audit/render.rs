@@ -77,8 +77,50 @@ fn text(out: &mut impl Write, a: &Audit) -> io::Result<()> {
             "\nNo requirements. Add cases to alchemi.audit.json or supply --spec."
         )?;
     }
+    if let Some(list) = &a.checklist {
+        let passed = list
+            .entries
+            .iter()
+            .filter(|e| {
+                a.requirements.iter().any(|r| {
+                    r.id == e.requirement_id && r.status == alchemi_core::audit::Status::Passed
+                })
+            })
+            .count();
+        writeln!(
+            out,
+            "\nAcceptance checklist   {passed} of {} passed   {}",
+            list.entries.len(),
+            &list.id[..12]
+        )?;
+    }
     for r in &a.requirements {
         writeln!(out, "\n{:?}  {}  {}", r.status, r.id, r.title)?;
+        let entry = a
+            .checklist
+            .as_ref()
+            .and_then(|list| list.entries.iter().find(|e| e.requirement_id == r.id));
+        let mut lines = &[][..];
+        if let Some(e) = entry {
+            use alchemi_core::audit::Link;
+            let source = match e.kind {
+                Link::Linked => "Matched the contract".into(),
+                Link::Added => "Additional requirement".into(),
+                Link::Changed => format!(
+                    "Wording differs from {}. Evaluated separately.",
+                    e.requested_id.as_deref().unwrap_or_default()
+                ),
+                Link::Ambiguous => "Multiple titles matched. Evaluated separately.".into(),
+            };
+            lines = &e.example_lines;
+            writeln!(
+                out,
+                "  Checklist line {}   {}   {}",
+                e.line,
+                source,
+                count(lines.len(), "additional example")
+            )?;
+        }
         if r.cases.is_empty() && r.journeys.is_empty() {
             writeln!(
                 out,
@@ -95,6 +137,9 @@ fn text(out: &mut impl Write, a: &Audit) -> io::Result<()> {
                 c.status,
                 c.evidence
             )?;
+            if let Some(index) = i.checked_sub(r.cases.len() - lines.len()) {
+                write!(out, "  [checklist line {}]", lines[index])?;
+            }
             if let Some(ms) = c.median_ms {
                 write!(out, "  {ms:.3} ms (n={})", c.samples)?;
             }

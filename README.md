@@ -6,7 +6,7 @@ Alchemi checks local code changes and returns findings that a developer, coding 
 
 The default scan checks JavaScript, TypeScript, JSX, and TSX locally with Tree-sitter. It needs no API key, model, or project dependencies. You can also run the TypeScript compiler explicitly or import existing analyzer reports.
 
-Use [audit](#audit-a-generated-project) to check product requirements against independent examples, find gaps in project tests and [check performance as input grows](#check-performance-as-input-grows). Use [challenge](#challenge-a-passing-test-suite) to discover regressions a passing test suite would miss. Use [repair](#verify-a-repair) to generate a targeted fix or test an agent’s proposed diff against the same requirements.
+Use [audit](#audit-a-generated-project) to check product requirements against [the original checklist](#audit-the-original-checklist), find gaps in project tests and [check performance as input grows](#check-performance-as-input-grows). Use [challenge](#challenge-a-passing-test-suite) to discover regressions a passing test suite would miss. Use [repair](#verify-a-repair) to generate a targeted fix or test an agent’s proposed diff against the same requirements.
 
 ## Try it
 
@@ -64,6 +64,60 @@ export ALCHEMI_SANDBOX_IMAGE="$(docker image inspect --format '{{.Id}}' node:24-
 
 The audit intentionally exits **1**. The project build and tests pass. Finding `testing.missed-case` connects the failure to a suggested regression test in [cart.test.mjs](fixtures/audit-store/test/cart.test.mjs). To try your own project, replace the directory and add `--spec acceptance.json`. Both execution flags are required. No contract, environment variable or README can turn on execution.
 
+### Audit the original checklist
+
+A project can pass every example its author chose and still omit an important
+requirement. Keep your acceptance checklist outside the generated project.
+Alchemi can run examples from it alongside the project's contract.
+
+For example, the [basic contract](fixtures/checklists/basic-shipping.json) checks
+a $49 order. The [checklist](fixtures/checklists/shipping.md) also tests the
+exact $50 threshold. With the [Node sandbox](#run-examples), try both audits.
+
+```sh
+shipping_audit() {
+  ./target/release/alchemi audit fixtures/audit-store \
+    --spec fixtures/checklists/basic-shipping.json \
+    --docker-socket "$ALCHEMI_DOCKER_SOCKET" --sandbox-image "$ALCHEMI_SANDBOX_IMAGE" "$@"
+}
+shipping_audit
+shipping_audit --checklist fixtures/checklists/shipping.md --format html > shipping.html
+```
+
+The first audit passes. The second exits **1**. Open `shipping.html` and select
+**View checks** for `POST-2` to see the failing example on line 10. Remove the
+table from a copy of the checklist and that promise stays unverified, even
+with the box checked. The audit then exits **2**.
+
+```md
+# Parcel Counter
+
+## Acceptance criteria
+
+- [x] `POST-1` Orders below $50 cost $5 to ship
+- [x] `POST-2` Free shipping starts at $50
+
+  | Module | Export | Args | Expect |
+  | --- | --- | --- | --- |
+  | src/cart.mjs | total | [50] | 50 |
+```
+
+- Use headings and one bullet per promise. Checkboxes and backtick IDs are
+  optional. An ID and title must both match the JSON requirement exactly.
+  Without an ID, only a unique identical title links to existing checks.
+  Changed or ambiguous wording gets a separate requirement. Review linked
+  examples yourself to decide whether they cover the promise.
+- An optional table under a bullet adds function cases. Use a JSON argument
+  array and a JSON expected value in each row. Omit the table to rely on
+  existing cases or browser journeys. An empty requirement cannot pass.
+- Use `--checklist` with `--spec`, with the root `alchemi.audit.json`, or on
+  its own when neither is present. Use `--draft --checklist acceptance.md`
+  to convert just the checklist to editable v1 JSON, including the answers.
+  For free-form Markdown, use [the draft extractor](#audit-a-generated-project).
+- Pass the same `--checklist` to `repair` or `challenge` with the audit's
+  `--snapshot` ID. Even a checkbox edit changes the snapshot. See
+  [checklist matching and limits](docs/decisions/0011-acceptance-checklists.md).
+
 ### Write a contract
 
 ```json
@@ -83,7 +137,7 @@ The audit intentionally exits **1**. The project build and tests pass. Finding `
 }
 ```
 
-- Supply `--spec` to override the root `alchemi.audit.json`. Without either, the audit drafts unverified claims from `README.md`. Use `--brief` to select a different Markdown document. Both formats are data only.
+- Supply `--spec` to override the root `alchemi.audit.json`. Without either file or a checklist, the audit drafts unverified claims from `README.md`. Use `--brief` to select a different Markdown document. Both formats are data only.
 - Each unique ID needs a title. Every case calls one exported function using positional JSON arguments. Expected values are required, including explicit `null`. Nested objects and arrays are compared by value. Async functions are supported. Use exact, representable JSON numbers.
 - `node` is the default. Use JS or TypeScript directly loadable by the pinned Node version. Declared root npm `build`, `typecheck` and `test` scripts run separately in fresh containers. The status measures the exit code. Recognized no-op scripts such as `exit 0` stay unverified. For Python, set `"runtime": "python"`, supply an importable module like `shop/cart.py`, use a Python image and name a module-level function. Select a [Python test framework](#check-python-projects) to run the project suite too.
 - Optional `maxMedianMs` runs five calls in one container with fresh arguments. Every result must match and the median call time must meet the budget. This excludes module load and container startup. Expect machine noise and shared module state. Without this budget the seed case runs once.
@@ -231,7 +285,7 @@ For a static site, point `audit` at the directory containing the rendered HTML a
 | 1 | `failed` | A failed example, failed project check or blocker takes priority over gaps. |
 | 2 | `incomplete` | No requirements, missing examples, unavailable execution or another unverified check. Invalid inputs also exit 2 with an error on stderr. |
 
-Text is the default. `--format json` returns a versioned object with `verdict`, `summary`, `checks`, `requirements`, `issues`, `modules`, optional diff `impact` and a `snapshotId` for the selected sources, contract, disabled rules and image. Blockers include parse errors, high or critical findings, exceeded budgets and measured examples missed by passing project tests. Reviews flag possible stubs, skipped tests, swallowed errors, disabled rules and gaps in test imports. A passing verdict applies only to the selected checks and examples. Reviewers still own the specification, coverage and release decision.
+Text is the default. `--format json` returns a versioned object with `verdict`, `summary`, `checks`, `requirements`, `issues`, `modules`, optional diff `impact`, optional `checklist` line references and a `snapshotId` for the selected sources, contract, checklist, disabled rules and image. Blockers include parse errors, high or critical findings, exceeded budgets and measured examples missed by passing project tests. Reviews flag possible stubs, skipped tests, swallowed errors, disabled rules and gaps in test imports. A passing verdict applies only to the selected checks and examples. Reviewers still own the specification, coverage and release decision.
 
 The runner sends a bounded source snapshot and the example inputs into a disposable container. Expected answers stay in the CLI. Reports may contain paths, requirement text, package metadata and numeric mismatches. Keep sensitive data out of examples. See [audit isolation, limits and failure modes](docs/decisions/0005-repository-audit.md) before enabling execution.
 
@@ -386,6 +440,12 @@ Ask your agent to **audit the project, explain which requirements lack evidence 
 
 The audit tool returns IDs in place of free-form requirement titles. Paths, export names, numeric mismatches and diagnostic metadata may reach your coding client. The server rejects reports over 1 MiB or 200 findings. Use the CLI for larger reports.
 
+Add `--audit-checklist /absolute/path/to/acceptance.md` alongside `--audit-spec`
+to include [independent acceptance examples](#audit-the-original-checklist).
+The agent receives requirement IDs and checklist line numbers. Checklist
+titles, example arguments and expected values stay out of MCP evidence.
+The same checklist applies to repairs and mutation challenges.
+
 To enable `alchemi_challenge_tests`, append `--enable-challenges` alongside `--audit-spec`, `--sandbox-image` and `--docker-socket`. Ask the agent to **audit the project, challenge its tests if the audit passes, and explain which regression test would close each confirmed gap**. Use a root npm test script or a Python contract with `pythonTests`. This samples up to three changes and can run eight complete audits. Allow enough time in the client.
 
 To enable `alchemi_verify_repair`, append `--enable-repairs` alongside `--audit-spec`, `--sandbox-image` and `--docker-socket`. Ask the agent to **audit the project, propose a fix for a failed requirement, and verify the diff before editing files**. A new audit or server restart invalidates the previous result. This tool runs up to three complete audits and returns no patch text. Allow enough time in your MCP client.
@@ -481,6 +541,7 @@ make check-mcp          # build and exercise the server with an SDK client
 docker pull python:3.13-alpine
 export ALCHEMI_PYTHON_IMAGE="$(docker image inspect --format '{{.Id}}' python:3.13-alpine)"
 make check-audit        # exercise Node and Python examples in Docker
+make check-checklist    # requires Node and Python images, the socket and locked MCP dependencies
 make check-scaling      # requires Node and Python images, the socket and locked MCP dependencies
 make check-python       # also requires ALCHEMI_PYTEST_IMAGE and locked MCP dependencies
 make check-browser      # with ALCHEMI_BROWSER_IMAGE and locked MCP dependencies installed

@@ -20,7 +20,7 @@ const patch = `--- a/${file}
  }
 `;
 
-async function project(t) {
+async function project(t, options = []) {
   const root = mkdtempSync(join(tmpdir(), "alchemi mcp "));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const git = (...args) => execFileSync("git", args, { cwd: root, env: { PATH: process.env.PATH } });
@@ -32,7 +32,7 @@ async function project(t) {
   writeFileSync(join(root, file), source);
   writeFileSync(join(root, "other.test.js"), "test.only('case', () => {});\n");
   const transport = new StdioClientTransport({
-    command: process.execPath, args: [script, "--root", root], stderr: "pipe"
+    command: process.execPath, args: [script, "--root", root, ...options], stderr: "pipe"
   });
   const client = new Client({ name: "alchemi-test", version: "1.0.0" });
   t.after(() => client.close());
@@ -176,4 +176,31 @@ test("audit preserves browser evidence gaps without returning input values", asy
   assert.equal(journey.status, "unverified");
   assert.equal(journey.accessibility, null);
   assert.ok(!JSON.stringify(result).includes("PRIVATE_"));
+});
+
+test("a configured checklist stays static without Docker and cannot be replaced by the client", async t => {
+  const dir = mkdtempSync(join(tmpdir(), "alchemi brief "));
+  t.after(() => rmSync(dir, {recursive: true, force: true}));
+  const spec = join(dir, "contract.json"), checklist = join(dir, "brief.md");
+  writeFileSync(spec, JSON.stringify({version: 1, requirements: []}));
+  writeFileSync(checklist, [
+    "- [x] `TOTAL` PRIVATE_TITLE",
+    "| Module | Export | Args | Expect |",
+    "| --- | --- | --- | --- |",
+    '| order details.ts | total | ["PRIVATE_INPUT"] | "PRIVATE_EXPECT" |',
+  ].join("\n"));
+  const { call, root } = await project(t, ["--audit-spec", spec, "--audit-checklist", checklist]);
+  rmSync(join(root, "other.test.js"));
+  const answer = await call("audit");
+  assert.ok(!answer.isError, JSON.stringify(answer.content));
+  assert.doesNotMatch(JSON.stringify(answer), /PRIVATE_/);
+  const a = answer.structuredContent;
+  assert.equal(a.verdict, "incomplete");
+  assert.equal(a.image, null);
+  assert.equal(a.checklist.entries[0].requirementId, "TOTAL");
+  assert.deepEqual(a.checklist.entries[0].exampleLines, [4]);
+  assert.equal(a.requirements[0].cases[0].samples, 0);
+  assert.equal((await call("audit", { checklist: "/other.md" })).isError, true);
+  writeFileSync(checklist, "# Empty");
+  assert.equal((await call("audit")).isError, true);
 });
