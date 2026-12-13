@@ -354,3 +354,35 @@ fn audit_viewer_filters_by_source_and_keeps_integrity_visible() {
         assert_eq!(journey["blockedRequests"], 0);
     }
 }
+
+#[test]
+#[ignore = "checks the invariant navigator in isolated Chromium"]
+fn audit_viewer_can_inspect_variations_without_showing_private_examples() {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/distinct-node");
+    let output = Command::new(env!("CARGO_BIN_EXE_alchemi"))
+        .arg("audit")
+        .arg(source)
+        .args(["--format", "html"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    let dir = tempdir().unwrap();
+    fs::write(dir.path().join("index.html"), output.stdout).unwrap();
+    save(
+        dir.path(),
+        &json!({"version":1,"requirements":[{"id":"ORDERS","title":"Navigate equivalent examples","journeys":[
+            {"page":"index.html","viewport":"mobile",
+             "steps":[{"action":"click","id":"inspect-VISITORS-2"}],
+             "expect":[{"id":"order-VISITORS-2","text":"Reorder argument 1 · From #1 · Positions 1, 3, 2"}]},
+            {"page":"index.html","viewport":"desktop",
+             "steps":[{"action":"click","id":"inspect-VISITORS-5"}],
+             "expect":[{"id":"order-VISITORS-5","text":"Repeat one entry in argument 1 · From #1 · Positions 1, 2, 3, 3"}]}
+        ]}]}),
+    );
+    let result = audit(dir.path(), true, 0);
+    for journey in result["requirements"][0]["journeys"].as_array().unwrap() {
+        assert_eq!(journey["accessibility"], json!([]));
+        assert_eq!(journey["overflowPx"], 0);
+        assert_eq!(journey["blockedRequests"], 0);
+    }
+}

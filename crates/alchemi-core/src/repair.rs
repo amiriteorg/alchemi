@@ -328,6 +328,7 @@ mod tests {
                     title: "Double".into(),
                     status,
                     table: None,
+                    invariants: vec![],
                     journeys: vec![],
                     api: vec![],
                     cases: vec![Observation {

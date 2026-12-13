@@ -104,3 +104,8 @@ check-review-challenge: build-mcp
 check-inputs: build-mcp
 	"$(CARGO)" test --locked -p alchemi-cli --test inputs -- --include-ignored --test-threads=1
 	node --test packages/alchemi-mcp/test/inputs.mjs
+
+.PHONY: check-invariants
+check-invariants: build-mcp
+	"$(CARGO)" test --locked -p alchemi-cli --test invariants -- --ignored --test-threads=1
+	node --test packages/alchemi-mcp/test/invariants.mjs

@@ -1,6 +1,7 @@
 import { consistentScenario, scenario } from "./api.js";
 import { consistentMeasurement, measurement } from "./scaling.js";
 import { z } from "zod";
+import { consistentInvariants, invariants } from "./invariants.js";
 
 // Project only explicitly supported fields. Leave free-form README/claim text,
 // arguments, source trees and raw subprocess output on the local machine.
@@ -84,7 +85,7 @@ export const auditReport = z.object({
     unverified: count, blockers: count }),
   requirements: z.array(z.object({
     api: z.array(scenario).min(1).max(32).optional(),
-    table: table.optional(), id: requirementId, status, cases: z.array(observation).max(32), journeys: z.array(journey).max(32).optional(),
+    invariants: invariants.optional(), table: table.optional(), id: requirementId, status, cases: z.array(observation).max(32), journeys: z.array(journey).max(32).optional(),
   })).max(100),
   checks: z.array(z.object({ name: z.enum(["build", "typecheck", "test", "node:test"]), status, evidence: z.string(), suite: suiteSchema.optional() })).max(4),
   issues: z.array(z.object({
@@ -131,7 +132,7 @@ function consistentExamples(report: Audit): boolean {
   let last = 0;
   return entries.every((e, i) => {
     const r = tail[i];
-    if (!r || r.table || r.id !== e.requirementId || r.id !== "DOC-L" + e.line || links.has(r.id) ||
+    if (!r || r.table || r.invariants || r.id !== e.requirementId || r.id !== "DOC-L" + e.line || links.has(r.id) ||
         e.line <= last || r.journeys?.length || r.api?.length || e.exampleLines.length !== r.cases.length ||
         r.cases.some(c => c.inputCheck || c.scaling || c.maxMedianMs !== null)) return false;
     last = e.line;
@@ -150,11 +151,11 @@ function consistentExamples(report: Audit): boolean {
 }
 
 // Reconstruct Cartesian order without receiving any inputs or expected answers.
-function consistentTable(r: Audit["requirements"][number], checklistSlots: number): boolean {
+function consistentTable(r: Audit["requirements"][number], trailingCases: number): boolean {
   const t = r.table;
   if (!t) return true;
   const offset = t.firstCase - 1;
-  if (offset + t.cells.length + checklistSlots !== r.cases.length ||
+  if (offset + t.cells.length + trailingCases !== r.cases.length ||
       t.shape.reduce((n,size) => n * size, 1) !== t.cells.length) return false;
   const first = r.cases[offset]!;
   const rows = new Set<number>();
@@ -192,8 +193,12 @@ export function consistentChecks(report: z.infer<typeof auditReport>): boolean {
   let slots = 0;
   for (const r of report.requirements) {
     const checklistSlots = report.checklist?.entries.find(e => e.requirementId === r.id)?.exampleLines.length ?? 0;
-    if (!consistentTable(r, checklistSlots) ||
-        (r.table && !report.image && r.cases.some(c => c.status !== "unverified" || c.samples !== 0 || c.medianMs !== null))) return false;
+    const end = r.cases.length - checklistSlots;
+    const explicit = (r.table?.firstCase ?? r.invariants?.[0]?.firstCase ?? end+1) - 1;
+    const generated = r.invariants?.reduce((total,g)=>total+g.orders.length,0) ?? 0;
+    if (!consistentTable(r, checklistSlots+generated) ||
+        (r.invariants && !consistentInvariants(r.invariants,r.cases,end,explicit)) ||
+        ((r.table || r.invariants) && !report.image && r.cases.some(c => c.status !== "unverified" || c.samples !== 0 || c.medianMs !== null))) return false;
     slots += r.cases.length + (r.journeys?.length ?? 0);
     for (const api of r.api ?? []) {
       slots += api.steps.length;

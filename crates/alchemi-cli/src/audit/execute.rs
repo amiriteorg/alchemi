@@ -313,6 +313,16 @@ pub fn run(
                         cell.row, cell.positions
                     );
                 }
+                if obs.output_mismatch && !obs.mutated() {
+                    if let Some(group) = req.generated.iter().find(|g| g.order(i + 1).is_some()) {
+                        obs.evidence = format!(
+                            "Result differs from the expected answer for case {}.",
+                            group.invariant.case
+                        );
+                    } else if req.generated.iter().any(|g| g.invariant.case == i + 1) {
+                        obs.evidence = "Original case differs from its expected answer.".into();
+                    }
+                }
                 obs
             })
             .collect();
@@ -330,6 +340,7 @@ pub fn run(
             .map(|scenario| super::api::observe(spec.runtime, scenario, &files, runner))
             .collect();
         requirements.push(Claim {
+            invariants: req.generated.clone(),
             table: req.table.as_ref().map(|t| t.coverage.clone()),
             id: req.id.clone(),
             title: req.title.clone(),

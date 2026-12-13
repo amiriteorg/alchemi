@@ -213,6 +213,15 @@ fn text(out: &mut impl Write, a: &Audit) -> io::Result<()> {
             if let Some(cell) = r.table.as_ref().and_then(|t| t.cell(i + 1)) {
                 write!(out, "  [row {}, positions {:?}]", cell.row, cell.positions)?;
             }
+            for group in &r.invariants {
+                if let Some(order) = group.order(i + 1) {
+                    write!(
+                        out,
+                        "  [{} from case {} · order {:?}]",
+                        group.invariant.rule, group.invariant.case, order
+                    )?;
+                }
+            }
             if let Some(index) = i.checked_sub(r.cases.len() - lines.len()) {
                 let origin = if block.is_some() {
                     "documentation"

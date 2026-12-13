@@ -266,6 +266,8 @@ fn compare(
                     scaling: None,
                 }],
                 table: None,
+                invariants: vec![],
+                generated: vec![],
                 journeys: vec![],
                 api: vec![],
             });
@@ -503,6 +505,7 @@ pub fn run(mut args: Args) -> Result<ExitCode> {
         let contract = &mut reference.project.spec;
         contract.requirements.extend(additions);
         spec::validate(contract)?;
+        super::table::check_conflicts(contract)?;
         super::table::restore(contract);
         let text = serde_json::to_string_pretty(contract)?;
         ensure!(

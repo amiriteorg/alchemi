@@ -49,6 +49,9 @@ with the Node and Python images and local engine socket documented in the README
 For [input preservation](docs/decisions/0022-input-preservation.md), run `make check-inputs`
 with the Node and Python images, local socket and locked MCP dependencies. Keep argument
 values out of input change evidence and withhold timing conclusions when inputs change.
+For [equivalent inputs](docs/decisions/0024-equivalent-inputs.md), run `make check-invariants`
+with Node and Python images, socket and locked MCP dependencies. Keep expected answers on
+the host and reject partial expansion. Preserve generated cases during repair verification.
 For [decision tables](docs/decisions/0018-decision-tables.md), run `make check-tables`
 with the Node and Python images, socket and locked MCP dependencies. Keep rule answers on the host.
 For [SARIF and review imports](docs/decisions/0017-review-inputs.md), run

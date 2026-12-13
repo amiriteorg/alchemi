@@ -195,6 +195,8 @@ pub(super) fn merge(contract: &mut Contract, text: &str, standalone: bool) -> Re
                 title: item.title,
                 cases: vec![],
                 table: None,
+                invariants: vec![],
+                generated: vec![],
                 journeys: vec![],
                 api: vec![],
             });

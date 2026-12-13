@@ -24,7 +24,7 @@ fn integer(v: &Value) -> Result<i64> {
     safe(v.as_i64().context("expected an exact integer")?)
 }
 
-fn literal(v: &Value) -> Result<()> {
+pub(super) fn literal(v: &Value) -> Result<()> {
     match v {
         Value::Number(_) => {
             integer(v)?;
@@ -203,11 +203,22 @@ pub(super) fn expand(contract: &mut Contract) -> Result<()> {
 pub(super) fn check_conflicts(contract: &Contract) -> Result<()> {
     let calls = || contract.requirements.iter().flat_map(|r| &r.cases);
     for r in &contract.requirements {
-        let Some(t) = &r.table else { continue };
         for (i, c) in r.cases.iter().enumerate() {
-            if t.coverage.cell(i + 1).is_none() {
+            let kind = if r
+                .table
+                .as_ref()
+                .is_some_and(|t| t.coverage.cell(i + 1).is_some())
+            {
+                "table"
+            } else if r
+                .generated
+                .iter()
+                .any(|g| g.order(i + 1).is_some() || g.invariant.case == i + 1)
+            {
+                "invariant"
+            } else {
                 continue;
-            }
+            };
             for other in calls() {
                 if c.module == other.module
                     && c.export == other.export
@@ -219,7 +230,7 @@ pub(super) fn check_conflicts(contract: &Contract) -> Result<()> {
                 {
                     ensure!(
                         matches_value(&c.expect, &other.expect),
-                        "conflicting answer for {} table case {}",
+                        "conflicting answer for {} {kind} case {}",
                         r.id,
                         i + 1
                     );
@@ -234,6 +245,10 @@ pub(super) fn check_conflicts(contract: &Contract) -> Result<()> {
 // next load generates each case exactly once.
 pub(super) fn restore(contract: &mut Contract) {
     for req in &mut contract.requirements {
+        for group in req.generated.drain(..).rev() {
+            let start = group.first_case - 1;
+            req.cases.drain(start..start + group.orders.len());
+        }
         if let Some(table) = &req.table {
             let start = table.coverage.first_case - 1;
             req.cases.drain(start..start + table.coverage.cells.len());
@@ -243,11 +258,15 @@ pub(super) fn restore(contract: &mut Contract) {
 
 pub(super) fn export(mut contract: Contract) -> Result<ExitCode> {
     ensure!(
-        contract.requirements.iter().any(|r| r.table.is_some()),
-        "contract has no decision tables"
+        contract
+            .requirements
+            .iter()
+            .any(|r| r.table.is_some() || !r.invariants.is_empty()),
+        "contract has no decision tables or invariants"
     );
     for req in &mut contract.requirements {
         req.table = None;
+        req.invariants.clear();
     }
     let text = serde_json::to_string_pretty(&contract)?;
     ensure!(

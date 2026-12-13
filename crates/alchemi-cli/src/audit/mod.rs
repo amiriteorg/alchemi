@@ -7,6 +7,7 @@ mod edits;
 mod execute;
 pub mod explore;
 mod graph;
+mod invariant;
 mod render;
 pub mod repair;
 mod scaling;
@@ -46,9 +47,10 @@ pub struct Args {
     /// Print an editable JSON contract from the examples, checklist, brief or README and stop.
     #[arg(long,conflicts_with_all=["sandbox_image","docker_socket","diff","format","Analyzers","Reviews"])]
     draft: bool,
-    /// Print a private contract with decision tables converted to literal cases. No execution.
+    /// Print a private contract with tables and invariants converted to literal cases. No execution.
     #[arg(long,conflicts_with_all=["draft","brief","checklist","examples","sandbox_image","docker_socket","diff","format","Analyzers","Reviews"])]
-    expand_tables: bool,
+    #[arg(visible_alias = "expand-tables")]
+    expand_cases: bool,
     /// Include changed files and affected tests without narrowing the audit.
     #[arg(long)]
     diff: Option<String>,
@@ -605,7 +607,7 @@ pub fn run(args: Args) -> Result<ExitCode> {
         args.draft,
     )?;
     validate_spec_path(&root, args.spec.as_deref())?;
-    if args.expand_tables {
+    if args.expand_cases {
         return table::export(spec);
     }
     if args.draft {

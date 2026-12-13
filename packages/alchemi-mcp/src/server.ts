@@ -312,6 +312,9 @@ server.registerTool("alchemi_audit", {
     const scaling: Measurements = {};
     for (const r of result.requirements) r.cases.forEach((c, i) => {
       const key = r.id + " case " + (i + 1);
+      if (r.invariants?.some(g=>g.case===i+1 || (g.firstCase<=i+1 && i+1<g.firstCase+g.orders.length))) {
+        protectedOutcomes.set(key,c.status);
+      }
       if (c.inputCheck) {
         protectedOutcomes.set(key, c.status);
         protectedOutcomes.set(key+" inputs", c.inputCheck.status);

@@ -64,6 +64,19 @@ details.imported{padding-block:12px}
 .decisions .tag{justify-self:start}
 .decisions .failed{border-color:var(--red)}
 @media print{.decisions ol{display:none}}
+.equivalent{margin-top:15px;border:1px solid var(--line);border-radius:14px;background:var(--well);padding:16px 18px 4px;box-shadow:var(--shine)}
+.equivalent h3{margin-bottom:10px}
+.equivalent .line,.orders{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.equivalent .line{border-top:1px solid var(--line);padding:12px 0;justify-content:space-between}
+.equivalent strong{font-size:14px;font-weight:550}
+.equivalent small,.case .order{display:block}
+.orders button{font-size:13px;border-radius:12px;padding:8px 12px}
+.orders .failed{color:var(--red);background:var(--bad)}
+.orders .passed{color:var(--green);background:var(--good)}
+.orders .unverified{color:var(--gold);background:var(--warn)}
+.orders button:hover{border-color:currentColor}
+@media(max-width:600px){.equivalent{padding:12px 12px 2px}.orders{gap:6px}.orders button{padding-inline:9px}}
+@media print{.orders{display:none}.equivalent{break-inside:avoid}}
 #stats{display:grid;grid-template-columns:repeat(3,minmax(44px,max-content));row-gap:6px}
 #stats .eyebrow{grid-column:1/-1;color:var(--quiet)}
 #stats .stat{background:none;border:0;border-radius:9px;box-shadow:none;padding:3px 0;white-space:nowrap;min-width:max-content;text-align:left}
@@ -275,6 +288,40 @@ function decisions(r, rows) {
   panel.append(list);
   return panel;
 }
+function invariantLabel(rule){
+  if(rule.permutations)return "Reorder argument "+rule.permutations;
+  if(rule.duplicateEach)return "Repeat one entry in argument "+rule.duplicateEach;
+  if(rule.reverse)return "Reverse argument "+rule.reverse;
+  return "Swap arguments "+rule.swap.join(" and ");
+}
+function equivalent(r, rows){
+  const area=el("section",null,"equivalent");
+  area.append(el("h3","Equivalent inputs"));
+  const jump=n=>{rows[n-1].focus({preventScroll:true});rows[n-1].scrollIntoView({block:"center"})};
+  for(const g of r.invariants){
+    const row=el("div",null,"line"), head=el("div"), list=el("div",null,"orders");
+    const cases=r.cases.slice(g.firstCase-1,g.firstCase-1+g.orders.length);
+    const passed=cases.filter(c=>c.status==="passed").length;
+    head.append(el("strong",invariantLabel(g.rule)),el("small",passed+" of "+cases.length+" variations passed"));
+    const seed=el("button","Original #"+g.case);
+    seed.setAttribute("aria-label","Inspect original case "+g.case+" for "+invariantLabel(g.rule));
+    seed.setAttribute("aria-controls","example-"+r.id+"-"+g.case);
+    seed.onclick=()=>jump(g.case);
+    list.append(seed);
+    cases.forEach((c,i)=>{
+      const n=g.firstCase+i;
+      const button=el("button","#"+n+" "+c.status,c.status);
+      button.setAttribute("aria-label","Inspect case "+n+" · "+c.status);
+      button.id="inspect-"+r.id+"-"+n;
+      button.setAttribute("aria-controls","example-"+r.id+"-"+n);
+      button.onclick=()=>jump(n);
+      list.append(button);
+    });
+    row.append(head,list);
+    area.append(row);
+  }
+  return area;
+}
 function claim(r) {
   const box=el("details");
   box.id="claim-"+r.id;
@@ -291,6 +338,7 @@ function claim(r) {
   if(!r.cases.length && !journeys.length && !api.length) box.append(hint("Add a function example, API scenario or browser journey to verify this requirement."));
   const rows=[];
   if(r.table) box.append(decisions(r,rows));
+  if(r.invariants) box.append(equivalent(r,rows));
   r.cases.forEach((c,i)=>{
 
     const row=el("div",undefined,"case "+c.status);
@@ -300,11 +348,20 @@ function claim(r) {
     top.append(el("code","#"+(i+1)+"  "+c.module+" / "+c.export+(source?(block?"  ·  Documentation line ":"  ·  Checklist line ")+source:"")),tag(c.status));
     row.append(top);
     const cell=r.table?.cells[i+1-r.table.firstCase];
-    if(cell){
+    const group=r.invariants?.find(g=>i+1>=g.firstCase && i+1<g.firstCase+g.orders.length);
+    const seed=r.invariants?.some(g=>g.case===i+1);
+    if(cell || group || seed){
+      row.id="example-"+r.id+"-"+(i+1);
       row.tabIndex=-1;
       row.setAttribute("role","group");
       row.setAttribute("aria-label","Case "+(i+1)+" · "+c.status);
-      row.append(el("small","Decision row "+cell.row+" · Input positions "+cell.positions.join(", ")));
+      if(group){
+        const order=group.orders[i+1-group.firstCase];
+        const trace=el("small",invariantLabel(group.rule)+" · From #"+group.case+" · Positions "+order.join(", "),"order");
+        trace.id="order-"+r.id+"-"+(i+1);
+        row.append(trace);
+      }
+      if(cell)row.append(el("small","Decision row "+cell.row+" · Input positions "+cell.positions.join(", ")));
     }
     row.append(el("p",c.evidence));
     const info=[];

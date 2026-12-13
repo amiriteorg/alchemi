@@ -85,6 +85,10 @@ pub struct Requirement<T> {
     )]
     pub table: Option<crate::table::Table<T>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub invariants: Vec<crate::invariant::Invariant>,
+    #[serde(skip)]
+    pub generated: Vec<crate::invariant::Coverage>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub journeys: Vec<crate::journey::Journey>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub api: Vec<crate::api::Scenario<T>>,
@@ -184,6 +188,8 @@ pub struct Claim {
     pub cases: Vec<Observation>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub table: Option<crate::table::Coverage>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub invariants: Vec<crate::invariant::Coverage>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub journeys: Vec<crate::journey::JourneyResult>,
     #[serde(skip_serializing_if = "Vec::is_empty")]

@@ -58,6 +58,7 @@ pub fn load(
     };
     validate(&contract)?;
     super::table::expand(&mut contract)?;
+    super::invariant::expand(&mut contract)?;
     validate(&contract)?;
     let trace = if let Some(path) = checklist {
         let text = sources::read(path).context("cannot read checklist")?;
@@ -130,6 +131,8 @@ fn merge_examples(contract: &mut Contract, text: &str, infer: bool) -> Result<Ex
             cases,
             api: vec![],
             table: None,
+            invariants: vec![],
+            generated: vec![],
             journeys: vec![],
         });
     }
@@ -187,6 +190,8 @@ fn extract(text: &str) -> Contract {
                 title: title.into(),
                 cases: vec![],
                 table: None,
+                invariants: vec![],
+                generated: vec![],
                 journeys: vec![],
                 api: vec![],
             });

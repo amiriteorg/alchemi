@@ -13,6 +13,7 @@ The default scan checks JavaScript, TypeScript, JSX, and TSX locally with Tree-s
 | A generated site with no test plan | [Explore pages and controls](#explore-a-site-without-a-contract) on phone and desktop. |
 | A product brief, checklist or README | [Audit](#audit-a-generated-project) the [original promises](#audit-the-original-checklist) and [documented calls](#check-readme-examples). |
 | Correct return values but corrupted caller data | [Check for changes to arguments](#check-for-changes-to-arguments) and verify a fix. |
+| Correct examples but fragile behavior | [Check equivalent inputs](#check-equivalent-inputs) by reordering, repeating or swapping values. |
 | Pricing, eligibility or delivery rules | [Check every input combination](#check-every-input-combination) in a decision table. |
 | A running behavior to verify | Check [HTTP scenarios](#check-an-http-api), [browser journeys](#check-behavior-in-a-browser) and [performance as input grows](#check-performance-as-input-grows). |
 | An AI rewrite of a working project | [Compare outputs](#compare-a-rewrite-with-a-working-version) on supplied examples and generated edge cases, then [check for slowdowns](#check-for-slowdowns-in-a-rewrite). |
@@ -264,6 +265,73 @@ with the [Python image](#check-python-projects) to verify a `sorted()` repair.
   such as `QUEUE case 1 inputs`. [Generated tests](#generate-regression-tests)
   check the result and post-call arguments together. See the [design and limits](docs/decisions/0022-input-preservation.md).
 
+### Check equivalent inputs
+
+A visitor counter should count each ID once, regardless of visit order.
+The [Node](fixtures/distinct-node) and [Python](fixtures/distinct-python)
+examples both pass their project tests. They count `A, A, B` as two
+visitors and `A, B, A` as three. Both implementations count adjacent groups.
+
+Add an `invariants` list to a requirement to say which changes must preserve
+the **reviewed answer**. This works without a second implementation.
+Choose the rules yourself. For example, reordering a queue can legitimately
+change which person is served first.
+
+```json
+{
+  "version": 1,
+  "nodeTests": {"minTests": 2},
+  "requirements": [{
+    "id": "VISITORS",
+    "title": "Count each visitor once regardless of visit order",
+    "cases": [
+      {"module":"src/visitors.mjs","export":"distinct","args":[["A","A","B"]],"expect":2,"preserveArgs":true}
+    ],
+    "invariants": [
+      {"case":1,"rule":{"permutations":1}},
+      {"case":1,"rule":{"duplicateEach":1}}
+    ]
+  }]
+}
+```
+
+With the [local runner](#run-examples), both audits below exit **1**.
+Open **Equivalent inputs** and select **#2 failed**. Positions `1, 3, 2`
+show which original entries made up the failing call. All four other
+calls passed, including both ways of repeating an adjacent entry.
+
+```sh
+./target/release/alchemi audit fixtures/distinct-node \
+  --sandbox-image "$ALCHEMI_SANDBOX_IMAGE" --docker-socket "$ALCHEMI_DOCKER_SOCKET" \
+  --format html > visitors.html
+./target/release/alchemi audit fixtures/distinct-python \
+  --sandbox-image "$ALCHEMI_PYTHON_IMAGE" --docker-socket "$ALCHEMI_DOCKER_SOCKET"
+```
+
+| Rule | Calls added for the chosen example |
+| --- | --- |
+| `{"permutations":1}` | Every distinct new ordering of the first array argument. |
+| `{"reverse":1}` | Reverse the first array argument once. |
+| `{"duplicateEach":1}` | Repeat one entry next to itself at a time, keeping distinct results. |
+| `{"swap":[1,2]}` | Exchange arguments 1 and 2. Useful for functions such as an unordered pair lookup. |
+
+Case, argument and entry numbers start at 1. Select an explicit, unscaled
+case with up to 16 arguments. Each selected array needs 1–16 entries.
+Use exact integers for all numeric inputs and answers. Each variation
+inherits the original answer, time limit and `preserveArgs` setting.
+
+- Alchemi checks every requested variation or rejects the contract. The
+  shared budget is 32 execution slots. A no-op rule, overlapping variations
+  or conflicting answers exit **2** without partial evidence.
+- Without a sandbox the cases stay unverified. To inspect the exact inputs
+  and answers locally, use `alchemi audit fixtures/distinct-node --expand-cases`.
+  Keep this literal contract private. The offline report and MCP use
+  positions, which still reveal list lengths and repeated entries.
+- [Repairs](#verify-a-repair), [regression tests](#generate-regression-tests)
+  and [comparisons](#compare-a-rewrite-with-a-working-version) use these
+  cases too. A pass covers the specified inputs. See the
+  [expansion and evidence rules](docs/decisions/0024-equivalent-inputs.md).
+
 ### Check every input combination
 
 The [pricing rewrite](fixtures/rewrite-price) passes its tests and the examples for 9 and 11 items. It charges $50 for ten items, where the discount should bring the total to $40. Give Alchemi the range and the rule in a [separate contract](fixtures/decision-tables/bulk.json) to check the missing boundary.
@@ -308,7 +376,7 @@ The [Python delivery table](fixtures/decision-tables/delivery.json) checks three
 - Generated cases follow explicit `cases` and precede checklist additions. They share the audit limit of 32 execution slots with literal calls, scaling runs, API steps and journeys. Each table and each expanded case must fit in 16 KiB of compact JSON. An invalid table or a conflicting answer for the same call, including one in a checklist or documented example, stops the audit with exit **2**.
 - Without a runner the combinations stay unverified. JSON and MCP reports give the table shape, first case, row count and one-based row and positions for each cell. The MCP server previews repository contracts. To run the calls, configure `--audit-spec`, the image and the socket at startup. Table evidence omits arguments and expected and actual values. Keep private details out of titles, IDs and paths.
 
-To review all inputs and answers locally, use `audit --expand-tables` with the repository contract or `--spec`. It writes a **private** literal contract to stdout, runs no project code and exits **0** on success or **2** on error. Use it separately from execution, format, diff, analyzer, draft and Markdown options. Auditing the exported file uses ordinary case reporting, which can include numeric mismatches. `compare --format spec` preserves the original rules.
+To review all inputs and answers locally, use `audit --expand-cases` (also `--expand-tables`) with the repository contract or `--spec`. It writes a **private** literal contract to stdout, runs no project code and exits **0** on success or **2** on error. Use it separately from execution, format, diff, analyzer, draft and Markdown options. Auditing the exported file uses ordinary case reporting, which can include numeric mismatches. `compare --format spec` preserves the original rules.
 
 ```sh
 ./target/release/alchemi audit fixtures/rewrite-price \
@@ -1360,6 +1428,7 @@ make check-mcp          # build and exercise the server with an SDK client
 docker pull python:3.13-alpine
 export ALCHEMI_PYTHON_IMAGE="$(docker image inspect --format '{{.Id}}' python:3.13-alpine)"
 make check-audit        # exercise Node and Python examples in Docker
+make check-invariants   # requires Node and Python images, the socket and locked MCP dependencies
 make check-inputs       # requires Node and Python images, the socket and locked MCP dependencies
 make check-examples     # requires Node and Python images, the socket and locked MCP dependencies
 make check-api          # requires Node and Python images, the socket and locked MCP dependencies

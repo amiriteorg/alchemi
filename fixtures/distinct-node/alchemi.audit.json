@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "runtime": "node",
+  "nodeTests": {"minTests":2},
+  "requirements": [{
+    "id": "VISITORS",
+    "title": "Count each visitor once regardless of visit order",
+    "cases": [
+      {"module":"src/visitors.mjs","export":"distinct","args":[["A","A","B"]],"expect":2,"preserveArgs":true}
+    ],
+    "invariants": [
+      {"case":1,"rule":{"permutations":1}},
+      {"case":1,"rule":{"duplicateEach":1}}
+    ]
+  }]
+}
