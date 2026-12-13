@@ -34,9 +34,12 @@ pub struct Args {
     /// Immutable local image ID with Chromium, Playwright and axe.
     #[arg(long)]
     sandbox_image: String,
-    /// Absolute path to a local Docker socket.
-    #[arg(long)]
+    /// Absolute socket path of the Linux engine.
+    #[arg(long, visible_alias = "sandbox-endpoint")]
     docker_socket: PathBuf,
+    /// Isolation backend chosen by the operator at startup.
+    #[arg(long, value_enum, requires = "sandbox_image")]
+    sandbox_backend: Option<crate::sandbox::Backend>,
     #[arg(long, value_enum, default_value = "text")]
     format: Format,
 }
@@ -214,7 +217,15 @@ fn print(report: &Report, format: Format) -> Result<()> {
 pub fn run(args: Args) -> Result<ExitCode> {
     let root = args.path.canonicalize().context("cannot open site")?;
     ensure!(root.is_dir(), "expected a site directory");
-    let runner = Runner::new(args.sandbox_image, args.docker_socket)?;
+    ensure!(
+        !matches!(args.sandbox_backend, Some(crate::sandbox::Backend::MacosVm)),
+        "browser exploration requires a Linux guest"
+    );
+    let runner = Runner::new(
+        args.sandbox_image,
+        args.docker_socket,
+        args.sandbox_backend.unwrap_or_default(),
+    )?;
     let files = assets(&root)?;
     let available: BTreeSet<_> = files
         .keys()
@@ -238,11 +249,13 @@ pub fn run(args: Args) -> Result<ExitCode> {
     ensure!(selection.len() <= 8, "select up to eight pages with --page");
     let options = serde_json::to_string(&(args.limit, &selection))?;
     let id = fingerprint(
-        ["explore/v1", &runner.image, &options].into_iter().chain(
-            files
-                .iter()
-                .flat_map(|(name, data)| [name.as_str(), data.as_str()]),
-        ),
+        ["explore/v1", &runner.identity, &options]
+            .into_iter()
+            .chain(
+                files
+                    .iter()
+                    .flat_map(|(name, data)| [name.as_str(), data.as_str()]),
+            ),
     );
     ensure!(
         args.snapshot.is_none_or(|s| s == id),

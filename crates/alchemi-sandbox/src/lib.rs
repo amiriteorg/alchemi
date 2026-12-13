@@ -14,7 +14,15 @@ pub trait Runner {
     fn execute(&self, temp: &TempDir, data: &str, stage: &str) -> Result<(ExitStatus, Vec<u8>)>;
 }
 
+#[derive(Copy, Clone, PartialEq, Eq)]
+pub enum Isolation {
+    Docker,
+    Rootless,
+    Microvm,
+}
+
 pub struct Docker {
+    isolation: Isolation,
     image: String,
     socket: PathBuf,
 }
@@ -28,7 +36,7 @@ fn wait(child: &mut Child, limit: Duration) -> Result<ExitStatus> {
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();
-                bail!("Docker operation timed out or failed");
+                bail!("Sandbox operation timed out or failed");
             }
         }
     }
@@ -41,19 +49,45 @@ pub fn analyzer(stage: &str) -> bool {
     )
 }
 
+fn validate(image: &str, socket: &std::path::Path) -> Result<()> {
+    ensure!(
+        image.strip_prefix("sha256:").is_some_and(|s| s.len() == 64
+            && s.bytes()
+                .all(|c| c.is_ascii_digit() || matches!(c, b'a'..=b'f'))),
+        "expected a full image ID"
+    );
+    ensure!(
+        socket.is_absolute() && socket.to_str().is_some(),
+        "expected an absolute sandbox endpoint"
+    );
+    Ok(())
+}
+
+pub struct MacVm {
+    image: String,
+    bundle: PathBuf,
+}
+
+impl MacVm {
+    pub fn new(image: String, bundle: PathBuf) -> Result<Self> {
+        validate(&image, &bundle)?;
+        ensure!(
+            cfg!(all(target_os = "macos", target_arch = "aarch64")),
+            "macos-vm requires Apple silicon"
+        );
+        ensure!(bundle.is_dir(), "expected an offline macOS VM bundle");
+        Ok(Self { image, bundle })
+    }
+}
+
 impl Docker {
-    pub fn new(image: String, socket: PathBuf) -> Result<Self> {
-        ensure!(
-            image.strip_prefix("sha256:").is_some_and(|s| s.len() == 64
-                && s.bytes()
-                    .all(|c| c.is_ascii_digit() || matches!(c, b'a'..=b'f'))),
-            "expected a full image ID"
-        );
-        ensure!(
-            socket.is_absolute() && socket.to_str().is_some(),
-            "expected an absolute local Docker socket path"
-        );
-        Ok(Self { image, socket })
+    pub fn new(image: String, socket: PathBuf, isolation: Isolation) -> Result<Self> {
+        validate(&image, &socket)?;
+        Ok(Self {
+            image,
+            socket,
+            isolation,
+        })
     }
 
     fn docker(&self, temp: &TempDir) -> Command {
@@ -73,9 +107,12 @@ impl Docker {
 
     fn stage_command(&self, temp: &TempDir, stage: &str) -> Command {
         let mut command = self.docker(temp);
+        command.arg("run");
+        if self.isolation == Isolation::Microvm {
+            command.arg("--runtime=io.containerd.kata.v2");
+        }
         command
             .args([
-                "run",
                 "--rm",
                 "--interactive",
                 "--init",
@@ -138,57 +175,87 @@ impl Docker {
     }
 }
 
+// A rootless daemon may silently ignore resource flags without cgroup delegation.
+// Probe before every stage. Never send source to an unconfirmed daemon.
+fn rootless(info: &[u8]) -> bool {
+    let Ok(line) = std::str::from_utf8(info) else {
+        return false;
+    };
+    let Some(options) = line
+        .trim_end()
+        .strip_suffix(" 2 systemd true true true true")
+    else {
+        return false;
+    };
+    serde_json::from_str::<Vec<String>>(options)
+        .is_ok_and(|values| values.iter().any(|v| v == "name=rootless"))
+}
+
+fn run(mut command: Command, deadline: Duration, limit: u64) -> Result<(ExitStatus, Vec<u8>)> {
+    let until = Instant::now() + deadline;
+    if limit > 0 {
+        command.stdout(Stdio::piped());
+    }
+    let mut child = command.spawn()?;
+    let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+    if let Some(pipe) = child.stdout.take() {
+        thread::spawn(move || {
+            let mut bytes = Vec::new();
+            if pipe.take(limit + 1).read_to_end(&mut bytes).is_ok() && bytes.len() as u64 <= limit {
+                let _ = sender.send(bytes);
+            }
+        });
+    }
+    let status = wait(&mut child, deadline)?;
+    let bytes = if limit == 0 {
+        Vec::new()
+    } else {
+        receiver
+            .recv_timeout(until.saturating_duration_since(Instant::now()))
+            .map_err(|_| anyhow::anyhow!("incomplete or excessive sandbox output"))?
+    };
+    Ok((status, bytes))
+}
+
+fn input(data: &str, stage: &str) -> Result<(std::fs::File, u64)> {
+    let limit = match stage {
+        "build" | "typecheck" | "test" => 0,
+        "node" | "node-tests" | "python" | "python-tests" | "browser" | "node-api"
+        | "python-api" => 65536,
+        name if analyzer(name) => 2 * 1024 * 1024,
+        _ => bail!("unsupported stage"),
+    };
+    let mut stdin = tempfile::tempfile()?;
+    stdin.write_all(data.as_bytes())?;
+    stdin.rewind()?;
+    Ok((stdin, limit))
+}
+
 impl Runner for Docker {
     fn execute(&self, temp: &TempDir, data: &str, stage: &str) -> Result<(ExitStatus, Vec<u8>)> {
-        ensure!(
-            analyzer(stage)
-                || matches!(
-                    stage,
-                    "build"
-                        | "typecheck"
-                        | "test"
-                        | "node"
-                        | "node-tests"
-                        | "python"
-                        | "python-tests"
-                        | "browser"
-                        | "node-api"
-                        | "python-api"
+        let (stdin, limit) = input(data, stage)?;
+        if self.isolation == Isolation::Rootless {
+            let mut info = self.docker(temp);
+            info.args([
+                "info",
+                "--format",
+                concat!(
+                    "{{json .SecurityOptions}} {{.CgroupVersion}} {{.CgroupDriver}} ",
+                    "{{.MemoryLimit}} {{.PidsLimit}} {{.CPUCfsQuota}} {{.SwapLimit}}"
                 ),
-            "unsupported stage"
-        );
-        let mut stdin = tempfile::tempfile()?;
-        stdin.write_all(data.as_bytes())?;
-        stdin.rewind()?;
-        let mut command = self.stage_command(temp, stage);
-        let scanner = analyzer(stage);
-        let limit = if scanner { 2 * 1024 * 1024 } else { 65536 };
-        if scanner
-            || matches!(
-                stage,
-                "node"
-                    | "python"
-                    | "node-tests"
-                    | "python-tests"
-                    | "browser"
-                    | "node-api"
-                    | "python-api"
-            )
-        {
-            command.stdout(Stdio::piped());
+            ]);
+            let (status, bytes) = run(info, Duration::from_secs(2), 4096)?;
+            ensure!(
+                status.success() && rootless(&bytes),
+                "rootless Docker with delegated cgroup v2 limits required"
+            );
         }
-        let mut child = command.stdin(stdin).spawn()?;
-        let reader = child.stdout.take().map(|pipe| {
-            thread::spawn(move || {
-                let mut bytes = Vec::new();
-                pipe.take(limit + 1).read_to_end(&mut bytes)?;
-                ensure!(bytes.len() as u64 <= limit, "excessive sandbox output");
-                Ok::<_, anyhow::Error>(bytes)
-            })
-        });
-        let result = wait(
-            &mut child,
-            Duration::from_secs(if scanner { 60 } else { 10 }),
+        let mut command = self.stage_command(temp, stage);
+        command.stdin(stdin);
+        let result = run(
+            command,
+            Duration::from_secs(if analyzer(stage) { 60 } else { 10 }),
+            limit,
         );
         if result.is_err()
             && let Ok(id) = fs::read_to_string(temp.path().join(stage))
@@ -200,13 +267,33 @@ impl Runner for Docker {
                 let _ = wait(&mut cleanup, Duration::from_secs(2));
             }
         }
-        let bytes = match reader {
-            Some(handle) => handle
-                .join()
-                .map_err(|_| anyhow::anyhow!("sandbox reader failed"))??,
-            None => Vec::new(),
-        };
-        Ok((result?, bytes))
+        result
+    }
+}
+
+impl Runner for MacVm {
+    fn execute(&self, temp: &TempDir, data: &str, stage: &str) -> Result<(ExitStatus, Vec<u8>)> {
+        ensure!(
+            !analyzer(stage) && stage != "browser",
+            "stage requires a Linux guest"
+        );
+        let (stdin, limit) = input(data, stage)?;
+        // Use only the companion beside the trusted installation. Never search PATH.
+        let worker = std::env::current_exe()?.with_file_name("alchemi-macos-vm");
+        ensure!(
+            worker.symlink_metadata()?.file_type().is_file(),
+            "expected an installed VM companion"
+        );
+        let mut command = Command::new(worker);
+        command
+            .env_clear()
+            .current_dir(temp.path())
+            .arg(&self.bundle)
+            .args([&self.image, stage])
+            .stdin(stdin)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        run(command, Duration::from_secs(120), limit)
     }
 }
 
@@ -215,9 +302,33 @@ mod tests {
     use super::*;
     use tempfile::tempdir;
     #[test]
+    fn reject_unknown_stages_before_any_process_starts() {
+        for name in ["", "custom", "npm install", "../test", "node --inspect"] {
+            assert!(input("{}", name).is_err());
+        }
+        assert_eq!(input("{}", "test").unwrap().1, 0);
+        assert_eq!(input("{}", "python-api").unwrap().1, 65536);
+        assert_eq!(input("{}", "swiftlint").unwrap().1, 2 * 1024 * 1024);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn bounded_transport_does_not_truncate_oversize_replies_into_valid_results() {
+        let reply = || {
+            let mut command = Command::new("/usr/bin/printf");
+            command.arg("12345");
+            command
+        };
+        let duration = Duration::from_secs(2);
+        assert_eq!(run(reply(), duration, 5).unwrap().1, b"12345");
+        assert!(run(reply(), duration, 4).is_err());
+    }
+
+    #[test]
     fn fixed_container_has_no_host_mounts_or_network() {
         let image = format!("sha256:{}", "b".repeat(64));
-        let runner = Docker::new(image.clone(), "/tmp/test.sock".into()).unwrap();
+        let runner =
+            Docker::new(image.clone(), "/tmp/test.sock".into(), Isolation::Docker).unwrap();
         let temp = tempdir().unwrap();
         for stage in [
             "test",

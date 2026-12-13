@@ -68,6 +68,9 @@ pub(super) struct Local {
     /// Absolute path to a local Docker socket for scanner stages.
     #[arg(long, requires = "run_analyzer")]
     analyzer_socket: Option<PathBuf>,
+    /// Isolate the analyzer in Docker, rootless Docker or a Kata VM.
+    #[arg(long, value_enum, requires = "run_analyzer")]
+    analyzer_backend: Option<crate::sandbox::Backend>,
 }
 
 pub struct Inputs {
@@ -156,6 +159,13 @@ impl Local {
         }
         let extra: std::collections::BTreeSet<_> = reports.swift_targets().collect();
         let files = snapshot(root, tools, |name| extra.contains(name))?;
+        ensure!(
+            !matches!(
+                self.analyzer_backend,
+                Some(crate::sandbox::Backend::MacosVm)
+            ),
+            "analyzers require a Linux guest"
+        );
         for tool in tools {
             let runner = Runner::new(
                 self.analyzer_image
@@ -164,6 +174,7 @@ impl Local {
                 self.analyzer_socket
                     .clone()
                     .context("missing analyzer socket")?,
+                self.analyzer_backend.unwrap_or_default(),
             )?;
             let mut selected = BTreeMap::new();
             for (file, bytes) in &files {

@@ -66,8 +66,11 @@ enum Command {
         root: PathBuf,
         #[arg(long, requires = "docker_socket")]
         sandbox_image: Option<String>,
-        #[arg(long, requires = "sandbox_image")]
+        #[arg(long, requires = "sandbox_image", visible_alias = "sandbox-endpoint")]
         docker_socket: Option<PathBuf>,
+        /// Isolation backend chosen by the operator at startup.
+        #[arg(long, value_enum, requires = "sandbox_image")]
+        sandbox_backend: Option<crate::sandbox::Backend>,
     },
     /// Check JavaScript, TypeScript and JSX. Exit 0 clean, 1 findings, 2 incomplete.
     Scan {
@@ -124,10 +127,13 @@ fn run() -> Result<ExitCode> {
             root,
             sandbox_image,
             docker_socket,
+            sandbox_backend,
         } => {
             let runner = sandbox_image
                 .zip(docker_socket)
-                .map(|(image, socket)| sandbox::Runner::new(image, socket))
+                .map(|(image, socket)| {
+                    sandbox::Runner::new(image, socket, sandbox_backend.unwrap_or_default())
+                })
                 .transpose()?;
             agent::run(&root, runner.as_ref())
         }

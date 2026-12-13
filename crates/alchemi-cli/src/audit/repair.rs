@@ -47,9 +47,12 @@ pub struct Args {
     /// Local immutable runtime image ID.
     #[arg(long)]
     sandbox_image: String,
-    /// Absolute path to a local Docker socket.
-    #[arg(long)]
+    /// Absolute engine socket or macOS VM bundle path.
+    #[arg(long, visible_alias = "sandbox-endpoint")]
     docker_socket: PathBuf,
+    /// Isolation backend chosen by the operator at startup.
+    #[arg(long, value_enum, requires = "sandbox_image")]
+    sandbox_backend: Option<crate::sandbox::Backend>,
     /// Only patch mode emits source, and only after two passing candidate runs.
     #[arg(long, value_enum, default_value = "text")]
     format: Format,
@@ -533,7 +536,11 @@ pub fn run(args: Args) -> Result<ExitCode> {
         root,
         spec,
         contract,
-        runner: Some(Runner::new(args.sandbox_image, args.docker_socket)?),
+        runner: Some(Runner::new(
+            args.sandbox_image,
+            args.docker_socket,
+            args.sandbox_backend.unwrap_or_default(),
+        )?),
         spec_path: args.spec,
         documents: args.documents,
         examples,

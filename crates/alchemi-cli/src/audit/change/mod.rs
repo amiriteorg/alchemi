@@ -37,8 +37,11 @@ pub struct Args {
     spec: Option<PathBuf>,
     #[arg(long, requires = "spec")]
     sandbox_image: Option<String>,
-    #[arg(long, requires = "spec")]
+    #[arg(long, requires = "spec", visible_alias = "sandbox-endpoint")]
     docker_socket: Option<PathBuf>,
+    /// Isolation backend chosen by the operator at startup.
+    #[arg(long, value_enum, requires = "sandbox_image")]
+    sandbox_backend: Option<crate::sandbox::Backend>,
     #[arg(long, value_enum, default_value = "text")]
     format: Format,
 }
@@ -395,6 +398,7 @@ pub fn run(args: Args) -> Result<ExitCode> {
         let runner = Runner::new(
             args.sandbox_image.context("missing image")?,
             args.docker_socket.context("missing socket")?,
+            args.sandbox_backend.unwrap_or_default(),
         )?;
         project = Some(Project {
             root: root.clone(),

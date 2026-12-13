@@ -49,9 +49,12 @@ pub struct Args {
     /// Full immutable ID of a local Node or Python image.
     #[arg(long)]
     sandbox_image: String,
-    /// Absolute path to a local Docker socket.
-    #[arg(long)]
+    /// Absolute engine socket or macOS VM bundle path.
+    #[arg(long, visible_alias = "sandbox-endpoint")]
     docker_socket: PathBuf,
+    /// Isolation backend chosen by the operator at startup.
+    #[arg(long, value_enum, requires = "sandbox_image")]
+    sandbox_backend: Option<crate::sandbox::Backend>,
     /// Spec output contains private inputs and reference answers. Review before use.
     #[arg(long, value_enum, default_value = "text")]
     format: Format,
@@ -91,6 +94,7 @@ impl Side {
             runner: Some(Runner::new(
                 args.sandbox_image.clone(),
                 args.docker_socket.clone(),
+                args.sandbox_backend.unwrap_or_default(),
             )?),
             spec_path: args.spec.clone(),
             brief_path: None,

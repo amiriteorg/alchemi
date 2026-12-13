@@ -299,6 +299,46 @@ test coverage. Other commands continue to work without a cache.
 See [ADR 0046](docs/decisions/0046-incremental-graph.md) for storage,
 limits and the reproducible single-file edit benchmark.
 
+## Choose a sandbox backend
+
+Execution is opt-in. The CLI and MCP server accept `--sandbox-backend`,
+`--sandbox-image` and `--sandbox-endpoint` at startup. Existing
+`--docker-socket` commands still work. Omit the backend to keep Docker.
+No project or tool call can choose an engine.
+
+| Backend | Absolute local endpoint | Requirements |
+| --- | --- | --- |
+| `docker` | Docker socket | Trusted daemon and local image ID |
+| `rootless` | Rootless Docker socket | cgroup v2, systemd and delegated CPU, memory, process and swap controls |
+| `microvm` | Docker socket on a Kata worker | Dedicated `io.containerd.kata.v2` runtime configured to create a VM per sandbox |
+| `macos-vm` | Stopped VM bundle directory | Experimental [Apple silicon worker](tools/macos-vm/README.md) with a pinned guest and matching installed companion |
+
+For example, on a provisioned rootless worker with an immutable Node
+image ID already in `ALCHEMI_SANDBOX_IMAGE`, run the proof test first.
+
+```sh
+export ALCHEMI_TEST_BACKEND=rootless
+export ALCHEMI_DOCKER_SOCKET="$XDG_RUNTIME_DIR/docker.sock"
+make check-backend
+./target/release/alchemi audit fixtures/audit-store \
+  --sandbox-backend "$ALCHEMI_TEST_BACKEND" \
+  --sandbox-endpoint "$ALCHEMI_DOCKER_SOCKET" \
+  --sandbox-image "$ALCHEMI_SANDBOX_IMAGE"
+```
+
+The test uses the locked MCP dependencies and requires Node with npm
+in the selected guest. Repeat it on each provisioned backend. A missing
+or incompatible engine leaves execution unverified. There is no fallback.
+For separate scanner images, use `--analyzer-backend` with the Linux
+options alongside `--analyzer-socket` and `--analyzer-image`. Browser
+journeys also require a Linux guest.
+
+Trust the local engine, operator-installed binaries and pinned image.
+A Docker socket can grant control over the host. A runtime name or
+daemon capability report cannot prove isolation. See
+[ADR 0048](docs/decisions/0048-sandbox-runners.md) for proof boundaries,
+backend-specific snapshot IDs and verification limits.
+
 ## Audit a generated project
 
 A test suite can pass while the product breaks a promise. In [Parcel Counter](fixtures/audit-store), the shop promises free shipping starting at $50. Its tests cover $15 and $80. The [acceptance contract](fixtures/audit-store/alchemi.audit.json) also tries $49, $50 and $51. The middle example returns **55 instead of 50**.
@@ -2027,7 +2067,7 @@ Only use the server with a trusted Git configuration. Your MCP client receives f
 
 ### Optional build and test verification
 
-For a small npm project, you can have `alchemi_verify_patch` test a proposed edit in disposable Docker containers. The server never applies the edit to the checkout. Enable this only for a trusted checkout, Docker installation and image. Project scripts run inside the containers and can read the included source files.
+For a small npm project, `alchemi_verify_patch` tests a proposed edit in a [disposable sandbox](#choose-a-sandbox-backend). The server never applies the edit to the checkout. Enable this only for a trusted checkout, runtime and image. Project scripts can read the included source files.
 
 The project needs a root `package.json` with `build` and `test` scripts. If a `typecheck` script exists it must pass too. Each script starts from the same proposed source in a fresh container. Each must finish in six seconds without downloading packages or relying on artifacts from the previous stage. Use an image with Node, npm and your required offline dependencies already available.
 
@@ -2051,9 +2091,9 @@ On Linux the socket is often `/var/run/docker.sock`. Use the actual path for you
 
 The runner accepts one non-test source file under `src/`. It copies non-hidden JS, TS, JSX and TSX sources, the root manifest and optional root `tsconfig.json` into a snapshot capped at 1,000 files and 8 MiB. There are no checkout mounts, image pulls at verification time, or network downloads. The source and test scripts must fit this layout.
 
-- A static regression stops the run before Docker starts.
-- A `docker-npm` result includes the image, snapshot, diff and run IDs, duration, and individual stage outcomes. A `null` stage did not run. Only passing required stages and a successful re-scan can yield `verified: true`.
-- A failed script returns `verified: false`. Missing Docker, timeouts, missing required scripts and changing inputs produce a tool error. There is no host execution fallback.
+- A static regression stops the run before execution.
+- A `docker-npm`, `rootless-npm`, `microvm-npm` or `macos-vm-npm` result includes the image, snapshot, diff and run IDs, duration, and individual stage outcomes. A `null` stage did not run. Only passing required stages and a successful re-scan can yield `verified: true`.
+- A failed script returns `verified: false`. An unavailable runtime, timeouts, missing required scripts and changing inputs produce a tool error. There is no host execution fallback.
 
 Verification covers this snapshot and the configured tests. It cannot establish that the tests cover every behavior. [Read the isolation and trust assumptions](docs/decisions/0004-npm-sandbox.md) before enabling it.
 

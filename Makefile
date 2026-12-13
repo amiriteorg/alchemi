@@ -189,3 +189,11 @@ check-apple:
 .PHONY: check-index
 check-index:
 	"$(CARGO)" test --locked --release -p alchemi-cli --test index -- --ignored --nocapture
+
+.PHONY: check-backend check-macos-vm
+check-backend: build-mcp
+	@test -n "$$ALCHEMI_TEST_BACKEND" || { echo "Choose ALCHEMI_TEST_BACKEND"; exit 2; }
+	node --test --test-name-pattern='selected backend proves' packages/alchemi-mcp/test/sandbox.mjs
+
+check-macos-vm:
+	./tools/macos-vm/check.sh

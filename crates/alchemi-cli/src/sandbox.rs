@@ -1,4 +1,4 @@
-//! Optional Docker verification. No host paths, inherited environment or tool-supplied commands
+//! Optional isolated verification. No host paths, inherited environment or tool-supplied commands
 //! are passed into the container. A fresh copy of the exact same input is sent to every stage.
 use crate::sources;
 use alchemi_adapters::WebSyntax;
@@ -30,7 +30,7 @@ impl Failure {
                 "Cannot prepare the npm snapshot. Check the src target, root build/test scripts and file limits."
             }
             Self::Runtime => {
-                "Sandbox unavailable or interrupted. Check the local Docker socket and pinned Node image."
+                "Sandbox unavailable or interrupted. Check the local backend, endpoint and pinned image."
             }
             Self::Timeout => "The sandbox stage exceeded its deadline. No patch was verified.",
             Self::Changed => {
@@ -40,7 +40,18 @@ impl Failure {
     }
 }
 
+#[derive(Default, Debug, Clone, Copy, clap::ValueEnum)]
+pub enum Backend {
+    #[default]
+    Docker,
+    Rootless,
+    Microvm,
+    MacosVm,
+}
+
 pub struct Runner {
+    pub scope: &'static str,
+    pub identity: String,
     pub image: String,
     engine: Box<dyn alchemi_sandbox::Runner>,
 }
@@ -139,9 +150,37 @@ fn bundle(
 }
 
 impl Runner {
-    pub fn new(image: String, socket: PathBuf) -> Result<Self> {
-        let engine = Box::new(alchemi_sandbox::Docker::new(image.clone(), socket)?);
-        Ok(Self { image, engine })
+    pub fn new(image: String, endpoint: PathBuf, backend: Backend) -> Result<Self> {
+        use alchemi_sandbox::{Docker, Isolation, MacVm};
+        let (scope, engine): (&str, Box<dyn alchemi_sandbox::Runner>) = match backend {
+            Backend::Docker => (
+                "docker-npm",
+                Box::new(Docker::new(image.clone(), endpoint, Isolation::Docker)?),
+            ),
+            Backend::Rootless => (
+                "rootless-npm",
+                Box::new(Docker::new(image.clone(), endpoint, Isolation::Rootless)?),
+            ),
+            Backend::Microvm => (
+                "microvm-npm",
+                Box::new(Docker::new(image.clone(), endpoint, Isolation::Microvm)?),
+            ),
+            Backend::MacosVm => (
+                "macos-vm-npm",
+                Box::new(MacVm::new(image.clone(), endpoint)?),
+            ),
+        };
+        // Preserve historical Docker IDs. Never reuse proof from a different backend.
+        let identity = match backend {
+            Backend::Docker => image.clone(),
+            _ => fingerprint(["sandbox/v1", scope, &image]),
+        };
+        Ok(Self {
+            image,
+            scope,
+            identity,
+            engine,
+        })
     }
     fn stage(&self, temp: &TempDir, data: &str, stage: &str) -> Result<bool, Failure> {
         let (status, _) = self
@@ -187,10 +226,9 @@ impl Runner {
             Runtime::Python => "python-api",
         };
         let temp = tempdir().map_err(|_| "Cannot prepare an isolated API run.")?;
-        let (status, bytes) = self
-            .engine
-            .execute(&temp, data, stage)
-            .map_err(|_| "API sandbox unavailable. Check Docker and the 64 KiB reply limit.")?;
+        let (status, bytes) = self.engine.execute(&temp, data, stage).map_err(
+            |_| "API sandbox unavailable. Check the backend and the 64 KiB reply limit.",
+        )?;
         match status.code() {
             Some(0) => Ok(bytes),
             Some(22) => Err("A response exceeded 16 KiB. Use a smaller example."),
@@ -243,7 +281,7 @@ impl Runner {
         let temp = tempdir().map_err(|_| Failure::Runtime)?;
         let input =
             bundle(root, file, original, candidate, config).map_err(|_| Failure::Snapshot)?;
-        let snapshot_id = fingerprint([self.image.as_str(), input.data.as_str()]);
+        let snapshot_id = fingerprint([self.identity.as_str(), input.data.as_str()]);
         let build = self.stage(&temp, &input.data, "build")?;
         let typecheck = if build && input.typecheck {
             Some(self.stage(&temp, &input.data, "typecheck")?)
@@ -284,8 +322,15 @@ mod tests {
     #[test]
     fn rejects_mutable_images_remote_endpoints_and_non_source_targets() {
         let id = format!("sha256:{}", "b".repeat(64));
-        assert!(Runner::new("node:latest".into(), "/tmp/docker.sock".into()).is_err());
-        assert!(Runner::new(id, "tcp://example.test".into()).is_err());
+        assert!(
+            Runner::new(
+                "node:latest".into(),
+                "/tmp/docker.sock".into(),
+                Backend::Docker
+            )
+            .is_err()
+        );
+        assert!(Runner::new(id, "tcp://example.test".into(), Backend::Docker).is_err());
         for path in [
             "test.js",
             "test/setup.ts",

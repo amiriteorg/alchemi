@@ -44,9 +44,12 @@ pub(super) struct Selection {
     /// Local immutable Node or Python image ID.
     #[arg(long)]
     sandbox_image: String,
-    /// Absolute path to a local Docker socket.
-    #[arg(long)]
+    /// Absolute engine socket or macOS VM bundle path.
+    #[arg(long, visible_alias = "sandbox-endpoint")]
     docker_socket: PathBuf,
+    /// Isolation backend chosen by the operator at startup.
+    #[arg(long, value_enum, requires = "sandbox_image")]
+    sandbox_backend: Option<crate::sandbox::Backend>,
 }
 
 #[derive(clap::Args)]
@@ -405,7 +408,11 @@ pub(super) fn prepare(args: Selection) -> Result<Experiment> {
         root,
         spec,
         contract,
-        runner: Some(Runner::new(args.sandbox_image, args.docker_socket)?),
+        runner: Some(Runner::new(
+            args.sandbox_image,
+            args.docker_socket,
+            args.sandbox_backend.unwrap_or_default(),
+        )?),
         spec_path: args.spec,
         documents: args.documents,
         examples,
