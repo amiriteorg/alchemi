@@ -15,6 +15,7 @@ use std::{
 pub(super) enum Tool {
     Semgrep,
     Gitleaks,
+    Swiftlint,
     Osv,
 }
 
@@ -23,6 +24,7 @@ impl Tool {
         match self {
             Self::Semgrep => "semgrep",
             Self::Gitleaks => "gitleaks",
+            Self::Swiftlint => "swiftlint",
             Self::Osv => "osv",
         }
     }
@@ -32,9 +34,11 @@ impl Tool {
         match self {
             Self::Semgrep => !matches!(name, ".semgrepignore" | ".gitignore" | ".semgrepconfig"),
             Self::Gitleaks => true,
+            Self::Swiftlint => name.ends_with(".swift"),
             Self::Osv => matches!(
                 name,
-                "package-lock.json"
+                "Package.resolved"
+                    | "package-lock.json"
                     | "yarn.lock"
                     | "pnpm-lock.yaml"
                     | "Cargo.lock"
@@ -70,14 +74,14 @@ pub struct Inputs {
 
 impl Inputs {
     pub fn active(&self) -> bool {
-        !self.tools.is_empty()
+        !self.hashes.is_empty()
     }
 
     pub fn check(&self, root: &Path) -> Result<()> {
         if !self.active() {
             return Ok(());
         }
-        let current = snapshot(root, &self.tools)?;
+        let current = snapshot(root, &self.tools, |name| self.hashes.contains_key(name))?;
         ensure!(
             current.len() == self.hashes.len()
                 && current
@@ -89,11 +93,19 @@ impl Inputs {
     }
 }
 
-fn snapshot(root: &Path, tools: &[Tool]) -> Result<BTreeMap<String, Vec<u8>>> {
+fn snapshot(
+    root: &Path,
+    tools: &[Tool],
+    include: impl Fn(&str) -> bool,
+) -> Result<BTreeMap<String, Vec<u8>>> {
     let mut files = BTreeMap::new();
     let mut size = 0;
     for name in sources::inventory(root)? {
-        if !tools.iter().any(|tool| tool.accepts(&name)) {
+        ensure!(
+            !tools.contains(&Tool::Osv) || name.rsplit('/').next() != Some("Podfile.lock"),
+            "local OSV scanning cannot cover Podfile.lock. Supply an offline report or select a SwiftPM-only root"
+        );
+        if !include(&name) && !tools.iter().any(|tool| tool.accepts(&name)) {
             continue;
         }
         ensure!(sources::valid_relative_path(&name), "invalid analyzer path");
@@ -120,7 +132,7 @@ impl Local {
         reports: &mut Reports,
     ) -> Result<Inputs> {
         let tools = &self.run_analyzer;
-        if tools.is_empty() {
+        if tools.is_empty() && reports.swift_targets().next().is_none() {
             return Ok(Inputs {
                 tools: vec![],
                 hashes: BTreeMap::new(),
@@ -130,6 +142,7 @@ impl Local {
             let imported = match tool {
                 Tool::Gitleaks => args.gitleaks_report.is_some(),
                 Tool::Semgrep => args.semgrep_report.is_some(),
+                Tool::Swiftlint => args.swiftlint_report.is_some(),
                 Tool::Osv => args.osv_report.is_some(),
             };
             ensure!(
@@ -137,16 +150,17 @@ impl Local {
                 "choose one source for each analyzer"
             );
         }
-        let runner = Runner::new(
-            self.analyzer_image
-                .clone()
-                .context("missing analyzer image")?,
-            self.analyzer_socket
-                .clone()
-                .context("missing analyzer socket")?,
-        )?;
-        let files = snapshot(root, tools)?;
+        let extra: std::collections::BTreeSet<_> = reports.swift_targets().collect();
+        let files = snapshot(root, tools, |name| extra.contains(name))?;
         for tool in tools {
+            let runner = Runner::new(
+                self.analyzer_image
+                    .clone()
+                    .context("missing analyzer image")?,
+                self.analyzer_socket
+                    .clone()
+                    .context("missing analyzer socket")?,
+            )?;
             let mut selected = BTreeMap::new();
             for (file, bytes) in &files {
                 if tool.accepts(file) {
@@ -175,10 +189,12 @@ impl Local {
             match tool {
                 Tool::Gitleaks => reports.gitleaks(&data, normalize),
                 Tool::Semgrep => reports.semgrep(&data, normalize),
+                Tool::Swiftlint => reports.swiftlint(&data, normalize),
                 Tool::Osv => reports.osv(&data, normalize),
             }
             .with_context(|| format!("invalid {} output", tool.stage()))?;
         }
+        reports.check_swift(&files, self.has(Tool::Osv))?;
         Ok(Inputs {
             tools: tools.clone(),
             hashes: files

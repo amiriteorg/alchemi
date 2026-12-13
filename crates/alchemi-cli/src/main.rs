@@ -164,7 +164,7 @@ fn scan(
         dependencies,
     } = analyzers.load(&root, false)?;
     let files = sources::files(&root, diff.as_deref(), &adapter, reports)?;
-    if files.is_empty() {
+    if files.is_empty() && (!local.active() || diff.is_some()) {
         eprintln!("alchemi: no supported files selected");
     }
     for (file, imported) in files {

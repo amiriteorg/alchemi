@@ -42,21 +42,26 @@ def build(tmp, args):
     if arch not in DIGESTS:
         raise SystemExit("Expected an arm64 or amd64 host")
     leaks_hash, osv_hash = DIGESTS[arch]
-    suffix = "x64" if arch == "amd64" else arch
-    download("https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/"
-             f"gitleaks_8.30.1_linux_{suffix}.tar.gz", tmp / "leaks.tgz", leaks_hash)
-    with tarfile.open(tmp / "leaks.tgz") as archive:
-        (context / "gitleaks").write_bytes(archive.extractfile("gitleaks").read())
+    if not args.swift:
+        suffix = "x64" if arch == "amd64" else arch
+        download("https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/"
+                 f"gitleaks_8.30.1_linux_{suffix}.tar.gz", tmp / "leaks.tgz", leaks_hash)
+        with tarfile.open(tmp / "leaks.tgz") as archive:
+            (context / "gitleaks").write_bytes(archive.extractfile("gitleaks").read())
     download("https://github.com/google/osv-scanner/releases/download/v2.7.1/"
              f"osv-scanner_linux_{arch}", context / "osv-scanner", osv_hash)
-    shutil.copyfile(HERE / "Dockerfile", context / "Dockerfile")
-    policy = FIXTURES if args.fixture else HERE
-    shutil.copyfile(args.rules or policy / "semgrep.yml", context / "semgrep.yml")
-    shutil.copyfile(policy / "gitleaks.toml", context / "gitleaks.toml")
+    recipe = "Swift.Dockerfile" if args.swift else "Dockerfile"
+    shutil.copyfile(HERE / recipe, context / "Dockerfile")
+    if not args.swift:
+        policy = FIXTURES if args.fixture else HERE
+        shutil.copyfile(args.rules or policy / "semgrep.yml", context / "semgrep.yml")
+        shutil.copyfile(policy / "gitleaks.toml", context / "gitleaks.toml")
     if args.fixture:
-        (db / "npm").mkdir()
-        with zipfile.ZipFile(db / "npm" / "all.zip", "w") as archive:
-            archive.write(FIXTURES / "advisory.json", "TEST-ADVISORY-1.json")
+        ecosystem = "SwiftURL" if args.swift else "npm"
+        fixtures = FIXTURES.parent / "swift-sample" / "Reports" if args.swift else FIXTURES
+        (db / ecosystem).mkdir()
+        with zipfile.ZipFile(db / ecosystem / "all.zip", "w") as archive:
+            archive.write(fixtures / "advisory.json", "TEST-SWIFT-1.json" if args.swift else "TEST-ADVISORY-1.json")
         print("Fixture policy and synthetic advisory only. Do not use for project scans.",
               file=sys.stderr)
     elif args.database:
@@ -78,7 +83,9 @@ if __name__ == "__main__":
     source = parser.add_mutually_exclusive_group()
     source.add_argument("--fixture", action="store_true", help="use synthetic test policy only")
     source.add_argument("--database", type=Path, help="trusted local OSV cache directory")
-    parser.add_argument("--rules", type=Path,
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--swift", action="store_true", help="build a SwiftLint and OSV image")
+    mode.add_argument("--rules", type=Path,
                         help="trusted local Semgrep rules file")
     with tempfile.TemporaryDirectory() as work:
         build(Path(work), parser.parse_args())

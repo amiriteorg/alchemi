@@ -2,6 +2,8 @@
 
 ## 0.1.0 (unreleased)
 
+- Import SwiftLint JSON or run three SwiftLint rules in an isolated container.
+  Check SwiftURL package reports against local SwiftPM pins, including clean records.
 - Preview or create a strict project configuration with `alchemi init`. Select
   `scan --report-version 2` for platform hints in JSON and SARIF.
 - Run selected Semgrep, Gitleaks and OSV-Scanner checks locally in isolated

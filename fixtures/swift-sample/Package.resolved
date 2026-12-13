@@ -1,0 +1,15 @@
+{
+  "originHash": "0000000000000000000000000000000000000000000000000000000000000000",
+  "pins": [
+    {
+      "identity": "sample",
+      "kind": "remoteSourceControl",
+      "location": "https://github.com/example/sample.git",
+      "state": {
+        "revision": "0123456789012345678901234567890123456789",
+        "version": "1.0.0"
+      }
+    }
+  ],
+  "version": 3
+}

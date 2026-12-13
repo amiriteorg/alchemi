@@ -1972,6 +1972,51 @@ seconds and 2 MiB of JSON output. Coverage depends on the selected rules,
 recognized files and database contents. See [ADR 0042](docs/decisions/0042-local-analyzers.md)
 for the supported lockfiles, trust boundaries and test procedure.
 
+### Check Swift sources and Swift packages
+
+Start with the [Swift sample](fixtures/swift-sample). Its saved reports
+identify a forced cast, a forced unwrap, a forced try and a synthetic package
+advisory. This command works without Docker or Xcode and exits **1**.
+
+```sh
+./target/release/alchemi scan fixtures/swift-sample --report-version 2 \
+  --swiftlint-report fixtures/swift-sample/Reports/swiftlint.json \
+  --osv-report fixtures/swift-sample/Reports/osv.json
+```
+
+For live checks, build the separate SwiftLint and OSV image. Use the same
+Docker socket setup as [other local analyzers](#run-local-analyzers). The
+default Swift image can run SwiftLint alone.
+
+```sh
+SWIFT_IMAGE=$(python3 tools/analyzers/build.py --swift)
+./target/release/alchemi scan fixtures/swift-sample --report-version 2 \
+  --analyzer-image "$SWIFT_IMAGE" --analyzer-socket "$ALCHEMI_DOCKER_SOCKET" \
+  --run-analyzer swiftlint
+```
+
+For a project with `Package.resolved`, prepare an [offline OSV cache](https://google.github.io/osv-scanner/usage/offline-mode/)
+containing `osv-scalibr/SwiftURL/all.zip` and any other required ecosystems.
+Both `scan` and `audit` support these flags.
+
+```sh
+SWIFT_IMAGE=$(python3 tools/analyzers/build.py --swift --database /path/to/cache)
+./target/release/alchemi audit /path/to/swift-package \
+  --analyzer-image "$SWIFT_IMAGE" --analyzer-socket "$ALCHEMI_DOCKER_SOCKET" \
+  --run-analyzer swiftlint --run-analyzer osv
+```
+
+The isolated linter checks `force_cast`, `force_try` and `force_unwrapping`.
+It receives Swift files only. Inline SwiftLint enable or disable directives
+cause an incomplete run, even when the directive text appears in a string.
+These checks do not build the app, type-check the source or exercise a simulator.
+
+Swift package checks support versioned HTTPS remote source pins in v2 and v3
+lockfiles. OSV imports must match the local package names and versions, including
+packages without advisories. Imports may list a subset. Live runs require every
+pin and reject projects containing a visible `Podfile.lock` because the pinned
+OSV tool cannot read that format. See [ADR 0043](docs/decisions/0043-swift-reports.md).
+
 ## Combine existing reports
 
 These flags import existing JSON files offline. They do not launch the scanners. The following example combines three **synthetic** report findings with the three built-in fixture findings.
@@ -1987,6 +2032,7 @@ These flags import existing JSON files offline. They do not launch the scanners.
 | Input | Accepted report | Result |
 | --- | --- | --- |
 | `--semgrep-report` | JSON with `results` and empty `errors` | Rule ID, line range and mapped severity |
+| `--swiftlint-report` | SwiftLint JSON array with local Swift files and one-based lines | Error maps to high and warning to medium. Free text is omitted. |
 | `--gitleaks-report` | JSON array of current-file matches | High priority, no matched text, secret value or author |
 | `--osv-report` | OSV-Scanner JSON with package vulnerabilities | One result per package advisory at line 1 of the manifest. Medium is the default triage priority for every advisory. Exports with explicit errors at report, result or package level exit 2. |
 | `--snyk-report` | [Snyk Open Source npm JSON](#check-snyk-dependency-paths) | One finding per lockfile, advisory, package and version. Includes the introducing packages and reported fixes. |

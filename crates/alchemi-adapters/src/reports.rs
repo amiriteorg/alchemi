@@ -2,6 +2,7 @@
 mod imports;
 mod snyk;
 mod suggestions;
+mod swift;
 use alchemi_core::{Category, Finding, Layer, Location, Severity, fingerprint};
 use anyhow::{Result, bail, ensure};
 use serde::{Deserialize, de::DeserializeOwned};
@@ -42,6 +43,7 @@ impl Failures {
 
 #[derive(Default)]
 pub struct Reports {
+    swift: swift::Checks,
     by_file: BTreeMap<String, Vec<Finding>>,
     total: usize,
     pub suggestions: Option<Vec<Proposal>>,
@@ -269,6 +271,7 @@ impl Reports {
         struct Package {
             name: String,
             version: String,
+            ecosystem: Option<String>,
         }
         #[derive(Deserialize)]
         struct Advisory {
@@ -283,6 +286,34 @@ impl Reports {
                 source.source.path.len() <= 4096,
                 "OSV source path is too long"
             );
+            let is_lock = source
+                .source
+                .path
+                .rsplit('/')
+                .find(|s| !matches!(*s, "" | "."))
+                == Some("Package.resolved");
+            if is_lock
+                || source
+                    .packages
+                    .iter()
+                    .any(|r| r.package.ecosystem.as_deref() == Some("SwiftURL"))
+            {
+                let file = normalize(&source.source.path)?;
+                ensure!(
+                    file.rsplit('/').next() == Some("Package.resolved"),
+                    "expected Package.resolved for SwiftURL"
+                );
+                let mut packages = std::collections::BTreeSet::new();
+                for result in &source.packages {
+                    let p = &result.package;
+                    ensure!(
+                        p.ecosystem.as_deref() == Some("SwiftURL")
+                            && packages.insert((swift::package_key(&p.name), p.version.clone())),
+                        "expected unique SwiftURL packages"
+                    );
+                }
+                self.swift_lock(file, packages)?;
+            }
             for result in source.packages {
                 result.failures.check()?;
                 let package = result.package;

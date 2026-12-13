@@ -1,0 +1,29 @@
+[
+  {
+    "character": 11,
+    "file": "Sources/Example.swift",
+    "line": 2,
+    "reason": "PRIVATE_REASON",
+    "rule_id": "force_cast",
+    "severity": "Error",
+    "type": "PRIVATE_TYPE"
+  },
+  {
+    "character": 5,
+    "file": "Sources/Example.swift",
+    "line": 10,
+    "reason": "PRIVATE_REASON",
+    "rule_id": "force_try",
+    "severity": "Error",
+    "type": "PRIVATE_TYPE"
+  },
+  {
+    "character": 10,
+    "file": "Sources/Example.swift",
+    "line": 6,
+    "reason": "PRIVATE_REASON",
+    "rule_id": "force_unwrapping",
+    "severity": "Warning",
+    "type": "PRIVATE_TYPE"
+  }
+]
