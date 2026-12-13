@@ -415,9 +415,8 @@ impl Project {
                 }
             }
         }
-        let passed_tests = checks
-            .iter()
-            .any(|c| c.name == "test" && c.status == Status::Passed);
+        let passed_tests = alchemi_core::audit::Check::agreed_test(&checks)
+            .is_some_and(|c| c.status == Status::Passed);
         for req in &requirements {
             for (i, scenario) in req.api.iter().enumerate() {
                 if scenario.status != Status::Failed {

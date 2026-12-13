@@ -273,8 +273,10 @@ fn text(out: &mut impl Write, a: &Audit) -> io::Result<()> {
             check
                 .suite
                 .as_ref()
-                .map_or("Python tests", |s| s.framework.label())
+                .map_or("Python tests", |s| s.framework)
                 .to_owned()
+        } else if check.name == "node:test" {
+            check.name.to_owned()
         } else {
             format!("npm run {}", check.name)
         };
@@ -285,6 +287,9 @@ fn text(out: &mut impl Write, a: &Audit) -> io::Result<()> {
                 "  {} collected   {} passed   {} failed   {} skipped",
                 s.collected, s.passed, s.failed, s.skipped
             )?;
+            if let Some(min) = s.min_tests {
+                writeln!(out, "  Minimum {min}   Suite {}", s.id)?;
+            }
         }
     }
     if let Some(impact) = &a.impact {

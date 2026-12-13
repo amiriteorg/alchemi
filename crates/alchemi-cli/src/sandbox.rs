@@ -231,6 +231,19 @@ impl Runner {
             "python-api" => command.args(["-I", "-B", "-c", include_str!("audit/api.py")]),
             "browser" => command.args(["-e", include_str!("audit/browser.cjs")]),
             "node" => command.args(["-e", include_str!("audit/case.cjs")]),
+            // Use a file entry point for node:test. Inheriting the eval
+            // invocation in test workers can stall native collection.
+            "node-tests" => command.args([
+                "-e",
+                r#"const {spawnSync} = require("node:child_process");
+                const main = "/tmp/alchemi-suite.cjs";
+                require("node:fs").writeFileSync(main, process.argv[1], {flag:"wx"});
+                const child = spawnSync(process.execPath, [main], {
+                    stdio:"inherit", timeout:7000, killSignal:"SIGKILL"
+                });
+                process.exit(child.status === 0 ? 0 : 125);"#,
+                include_str!("audit/suite.cjs"),
+            ]),
             "python-tests" => command.args(["-I", "-B", "-c", include_str!("audit/suite.py")]),
             "python" => command.args(["-I", "-B", "-c", include_str!("audit/case.py")]),
             _ => command.args(["-e", include_str!("sandbox.cjs"), stage]),
@@ -256,6 +269,12 @@ impl Runner {
         }
         let temp = tempdir().map_err(|_| Failure::Runtime)?;
         self.stage(&temp, data, stage)
+    }
+
+    pub fn node_suite(&self, data: &str) -> Result<Vec<u8>> {
+        let (status, bytes) = self.execute(&tempdir()?, data, "node-tests")?;
+        ensure!(status.success(), "Node suite unavailable");
+        Ok(bytes)
     }
 
     pub fn python_suite(&self, data: &str) -> Result<Vec<u8>> {
@@ -318,7 +337,13 @@ impl Runner {
         let mut command = self.stage_command(temp, stage);
         if matches!(
             stage,
-            "node" | "python" | "python-tests" | "browser" | "node-api" | "python-api"
+            "node"
+                | "python"
+                | "node-tests"
+                | "python-tests"
+                | "browser"
+                | "node-api"
+                | "python-api"
         ) {
             command.stdout(Stdio::piped());
         }
@@ -424,7 +449,14 @@ mod tests {
         let image = format!("sha256:{}", "b".repeat(64));
         let runner = Runner::new(image.clone(), "/tmp/test.sock".into()).unwrap();
         let temp = tempdir().unwrap();
-        for stage in ["test", "node", "python", "python-tests", "browser"] {
+        for stage in [
+            "test",
+            "node",
+            "node-tests",
+            "python",
+            "python-tests",
+            "browser",
+        ] {
             let cmd = runner.stage_command(&temp, stage);
             let args: Vec<_> = cmd.get_args().map(|s| s.to_str().unwrap()).collect();
             for required in [

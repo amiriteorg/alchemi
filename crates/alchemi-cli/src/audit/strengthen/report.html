@@ -85,7 +85,7 @@ byId("snapshot").textContent="ORIGINAL  /  "+before.snapshotId.slice(0,12);
 byId("verdict").textContent=verified?"Regression tests verified":"No patch verified";
 byId("headline").textContent=last.trials.length?last.summary.detected+" of "+count(last.trials.length,"change")+" detected":"No sample available";
 byId("reason").textContent=reason;
-byId("origin").textContent=(before.pythonTests||"npm test")+" / "+before.contract;
+byId("origin").textContent=(before.pythonTests||(before.nodeTests?"node:test":"npm test"))+" / "+before.contract;
 function bar(report,name) {
   const box=el("div"),top=el("div",undefined,"row"),track=el("div",undefined,"bar");
   track.setAttribute("aria-hidden","true");
@@ -117,7 +117,7 @@ detail("Original",before.snapshotId);
 detail("Candidate",after?.snapshotId);
 detail("Patch ID",diffId);
 detail("Image",before.image);
-if(retainedSuiteId)detail("Python tests",originalCount+" retained, "+candidateCount+" total");
+if(retainedSuiteId)detail(before.nodeTests?"Node tests":"Python tests",originalCount+" retained, "+candidateCount+" total");
 const changes=before.trials.map((trial,i)=>{
   const updated=after?.trials[i], result=updated?.result||trial.result;
   const state=result==="inconclusive"?"uncertain":result==="survived"?"missed":trial.result==="detected"?"kept":"new";

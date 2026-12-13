@@ -166,6 +166,7 @@ impl Experiment {
             image: first.image.clone().context("missing image")?,
             contract: first.contract,
             python_tests: project.spec.python_tests,
+            node_tests: project.spec.node_tests,
             baseline: vec![Evidence::collect(&first)],
             summary: Summary::default(),
             trials: vec![],
@@ -271,13 +272,25 @@ fn print(report: &Report, format: Format) -> Result<()> {
             "\n{:?}   {}:{}:{}   {}",
             trial.result, trial.file, trial.line, trial.column, trial.kind
         )?;
+        if trial
+            .runs
+            .iter()
+            .any(|r| r.suite_id.is_some() && r.suite_id != report.baseline[0].suite_id)
+        {
+            writeln!(out, "  The collected tests changed from the baseline.")?;
+        }
         if !trial.witnesses.is_empty() {
             writeln!(
                 out,
                 "  Missed by {}   {}",
-                report
-                    .python_tests
-                    .map_or("npm test", |framework| framework.label()),
+                report.python_tests.map_or(
+                    if report.node_tests.is_some() {
+                        "node:test"
+                    } else {
+                        "npm test"
+                    },
+                    |framework| framework.label()
+                ),
                 trial.witnesses.join(", ")
             )?;
         }

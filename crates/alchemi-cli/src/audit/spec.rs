@@ -196,6 +196,7 @@ fn extract(text: &str) -> Contract {
         version: 1,
         runtime: Runtime::Node,
         python_tests: None,
+        node_tests: None,
         requirements,
         budgets: Default::default(),
     }
@@ -213,6 +214,16 @@ pub(super) fn validate(contract: &Contract) -> Result<()> {
         contract.python_tests.is_none() || contract.runtime == Runtime::Python,
         "pythonTests requires the Python runtime"
     );
+    if let Some(policy) = contract.node_tests {
+        ensure!(
+            contract.runtime == Runtime::Node,
+            "nodeTests requires the Node runtime"
+        );
+        ensure!(
+            (1..=10000).contains(&policy.min_tests),
+            "nodeTests requires minTests from 1 to 10000"
+        );
+    }
     ensure!(contract.version == 1, "unsupported audit contract version");
     ensure!(
         contract.requirements.len() <= 100,

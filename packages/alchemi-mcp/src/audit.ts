@@ -8,7 +8,8 @@ const count = z.number().int().nonnegative();
 const path = z.string().min(1).max(4096);
 const status = z.enum(["passed", "failed", "unverified"]);
 export const suiteSchema = z.strictObject({
-  id: z.string().regex(/^[a-f0-9]{64}$/), framework: z.enum(["unittest", "pytest"]),
+  id: z.string().regex(/^[a-f0-9]{64}$/), framework: z.enum(["unittest", "pytest", "node:test"]),
+  minTests: count.positive().max(10000).optional(),
   collected: count, passed: count, failed: count, skipped: count,
 });
 export type Suite = z.infer<typeof suiteSchema>;
@@ -76,7 +77,7 @@ export const auditReport = z.object({
     api: z.array(scenario).min(1).max(32).optional(),
     table: table.optional(), id: requirementId, status, cases: z.array(observation).max(32), journeys: z.array(journey).max(32).optional(),
   })).max(100),
-  checks: z.array(z.object({ name: z.enum(["build", "typecheck", "test"]), status, evidence: z.string(), suite: suiteSchema.optional() })).max(3),
+  checks: z.array(z.object({ name: z.enum(["build", "typecheck", "test", "node:test"]), status, evidence: z.string(), suite: suiteSchema.optional() })).max(4),
   issues: z.array(z.object({
     priority: z.enum(["review", "blocker"]), file: path, line: count, rule: z.string(),
     title: z.string(), evidence: z.string(), action: z.string(),
@@ -209,15 +210,18 @@ export function consistentChecks(report: z.infer<typeof auditReport>): boolean {
     ? "failed" : (!report.requirements.length || counts.unverified || report.checks.some(c => c.status === "unverified"))
     ? "incomplete" : "passed";
   if (report.verdict !== verdict) return false;
-  if (report.runtime === "node") return report.checks.every(c => !c.suite);
-  if (!report.checks.length) return true;
-  const [check] = report.checks;
-  if (report.checks.length !== 1 || check?.name !== "test") return false;
-  const s = check.suite;
-  if (!s) return check.status === "unverified" && report.verdict !== "passed";
-  const expected = s.failed ? "failed" : s.skipped || !s.collected ? "unverified" : "passed";
-  return s.collected === s.passed + s.failed + s.skipped && check.status === expected &&
-    (report.verdict !== "passed" || expected === "passed");
+  const node = report.runtime === "node";
+  if (new Set(report.checks.map(c=>c.name)).size !== report.checks.length) return false;
+  return report.checks.every(check => {
+    const s = check.suite;
+    if (node && check.name !== "node:test") return !s;
+    if (!node && check.name !== "test") return false;
+    if (!s) return check.status === "unverified";
+    if (!report.image || (s.framework === "node:test") !== node ||
+        node !== (s.minTests !== undefined) || s.collected > (node ? 10000 : 1000000)) return false;
+    const expected = s.failed ? "failed" : s.skipped || s.collected < (s.minTests ?? 1) ? "unverified" : "passed";
+    return s.collected === s.passed + s.failed + s.skipped && check.status === expected;
+  });
 }
 
 export function apiOutcomes(report: Audit): Map<string, string> {

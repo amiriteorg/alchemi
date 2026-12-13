@@ -130,6 +130,9 @@ pub(super) fn checks(
     runner: Option<&Runner>,
 ) -> Result<Vec<Check>> {
     let mut checks = vec![];
+    if let Some(policy) = spec.node_tests {
+        checks.push(super::suite::node(policy.min_tests, files, runner));
+    }
     if let Some(framework) = spec.python_tests {
         checks.push(super::suite::check(framework, files, runner));
     }

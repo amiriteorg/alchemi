@@ -88,12 +88,15 @@ fn controls(exp: &Experiment, files: &Files) -> Result<Vec<Check>> {
         ensure!(
             checks
                 .iter()
-                .all(|c| c.name == "test" || c.status == Status::Passed),
+                .all(|c| c.is_test() || c.status == Status::Passed),
             "control build or typecheck unavailable"
         );
+        let name = Check::agreed_test(&checks)
+            .context("missing or inconsistent control suite")?
+            .name;
         let test = checks
             .into_iter()
-            .find(|c| c.name == "test")
+            .find(|c| c.name == name)
             .context("missing control suite")?;
         ensure!(
             test.status != Status::Unverified,
@@ -104,7 +107,7 @@ fn controls(exp: &Experiment, files: &Files) -> Result<Vec<Check>> {
     Ok(runs)
 }
 
-// Bind the expanded Python suite to every original test, not just its collection size.
+// Bind the expanded suite to every original test, not just its collection size.
 fn retained_suite(
     exp: &Experiment,
     files: &Files,
@@ -112,26 +115,37 @@ fn retained_suite(
     after: &alchemi_core::challenge::Report,
     count: Option<u32>,
 ) -> Result<Option<String>> {
-    let Some(framework) = after.python_tests else {
+    if after.python_tests.is_none() && after.node_tests.is_none() {
         return Ok(None);
-    };
+    }
     let p = &exp.project;
     let inputs = execute::runtime_files(&p.spec, files)?;
-    let added: Vec<_> = tests
-        .iter()
-        .map(|t| {
-            let file = &t.evidence.file;
-            match framework {
-                PythonTests::Unittest => format!(
-                    "{}.Regression.test_observed_output",
-                    file.trim_end_matches(".py")
-                ),
-                PythonTests::Pytest => format!("{file}::Regression::test_observed_output"),
-            }
-        })
-        .collect();
-    let data = serde_json::json!({"framework":framework,"files":inputs,"added":added}).to_string();
-    let runner = p.runner.as_ref().context("missing Python runner")?;
+    let runner = p.runner.as_ref().context("missing suite runner")?;
+    let bytes = if let Some(framework) = after.python_tests {
+        let added: Vec<_> = tests
+            .iter()
+            .map(|t| {
+                let file = &t.evidence.file;
+                match framework {
+                    PythonTests::Unittest => format!(
+                        "{}.Regression.test_observed_output",
+                        file.trim_end_matches(".py")
+                    ),
+                    PythonTests::Pytest => format!("{file}::Regression::test_observed_output"),
+                }
+            })
+            .collect();
+        let data =
+            serde_json::json!({"framework":framework,"files":inputs,"added":added}).to_string();
+        runner.python_suite(&data)?
+    } else {
+        let added: Vec<_> = tests
+            .iter()
+            .map(|t| (&t.evidence.file, &t.caption))
+            .collect();
+        let data = serde_json::json!({"files":inputs,"added":added}).to_string();
+        runner.node_suite(&data)?
+    };
     #[derive(serde::Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Collection {
@@ -141,11 +155,10 @@ fn retained_suite(
         failed: u32,
         skipped: u32,
     }
-    let bytes = runner.python_suite(&data)?;
     exp.check_fresh()?;
     let result: Collection = serde_json::from_slice(&bytes)
         .ok()
-        .context("invalid Python collection")?;
+        .context("invalid test collection")?;
     ensure!(
         Some(&result.id) == after.baseline[0].suite_id.as_ref()
             && Some(result.collected) == count
@@ -156,7 +169,7 @@ fn retained_suite(
                 .retained
                 .bytes()
                 .all(|c| c.is_ascii_digit() || matches!(c, b'a'..=b'f')),
-        "unstable expanded Python suite"
+        "unstable expanded test suite"
     );
     Ok(Some(result.retained))
 }
@@ -190,7 +203,7 @@ fn strengthen(exp: &Experiment) -> Result<(Report, Option<String>)> {
     report.retained_suite_id = retained_suite(exp, &base, &tests, &after, count)?;
     ensure!(
         report.retained_suite_id == report.before.baseline[0].suite_id,
-        "generated tests changed the original Python collection"
+        "generated tests changed the original test collection"
     );
     // Invert one assertion at a time. A green run here means the suite may ignore this test.
     for test in &mut tests {
@@ -263,6 +276,13 @@ pub fn run(args: Args) -> Result<ExitCode> {
                     after.summary.survived
                 )?;
                 writeln!(out, "Candidate snapshot  {}", after.snapshot_id)?;
+            }
+            if let (Some(original), Some(candidate), Some(_)) = (
+                report.original_count,
+                report.candidate_count,
+                &report.retained_suite_id,
+            ) {
+                writeln!(out, "Tests   {original} retained   {candidate} total")?;
             }
             for test in &report.tests {
                 writeln!(out, "  {}   {}", test.file, test.witnesses.join(", "))?;

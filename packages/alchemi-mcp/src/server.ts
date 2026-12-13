@@ -158,7 +158,7 @@ function success(data: Record<string, unknown>): CallToolResult {
 
 // Arguments come from launch configuration and the last validated audit. Diffs go through stdin.
 let comparison: ReturnType<typeof compareInputs> | undefined;
-let latestAudit: { snapshot: string; verdict: "passed" | "failed"; suite?: Suite; scaling: Measurements; api: Map<string, string>; table: Map<string, string>; eligible: Set<string> } | undefined;
+let latestAudit: { snapshot: string; verdict: "passed" | "failed"; suite?: Suite; checks: Map<string,string>; scaling: Measurements; api: Map<string, string>; table: Map<string, string>; eligible: Set<string> } | undefined;
 type Request =
   | { operation: "explore"; page: string | undefined }
   | { operation: "audit" }
@@ -282,7 +282,7 @@ server.registerTool("alchemi_audit", {
     return failure("Inconsistent audit response. Check the Alchemi binary.");
   }
   if (reference && result.verdict === "passed") comparison = compareInputs(result);
-  const suite = result.checks[0]?.suite;
+  const suite = result.checks.find(c=>c.suite)?.suite;
   if ((repairs && result.verdict === "failed" && result.summary.failed > 0) ||
       ((challenges || strengthening) && result.verdict === "passed" && (result.runtime === "node" || suite))) {
     const api = apiOutcomes(result);
@@ -292,7 +292,7 @@ server.registerTool("alchemi_audit", {
       if (!c.scaling) eligible.add(r.id + " case " + (i + 1));
       if (c.scaling) scaling[r.id + " case " + (i + 1)] = c.scaling;
     });
-    latestAudit = { snapshot: result.snapshotId, verdict: result.verdict, suite, scaling, api, table: tableOutcomes(result), eligible };
+    latestAudit = { snapshot: result.snapshotId, verdict: result.verdict, suite, checks: new Map(result.checks.map(c=>[c.name,c.status])), scaling, api, table: tableOutcomes(result), eligible };
   }
   return success(result);
 }));
@@ -329,7 +329,7 @@ if (challenges && sandboxImage) server.registerTool("alchemi_challenge_tests", {
   outputSchema: challengeReport,
 }, async ({ snapshotId }, { signal }) => {
   if (latestAudit?.verdict !== "passed" || snapshotId !== latestAudit.snapshot) {
-    return failure("Run alchemi_audit first and use its latest passing snapshot with npm or Python tests.");
+    return failure("Run alchemi_audit first and use its latest passing snapshot with Node or Python tests.");
   }
   const { suite, api } = latestAudit;
   return request({ operation: "challenge", snapshot: latestAudit.snapshot }, signal, (raw, code) => {
@@ -350,7 +350,7 @@ if (strengthening && sandboxImage) server.registerTool("alchemi_strengthen_tests
   outputSchema: strengthReport,
 }, async ({snapshotId}, {signal}) => {
   if (latestAudit?.verdict !== "passed" || snapshotId !== latestAudit.snapshot) {
-    return failure("Run alchemi_audit first and use its latest passing snapshot with npm or Python tests.");
+    return failure("Run alchemi_audit first and use its latest passing snapshot with Node or Python tests.");
   }
   const {suite, eligible, api} = latestAudit;
   return request({operation:"strengthen", snapshot:snapshotId}, signal, (raw, code) => {
@@ -374,10 +374,10 @@ if (repairs && sandboxImage) server.registerTool("alchemi_verify_repair", {
   if (latestAudit?.verdict !== "failed" || snapshotId !== latestAudit.snapshot) return failure("Run alchemi_audit first and use its latest failed snapshot.");
   if (Buffer.byteLength(unifiedDiff) > 65536) return failure("Diff exceeds 64 KiB.");
   const suiteId = latestAudit.suite?.id;
-  const { scaling, api, table } = latestAudit;
+  const { scaling, api, table, checks } = latestAudit;
   return request({ operation: "repair", diff: unifiedDiff, snapshot: latestAudit.snapshot }, signal, (raw, code) => {
     const report = repairReport.parse(raw);
-    if (!consistentRepair(report, code, snapshotId, sandboxImage, unifiedDiff, suiteId, scaling, new Map([...api, ...table]))) {
+    if (!consistentRepair(report, code, snapshotId, sandboxImage, unifiedDiff, suiteId, scaling, new Map([...api, ...table]), checks)) {
       return failure("Inconsistent repair evidence. Check the Alchemi binary.");
     }
     return success(report);

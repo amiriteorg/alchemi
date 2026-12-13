@@ -16,15 +16,12 @@ pub struct Evidence {
 
 impl Evidence {
     pub fn collect(audit: &Audit) -> Self {
-        let test = audit
-            .checks
-            .iter()
-            .find(|c| c.name == "test")
+        let test = crate::audit::Check::agreed_test(&audit.checks)
             .map_or(Status::Unverified, |c| c.status);
         let prerequisites = audit
             .checks
             .iter()
-            .all(|c| c.name == "test" || c.status == Status::Passed)
+            .all(|c| c.is_test() || c.status == Status::Passed)
             && !audit
                 .issues
                 .iter()
@@ -36,7 +33,7 @@ impl Evidence {
             complete: test != Status::Unverified
                 && audit
                     .test_suite()
-                    .is_none_or(|s| s.skipped == 0 && s.collected > 0),
+                    .is_none_or(|s| s.skipped == 0 && s.collected >= s.min_tests.unwrap_or(1)),
             failures: vec![],
             mismatches: vec![],
         };
@@ -145,6 +142,8 @@ pub struct Report {
     pub contract: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub python_tests: Option<crate::audit::PythonTests>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub node_tests: Option<crate::audit::NodeTests>,
     pub baseline: Vec<Evidence>,
     pub summary: Summary,
     pub trials: Vec<Trial>,
@@ -157,7 +156,8 @@ impl Report {
         self.baseline.len() == 2
             && self.baseline.iter().all(Evidence::ready)
             && self.baseline[0].suite_id == self.baseline[1].suite_id
-            && self.python_tests.is_some() == self.baseline[0].suite_id.is_some()
+            && (self.python_tests.is_some() || self.node_tests.is_some())
+                == self.baseline[0].suite_id.is_some()
     }
 
     pub fn finish(&mut self) {

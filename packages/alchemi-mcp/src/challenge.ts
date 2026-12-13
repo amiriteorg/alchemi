@@ -18,6 +18,7 @@ const trial = z.strictObject({
 });
 export const challengeReport = z.strictObject({
   version: z.literal(1), image: z.string(), snapshotId: id, contract: z.literal("external"),
+  nodeTests: z.strictObject({minTests:count.positive().max(10000)}).optional(),
   pythonTests: z.enum(["unittest", "pytest"]).optional(),
   baseline: z.array(run).min(1).max(2), trials: z.array(trial).max(challengeLimit),
   summary: z.strictObject({ available: count, detected: count, survived: count, confirmedGaps: count, inconclusive: count }),
@@ -31,7 +32,10 @@ export function consistentChallenge(
 ): boolean {
   const { baseline, trials, summary } = report;
   if (report.snapshotId !== snapshot || report.image !== image) return false;
-  if (report.pythonTests !== suite?.framework) return false;
+  if (suite?.framework === "node:test") {
+    if (report.pythonTests || !report.nodeTests || report.nodeTests.minTests !== suite.minTests ||
+        suite.collected < report.nodeTests.minTests || suite.collected > 10000) return false;
+  } else if (report.nodeTests || report.pythonTests !== suite?.framework) return false;
   for (const run of [...baseline, ...trials.flatMap(t => t.runs)]) {
     if ([...run.failures, ...run.mismatches].some(k => k.includes(" api ") && !api.has(k))) return false;
   }

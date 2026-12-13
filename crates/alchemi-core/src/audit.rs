@@ -27,12 +27,24 @@ impl PythonTests {
 
 #[derive(Serialize)]
 pub struct TestSuite {
-    pub framework: PythonTests,
+    pub framework: &'static str,
+    #[serde(rename = "minTests", skip_serializing_if = "Option::is_none")]
+    pub min_tests: Option<u32>,
     pub id: String,
     pub collected: u32,
     pub passed: u32,
     pub failed: u32,
     pub skipped: u32,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct NodeTests {
+    pub min_tests: u32,
+}
+
+fn node_tests<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<NodeTests>, D::Error> {
+    NodeTests::deserialize(d).map(Some)
 }
 
 #[derive(Serialize, Deserialize)]
@@ -47,6 +59,13 @@ pub struct Spec<T> {
         skip_serializing_if = "Option::is_none"
     )]
     pub python_tests: Option<PythonTests>,
+    #[serde(
+        default,
+        rename = "nodeTests",
+        deserialize_with = "node_tests",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub node_tests: Option<NodeTests>,
     pub requirements: Vec<Requirement<T>>,
     #[serde(default)]
     pub budgets: Budgets,
@@ -155,6 +174,26 @@ pub struct Check {
     pub evidence: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub suite: Option<TestSuite>,
+}
+
+impl Check {
+    pub fn is_test(&self) -> bool {
+        matches!(self.name, "test" | "node:test")
+    }
+
+    // Only credit tests with detecting or missing a change when all test
+    // stages agree. Prefer the check that carries collection evidence.
+    pub fn agreed_test(checks: &[Self]) -> Option<&Self> {
+        let chosen = checks
+            .iter()
+            .filter(|c| c.is_test())
+            .max_by_key(|c| c.suite.is_some())?;
+        checks
+            .iter()
+            .filter(|c| c.is_test())
+            .all(|c| c.status == chosen.status)
+            .then_some(chosen)
+    }
 }
 
 #[derive(Debug, Serialize, PartialEq, Eq, PartialOrd, Ord)]

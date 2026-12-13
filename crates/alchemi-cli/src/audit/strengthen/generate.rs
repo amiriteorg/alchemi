@@ -22,6 +22,7 @@ pub struct Plan<'a> {
 }
 
 pub struct Candidate {
+    pub caption: String,
     pub evidence: Test,
     pub source: String,
     pub inverted: String,
@@ -200,7 +201,7 @@ fn record(
 }
 
 fn native_test(runtime: Runtime, program: &str, caption: &str, hash: &str, invert: bool) -> String {
-    let caption = quoted(&format!("Regression: {caption}"));
+    let caption = quoted(caption);
     match runtime {
         Runtime::Node => {
             let check = if invert { "notEqual" } else { "equal" };
@@ -236,10 +237,12 @@ pub fn generate(experiment: &Experiment, plans: Vec<Plan>) -> Result<Vec<Candida
         ensure!(names.insert(file.clone()), "duplicate generated test");
         super::vacant(&experiment.project.root, &file)?;
         let hash = record(experiment, &file, &program, &plan.subject)?;
-        let test = |invert| native_test(runtime, &program, &plan.keys[0], &hash, invert);
+        let caption = format!("Regression: {}", plan.keys[0]);
+        let test = |invert| native_test(runtime, &program, &caption, &hash, invert);
         candidates.push(Candidate {
             source: test(false),
             inverted: test(true),
+            caption,
             evidence: Test {
                 file,
                 witnesses: plan.keys,

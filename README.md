@@ -15,6 +15,7 @@ The default scan checks JavaScript, TypeScript, JSX, and TSX locally with Tree-s
 | Pricing, eligibility or delivery rules | [Check every input combination](#check-every-input-combination) in a decision table. |
 | A running behavior to verify | Check [HTTP scenarios](#check-an-http-api), [browser journeys](#check-behavior-in-a-browser) and [performance as input grows](#check-performance-as-input-grows). |
 | An AI rewrite of a working project | [Compare outputs](#compare-a-rewrite-with-a-working-version) on supplied examples and generated edge cases, then [check for slowdowns](#check-for-slowdowns-in-a-rewrite). |
+| An npm test script that exits successfully | [Verify Node test collection](#verify-node-test-collection) and catch skipped or missing tests. |
 | Passing tests | [Challenge](#challenge-a-passing-test-suite) the suite and [generate regression tests](#generate-regression-tests) for missed cases. |
 | A failed requirement | [Repair](#verify-a-repair) the failure or verify an agent’s proposed fix. |
 
@@ -311,6 +312,44 @@ The catalog repair replaces repeated searches with a `Set`. A growth fix must
 also improve the largest workload. Review memory use and input semantics,
 especially sparse arrays and `NaN`. See [measurement and repair
 criteria](docs/decisions/0010-workload-scaling.md) for a reproducible example.
+
+### Verify Node test collection
+
+In the [skipped discount suite](fixtures/node-tests/skipped/test/price.test.mjs),
+`npm test` exits successfully. Only one test ran. One was skipped and the boundary
+case is still a TODO. Add `"nodeTests": {"minTests": 2}` at the top level of a
+[version 1 contract](fixtures/node-tests/bulk.json) to require at least two
+passing tests and zero skips. Use the [local Node image and socket](#run-examples).
+
+```sh
+for project in fixtures/node-tests/skipped fixtures/challenge-discount; do
+  ./target/release/alchemi audit "$project" --spec fixtures/node-tests/bulk.json \
+    --sandbox-image "$ALCHEMI_SANDBOX_IMAGE" --docker-socket "$ALCHEMI_DOCKER_SOCKET"
+done
+```
+
+The first audit exits **2** with `node:test` unverified, even though the
+independent pricing example and npm script pass. The second exits **0** with
+two passing tests. A failing test makes the audit fail with **1**. The second
+suite still misses a boundary bug. Run [challenge](#challenge-a-passing-test-suite)
+with the same `--spec` to see which change it misses.
+
+- `minTests` must be an integer from 1 to 10,000. Omit `nodeTests` to keep
+  existing npm behavior. The policy works without a package manifest.
+- The check uses native `node:test` discovery in the sandbox snapshot, tested
+  with Node 24.24.0. It counts registered tests and subtests, excluding
+  `describe` groups. It does not interpret Jest, Vitest or custom runner output.
+  A declared root npm test script still runs separately. Both checks must pass.
+- Missing or empty test files, ambiguous duplicate identities, skipped groups,
+  interrupted discovery, unsupported runner events and unavailable containers
+  leave the check unverified. Skipped and TODO tests count together as skipped.
+- Reports give counts and a SHA-256 digest of the collected identities. Each
+  identity includes the entry file and full test name path. The collector keeps
+  individual names, logs and exception text inside the container.
+- Repairs must retain the suite. Mutation runs must preserve identities, and
+  test stages must agree on pass or failure to get credit. Generated tests
+  must extend the suite while retaining every original identity. These checks
+  cannot establish assertion quality or identify edits inside a same-named test.
 
 ### Check Python projects
 
@@ -730,7 +769,7 @@ example, HTTP step or browser journey while the project tests stay green.
 | 1 | `gaps` | At least one sampled change survived. Review the witnesses and related tests. |
 | 2 | `incomplete` or error | Missing or unstable evidence, failed prerequisites, no eligible sites, stale snapshot or invalid input. |
 
-- Use a Node project with a root npm test script or a Python contract with
+- Use a Node contract with `nodeTests`, a root npm test script or a Python contract with
   `pythonTests`. Supply a reviewed `--spec` or
   root `alchemi.audit.json` for evidence of changed behavior. Without one, the
   tool can measure detection but cannot confirm a gap against a requirement.
@@ -766,8 +805,8 @@ patch="$sample/tests.patch"
   --docker-socket "$ALCHEMI_DOCKER_SOCKET" --sandbox-image "$ALCHEMI_SANDBOX_IMAGE"
 ```
 
-The project needs a root npm test script that discovers `*.test.mjs` files
-using `node:test`, or a Python contract with `pythonTests` set to `unittest`
+Use a Node contract with `nodeTests` or a root npm test script that discovers `*.test.mjs` files
+using `node:test`. For Python, use a contract with `pythonTests` set to `unittest`
 or `pytest` that discovers `test_alchemi_*.py`. Use `--spec`, `--checklist`
 and `--examples` to supply independent examples. The generator supports
 function calls and ordered HTTP scenarios. Browser journeys and scaling
@@ -778,8 +817,8 @@ checks still participate in the audit but cannot supply a generated test.
   test compares a SHA-256 digest of the result on each run.
 - Reversing each assertion must fail the original suite twice. This catches
   scripts that skip new files. On each previously missed change, reversing
-  the relevant assertions must restore two passing runs. Python also checks
-  that the expanded collection retains every original test ID.
+  the relevant assertions must restore two passing runs. For `nodeTests` and `pythonTests`,
+  the expanded collection must retain every original test ID.
 - Every confirmed gap must close and previous detections must hold. A change
   can still survive if no example demonstrates incorrect behavior. Inspect
   those survivors for missing requirements.
@@ -974,7 +1013,7 @@ after a passing audit. The agent still supplies only the candidate snapshot ID.
 The server verifies the workloads against the audit and recomputes timing
 statistics and decisions. Use `--performance` on the CLI for the same check.
 
-To enable `alchemi_challenge_tests`, append `--enable-challenges` alongside `--audit-spec`, `--sandbox-image` and `--docker-socket`. Ask the agent to **audit the project, challenge its tests if the audit passes, and explain which regression test would close each confirmed gap**. Use a root npm test script or a Python contract with `pythonTests`. This samples up to three changes and can run eight complete audits. Allow enough time in the client.
+To enable `alchemi_challenge_tests`, append `--enable-challenges` alongside `--audit-spec`, `--sandbox-image` and `--docker-socket`. Ask the agent to **audit the project, challenge its tests if the audit passes, and explain which regression test would close each confirmed gap**. Use `nodeTests`, a root npm test script or a Python contract with `pythonTests`. This samples up to three changes and can run eight complete audits. Allow enough time in the client.
 
 Enable `alchemi_strengthen_tests` separately with `--enable-strengthening`,
 `--audit-spec`, `--sandbox-image` and `--docker-socket`. The server also uses
@@ -1157,6 +1196,7 @@ make check-examples     # requires Node and Python images, the socket and locked
 make check-api          # requires Node and Python images, the socket and locked MCP dependencies
 make check-checklist    # requires Node and Python images, the socket and locked MCP dependencies
 make check-scaling      # requires Node and Python images, the socket and locked MCP dependencies
+make check-node-tests   # requires the Node image, socket and locked MCP dependencies
 make check-python       # also requires ALCHEMI_PYTEST_IMAGE and locked MCP dependencies
 make check-browser      # with ALCHEMI_BROWSER_IMAGE and locked MCP dependencies installed
 make check-tables       # requires Node and Python images, socket and locked MCP dependencies

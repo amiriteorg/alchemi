@@ -46,7 +46,7 @@ pub struct Report {
 fn controlled(checks: &[Check], status: Status, suite: Option<&str>, count: Option<u32>) -> bool {
     checks.len() == 2
         && checks.iter().all(|c| {
-            c.name == "test"
+            c.is_test()
                 && c.status == status
                 && c.suite.as_ref().map(|s| s.id.as_str()) == suite
                 && c.suite.as_ref().map(|s| s.collected) == count
@@ -88,6 +88,7 @@ impl Report {
             || before.image != after.image
             || before.contract != after.contract
             || before.python_tests != after.python_tests
+            || before.node_tests != after.node_tests
             || before.summary.available != after.summary.available
             || before.trials.len() != after.trials.len()
             || after.summary.confirmed_gaps != 0
@@ -95,7 +96,7 @@ impl Report {
         {
             return false;
         }
-        if before.python_tests.is_some() {
+        if before.python_tests.is_some() || before.node_tests.is_some() {
             if self
                 .original_count
                 .is_none_or(|n| n.checked_add(self.tests.len() as u32) != self.candidate_count)
@@ -199,6 +200,7 @@ mod tests {
             image: "node".into(),
             contract: "external",
             python_tests: None,
+            node_tests: None,
             baseline: vec![run(Status::Passed, false), run(Status::Passed, false)],
             summary: Summary {
                 available: 1,

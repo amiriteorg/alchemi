@@ -6,7 +6,7 @@ import { challengeReport, consistentChallenge } from "./challenge.js";
 const id = z.string().regex(/^[a-f0-9]{64}$/);
 const count = z.number().int().positive().max(1_000_000);
 const controls = z.array(z.strictObject({
-  name: z.literal("test"), status: z.enum(["passed", "failed"]), evidence: z.string(),
+  name: z.enum(["test","node:test"]), status: z.enum(["passed", "failed"]), evidence: z.string(),
   suite: suiteSchema.optional(),
 })).length(2);
 
@@ -28,9 +28,10 @@ const exit = { detected: 0, gaps: 1, incomplete: 2 };
 function validControls(checks: z.infer<typeof controls>, fail: boolean, suite?: Suite): boolean {
   return checks.length === 2 && checks.every(c => {
     if (c.status !== (fail ? "failed" : "passed")) return false;
+    if (c.name !== (suite?.framework === "node:test" ? "node:test" : "test")) return false;
     const s = c.suite;
     if (!suite || !s) return !suite && !s;
-    return s.framework === suite.framework && s.id === suite.id && s.collected === suite.collected &&
+    return s.framework === suite.framework && s.minTests === suite.minTests && s.id === suite.id && s.collected === suite.collected &&
       !s.skipped && s.failed === Number(fail) && s.passed + s.failed === s.collected;
   });
 }
@@ -49,12 +50,13 @@ export function consistentStrength(
   const candidate = tests[0]?.controls[0]?.suite;
   if (report.retainedSuiteId !== (suite?.id ?? null) || !tests.length || !before.summary.confirmedGaps || before.verdict !== "gaps" ||
       after.snapshotId === snapshot || before.summary.available !== after.summary.available ||
-      after.pythonTests !== before.pythonTests || report.candidateCount !== (candidate?.collected ?? null) ||
+      !isDeepStrictEqual(after.nodeTests,before.nodeTests) || after.pythonTests !== before.pythonTests ||
+      report.candidateCount !== (candidate?.collected ?? null) ||
       !consistentChallenge(after, exit[after.verdict], after.snapshotId, image, candidate, api)) return false;
   const gaps = before.trials.filter(t => t.witnesses.length);
   const known = new Set(gaps.flatMap(t => t.witnesses));
   if (new Set(tests.map(t => t.file)).size !== tests.length || replays.length !== gaps.length ||
-      tests.some(t => !!suite !== t.file.endsWith(".py") || t.witnesses.some(w => !known.has(w) || !eligible.has(w)))) return false;
+      tests.some(t => !!before.pythonTests !== t.file.endsWith(".py") || t.witnesses.some(w => !known.has(w) || !eligible.has(w)))) return false;
   const proven = !incomplete && !after.summary.confirmedGaps &&
     (!suite || (candidate && candidate.id !== suite.id && candidate.collected === suite.collected + tests.length)) &&
     tests.every(t => validControls(t.controls, true, candidate)) &&

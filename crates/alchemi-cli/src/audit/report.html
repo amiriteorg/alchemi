@@ -48,6 +48,8 @@
 .decisions .failed{border-color:var(--red)}
 .case:focus{outline:2px solid #bd7211;outline-offset:3px}
 @media print{.decisions ol{display:none}}
+#stats{display:grid;grid-template-columns:repeat(3,auto);row-gap:6px}
+#stats .eyebrow{grid-column:1/-1;color:#d9dfd9}
 </style>
 </head>
 <body>
@@ -55,7 +57,7 @@
 <main>
 <section class="hero">
 <div><div class="eyebrow" id="verdict"></div><h1 id="project"></h1><p id="scope"></p></div>
-<div class="stats" id="stats"></div>
+<div class="stats" id="stats"><div class="eyebrow">Requirements</div></div>
 </section>
 <section id="checklist" aria-label="Acceptance checklist" hidden></section>
 <nav aria-label="Report sections"></nav>
@@ -81,9 +83,10 @@ const tag = status => el("span", status, "tag " + status);
 const hint = text => el("p",text,"muted");
 byId("snapshot").textContent = "SNAPSHOT  /  " + report.snapshotId.slice(0,12);
 const count=(n,label)=>n+" "+label+(n===1?"":"s");
+const checkLabel=c=>runtime==="python"?(c.suite?.framework||"Python tests"):c.name==="node:test"?"node:test":"npm run "+c.name;
 const reasons = [
   summary.failed && count(summary.failed,"failed requirement"),
-  checks.some(c=>c.status==="failed") && "project check failed",
+  ...checks.filter(c=>c.status!=="passed").map(c=>checkLabel(c)+" "+c.status),
   summary.blockers && count(summary.blockers,"blocking finding"),
 ].filter(Boolean);
 byId("verdict").textContent = ["Audit "+report.verdict,...reasons].join("  ·  ");
@@ -344,12 +347,14 @@ function draw(all=false) {
       const grid=el("div",null,"checks");
       for(const c of checks){
         const box=el("article"), head=el("div",null,"row");
-        head.append(el("code",runtime==="python"?(c.suite?.framework||"Python tests"):"npm run "+c.name),tag(c.status));
+        const label=checkLabel(c);
+        head.append(el("code",label),tag(c.status));
         box.append(head,hint(c.evidence));
         if(c.suite){
           const {collected,passed,failed,skipped,id}=c.suite;
-          box.append(el("p",collected+" collected · "+passed+" passed · "+failed+" failed · "+skipped+" skipped"),
-            el("small","SUITE  /  "+id.slice(0,12)));
+          box.append(el("p",collected+" collected · "+passed+" passed · "+failed+" failed · "+skipped+" skipped"));
+          if(c.suite.minTests)box.append(el("p","Minimum required · "+c.suite.minTests));
+          box.append(el("small","SUITE  /  "+id.slice(0,12)));
         }
         grid.append(box);
       }

@@ -165,13 +165,18 @@ impl Attempt {
             if *old == Status::Passed && run.checks.get(name) != Some(&Status::Passed) {
                 regressions.push(if before.runtime == crate::audit::Runtime::Python {
                     "Python project tests".into()
+                } else if *name == "node:test" {
+                    "Node project tests".into()
                 } else {
                     format!("npm run {name}")
                 });
             }
         }
         if baseline.suite_id != run.suite_id {
-            regressions.push("Python test collection changed".into());
+            regressions.push(match before.runtime {
+                crate::audit::Runtime::Python => "Python test collection changed".into(),
+                crate::audit::Runtime::Node => "Node test collection changed".into(),
+            });
         }
         let new_issues = additions(before, candidate);
         let reason = if run.incomplete() {

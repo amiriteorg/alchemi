@@ -32,6 +32,7 @@ function submissionId(diff: string): string {
 export function consistentRepair(
   report: z.infer<typeof repairReport>, code: number, snapshot: string, image: string, diff: string, suiteId?: string,
   audited: Measurements = {}, requiredOutcomes: ReadonlyMap<string, string> = new Map(),
+  auditedChecks?: ReadonlyMap<string,string>,
 ): boolean {
   const { baseline, attempts, verdict, verified } = report;
   if (code !== { verified: 0, rejected: 1, incomplete: 2 }[verdict] || verified !== (verdict === "verified") ||
@@ -44,7 +45,10 @@ export function consistentRepair(
   if ([...requiredOutcomes].some(([key, status]) => baseline.outcomes[key] !== status) ||
       Object.keys(baseline.outcomes).some(k => k.includes(" api ") && !requiredOutcomes.has(k))) return false;
   if (!sameWorkloads(audited, baseline.scaling ?? {})) return false;
-  if (baseline.suiteId !== suiteId || (suiteId && (!baseline.checks.test || baseline.skippedTests !== 0))) return false;
+  if (auditedChecks && (auditedChecks.size !== Object.keys(baseline.checks).length ||
+      [...auditedChecks].some(([name,status]) => baseline.checks[name] !== status))) return false;
+  if (baseline.suiteId !== suiteId || (suiteId && (
+      !(baseline.checks.test || baseline.checks["node:test"]) || baseline.skippedTests !== 0))) return false;
   const trial = attempts[0];
   if (!trial || !trial.confirmation || trial.regressions.length || trial.newIssues.length ||
       baseline.verdict !== "failed" || !Object.values(baseline.outcomes).includes("failed") ||
