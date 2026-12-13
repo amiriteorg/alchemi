@@ -69,6 +69,10 @@ export ALCHEMI_SWIFT_IMAGE
 make check-apple check-swift
 ```
 
+The Python build stage runs three offline unit tests for granular transport
+overrides, camera target inference and independent API categories. Only the
+tested helper is copied into the runtime image.
+
 Check eight exact seeded findings, zero on safe controls, additional
 defaults and collection cases, binary plists, malformed inputs, stable
 IDs, JSON and SARIF output, audit integration and unchanged source.

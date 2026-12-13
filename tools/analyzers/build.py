@@ -53,7 +53,7 @@ def build(tmp, args):
     recipe = "Swift.Dockerfile" if args.swift else "Dockerfile"
     shutil.copyfile(HERE / recipe, context / "Dockerfile")
     if args.swift:
-        for helper in ("apple.swift", "apple.py"):
+        for helper in ("apple.swift", "apple.py", "test_apple.py"):
             shutil.copyfile(HERE / helper, context / helper)
     else:
         policy = FIXTURES if args.fixture else HERE
