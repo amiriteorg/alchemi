@@ -105,6 +105,8 @@ For [SARIF integrity](docs/decisions/0023-sarif-integrity.md), also run
 Only the built-in scan can export source hashes. Never add hashes to an external report.
 For browser changes, run `cargo test --locked -p alchemi-cli --test browser` and `make check-browser`
 with the local browser image, socket and locked MCP dependencies documented in the README.
+For [browser budgets](docs/decisions/0051-browser-performance.md), also run `make check-mcp`.
+Keep limits on the host. Missing required samples cannot pass. Exclude axe from work counters.
 For [site exploration](docs/decisions/0016-site-exploration.md) changes, run `make check-explore`
 with the same browser setup. Report observed effects separately from acceptance checks.
 For [inline suggestions](docs/decisions/0031-review-suggestions.md), run

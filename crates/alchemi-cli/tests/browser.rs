@@ -18,8 +18,16 @@ fn project() -> TempDir {
 }
 
 fn audit(root: &Path, live: bool, code: i32) -> Value {
+    let output = report(root, live, code, "json");
+    if output.is_empty() {
+        return Value::Null;
+    }
+    serde_json::from_slice(&output).unwrap()
+}
+
+fn report(root: &Path, live: bool, code: i32, format: &str) -> Vec<u8> {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_alchemi"));
-    cmd.arg("audit").arg(root).args(["--format", "json"]);
+    cmd.arg("audit").arg(root).args(["--format", format]);
     if live {
         cmd.arg("--sandbox-image")
             .arg(std::env::var("ALCHEMI_BROWSER_IMAGE").unwrap())
@@ -34,10 +42,7 @@ fn audit(root: &Path, live: bool, code: i32) -> Value {
         String::from_utf8_lossy(&out.stderr),
         String::from_utf8_lossy(&out.stdout)
     );
-    if out.stdout.is_empty() {
-        return Value::Null;
-    }
-    serde_json::from_slice(&out.stdout).unwrap()
+    out.stdout
 }
 
 fn contract(root: &Path) -> Value {
@@ -601,4 +606,132 @@ fn audit_navigation_recovers_checks_across_tabs_and_closes_the_mobile_menu() {
         assert_eq!(journey["accessibility"], json!([]));
         assert_eq!(journey["overflowPx"], 0);
     }
+}
+
+fn performance_project() -> TempDir {
+    let dir = tempdir().unwrap();
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/browser-performance");
+    for name in [
+        "index.html",
+        "fixed.html",
+        "stock.css",
+        "alchemi.audit.json",
+    ] {
+        fs::copy(fixture.join(name), dir.path().join(name)).unwrap();
+    }
+    dir
+}
+
+#[test]
+fn performance_limits_bind_to_the_snapshot_and_require_real_samples() {
+    let dir = performance_project();
+    let text = String::from_utf8(report(dir.path(), false, 2, "text")).unwrap();
+    assert!(text.contains("Layout passes  no sample  (limit 18)"));
+    let root = dir.path();
+    let original = audit(root, false, 2);
+    let journey = &original["requirements"][0]["journeys"][0];
+    assert_eq!(journey["performance"]["limits"]["maxLayoutCount"], 18);
+    assert!(journey["performance"]["sample"].is_null());
+    assert_eq!(journey["status"], "unverified");
+    let mut spec = contract(root);
+    spec["requirements"][0]["journeys"][0]["performance"]["maxLayoutCount"] = json!(20);
+    save(root, &spec);
+    assert_ne!(audit(root, false, 2)["snapshotId"], original["snapshotId"]);
+    for bad in [
+        json!({}),
+        json!({"maxBytes":5}),
+        json!({"maxScriptMs":-1}),
+        json!({"maxLayoutCount":3.5}),
+        json!({"maxInteractionMs":10001}),
+    ] {
+        spec["requirements"][0]["journeys"][0]["performance"] = bad;
+        save(root, &spec);
+        assert!(audit(root, false, 2).is_null());
+    }
+    spec["requirements"][0]["journeys"][0]["performance"] = json!({"maxInteractionMs":250});
+    spec["requirements"][0]["journeys"][0]["steps"] = json!([]);
+    save(root, &spec);
+    assert!(audit(root, false, 2).is_null());
+}
+
+#[test]
+#[ignore = "renders a live audit inside isolated mobile Chromium"]
+fn budget_alone_fails_and_viewer_shows_each_limit() {
+    let source = performance_project();
+    let mut spec = contract(source.path());
+    let journey = &mut spec["requirements"][0]["journeys"][0];
+    journey["page"] = json!("fixed.html");
+    journey["performance"] = json!({"maxAssetBytes": 1, "maxBlockingResources": 0});
+    save(source.path(), &spec);
+    let html = report(source.path(), true, 1, "html");
+    let viewer = tempdir().unwrap();
+    fs::write(viewer.path().join("index.html"), html).unwrap();
+    save(
+        viewer.path(),
+        &json!({"version":1,"requirements":[{"id":"VIEWER","title":"Read budgets","journeys":[{
+            "page":"index.html","viewport":"mobile","steps":[],
+            "expect":[{"id":"budget-REFRESH-1-assets","text":"Over limit"},
+                      {"id":"budget-REFRESH-1-blocking","text":"Within limit"}]
+        }]}]}),
+    );
+    let result = audit(viewer.path(), true, 0);
+    let journey = &result["requirements"][0]["journeys"][0];
+    assert_eq!(journey["overflowPx"], 0);
+    assert_eq!(journey["accessibility"], json!([]));
+}
+
+#[test]
+#[ignore = "uses the pinned browser image"]
+fn performance_budgets_expose_costly_layout_and_an_unnamed_control() {
+    let dir = performance_project();
+    let root = dir.path();
+    let mut spec = contract(root);
+    spec["requirements"][0]["journeys"][0]["performance"]["maxInteractionMs"] = json!(50);
+    save(root, &spec);
+    let report = audit(root, true, 1);
+    let result = &report["requirements"][0]["journeys"][0];
+    assert_eq!(result["mismatches"], json!([]));
+    let sample = &result["performance"]["sample"];
+    assert_eq!(
+        sample["assetBytes"],
+        fs::metadata(root.join("index.html")).unwrap().len()
+            + fs::metadata(root.join("stock.css")).unwrap().len()
+    );
+    assert!(sample["layoutCount"].as_u64().unwrap() >= 80);
+    assert!(sample["layoutMs"].is_number());
+    assert!(sample["scriptMs"].as_u64().unwrap() >= 150);
+    assert_eq!(sample["blockingResources"], 1);
+    for rule in [
+        "axe.button-name",
+        "budget.layout-count",
+        "budget.script-ms",
+        "budget.blocking-resources",
+        "budget.asset-bytes",
+        "budget.interaction-ms",
+    ] {
+        assert!(
+            report["issues"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|i| i["rule"] == rule),
+            "{rule} {result}"
+        );
+    }
+    let j = &mut spec["requirements"][0]["journeys"][0];
+    j["performance"]
+        .as_object_mut()
+        .unwrap()
+        .remove("maxInteractionMs");
+    j["page"] = json!("fixed.html");
+    save(root, &spec);
+    let fixed = audit(root, true, 0);
+    let j = &fixed["requirements"][0]["journeys"][0];
+    assert_eq!(j["status"], "passed");
+    assert_eq!(j["accessibility"], json!([]));
+    assert_eq!(j["performance"]["sample"]["blockingResources"], 0);
+    assert_eq!(
+        j["performance"]["sample"]["assetBytes"],
+        fs::metadata(root.join("fixed.html")).unwrap().len()
+    );
 }

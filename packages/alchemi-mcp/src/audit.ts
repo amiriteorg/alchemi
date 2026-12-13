@@ -47,7 +47,21 @@ const transition = z.strictObject({
     assertion: count.min(1).max(8), reference: targetRef, before: status, after: status, withoutAction: status,
   })).min(1).max(8),
 });
+const duration = count.max(10000);
+const counter = count.max(4294967295);
+const performance = z.strictObject({
+  limits: z.strictObject({
+    maxScriptMs: duration.optional(), maxLayoutMs: duration.optional(),
+    maxLayoutCount: counter.optional(), maxBlockingResources: counter.optional(),
+    maxAssetBytes: counter.optional(), maxInteractionMs: duration.optional(),
+  }),
+  sample: z.strictObject({
+    scriptMs: duration.nullable(), layoutMs: duration.nullable(),
+    layoutCount: counter.nullable(), blockingResources: counter.nullable(), assetBytes: counter,
+  }).nullable(),
+});
 const journey = z.object({
+  performance: performance.optional(),
   reloadChecks: z.array(z.strictObject({
     step: count.min(1).max(16), distinctStart: status, beforeReload: status, afterReload: status, afterRestart: status.optional(),
   })).min(1).max(4).optional(),
@@ -56,7 +70,7 @@ const journey = z.object({
   page: path, viewport: z.enum(["mobile", "desktop"]), status, evidence: z.string(),
   completedSteps: count.max(16), assertions: count.min(1).max(8), mismatches: z.array(targetRef).max(8),
   loadMs: count.nullable(), maxLoadMs: count.nullable(), overflowPx: count.nullable(),
-  lcpMs: count.nullable(), maxLcpMs: count.nullable(), worstInteractionMs: count.nullable(),
+  lcpMs: count.nullable(), maxLcpMs: count.nullable(), worstInteractionMs: duration.nullable(),
   layoutShift: z.number().nonnegative().nullable(), maxLayoutShift: z.number().nonnegative().nullable(),
   pageErrors: count.nullable(), blockedRequests: count.nullable(),
   loadedAssets: z.array(path).max(1000).nullable(), changedAssets: z.array(path).max(1000).optional(),
@@ -212,6 +226,10 @@ function consistentReload(j: Journey): boolean {
 function consistentJourney(j: Journey, live: boolean, steps?: number): boolean {
   if (!consistentTransition(j) || !consistentReload(j)) return false;
   const targets = j.selectors;
+  const perf = j.performance;
+  if (perf && (!targets || !Object.keys(perf.limits).length ||
+      (j.loadMs === null) !== (perf.sample === null) ||
+      (perf.limits.maxInteractionMs !== undefined && !targets.steps.length))) return false;
   const total = targets?.steps.length ?? steps;
   const stopped = total !== undefined && j.completedSteps < total;
   if (new Set(j.mismatches).size !== j.mismatches.length || j.mismatches.length > j.assertions ||
@@ -220,7 +238,7 @@ function consistentJourney(j: Journey, live: boolean, steps?: number): boolean {
   if (positions.some(id => (targets?.assertions[Number(id.slice(1))-1]?.by ?? "id") === "id")) return false;
   if (targets) {
     if (targets.assertions.length !== j.assertions ||
-        (!j.transition && !j.reloadChecks && ![...targets.steps,...targets.assertions].some(t => t.by !== "id" && t.by !== "key")) ||
+        (!j.transition && !j.reloadChecks && !perf && ![...targets.steps,...targets.assertions].some(t => t.by !== "id" && t.by !== "key")) ||
         targets.steps.some((t,i) => Boolean(t.problem) !== (j.loadMs !== null && i === j.completedSteps)) ||
         targets.assertions.some((t,i) => t.by === "key" || (t.problem && (stopped || j.loadMs === null ||
           (t.by !== "id" && !positions.includes("@"+(i+1))))))) return false;
@@ -236,14 +254,24 @@ function consistentJourney(j: Journey, live: boolean, steps?: number): boolean {
   if (!live || !j.loadedAssets?.includes(j.page) || !j.accessibility ||
       j.overflowPx === null || j.pageErrors === null || j.blockedRequests === null ||
       (stopped && j.mismatches.length)) return false;
+  const budgets: [number|null,number|undefined][] = perf?.sample ? [
+    [perf.sample.scriptMs,perf.limits.maxScriptMs],
+    [perf.sample.layoutMs,perf.limits.maxLayoutMs],
+    [perf.sample.layoutCount,perf.limits.maxLayoutCount],
+    [perf.sample.blockingResources,perf.limits.maxBlockingResources],
+    [perf.sample.assetBytes,perf.limits.maxAssetBytes],
+    [j.worstInteractionMs,perf.limits.maxInteractionMs],
+  ] : [];
   const failed = stopped || j.mismatches.length || j.pageErrors || j.overflowPx ||
+    budgets.some(([value,max])=>max!==undefined && value!==null && value>max) ||
     j.reloadChecks?.some(c=>c.distinctStart==="failed" || c.beforeReload==="failed" || c.afterReload==="failed" || c.afterRestart==="failed") ||
     j.transition?.checks.some(c=>c.before==="failed" || c.withoutAction==="failed") ||
     j.accessibility.some(v => v.impact === "serious" || v.impact === "critical") ||
     (j.maxLoadMs !== null && j.loadMs > j.maxLoadMs) ||
     (j.maxLcpMs !== null && j.lcpMs !== null && j.lcpMs > j.maxLcpMs) ||
     (j.maxLayoutShift !== null && j.layoutShift !== null && j.layoutShift > j.maxLayoutShift);
-  const incomplete = j.blockedRequests || j.reloadChecks?.some(c=>c.afterReload==="unverified" || c.afterRestart==="unverified") ||
+  const incomplete = j.blockedRequests || budgets.some(([value,max])=>max!==undefined && value===null) ||
+    j.reloadChecks?.some(c=>c.afterReload==="unverified" || c.afterRestart==="unverified") ||
     j.transition?.checks.some(c=>c.withoutAction==="unverified") || (j.maxLcpMs !== null && j.lcpMs === null) ||
     (j.maxLayoutShift !== null && j.layoutShift === null);
   return j.status === (failed ? "failed" : incomplete ? "unverified" : "passed");
@@ -296,7 +324,7 @@ function consistentChecklist(report: Audit): boolean {
         const j = journeys[offset++];
         if (!j || j.page !== page || j.viewport !== view || j.assertions !== ids.size ||
             targetKinds(j) !== kinds || j.mismatches.some(id => !ids.has(id)) ||
-            j.maxLoadMs !== null || j.maxLcpMs !== null || j.maxLayoutShift !== null ||
+            j.maxLoadMs !== null || j.maxLcpMs !== null || j.maxLayoutShift !== null || j.performance ||
             !consistentJourney(j,Boolean(report.image),s.steps.length)) return false;
         if ((j.reloadChecks?.length ?? 0)!==reload.length ||
             j.reloadChecks?.some((c,i)=>c.step!==reload[i] ||
@@ -439,7 +467,7 @@ export function consistentChecks(report: z.infer<typeof auditReport>): boolean {
     if (!consistentTable(r, checklistSlots+generated) ||
         (r.invariants && !consistentInvariants(r.invariants,r.cases,end,explicit)) ||
         ((r.table || r.invariants) && !report.image && r.cases.some(c => c.status !== "unverified" || c.samples !== 0 || c.medianMs !== null))) return false;
-    if (r.journeys?.some(j => j.selectors || j.transition || j.reloadChecks ? !consistentJourney(j,Boolean(report.image))
+    if (r.journeys?.some(j => j.selectors || j.transition || j.reloadChecks || j.performance ? !consistentJourney(j,Boolean(report.image))
         : j.mismatches.some(id => id.startsWith("@")))) return false;
     slots += r.cases.length + (r.journeys?.reduce((n,j)=>n+(j.transition?2:1),0) ?? 0);
     for (const api of r.api ?? []) {

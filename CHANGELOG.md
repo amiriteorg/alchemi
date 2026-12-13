@@ -2,6 +2,9 @@
 
 ## 0.1.0 (unreleased)
 
+- Set optional browser journey limits for script time, layout time and count,
+  blocking resources, local asset bytes and recorded interaction time. Review
+  measurements alongside accessibility findings in HTML, text, JSON and MCP.
 - Run `alchemi ci` for committed reviews or nightly inventories with a
   Markdown digest, JSON and SARIF. The optional GitHub Action annotates
   the job and can maintain one PR comment without editing code.

@@ -1,13 +1,14 @@
 // Exercise the complete stdio → CLI → isolated browser → report path.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { auditReport, consistentChecks } from "../dist/audit.js";
 
 test("isolated browser audit returns metrics and omits form inputs and page contents", async t => {
   const root = mkdtempSync(join(tmpdir(), "alchemi browser "));
@@ -20,6 +21,7 @@ test("isolated browser audit returns metrics and omits form inputs and page cont
   writeFileSync(spec, JSON.stringify({version:1,requirements:[{
     id:"GREET", title:"PRIVATE_CLAIM", journeys:[{
       page:"index.html",viewport:"mobile",
+      performance:{maxAssetBytes:4096,maxLayoutCount:1000,maxScriptMs:5000,maxBlockingResources:0},
       steps:[{action:"fill",id:"name",value:"PRIVATE_INPUT"}],
       expect:[{id:"greeting",text:"PRIVATE_INPUT"}],
     }],
@@ -55,6 +57,25 @@ test("isolated browser audit returns metrics and omits form inputs and page cont
     assert.equal(journey.completedSteps,1);
     assert.deepEqual(journey.changedAssets,["index.html"]);
     assert.deepEqual(journey.mismatches,verdict==="passed"?[]:["greeting"]);
+    assert.equal(journey.performance.sample.assetBytes,readFileSync(join(root,"index.html")).length);
+    assert.equal(journey.performance.sample.blockingResources,0);
+    assert.ok(consistentChecks(result.structuredContent));
+    if (verdict==="passed") {
+      for (const change of [
+        j=>j.performance.sample.assetBytes=4097,
+        j=>j.performance.sample=null,
+        j=>j.performance.sample.scriptMs=null,
+        j=>delete j.selectors,
+        j=>j.performance.limits={},
+      ]) {
+        const forged=structuredClone(result.structuredContent);
+        change(forged.requirements[0].journeys[0]);
+        assert.ok(!consistentChecks(forged));
+      }
+      const extra=structuredClone(result.structuredContent);
+      extra.requirements[0].journeys[0].performance.sample.url="PRIVATE_PAGE";
+      assert.ok(!auditReport.safeParse(extra).success);
+    }
     assert.ok(!JSON.stringify(result).includes("PRIVATE_"));
   }
 });

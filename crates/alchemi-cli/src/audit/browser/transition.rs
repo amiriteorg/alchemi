@@ -18,6 +18,7 @@ fn compare(text: &Option<String>, expected: &str) -> Status {
 // continue through waits that depend on the trigger.
 fn replay(j: &Journey, proof: &Transition) -> Journey {
     let mut setup = j.clone();
+    setup.performance = None;
     setup.steps.truncate(proof.step - 1);
     for step in &mut setup.steps {
         if let alchemi_core::journey::Step::Fill(fill) = step {

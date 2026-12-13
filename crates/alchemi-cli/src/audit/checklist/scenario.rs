@@ -110,6 +110,7 @@ pub(super) fn parse<'a>(
         max_load_ms: None,
         max_lcp_ms: None,
         max_layout_shift: None,
+        performance: None,
     };
     let mut trace = ChecklistScenario {
         line,

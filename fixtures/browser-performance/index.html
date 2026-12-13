@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Inventory</title>
+  <link rel="stylesheet" href="stock.css">
+</head>
+<body>
+  <main>
+    <h1>Inventory</h1>
+    <button id="refresh"><span aria-hidden="true">↻</span></button>
+    <p id="stock">Checking stock</p>
+  </main>
+  <script>
+    const stock = document.getElementById("stock");
+    document.getElementById("refresh").onclick = () => {
+      // Deliberate layout thrashing and a slow click for the lab fixture.
+      for (let i = 0; i < 80; i++) {
+        stock.style.width = (140 + i) + "px";
+        stock.getBoundingClientRect();
+      }
+      const end = performance.now() + 180;
+      while (performance.now() < end) {}
+      stock.textContent = "12 available";
+      setTimeout(() => stock.insertAdjacentHTML("afterend", "<p id='ready'>Updated</p>"), 200);
+    };
+  </script>
+</body>
+</html>

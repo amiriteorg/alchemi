@@ -1,3 +1,4 @@
+mod performance;
 mod transition;
 use crate::{sandbox::Runner, sources};
 use alchemi_core::{
@@ -65,6 +66,7 @@ struct Reply {
     lcp_ms: Option<u32>,
     layout_shift: Option<f64>,
     worst_interaction_ms: Option<u32>,
+    profile: Option<performance::Counters>,
     overflow_px: u32,
     page_errors: u32,
     blocked_requests: u32,
@@ -84,6 +86,9 @@ fn request(j: &Journey, files: &Assets, control: Option<Control<'_>>) -> serde_j
         "files":files,"page":j.page,"viewport":j.viewport,"steps":j.steps,
         "targets":j.expect.iter().map(|e|&e.target).collect::<Vec<_>>(),
     });
+    if j.performance.is_some() {
+        data["profile"] = true.into();
+    }
     if let Some(t) = j.transition() {
         data["probe"] = serde_json::json!({"index":t.step-1,"targets":t.checks.iter().map(|c|c.assertion-1).collect::<Vec<_>>()});
     }
@@ -155,6 +160,11 @@ fn collect(
                     text.is_some() != problem.is_some()
                 }
             })
+        && reply.profile.is_some() == j.performance.is_some()
+        && reply
+            .profile
+            .as_ref()
+            .is_none_or(performance::Counters::valid)
         && reply.load_ms <= 10000
         && reply.lcp_ms.is_none_or(|ms| ms <= 10000)
         && reply.worst_interaction_ms.is_none_or(|ms| ms <= 10000)
@@ -207,6 +217,12 @@ pub(super) fn observe(
         layout_shift: None,
         max_layout_shift: j.max_layout_shift,
         worst_interaction_ms: None,
+        performance: j
+            .performance
+            .map(|limits| alchemi_core::journey::Performance {
+                limits,
+                sample: None,
+            }),
         max_load_ms: j.max_load_ms,
         overflow_px: None,
         page_errors: None,
@@ -232,6 +248,9 @@ pub(super) fn observe(
     };
     if let Some(proof) = &mut result.transition {
         transition::observe(proof, j, &reply, assets, runner);
+    }
+    if let (Some(perf), Some(counters)) = (&mut result.performance, reply.profile) {
+        perf.sample = Some(counters.sample(&reply.loaded, assets));
     }
     result.loaded_assets = Some(reply.loaded.into_iter().collect());
     result.completed_steps = reply.completed_steps;
@@ -450,6 +469,10 @@ pub(super) fn observe(
             "Reserve space for images, text and asynchronously inserted content.",
         );
     }
+    let missing_performance = result
+        .performance
+        .as_ref()
+        .is_some_and(|perf| performance::check(perf, reply.worst_interaction_ms, &mut add));
     for violation in &reply.violations {
         let priority = match violation.impact {
             Impact::Serious | Impact::Critical => Priority::Blocker,
@@ -508,7 +531,8 @@ pub(super) fn observe(
         result.evidence =
             "No usable replay without the action. Check the browser, requests and control duration."
                 .into();
-    } else if j.max_lcp_ms.is_some() && reply.lcp_ms.is_none()
+    } else if missing_performance
+        || j.max_lcp_ms.is_some() && reply.lcp_ms.is_none()
         || j.max_layout_shift.is_some() && reply.layout_shift.is_none()
     {
         result.evidence = "No browser sample for a requested performance budget.".into();
@@ -543,7 +567,7 @@ mod tests {
     #[test]
     fn only_selectors_cross_the_assertion_boundary() {
         let j:Journey=serde_json::from_value(serde_json::json!({
-            "page":"index.html","viewport":"desktop",
+            "page":"index.html","viewport":"desktop","performance":{"maxScriptMs":3427},
             "steps":[{"action":"fill","label":"People","value":"3"}],
             "expect":[{"role":"status","name":"Total","text":"PRIVATE_answer"},{"id":"details","text":"PRIVATE_summary"}]
         })).unwrap();
@@ -552,6 +576,8 @@ mod tests {
             data["targets"],
             serde_json::json!([{"role":"status","name":"Total"},{"id":"details"}])
         );
+        assert_eq!(data["profile"], true);
+        assert!(!data.to_string().contains("3427") && !data.to_string().contains("maxScriptMs"));
         assert!(!data.to_string().contains("PRIVATE_"));
         let evidence = serde_json::to_string(&j.selectors()).unwrap();
         assert!(!evidence.contains("People") && !evidence.contains("Total"));

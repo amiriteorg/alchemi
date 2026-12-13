@@ -91,6 +91,9 @@
 .scenario .failed{color:var(--red);background:var(--bad)}
 .scenario .unverified{color:var(--gold)}
 .scenario .idle{color:var(--quiet)}
+.budgets td{font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.budgets th span{display:block;font-size:.88em}
+.budgets tr:last-child>*{font-weight:500}
 .case .replay{display:block;margin:6px 0}
 .scenario .phase th{padding-block:8px;color:var(--gold);background:var(--panel)}
 .scenario .phase small{color:inherit}
@@ -635,6 +638,34 @@ function scenarioView(s,journeys){
   result(null,"Full journey",j=>j.status);
   return table;
 }
+function budgetTable(j,id){
+  const {limits:l,sample:s}=j.performance;
+  const table=el("table",null,"scenario budgets");
+  table.append(el("caption","Browser performance · lab sample"));
+  const head=table.createTHead().insertRow(),body=table.createTBody();
+  for(const name of ["Metric","Observed","Limit"]){
+    const cell=el("th",name);cell.scope="col";head.append(cell);
+  }
+  for(const [key,name,value,max] of [
+    ["script","Script (ms)",s?.scriptMs,l.maxScriptMs],
+    ["layout","Layout (ms)",s?.layoutMs,l.maxLayoutMs],
+    ["passes","Layout passes",s?.layoutCount,l.maxLayoutCount],
+    ["blocking","Blocking resources",s?.blockingResources,l.maxBlockingResources],
+    ["assets","Assets (bytes)",s?.assetBytes,l.maxAssetBytes],
+    ["interaction","Slowest interaction (ms)",j.worstInteractionMs,l.maxInteractionMs],
+  ]){
+    const row=body.insertRow(),title=el("th",name);
+    title.scope="row";
+    if(max!==undefined){
+      const state=value==null?"unverified":value>max?"failed":"passed";
+      const label=el("span",{unverified:"No sample",failed:"Over limit",passed:"Within limit"}[state],state);
+      label.id=id+"-"+key;
+      title.append(label);
+    }
+    row.append(title,el("td",String(value??"—")),el("td",String(max??"—")));
+  }
+  return table;
+}
 function claim(r) {
   const box=el("details");
   box.id="claim-"+r.id;
@@ -735,7 +766,7 @@ function claim(r) {
       ];
       if(j.lcpMs!==null) metrics.push(j.lcpMs+" ms LCP");
       if(j.layoutShift!==null) metrics.push(j.layoutShift.toFixed(3)+" CLS");
-      if(j.worstInteractionMs!==null) metrics.push(j.worstInteractionMs+" ms slowest interaction");
+      if(!j.performance && j.worstInteractionMs!==null) metrics.push(j.worstInteractionMs+" ms slowest interaction");
       row.append(el("small",metrics.join("  ·  ")));
       if(j.changedAssets?.length) row.append(el("p","Changed assets loaded · "+j.changedAssets.join(", "),"mono"));
       if(j.loadedAssets?.length) {
@@ -744,6 +775,7 @@ function claim(r) {
         row.append(list);
       }
     }
+    if(j.performance)row.append(budgetTable(j,"budget-"+r.id+"-"+(i+1)));
     box.append(row);
   });
   return box;
