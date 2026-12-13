@@ -22,6 +22,7 @@ const { values } = parseArgs({
     "compare-against": { type: "string" }, "compare-api": { type: "boolean" }, "compare-performance": { type: "boolean" },
     "review-base": { type: "string" }, "review-spec": { type: "string" },
     "enable-exploration": { type: "boolean" },
+    "enable-rule-compiler": { type: "boolean" },
     "enable-strengthening": { type: "boolean" },
     "enable-review-challenges": { type: "boolean" },
     "enable-challenges": { type: "boolean" },
@@ -223,7 +224,7 @@ const path = z.string().min(1).max(4096);
 const finding = z.strictObject({
   id, ruleId: z.string(), layer: z.literal("deterministic"),
   severity: z.enum(["critical", "high", "medium", "low"]),
-  category: z.enum(["quality", "accessibility", "security", "efficiency", "ux"]),
+  category: z.enum(["quality", "accessibility", "security", "efficiency", "ux", "concurrency"]),
   confidence: z.number().min(0).max(1),
   location: z.strictObject({
     file: path, startLine: z.number().int().positive(), endLine: z.number().int().positive(),
@@ -256,6 +257,8 @@ function success(data: Record<string, unknown>): CallToolResult {
 let comparison: ReturnType<typeof compareInputs> | undefined;
 let latestAudit: { edits?: { id:string; items:Suggestion[] }; review?: ReviewContext; snapshot: string; verdict: "passed" | "failed"; suite?: Suite; checks: Map<string,string>; scaling: Measurements; protectedOutcomes: Map<string, string>; table: Map<string, string>; eligible: Set<string> } | undefined;
 type Request =
+  | { operation: "ruleCandidates"; guard?: string | undefined }
+  | { operation: "promote"; snapshotId:string; findingIds:string[]; guard?: string | undefined; postmortem?:string | undefined }
   | { operation: "review" }
   | { operation: "explore"; page: string | undefined }
   | { operation: "audit" }
@@ -268,6 +271,18 @@ type Request =
 
 function invocation(input: Request) {
   switch (input.operation) {
+    case "ruleCandidates":
+    case "promote": {
+      if (!values["enable-rule-compiler"]) throw new ToolError("Rule previews disabled.");
+      const guard=input.guard ? ["--guard",input.guard] : [];
+      if(input.operation==="ruleCandidates") {
+        return {args:["inspect",root,...guard],timeout:60_000,allowReport:true};
+      }
+      const args=["rules","compile",root,"--snapshot",input.snapshotId,...guard,
+        ...input.findingIds.flatMap(id=>["--accept",id])];
+      if(input.postmortem)args.push("--postmortem="+input.postmortem);
+      return {args,timeout:60_000,allowReport:false};
+    }
     case "review": {
       if (!base) throw new ToolError("Missing review base.");
       const args=["review",root,"--base",base,"--format","json"];
@@ -609,12 +624,50 @@ if (repairs && sandboxImage) server.registerTool("alchemi_verify_repair", {
   });
 });
 
+if(values["enable-rule-compiler"]){
+  const guard=z.string().regex(/^[A-Za-z_$][A-Za-z0-9_$]{0,127}$/).optional();
+  const candidate=z.object({
+    id, ruleId:z.string(), title:z.string(), promotableToRule:z.boolean(),
+    citations:z.array(z.object({file:path,symbol:z.string(),line:z.number().int().positive(),
+      definitionLine:z.number().int().positive()})).length(2),
+  });
+  const candidates=z.object({snapshotId:id,findings:z.array(candidate).max(10_000)});
+  server.registerTool("alchemi_rule_candidates",{
+    description:"Inspect local sources for recurring patterns. Review citations before accepting any IDs.",
+    annotations,inputSchema:z.strictObject({guard}),outputSchema:candidates,
+  },async ({guard},{signal})=>request({operation:"ruleCandidates",guard},signal,(raw,code)=>{
+    const report=candidates.parse(raw);
+    if(code!==(report.findings.length?1:0))return failure("Incomplete inspection.");
+    return success(report);
+  }));
+  const compiled=z.object({
+    version:z.literal(1), id:z.string().regex(/^alchemi\.local\.[a-f0-9]{64}$/),snapshotId:id,
+    pattern:z.strictObject({language:z.enum(["web","python","swift"]),symbol:guard.unwrap(),guard,
+      shape:z.enum(["loop-call","forward-argument","main-actor-call","missing-guard"])}),
+    accepted:z.array(id).min(1).max(32),
+  });
+  server.registerTool("alchemi_promote_rule",{
+    description:"Compile a read-only Tree-sitter preview for explicitly accepted findings. Run controls without installing anything.",
+    annotations,inputSchema:z.strictObject({target:z.literal("treesitter"),snapshotId:id,
+      findingIds:z.array(id).min(1).max(32),guard,postmortem:z.string().regex(/^[A-Za-z0-9._-]{1,64}$/).optional()}),
+    outputSchema:compiled.extend({installed:z.literal(false),testsPassed:z.literal(2)}),
+  },async ({snapshotId,findingIds,guard,postmortem},{signal})=>
+    request({operation:"promote",snapshotId,findingIds,guard,postmortem},signal,raw=>{
+      const {tests,...rule}=compiled.extend({tests:z.strictObject({positive:z.string().min(1),negative:z.string().min(1)})}).parse(raw);
+      const sorted=[...new Set(findingIds)].sort();
+      if(rule.snapshotId!==snapshotId || rule.pattern.guard!==guard ||
+          rule.accepted.length!==findingIds.length || rule.accepted.some((v,i)=>v!==sorted[i]) ||
+          (findingIds.length<2 && !postmortem))return failure("Rule does not match the requested sites.");
+      return success({...rule,installed:false,testsPassed:Object.keys(tests).length});
+    }));
+}
+
 server.registerTool("alchemi_check_diff", {
-  description: "Check staged, unstaged and untracked web files against HEAD. Replaces this session's findings.",
+  description: "Check staged, unstaged and untracked web files and sources covered by installed rules against HEAD. Replaces this session's findings.",
   annotations,
   inputSchema: z.strictObject({
-    paths: z.array(path).max(100).optional().describe("Exact relative file paths. Omit for all changed web sources."),
-    depth: z.literal("fast").optional().describe("Built-in syntax rules only."),
+    paths: z.array(path).max(100).optional().describe("Exact relative file paths. Omit for all supported changed sources."),
+    depth: z.literal("fast").optional().describe("Built-in and installed syntax rules."),
   }),
   outputSchema: scan,
 }, async ({ paths }, { signal }) => {
@@ -653,7 +706,7 @@ server.registerTool("alchemi_explain_finding", {
 server.registerTool("alchemi_verify_patch", {
   description: sandboxEnabled
     ? "Test a single-file src change in disposable offline sandboxes using the configured project's npm scripts. Never applies the change to the checkout."
-    : "Preview a single-file unified diff in memory. Rechecks syntax and built-in rules only. No edits, builds or tests. Always returns verified=false.",
+    : "Preview a single-file unified diff in memory. Rechecks syntax and active local rules. No edits, builds or tests. Always returns verified=false.",
   annotations: { ...annotations, readOnlyHint: !sandboxEnabled },
   inputSchema: z.strictObject({
     findingId: id,

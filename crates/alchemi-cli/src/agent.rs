@@ -1,6 +1,7 @@
 //! One local MCP operation per process. Never send source or raw errors over the bridge.
-use crate::{patch, sandbox::Runner, sources};
+use crate::{patch, rules, sandbox::Runner, sources};
 use alchemi_adapters::{AnalyzerAdapter, WebSyntax};
+use alchemi_compiler::Scanner;
 use alchemi_core::{Config, Finding, Verification, VerifiedPatch, fingerprint};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -31,17 +32,19 @@ enum Request {
     },
 }
 
-fn snapshot(file: &str, text: &str, config: &Config) -> String {
+fn snapshot(file: &str, text: &str, config: &Config, policy: Option<&str>) -> String {
     fingerprint(
         [file, text]
             .into_iter()
             .chain(config.disabled_rules.iter().map(String::as_str))
-            .chain(config.guard_identity().as_deref()),
+            .chain(config.guard_identity().as_deref())
+            .chain(policy),
     )
 }
 
 struct Preview<'a> {
     root: &'a Path,
+    adapter: &'a mut Scanner,
     runner: Option<&'a Runner>,
     config: &'a Config,
 }
@@ -56,6 +59,7 @@ fn preview(
 ) -> Result<Value> {
     let Preview {
         root,
+        adapter,
         runner,
         config,
     } = context;
@@ -65,7 +69,7 @@ fn preview(
         .ok_or("Finding is stale. Run alchemi_check_diff again.")?;
     let candidate = patch::apply(file, source, diff)
         .map_err(|_| "Expected an exact unified diff for this one file with matching context.")?;
-    let after = WebSyntax::default()
+    let after = adapter
         .analyze(file, &candidate.text, config)
         .map_err(|_| "The proposed source did not parse.")?;
     let prior: std::collections::HashSet<_> = before.iter().map(|f| &f.id).collect();
@@ -90,9 +94,9 @@ fn preview(
         "applies":true,"syntaxPassed":true,"findingResolved":resolved,
         "newFindingsIntroduced":new,"remainingFindings":after.len(),
         "verified":false,"buildPassed":null,"testsPassed":null,
-        "limitations":"In-memory syntax and built-in rules only. No build or tests ran. The working tree was not edited."
+        "limitations":"In-memory syntax and active local rules only. No build or tests ran. The working tree was not edited."
     });
-    let Some(runner) = runner else {
+    let Some(runner) = runner.filter(|_| WebSyntax::default().supports(file)) else {
         return Ok(response);
     };
     if !resolved || new > 0 {
@@ -104,7 +108,11 @@ fn preview(
         .verify(root, file, source, &candidate.text, config)
         .map_err(|error| error.message())?;
     // Re-run the triggering rules over the exact bytes that were sent to each container.
-    let rechecked = WebSyntax::default()
+    let mut current = rules::scanner(root).map_err(|_| "Cannot load local rules.")?;
+    if current.policy != adapter.policy {
+        return Err("Local rules changed. Run alchemi_check_diff again.");
+    }
+    let rechecked = current
         .analyze(file, &candidate.text, config)
         .map_err(|_| "Final re-scan failed.")?;
     if !rechecked
@@ -130,13 +138,16 @@ fn preview(
     response["typecheckPassed"] = json!(outcome.typecheck);
     response["testsPassed"] = json!(outcome.tests);
     response["sandboxId"] = json!(outcome.sandbox_id);
-    response["snapshotId"] = json!(outcome.snapshot_id);
+    response["snapshotId"] = json!(match &adapter.policy {
+        Some(id) => fingerprint([outcome.snapshot_id.as_str(), id.as_str()]),
+        None => outcome.snapshot_id,
+    });
     response["imageId"] = json!(runner.image);
     response["diffId"] = json!(fingerprint([diff]));
     response["durationMs"] = json!(outcome.duration_ms);
     response["verified"] = json!(verified);
     response["limitations"] = json!(
-        "Checks cover the selected npm scripts and built-in rules on the captured source snapshot. No edit was applied."
+        "Checks cover the selected npm scripts and active local rules on the captured source snapshot. No edit was applied."
     );
     Ok(response)
 }
@@ -153,7 +164,7 @@ fn handle(root: &Path, request: Request, runner: Option<&Runner>) -> Result<Valu
         return Err("Supply up to 100 repository-relative file paths.");
     }
     let config = sources::config(&root).map_err(|_| "Cannot load .alchemi.toml.")?;
-    let mut adapter = WebSyntax::default();
+    let mut adapter = rules::scanner(&root).map_err(|_| "Cannot load local rules.")?;
     let files = sources::files(&root, Some("HEAD"), &adapter, Default::default())
         .map_err(|_| "Cannot select changes. Check the Git root, HEAD commit and ignore files.")?;
     let mut findings = Vec::new();
@@ -179,12 +190,13 @@ fn handle(root: &Path, request: Request, runner: Option<&Runner>) -> Result<Valu
             ..
         } = &request
         {
-            if snapshot(&file, &source, &config) != *expected {
+            if snapshot(&file, &source, &config, adapter.policy.as_deref()) != *expected {
                 return Err("Source or policy changed. Run alchemi_check_diff again.");
             }
             return preview(
                 Preview {
                     root: &root,
+                    adapter: &mut adapter,
                     runner,
                     config: &config,
                 },
@@ -201,7 +213,7 @@ fn handle(root: &Path, request: Request, runner: Option<&Runner>) -> Result<Valu
         if !rows.is_empty() {
             snapshots.insert(
                 file.clone(),
-                Value::String(snapshot(&file, &source, &config)),
+                Value::String(snapshot(&file, &source, &config, adapter.policy.as_deref())),
             );
         }
         findings.extend(rows);

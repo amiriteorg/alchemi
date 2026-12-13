@@ -7,10 +7,11 @@ mod init;
 mod inspect;
 mod patch;
 mod report;
+mod rules;
 mod sandbox;
 mod sources;
 
-use alchemi_adapters::{AnalyzerAdapter, WebSyntax};
+use alchemi_adapters::AnalyzerAdapter;
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand, ValueEnum};
 use std::{
@@ -31,6 +32,9 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Compile or test local Tree-sitter rules from accepted specialist findings.
+    #[command(subcommand)]
+    Rules(rules::Command),
     /// Review cross-file behavior with exact symbol citations.
     Inspect(inspect::Args),
     /// Update a local SQLite graph of symbols, calls, imports and routes.
@@ -74,7 +78,7 @@ enum Command {
         #[arg(long, value_enum, requires = "sandbox_image")]
         sandbox_backend: Option<crate::sandbox::Backend>,
     },
-    /// Check JavaScript, TypeScript and JSX. Exit 0 clean, 1 findings, 2 incomplete.
+    /// Check web sources and languages selected by installed rules. Exit 0 clean, 1 findings, 2 incomplete.
     Scan {
         /// Directory to scan. In diff mode use the repository root.
         #[arg(default_value = ".")]
@@ -111,6 +115,7 @@ enum Format {
 
 fn run() -> Result<ExitCode> {
     match Cli::parse().command {
+        Command::Rules(cmd) => rules::run(cmd),
         Command::Arena(arena::Command::Run { specialists }) => arena::run(specialists),
         Command::Inspect(args) => inspect::run(args),
         Command::Index(args) => index::run(args),
@@ -177,7 +182,7 @@ fn scan(
         .with_context(|| format!("cannot open {}", path.display()))?;
     anyhow::ensure!(root.is_dir(), "the scan path must be a directory");
     let config = sources::config(&root)?;
-    let mut adapter = WebSyntax::default();
+    let mut adapter = rules::scanner(&root)?;
     let mut findings = Vec::new();
     let analyzers::Loaded {
         local,
@@ -211,6 +216,10 @@ fn scan(
     analyzers.reviews.check_imports(&root, &inputs)?;
     analyzers.check_dependencies(&root, &dependencies)?;
     local.check(&root)?;
+    anyhow::ensure!(
+        adapter.policy == rules::scanner(&root)?.policy,
+        "local rules changed during scan"
+    );
     let mut stdout = io::stdout().lock();
     match format {
         Format::Json => match report_version {

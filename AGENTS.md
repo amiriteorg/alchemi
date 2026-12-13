@@ -10,6 +10,11 @@ MIT OR Apache-2.0. Reviewers, work tracker, supported platform matrix and privac
 ## Repository map and invariants
 
 - `crates/alchemi-core` owns the report types, fingerprinting and configuration.
+- [ADR 0052](docs/decisions/0052-rule-compiler.md) covers `crates/alchemi-compiler`.
+  Keep rule compilation in memory and installation explicit and create-only.
+  Run `cargo test --locked -p alchemi-cli --test rules --test inspect --test scan`
+  and `make check-mcp check-review check-ci check-github-review check-sandbox`.
+  Git comparison must use the same base rules for both snapshots.
 - [ADR 0041](docs/decisions/0041-project-init.md) covers create-only initialization
   and opt-in v2 scan output. Run `cargo test --locked -p alchemi-cli --test init --test scan --test imports`.
   Preserve v1 defaults and keep stack hints independent of execution policy.

@@ -219,3 +219,46 @@ test("route policy changes invalidate previews and suppress literal values", asy
   assert.deepEqual(result.structuredContent.findings.map(f => f.ruleId),
     ["alchemi.security.route-guard", "alchemi.security.credential-literal"]);
 });
+
+test("compile and replay local rules without granting the session install rights", async t => {
+  const { root, git, call } = await project(t, ["--enable-rule-compiler"]);
+  const page = "stock.ts";
+  const code = [
+    "function load(x) { return fetch('PRIVATE_URL'); }",
+    "function first(xs) { for(const x of xs) load(x); }",
+    "function second(xs) { for(const x of xs) load(x); }",
+  ];
+  writeFileSync(join(root,page),code.join("\n")+"\n");
+  const original=git("status","--porcelain").toString();
+  const result=await call("rule_candidates");
+  assert.ok(!result.isError,JSON.stringify(result.content));
+  assert.ok(!JSON.stringify(result).includes("PRIVATE_"));
+  const {snapshotId,findings}=result.structuredContent;
+  assert.equal(findings.length,2);
+  const findingIds=findings.map(f=>f.id);
+  const input={snapshotId,findingIds,target:"treesitter"};
+  const preview=await call("promote_rule",input);
+  assert.ok(!preview.isError,JSON.stringify(preview.content));
+  const rule=preview.structuredContent;
+  assert.equal(rule.installed,false);
+  assert.equal(rule.testsPassed,2);
+  assert.equal(rule.pattern.symbol,"load");
+  assert.ok(!JSON.stringify(preview).includes("PRIVATE_"));
+  assert.equal((await call("promote_rule",{...input,install:true})).isError,true);
+  assert.equal((await call("promote_rule",{...input,findingIds:[findingIds[0],findingIds[0]]})).isError,true);
+  assert.equal(git("status","--porcelain").toString(),original);
+  const binary=fileURLToPath(new URL("../../../target/release/alchemi"+(process.platform==="win32"?".exe":""),import.meta.url));
+  execFileSync(binary,["rules","compile",root,"--snapshot",snapshotId,"--install",...findingIds.flatMap(id=>["--accept",id])]);
+  const repeat="function later(xs) { for(const x of xs) load(x); }";
+  writeFileSync(join(root,page),repeat+"\n");
+  assert.equal((await call("promote_rule",input)).isError,true);
+  const scan=await call("check_diff",{paths:[page]});
+  const [hit]=scan.structuredContent.findings;
+  assert.equal(hit.ruleId,rule.id);
+  const edit={findingId:hit.id,unifiedDiff:"--- a/stock.ts\n+++ b/stock.ts\n@@ -1 +1 @@\n-"+repeat+"\n+function later(xs) { load(xs); }\n"};
+  const after=await call("verify_patch",edit);
+  assert.equal(after.structuredContent.findingResolved,true);
+  assert.equal(after.structuredContent.verified,false);
+  rmSync(join(root,".alchemi","rules",rule.id+".json"));
+  assert.equal((await call("verify_patch",edit)).isError,true);
+});

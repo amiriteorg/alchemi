@@ -2,7 +2,7 @@
 mod base;
 pub mod ci;
 
-use super::{Files, Format, Project, graph, render, review, snapshot, spec, validate_spec_path};
+use super::{Files, Format, Project, graph, render, review, spec, validate_spec_path};
 use crate::{sandbox::Runner, sources};
 use alchemi_adapters::{AnalyzerAdapter, WebSyntax};
 use alchemi_core::{
@@ -196,7 +196,13 @@ fn removed_exports(before: &Files, after: &Files, changed: &[String], issues: &m
     }
 }
 
-fn compare(base_commit: String, before: &Files, after: &Files, budgets: &Budgets) -> Report {
+fn compare(
+    base_commit: String,
+    before: &Files,
+    after: &Files,
+    budgets: &Budgets,
+    rules: &mut alchemi_compiler::Scanner,
+) -> Result<Report> {
     let changed: BTreeSet<_> = before
         .keys()
         .chain(after.keys())
@@ -228,6 +234,20 @@ fn compare(base_commit: String, before: &Files, after: &Files, budgets: &Budgets
         Some(&mut imports),
         &mut new,
     );
+    for (files, issues) in [(before, &mut old), (after, &mut new)] {
+        for (file, source) in files {
+            for finding in rules
+                .local(file, source)
+                .context("cannot apply base rules")?
+            {
+                // Keep shifted sites stable without cancelling a new caller in the same file.
+                let id = finding.id.clone();
+                let mut issue = super::diagnostic(finding);
+                issue.evidence.push_str(&format!(" Site {id}"));
+                issues.push(issue);
+            }
+        }
+    }
     let unparsed = old
         .iter()
         .chain(&new)
@@ -264,7 +284,7 @@ fn compare(base_commit: String, before: &Files, after: &Files, budgets: &Budgets
     findings.sort_by(|a, b| {
         (&a.priority, &a.file, a.line, &a.rule).cmp(&(&b.priority, &b.file, b.line, &b.rule))
     });
-    Report {
+    Ok(Report {
         version: 1,
         base_commit,
         head_commit: None,
@@ -279,7 +299,7 @@ fn compare(base_commit: String, before: &Files, after: &Files, budgets: &Budgets
         existing,
         resolved,
         comparison: None,
-    }
+    })
 }
 
 fn print(r: &Report, format: Format) -> Result<()> {
@@ -438,10 +458,14 @@ fn evaluate(args: Args, nightly: bool) -> Result<(Report, u8)> {
         });
     }
     let assets = project.as_ref().is_some_and(Project::has_journeys);
-    let before = base::load(&root, &id, assets)?;
+    let mut rules = base::policy(&root, &id)?;
+    // Only the static review can add Swift sources. The runtime contract has
+    // its own web/Python snapshot and must never stage Swift files.
+    let swift = project.is_none() && rules.supports("file.swift");
+    let before = base::load(&root, &id, assets, swift)?;
     let after = match &head {
-        Some(sha) => base::load(&root, sha, assets)?,
-        None => base::working_tree(&root, &before, assets)?,
+        Some(sha) => base::load(&root, sha, assets, swift)?,
+        None => base::working_tree(&root, &before, assets, swift)?,
     };
     ensure!(
         !before.is_empty() || !after.is_empty(),
@@ -451,11 +475,11 @@ fn evaluate(args: Args, nightly: bool) -> Result<(Report, u8)> {
     // A nightly inventory includes existing findings. Runtime checks still
     // use real Git inputs for both independent runs of the pinned head.
     let mut report = if nightly {
-        let mut inventory = compare(id, &Files::new(), &after, budgets);
+        let mut inventory = compare(id, &Files::new(), &after, budgets, &mut rules)?;
         inventory.baseline_id = identity(&before);
         inventory
     } else {
-        compare(id, &before, &after, budgets)
+        compare(id, &before, &after, budgets, &mut rules)?
     };
     report.head_commit = head;
     report.target_commit = args.merge_base.then(|| target.clone());
@@ -494,7 +518,7 @@ fn evaluate(args: Args, nightly: bool) -> Result<(Report, u8)> {
         base::resolve(&root, &args.base)? == target
             && resolve_head()? == report.head_commit
             && (report.head_commit.is_some()
-                || base::working_tree(&root, &before, assets)? == after),
+                || base::working_tree(&root, &before, assets, swift)? == after),
         "review inputs changed, rerun on a stable checkout"
     );
     let code = report.decide();

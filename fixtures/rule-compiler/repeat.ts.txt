@@ -1,0 +1,11 @@
+export function refresh(rows) {
+  for (const row of rows) loadStock(row.id);
+}
+
+export function single(row) {
+  loadStock(row.id);
+}
+
+export function different(rows) {
+  for (const row of rows) cache.loadStock(row.id);
+}
