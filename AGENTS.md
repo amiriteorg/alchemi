@@ -19,6 +19,8 @@ MIT OR Apache-2.0. Reviewers, work tracker, supported platform matrix and privac
   configuration selects a local engine and image. Never run candidate scripts on the host.
 - [ADR 0005](docs/decisions/0005-repository-audit.md) covers `alchemi audit`. Keep expected
   answers out of runtime requests. Empty or unexecuted requirements cannot pass.
+- [ADR 0006](docs/decisions/0006-browser-journeys.md) covers browser journeys. Keep project pages
+  inside the isolated runner. Never return user-entered values or raw page text in evidence.
 - `fixtures/` contains intentional findings. Update CLI contract tests with changes to
   [documented output and exit codes](README.md). Never emit an unverified patch.
 - `assets/icon.svg` is used by the README. Keep that relative link valid.
@@ -38,6 +40,8 @@ and run `make check-mcp` for the real stdio client tests. For sandbox changes, u
 `make check-sandbox` with the local socket and immutable image ID documented in the README.
 For audit changes, run `cargo test --locked -p alchemi-cli --test audit` and `make check-audit`
 with the Node and Python images and local engine socket documented in the README.
+For browser changes, run `cargo test --locked -p alchemi-cli --test browser` and `make check-browser`
+with the local browser image, socket and locked MCP dependencies documented in the README.
 CI, broader performance budgets, localization and design system are TBD.
 
 ## Security and operations

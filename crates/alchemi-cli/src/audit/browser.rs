@@ -1,0 +1,288 @@
+use crate::{sandbox::Runner, sources};
+use alchemi_core::{
+    audit::{Issue, Priority, Status},
+    journey::{Impact, Journey, JourneyResult, Violation},
+};
+use anyhow::Result;
+use serde::Deserialize;
+use std::{collections::BTreeMap, fmt::Write, path::Path};
+
+fn binary(file: &str) -> bool {
+    matches!(
+        file.rsplit_once('.').map(|s| s.1),
+        Some("png" | "jpg" | "jpeg" | "webp" | "gif" | "ico" | "avif" | "woff" | "woff2")
+    )
+}
+
+// Extra files only collected when the contract declares a journey.
+pub(super) fn asset(file: &str) -> bool {
+    binary(file) || file.ends_with(".html") || file.ends_with(".css") || file.ends_with(".svg")
+}
+
+pub(super) fn available(file: &str) -> bool {
+    !file.split('/').any(|part| part.starts_with('.'))
+        && (asset(file) || file.ends_with(".js") || file.ends_with(".mjs"))
+}
+
+pub(super) fn read(path: &Path, file: &str) -> Result<String> {
+    if !binary(file) {
+        return sources::read(path);
+    }
+    let bytes = sources::read_bytes(path)?;
+    let mut encoded = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        write!(encoded, "{b:02x}")?;
+    }
+    Ok(encoded)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct Reply {
+    completed_steps: usize,
+    texts: Vec<Option<String>>,
+    load_ms: u32,
+    lcp_ms: Option<u32>,
+    layout_shift: Option<f64>,
+    worst_interaction_ms: Option<u32>,
+    overflow_px: u32,
+    page_errors: u32,
+    blocked_requests: u32,
+    loaded: std::collections::BTreeSet<String>,
+    violations: Vec<Violation>,
+}
+
+type Assets<'a> = BTreeMap<&'a str, &'a str>;
+
+fn collect(j: &Journey, files: &Assets, runner: &Runner) -> Option<Reply> {
+    let request = serde_json::json!({
+        "files":files,"page":j.page,"viewport":j.viewport,"steps":j.steps,
+        "targets":j.expect.iter().map(|e|&e.id).collect::<Vec<_>>(),
+    });
+    let bytes = runner.journey(&request.to_string()).ok()?;
+    let reply: Reply = serde_json::from_slice(&bytes).ok()?;
+    (reply.completed_steps <= j.steps.len()
+        && reply.loaded.contains(&j.page)
+        && reply
+            .loaded
+            .iter()
+            .all(|asset| files.contains_key(asset.as_str()))
+        && reply.texts.len() == j.expect.len()
+        && reply.load_ms <= 10000
+        && reply.lcp_ms.is_none_or(|ms| ms <= 10000)
+        && reply.worst_interaction_ms.is_none_or(|ms| ms <= 10000)
+        && reply.layout_shift.is_none_or(|v| v >= 0.0 && v.is_finite())
+        && reply.violations.len() <= 256
+        && reply.violations.iter().all(|v| {
+            v.nodes > 0
+                && (1..=80).contains(&v.rule.len())
+                && v.rule
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || c == b'-')
+        }))
+    .then_some(reply)
+}
+
+fn normalized(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+pub(super) fn observe(
+    j: &Journey,
+    assets: &Assets,
+    runner: Option<&Runner>,
+    id: &str,
+    number: usize,
+    issues: &mut Vec<Issue>,
+) -> JourneyResult {
+    let mut result = JourneyResult {
+        page: j.page.clone(),
+        viewport: j.viewport,
+        status: Status::Unverified,
+        evidence: String::new(),
+        completed_steps: 0,
+        assertions: j.expect.len(),
+        mismatches: vec![],
+        load_ms: None,
+        lcp_ms: None,
+        max_lcp_ms: j.max_lcp_ms,
+        layout_shift: None,
+        max_layout_shift: j.max_layout_shift,
+        worst_interaction_ms: None,
+        max_load_ms: j.max_load_ms,
+        overflow_px: None,
+        page_errors: None,
+        blocked_requests: None,
+        loaded_assets: None,
+        changed_assets: None,
+        accessibility: None,
+    };
+    if !assets.contains_key(j.page.as_str()) {
+        result.evidence =
+            "Page missing from the snapshot. Check the entry point and ignore rules.".into();
+        return result;
+    }
+    let Some(runner) = runner else {
+        result.evidence =
+            "Supply a local browser image and Docker socket to run this journey.".into();
+        return result;
+    };
+    let Some(reply) = collect(j, assets, runner) else {
+        result.evidence =
+            "Browser unavailable. Check the image, engine, response size and deadline.".into();
+        return result;
+    };
+    result.loaded_assets = Some(reply.loaded.into_iter().collect());
+    result.completed_steps = reply.completed_steps;
+    result.load_ms = Some(reply.load_ms);
+    result.lcp_ms = reply.lcp_ms;
+    result.layout_shift = reply.layout_shift;
+    result.worst_interaction_ms = reply.worst_interaction_ms;
+    result.overflow_px = Some(reply.overflow_px);
+    result.page_errors = Some(reply.page_errors);
+    result.blocked_requests = Some(reply.blocked_requests);
+    let mut failures = vec![];
+    let mut add = |priority: Priority, rule: &str, title: &str, detail: String, action: &str| {
+        if priority == Priority::Blocker {
+            failures.push(detail.clone());
+        }
+        issues.push(Issue {
+            priority,
+            rule: rule.into(),
+            file: j.page.clone(),
+            line: 1,
+            title: title.into(),
+            evidence: format!("{id} journey {number} ({:?}). {detail}", j.viewport),
+            action: action.into(),
+        });
+    };
+    if reply.completed_steps < j.steps.len() {
+        add(
+            Priority::Blocker,
+            "browser.interaction",
+            "A user action could not complete",
+            format!("Step {} failed.", reply.completed_steps + 1),
+            "Check the target ID, visibility, focus and enabled state.",
+        );
+    } else {
+        for (expected, actual) in j.expect.iter().zip(reply.texts) {
+            if actual.as_deref().map(normalized) != Some(normalized(&expected.text)) {
+                result.mismatches.push(expected.id.clone());
+                let detail = if actual.is_some() {
+                    format!("Visible text differs at #{}.", expected.id)
+                } else {
+                    format!("Expected one visible, unobstructed #{}.", expected.id)
+                };
+                add(
+                    Priority::Blocker,
+                    "browser.result",
+                    "The displayed result missed the requirement",
+                    detail,
+                    "Reproduce the journey and check the rendered value and event handler.",
+                );
+            }
+        }
+    }
+    if reply.overflow_px > 0 {
+        add(
+            Priority::Blocker,
+            "browser.overflow",
+            "Content extends beyond the viewport",
+            format!("Horizontal overflow of {} CSS pixels.", reply.overflow_px),
+            "Check the viewport meta tag, fixed widths and wrapping at this screen size.",
+        );
+    }
+    if reply.page_errors > 0 {
+        add(
+            Priority::Blocker,
+            "browser.page-error",
+            "An uncaught error or dialog interrupted the page",
+            format!("{} page errors or dialogs.", reply.page_errors),
+            "Reproduce locally and handle the failing browser operation.",
+        );
+    }
+    if let Some(max) = j.max_load_ms
+        && reply.load_ms > max
+    {
+        add(
+            Priority::Blocker,
+            "budget.page-load",
+            "Page load exceeded its budget",
+            format!("Load took {} ms against {max} ms.", reply.load_ms),
+            "Inspect startup work and remove blocking resources. Repeat under the same CPU limit.",
+        );
+    }
+    if let (Some(ms), Some(limit)) = (reply.lcp_ms, j.max_lcp_ms)
+        && ms > limit
+    {
+        add(
+            Priority::Blocker,
+            "budget.lcp",
+            "Largest contentful paint exceeded its budget",
+            format!("LCP took {ms} ms against {limit} ms."),
+            "Prioritize the main content and defer nonessential startup work.",
+        );
+    }
+    if let (Some(shift), Some(limit)) = (reply.layout_shift, j.max_layout_shift)
+        && shift > limit
+    {
+        add(
+            Priority::Blocker,
+            "budget.layout-shift",
+            "Layout shift exceeded its budget",
+            format!("Observed CLS {shift:.4} against {limit}."),
+            "Reserve space for images, text and asynchronously inserted content.",
+        );
+    }
+    for violation in &reply.violations {
+        let priority = match violation.impact {
+            Impact::Serious | Impact::Critical => Priority::Blocker,
+            _ => Priority::Review,
+        };
+        let action = match violation.rule.as_str() {
+            "label" => "Associate each form field with a visible label.",
+            "button-name" | "link-name" => "Give each control a descriptive accessible name.",
+            "image-alt" => {
+                "Describe informative images and mark decorative images with empty alt text."
+            }
+            "color-contrast" => "Increase the contrast between the text and its background.",
+            _ => {
+                "Inspect this axe rule in the final page state and verify with assistive technology."
+            }
+        };
+        add(
+            priority,
+            &format!("axe.{}", violation.rule),
+            "Accessibility violation in the rendered page",
+            format!(
+                "{} ({:?}) affected {} element(s).",
+                violation.rule, violation.impact, violation.nodes
+            ),
+            action,
+        );
+    }
+    if reply.blocked_requests > 0 {
+        add(
+            Priority::Review,
+            "browser.blocked-request",
+            "Offline snapshot could not satisfy every request",
+            format!("{} requests blocked.", reply.blocked_requests),
+            "Bundle required resources locally and check the asset paths.",
+        );
+    }
+    result.accessibility = Some(reply.violations);
+    if !failures.is_empty() {
+        result.status = Status::Failed;
+        result.evidence = failures.join(" ");
+    } else if j.max_lcp_ms.is_some() && reply.lcp_ms.is_none()
+        || j.max_layout_shift.is_some() && reply.layout_shift.is_none()
+    {
+        result.evidence = "No browser sample for a requested performance budget.".into();
+    } else if reply.blocked_requests > 0 {
+        result.evidence = "Blocked requests left this journey incomplete.".into();
+    } else {
+        result.status = Status::Passed;
+        result.evidence = "Visible results matched. No blocking browser findings.".into();
+    }
+    result
+}

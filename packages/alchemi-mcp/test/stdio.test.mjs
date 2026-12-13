@@ -160,3 +160,20 @@ test("audit checks the full checkout and preserves the diff cache without exposi
   assert.ok(bad.isError);
   assert.ok(!JSON.stringify(bad).includes("PRIVATE_INVALID"));
 });
+
+test("audit preserves browser evidence gaps without returning input values", async t => {
+  const { call, root } = await project(t);
+  writeFileSync(join(root, "index.html"), "<p id='total'>PRIVATE_TEXT</p>");
+  writeFileSync(join(root, "alchemi.audit.json"), JSON.stringify({
+    version: 1, requirements: [{ id: "SALE", title: "Test", journeys: [{
+      page: "index.html", viewport: "mobile", steps: [{action: "fill", id: "amount", value: "PRIVATE_VALUE"}],
+      expect: [{id: "total", text: "PRIVATE_TEXT"}],
+    }] }],
+  }));
+  const result = await call("audit");
+  const journey = result.structuredContent.requirements[0].journeys[0];
+  assert.equal(journey.viewport, "mobile");
+  assert.equal(journey.status, "unverified");
+  assert.equal(journey.accessibility, null);
+  assert.ok(!JSON.stringify(result).includes("PRIVATE_"));
+});

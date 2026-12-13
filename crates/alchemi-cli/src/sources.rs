@@ -13,14 +13,18 @@ use std::{
 const MAX_BYTES: u64 = 2 * 1024 * 1024;
 
 pub fn read(path: &Path) -> Result<String> {
+    String::from_utf8(read_bytes(path)?).context("expected UTF-8")
+}
+
+pub fn read_bytes(path: &Path) -> Result<Vec<u8>> {
     ensure!(
         fs::symlink_metadata(path)?.is_file(),
         "expected a regular file"
     );
-    let mut source = String::new();
+    let mut source = Vec::new();
     fs::File::open(path)?
         .take(MAX_BYTES + 1)
-        .read_to_string(&mut source)?;
+        .read_to_end(&mut source)?;
     ensure!(source.len() as u64 <= MAX_BYTES, "file exceeds 2 MiB limit");
     Ok(source)
 }

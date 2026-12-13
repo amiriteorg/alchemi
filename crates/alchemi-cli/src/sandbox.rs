@@ -201,7 +201,11 @@ impl Runner {
                 "--cap-drop=ALL",
                 "--security-opt=no-new-privileges",
                 "--read-only",
-                "--pids-limit=64",
+                if stage == "browser" {
+                    "--pids-limit=160"
+                } else {
+                    "--pids-limit=64"
+                },
                 "--memory=512m",
                 "--memory-swap=512m",
                 "--cpus=1",
@@ -223,6 +227,7 @@ impl Runner {
             .arg(temp.path().join(stage))
             .arg(&self.image);
         match stage {
+            "browser" => command.args(["-e", include_str!("audit/browser.cjs")]),
             "node" => command.args(["-e", include_str!("audit/case.cjs")]),
             "python" => command.args(["-I", "-B", "-c", include_str!("audit/case.py")]),
             _ => command.args(["-e", include_str!("sandbox.cjs"), stage]),
@@ -250,6 +255,12 @@ impl Runner {
         self.stage(&temp, data, stage)
     }
 
+    pub fn journey(&self, data: &str) -> Result<Vec<u8>> {
+        let (status, bytes) = self.execute(&tempdir()?, data, "browser")?;
+        ensure!(status.success(), "browser unavailable");
+        Ok(bytes)
+    }
+
     pub fn example(
         &self,
         runtime: alchemi_core::audit::Runtime,
@@ -273,7 +284,7 @@ impl Runner {
         stdin.write_all(data.as_bytes())?;
         stdin.rewind()?;
         let mut command = self.stage_command(temp, stage);
-        if matches!(stage, "node" | "python") {
+        if matches!(stage, "node" | "python" | "browser") {
             command.stdout(Stdio::piped());
         }
         let mut child = command.stdin(stdin).spawn()?;
@@ -378,29 +389,35 @@ mod tests {
         let image = format!("sha256:{}", "b".repeat(64));
         let runner = Runner::new(image.clone(), "/tmp/test.sock".into()).unwrap();
         let temp = tempdir().unwrap();
-        let cmd = runner.stage_command(&temp, "test");
-        let args: Vec<_> = cmd.get_args().map(|s| s.to_str().unwrap()).collect();
-        for required in [
-            "--pull=never",
-            "--network=none",
-            "--cap-drop=ALL",
-            "--read-only",
-            "--security-opt=no-new-privileges",
-            "--user=1000:1000",
-            "--rm",
-            "--pids-limit=64",
-            "--memory=512m",
-            "--cpus=1",
-            "--env=npm_config_update_notifier=false",
-            &image,
-        ] {
-            assert!(args.contains(&required), "missing {required}");
+        for stage in ["test", "node", "python", "browser"] {
+            let cmd = runner.stage_command(&temp, stage);
+            let args: Vec<_> = cmd.get_args().map(|s| s.to_str().unwrap()).collect();
+            for required in [
+                "--pull=never",
+                "--network=none",
+                "--cap-drop=ALL",
+                "--read-only",
+                "--security-opt=no-new-privileges",
+                "--user=1000:1000",
+                "--rm",
+                if stage == "browser" {
+                    "--pids-limit=160"
+                } else {
+                    "--pids-limit=64"
+                },
+                "--memory=512m",
+                "--cpus=1",
+                "--env=npm_config_update_notifier=false",
+                &image,
+            ] {
+                assert!(args.contains(&required), "missing {required}");
+            }
+            assert!(!args.iter().any(|a| {
+                ["-v", "--volume", "--mount", "--privileged", "--device"]
+                    .iter()
+                    .any(|flag| a.starts_with(flag))
+            }));
         }
-        assert!(!args.iter().any(|a| {
-            ["-v", "--volume", "--mount", "--privileged", "--device"]
-                .iter()
-                .any(|flag| a.starts_with(flag))
-        }));
     }
 
     #[test]

@@ -90,6 +90,46 @@ The audit intentionally exits **1**. The project build and tests pass. Finding `
 - Optional source budgets apply to non-test modules. Bytes cover web and Python sources. Function line limits and syntax review cover web sources only. Import paths from tests indicate potential coverage. Aliases, computed imports and dynamic execution can escape this analysis. `--diff REV` adds changed files, dependent modules and affected tests to the full audit, including references to deleted files.
 - Combine audit with the same [report imports](#combine-existing-reports) and [trusted TypeScript compiler](#typescript-diagnostics) as scan. Review which external tools were selected. Imported results can be stale.
 
+### Check behavior in a browser
+
+The [ticket counter](fixtures/audit-browser) gets the price right when called as a function. Its form still shows the initial total after the customer changes the quantity. On a phone, the page also extends 130 CSS pixels past the viewport. The [example contract](fixtures/audit-browser/alchemi.audit.json) checks all three behaviors.
+
+Build the optional local browser image with an empty build context. The build downloads Chromium, fonts, Playwright Core and axe-core. Audit runs use the local image ID with networking off. Use the same Docker socket as above.
+
+```sh
+docker build -t alchemi-browser:local - < tools/browser.Dockerfile
+export ALCHEMI_BROWSER_IMAGE="$(docker image inspect --format '{{.Id}}' alchemi-browser:local)"
+./target/release/alchemi audit fixtures/audit-browser \
+  --docker-socket "$ALCHEMI_DOCKER_SOCKET" --sandbox-image "$ALCHEMI_BROWSER_IMAGE" \
+  --format html > ticket-audit.html
+```
+
+This example exits **1**. Open the report locally. Expand the loaded assets to see which JavaScript, HTML and CSS contributed to each result. With `--diff HEAD` at a Git root, each executed journey also identifies the changed assets it loaded.
+
+For a static site, point `audit` at the directory containing the rendered HTML and use `--spec` with an independent JSON contract. For a framework site, supply an already built directory. The audit never starts a development server. Add a `journeys` array to any Node requirement, alongside or instead of `cases`. A single journey looks like this.
+
+```json
+{
+  "page": "index.html",
+  "viewport": "mobile",
+  "steps": [
+    {"action": "fill", "id": "quantity", "value": "3"},
+    {"action": "press", "key": "Enter"},
+    {"action": "waitFor", "id": "amount"}
+  ],
+  "expect": [{"id": "amount", "text": "$36"}],
+  "maxLoadMs": 1500,
+  "maxLcpMs": 2000,
+  "maxLayoutShift": 0.1
+}
+```
+
+- Choose `desktop` (1440 × 900) or `mobile` (390 × 844 with touch emulation). Each journey gets fresh Chromium state. Use `fill`, `click`, `press` or `waitFor`. For example, `{"action":"click","id":"calculate"}` clicks a visible, enabled control. Supported keys are Enter, Tab, Space, Escape and the four arrow keys. Use a distinct ready element with `waitFor` for asynchronous updates.
+- Supply 1–8 visible text assertions and up to 16 steps. IDs refer to the HTML `id` attribute. Text comparisons collapse whitespace. An invisible, covered, missing or duplicate target cannot pass. Alchemi reports mismatched IDs and omits the page text and form values.
+- The audit checks for horizontal overflow, uncaught errors, dialogs and serious or critical axe violations. Lower severity violations are review items. Automated checks cover part of accessibility. Verify keyboard usability and assistive technology separately.
+- Timing budgets are optional. `maxLoadMs` measures entry navigation through load. `maxLcpMs` and `maxLayoutShift` check largest contentful paint and cumulative layout shift observed in the final document. These are brief lab samples. Missing required measurements and blocked requests leave a journey unverified unless a failure already takes precedence.
+- Use only local static resources. Remote services, other origins and arbitrary code in steps are unsupported. A journey with no browser image stays unverified. For MCP, use the same image with the startup `--audit-spec` and `--docker-socket` options. See [browser runtime and trust boundaries](docs/decisions/0006-browser-journeys.md).
+
 ### Interpret an audit
 
 | Exit | Verdict | Meaning |
@@ -248,9 +288,10 @@ make check-mcp          # build and exercise the server with an SDK client
 docker pull python:3.13-alpine
 export ALCHEMI_PYTHON_IMAGE="$(docker image inspect --format '{{.Id}}' python:3.13-alpine)"
 make check-audit        # exercise Node and Python examples in Docker
+make check-browser      # with ALCHEMI_BROWSER_IMAGE and locked MCP dependencies installed
 ```
 
-See the [architecture decision](docs/decisions/0001-local-scan.md) and [fixture tests](crates/alchemi-cli/tests/scan.rs). The [external diagnostics decision](docs/decisions/0002-external-diagnostics.md) describes the trust boundaries. Browser-based UX checks are planned.
+See the [architecture decision](docs/decisions/0001-local-scan.md) and [fixture tests](crates/alchemi-cli/tests/scan.rs). The [external diagnostics decision](docs/decisions/0002-external-diagnostics.md) describes the trust boundaries. See [browser journeys](#check-behavior-in-a-browser) for isolated end-to-end testing.
 
 ## License
 

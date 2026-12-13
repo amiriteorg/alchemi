@@ -92,6 +92,7 @@ fn extract(text: &str) -> Contract {
                 id: format!("REQ-{:03}", requirements.len() + 1),
                 title: title.into(),
                 cases: vec![],
+                journeys: vec![],
             });
         }
     }
@@ -132,6 +133,15 @@ fn validate(contract: &Contract) -> Result<()> {
                 && !req.title.chars().any(char::is_control),
             "invalid requirement title"
         );
+        for journey in &req.journeys {
+            count += 1;
+            ensure!(count <= 32, "limit of 32 cases and journeys exceeded");
+            ensure!(
+                contract.runtime == Runtime::Node,
+                "browser journeys require the Node runtime"
+            );
+            validate_journey(journey)?;
+        }
         for case in &req.cases {
             count += 1;
             ensure!(count <= 32, "limit of 32 cases exceeded");
@@ -165,6 +175,54 @@ fn validate(contract: &Contract) -> Result<()> {
                 "case exceeds 16 KiB"
             );
         }
+    }
+    Ok(())
+}
+
+fn validate_journey(journey: &alchemi_core::journey::Journey) -> Result<()> {
+    use alchemi_core::journey::Step;
+    let page = &journey.page;
+    ensure!(
+        sources::valid_relative_path(page)
+            && page.ends_with(".html")
+            && !page.split('/').any(|s| s.starts_with('.')),
+        "expected a local HTML entry point"
+    );
+    ensure!(
+        journey.steps.len() <= 16 && (1..=8).contains(&journey.expect.len()),
+        "a journey requires 1–8 assertions and at most 16 steps"
+    );
+    ensure!(
+        journey.max_load_ms != Some(0)
+            && journey.max_lcp_ms != Some(0)
+            && journey
+                .max_layout_shift
+                .is_none_or(|v| v.is_finite() && v >= 0.)
+            && serde_json::to_vec(journey)?.len() <= 16384,
+        "invalid journey budget or size"
+    );
+    let valid = |id: &str| {
+        (1..=128).contains(&id.len())
+            && id
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"-_:.".contains(&c))
+    };
+    for step in &journey.steps {
+        let id = match step {
+            Step::Press { .. } => continue,
+            Step::Click { id } | Step::WaitFor { id } | Step::Fill { id, .. } => id,
+        };
+        ensure!(valid(id), "invalid step target ID");
+    }
+    let mut ids = HashSet::new();
+    for assertion in &journey.expect {
+        ensure!(
+            valid(&assertion.id)
+                && ids.insert(&assertion.id)
+                && !assertion.text.trim().is_empty()
+                && assertion.text.len() <= 2048,
+            "invalid or duplicate visible text assertion"
+        );
     }
     Ok(())
 }

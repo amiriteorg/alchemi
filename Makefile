@@ -29,3 +29,8 @@ check-sandbox: build-mcp
 .PHONY: check-audit
 check-audit:
 	"$(CARGO)" test --locked -p alchemi-cli --test audit -- --ignored
+
+.PHONY: check-browser
+check-browser: build-mcp
+	"$(CARGO)" test --locked -p alchemi-cli --test browser -- --ignored --test-threads=1
+	node --test packages/alchemi-mcp/test/browser.mjs

@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Ticket counter</title>
+  <link rel="stylesheet" href="style.css">
+  <script type="module" src="checkout.mjs"></script>
+</head>
+<body>
+  <main>
+    <h1>Ticket counter</h1>
+    <p>Admission is $12 per person.</p>
+    <form id="order">
+      <label for="quantity">Tickets</label>
+      <input id="quantity" type="number" min="1" value="1" required>
+      <button id="calculate">Calculate total</button>
+    </form>
+    <p>Total <output id="amount" for="quantity">$12</output></p>
+  </main>
+</body>
+</html>

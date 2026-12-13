@@ -43,14 +43,14 @@ article,details{margin:10px 0;border:1px solid var(--line);border-radius:11px;ba
 summary{cursor:pointer;list-style:none}
 summary::-webkit-details-marker{display:none}
 summary:after{content:"+";font:22px/1 monospace;color:var(--quiet)}
-details[open] summary:after{content:"−"}
+details[open]>summary:after{content:"−"}
 .item{align-items:flex-start}
 .item>:nth-child(2){flex:1;min-width:0}
 .tag{display:inline-block;font-size:11px;letter-spacing:.5px;text-transform:uppercase;font-weight:650;border-radius:5px;padding:4px 8px;white-space:nowrap;color:#80560e;background:#fff2ce}
 .tag.passed{color:var(--green);background:#dff3e7}
 .tag.failed,.tag.blocker{color:var(--red);background:#ffebe5}
 .case{border-top:1px solid var(--line);margin-top:16px;padding-top:16px}
-.case.failed p{color:var(--red);font-weight:550}
+.case.failed>p:not(.mono){color:var(--red);font-weight:550}
 .checks{display:grid;grid-template-columns:repeat(auto-fit,minmax(225px,1fr));gap:12px}
 .checks article{margin:0}
 .row{flex-wrap:wrap;justify-content:space-between}
@@ -110,7 +110,10 @@ const reasons = [
 ].filter(Boolean);
 byId("verdict").textContent = ["Audit "+report.verdict,...reasons].join("  ·  ");
 byId("project").textContent = project;
-byId("scope").textContent = [count(summary.sourceFiles,"source file"),count(summary.testFiles,"test file"),count(issues.length,"finding")].join("  ·  ");
+const scope=[count(summary.sourceFiles,"code module"),count(summary.testFiles,"test file")];
+if(summary.browserAssets!==undefined) scope.push(count(summary.browserAssets,"browser asset"));
+scope.push(count(issues.length,"finding"));
+byId("scope").textContent=scope.join("  ·  ");
 byId("origin").textContent = contract + " contract / " + runtime + (image ? " / " + image.slice(0,19) : " / static only");
 for (const status of ["passed","failed","unverified"]) {
   const stat = el("div", undefined, "stat " + status);
@@ -130,14 +133,43 @@ function line(parent, state, title, caption) {
 function claim(r) {
   const box=el("details");
   box.open = r.status !== "passed";
-  box.append(line("summary",r.status,r.title,r.id+"  /  "+count(r.cases.length,"example")));
-  if(!r.cases.length) box.append(hint("Add a case with a module, export, arguments and expected result."));
+  const journeys=r.journeys||[];
+  const totals=[r.id];
+  if(r.cases.length) totals.push(count(r.cases.length,"example"));
+  if(journeys.length) totals.push(count(journeys.length,"browser journey"));
+  box.append(line("summary",r.status,r.title,totals.join("  /  ")));
+  if(!r.cases.length && !journeys.length) box.append(hint("Add a function example or browser journey to verify this requirement."));
   r.cases.forEach((c,i)=>{
     const row=el("div",undefined,"case "+c.status);
     const top=el("div",null,"row");
     top.append(el("code","#"+(i+1)+"  "+c.module+" / "+c.export),tag(c.status));
     row.append(top,el("p",c.evidence));
     if(c.samples) row.append(el("small",c.medianMs.toFixed(3)+" ms median · "+count(c.samples,"sample")+(c.maxMedianMs ? " · limit "+c.maxMedianMs+" ms" : "")));
+    box.append(row);
+  });
+  journeys.forEach((j,i)=>{
+    const row=el("div",undefined,"case "+j.status);
+    const top=el("div",null,"row");
+    const viewport=j.viewport==="desktop"?"Desktop · 1440 × 900":"Mobile · 390 × 844";
+    top.append(el("code","Journey "+(i+1)+"  /  "+j.page+"  /  "+viewport),tag(j.status));
+    row.append(top,el("p",j.evidence));
+    if(j.loadMs!==null){
+      const metrics=[
+        j.loadMs+" ms load"+(j.maxLoadMs?" (limit "+j.maxLoadMs+" ms)":""),
+        j.overflowPx+" px overflow",count(j.completedSteps,"completed step"),
+        count(j.accessibility.length,"axe violation"),count(j.blockedRequests,"blocked request"),
+      ];
+      if(j.lcpMs!==null) metrics.push(j.lcpMs+" ms LCP");
+      if(j.layoutShift!==null) metrics.push(j.layoutShift.toFixed(3)+" CLS");
+      if(j.worstInteractionMs!==null) metrics.push(j.worstInteractionMs+" ms slowest interaction");
+      row.append(el("small",metrics.join("  ·  ")));
+      if(j.changedAssets?.length) row.append(el("p","Changed assets loaded · "+j.changedAssets.join(", "),"mono"));
+      if(j.loadedAssets?.length) {
+        const list=el("details");
+        list.append(el("summary",count(j.loadedAssets.length,"loaded asset"),"row"),el("p",j.loadedAssets.join(", "),"mono"));
+        row.append(list);
+      }
+    }
     box.append(row);
   });
   return box;

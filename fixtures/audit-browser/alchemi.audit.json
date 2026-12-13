@@ -1,0 +1,32 @@
+{
+  "version": 1,
+  "requirements": [
+    {
+      "id": "TICKETS",
+      "title": "Three tickets at $12 each cost $36",
+      "cases": [
+        {"module":"price.mjs","export":"total","args":[3],"expect":36}
+      ],
+      "journeys": [
+        {
+          "page": "index.html",
+          "viewport": "desktop",
+          "steps": [
+            {"action":"fill","id":"quantity","value":"3"},
+            {"action":"click","id":"calculate"}
+          ],
+          "expect": [{"id":"amount","text":"$36"}]
+        },
+        {
+          "page": "index.html",
+          "viewport": "mobile",
+          "steps": [
+            {"action":"fill","id":"quantity","value":"3"},
+            {"action":"press","key":"Enter"}
+          ],
+          "expect": [{"id":"amount","text":"$36"}]
+        }
+      ]
+    }
+  ]
+}

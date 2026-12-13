@@ -44,11 +44,18 @@ fn text(out: &mut impl Write, a: &Audit) -> io::Result<()> {
     writeln!(
         out,
         "{}   {}   {} contract   {:?} runtime",
-        count(s.source_files, "source file"),
+        count(s.source_files, "code module"),
         count(s.test_files, "test file"),
         a.contract,
         a.runtime
     )?;
+    if let Some(assets) = s.browser_assets {
+        writeln!(
+            out,
+            "{} available in the snapshot",
+            count(assets, "browser asset")
+        )?;
+    }
     let tools = if a.external_analyzers.is_empty() {
         "none".into()
     } else {
@@ -63,10 +70,10 @@ fn text(out: &mut impl Write, a: &Audit) -> io::Result<()> {
     }
     for r in &a.requirements {
         writeln!(out, "\n{:?}  {}  {}", r.status, r.id, r.title)?;
-        if r.cases.is_empty() {
+        if r.cases.is_empty() && r.journeys.is_empty() {
             writeln!(
                 out,
-                "  Add an example with module, export, args and expect."
+                "  Add a function example or browser journey to verify this requirement."
             )?;
         }
         for (i, c) in r.cases.iter().enumerate() {
@@ -83,6 +90,41 @@ fn text(out: &mut impl Write, a: &Audit) -> io::Result<()> {
                 write!(out, "  {ms:.3} ms (n={})", c.samples)?;
             }
             writeln!(out)?;
+        }
+        for (index, j) in r.journeys.iter().enumerate() {
+            writeln!(
+                out,
+                "  Journey {}  {} / {:?}   {:?}   {}",
+                index + 1,
+                j.page,
+                j.viewport,
+                j.status,
+                j.evidence
+            )?;
+            if let (Some(load), Some(overflow), Some(axe)) =
+                (j.load_ms, j.overflow_px, &j.accessibility)
+            {
+                writeln!(
+                    out,
+                    "    {load} ms to load   {overflow} px overflow   {}   {}",
+                    count(j.completed_steps, "step"),
+                    count(axe.len(), "axe violation")
+                )?;
+                if let Some(ms) = j.lcp_ms {
+                    writeln!(out, "    LCP {ms} ms")?;
+                }
+                if let Some(shift) = j.layout_shift {
+                    writeln!(out, "    CLS {shift:.4}")?;
+                }
+                if let Some(ms) = j.worst_interaction_ms {
+                    writeln!(out, "    Slowest recorded interaction {ms} ms")?;
+                }
+                if let Some(files) = &j.changed_assets
+                    && !files.is_empty()
+                {
+                    writeln!(out, "    Loaded changed assets {files:?}")?;
+                }
+            }
         }
     }
     for check in &a.checks {

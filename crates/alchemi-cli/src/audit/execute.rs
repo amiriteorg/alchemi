@@ -1,4 +1,4 @@
-use super::spec::Contract;
+use super::{browser, spec::Contract};
 use crate::sandbox::Runner;
 use alchemi_core::audit::{Case, Check, Claim, Observation, Runtime, Status};
 use anyhow::{Result, ensure};
@@ -37,7 +37,7 @@ fn matches_value(a: &Value, b: &Value) -> bool {
 fn observe(
     runtime: Runtime,
     case: &Case<Value>,
-    files: &Files,
+    files: &BTreeMap<&str, &str>,
     runner: Option<&Runner>,
 ) -> Observation {
     let mut result = Observation {
@@ -49,7 +49,7 @@ fn observe(
         median_ms: None,
         max_median_ms: case.max_median_ms,
     };
-    if !files.contains_key(&case.module) {
+    if !files.contains_key(case.module.as_str()) {
         result.evidence =
             "Module absent from the source snapshot. Check its path and ignore rules.".into();
         return result;
@@ -114,22 +114,36 @@ pub fn run(
     spec: &Contract,
     all: &Files,
     runner: Option<&Runner>,
+    issues: &mut Vec<alchemi_core::audit::Issue>,
 ) -> Result<(Vec<Check>, Vec<Claim>)> {
-    let files: Files = all
+    let selected: BTreeMap<_, _> = all
         .iter()
         .filter(|(path, _)| {
             !path.split('/').any(|p| p.starts_with('.'))
                 && path.ends_with(".py") == (spec.runtime == Runtime::Python)
         })
-        .map(|(k, v)| (k.clone(), v.clone()))
+        .map(|(k, v)| (k.as_str(), v.as_str()))
         .collect();
     if runner.is_some() {
         ensure!(
-            files.len() <= 1000
-                && files.iter().map(|(k, v)| k.len() + v.len()).sum::<usize>() <= 8 * 1024 * 1024,
+            selected.len() <= 1000
+                && selected
+                    .iter()
+                    .map(|(k, v)| k.len() + v.len())
+                    .sum::<usize>()
+                    <= 8 * 1024 * 1024,
             "sandbox limit exceeded (1000 files or 8 MiB)"
         );
     }
+    let assets = selected
+        .iter()
+        .filter(|(k, _)| browser::available(k))
+        .map(|(&k, &v)| (k, v))
+        .collect();
+    let files: BTreeMap<_, _> = selected
+        .into_iter()
+        .filter(|(k, _)| !browser::asset(k))
+        .collect();
     let mut checks = vec![];
     if let Some(manifest) = files.get("package.json") {
         let package: Value = serde_json::from_str(manifest)
@@ -184,10 +198,24 @@ pub fn run(
             .iter()
             .map(|case| observe(spec.runtime, case, &files, runner))
             .collect();
+        let journeys: Vec<_> = req
+            .journeys
+            .iter()
+            .enumerate()
+            .map(|(index, journey)| {
+                browser::observe(journey, &assets, runner, &req.id, index + 1, issues)
+            })
+            .collect();
         requirements.push(Claim {
             id: req.id.clone(),
             title: req.title.clone(),
-            status: Status::combine(cases.iter().map(|case| case.status)),
+            status: Status::combine(
+                cases
+                    .iter()
+                    .map(|case| case.status)
+                    .chain(journeys.iter().map(|j| j.status)),
+            ),
+            journeys,
             cases,
         });
     }

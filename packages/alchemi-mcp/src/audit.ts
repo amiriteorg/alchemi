@@ -10,6 +10,19 @@ const observation = z.object({
   medianMs: z.number().nullable(), maxMedianMs: z.number().nullable(),
 });
 
+const journey = z.object({
+  page: path, viewport: z.enum(["mobile", "desktop"]), status, evidence: z.string(),
+  completedSteps: count, assertions: count, mismatches: z.array(z.string()).max(8),
+  loadMs: count.nullable(), maxLoadMs: count.nullable(), overflowPx: count.nullable(),
+  lcpMs: count.nullable(), maxLcpMs: count.nullable(), worstInteractionMs: count.nullable(),
+  layoutShift: z.number().nonnegative().nullable(), maxLayoutShift: z.number().nonnegative().nullable(),
+  pageErrors: count.nullable(), blockedRequests: count.nullable(),
+  loadedAssets: z.array(path).max(1000).nullable(), changedAssets: z.array(path).max(1000).optional(),
+  accessibility: z.array(z.object({
+    rule: z.string(), impact: z.enum(["minor", "moderate", "serious", "critical"]), nodes: count,
+  })).max(256).nullable(),
+});
+
 export const auditReport = z.object({
   version: z.literal(1),
   snapshotId: z.string().regex(/^[a-f0-9]{64}$/),
@@ -17,10 +30,10 @@ export const auditReport = z.object({
   runtime: z.enum(["node", "python"]),
   image: z.string().regex(/^sha256:[a-f0-9]{64}$/).nullable(),
   contract: z.enum(["draft", "repository", "external"]),
-  summary: z.object({ sourceFiles: count, testFiles: count, passed: count, failed: count,
+  summary: z.object({ sourceFiles: count, testFiles: count, browserAssets: count.optional(), passed: count, failed: count,
     unverified: count, blockers: count }),
   requirements: z.array(z.object({
-    id: z.string(), status, cases: z.array(observation).max(32),
+    id: z.string(), status, cases: z.array(observation).max(32), journeys: z.array(journey).max(32).optional(),
   })).max(100),
   checks: z.array(z.object({ name: z.enum(["build", "typecheck", "test"]), status, evidence: z.string() })).max(3),
   issues: z.array(z.object({

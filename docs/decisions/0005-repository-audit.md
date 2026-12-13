@@ -23,7 +23,7 @@ can suggest where to add a regression test. It cannot establish runtime coverage
 - Use a stable checkout and a trusted Git configuration, Docker client, engine and image.
   Imported reports are supplied evidence. Their freshness and completeness are outside this
   decision. Explicit TypeScript checks retain the host trust requirements of ADR 0002.
-- A contract supports 100 requirements, 32 cases in total, 16 KiB per serialized case, and
+- A contract supports 100 requirements, 32 cases and [browser journeys](0006-browser-journeys.md) combined, 16 KiB per serialized case, and
   2 MiB per file. Unknown contract fields and duplicate IDs are errors. No arbitrary command
   field exists. The audit reads at most 20,000 selected source and configuration files
   totaling 64 MiB. It uses the scan ignore policy and skips symlinks.

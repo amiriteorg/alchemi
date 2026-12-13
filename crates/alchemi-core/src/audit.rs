@@ -27,6 +27,8 @@ pub struct Requirement<T> {
     pub title: String,
     #[serde(default)]
     pub cases: Vec<Case<T>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub journeys: Vec<crate::journey::Journey>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -91,6 +93,8 @@ pub struct Claim {
     pub title: String,
     pub status: Status,
     pub cases: Vec<Observation>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub journeys: Vec<crate::journey::JourneyResult>,
 }
 
 #[derive(Serialize)]
@@ -140,6 +144,8 @@ pub struct Module {
 #[serde(rename_all = "camelCase")]
 pub struct Summary {
     pub source_files: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub browser_assets: Option<usize>,
     pub test_files: usize,
     pub passed: usize,
     pub failed: usize,

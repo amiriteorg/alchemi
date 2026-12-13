@@ -1,3 +1,4 @@
+mod browser;
 mod execute;
 mod graph;
 mod render;
@@ -49,12 +50,13 @@ enum Format {
     Html,
 }
 
-fn snapshot(root: &Path, paths: &[String]) -> Result<Files> {
+fn snapshot(root: &Path, paths: &[String], browser: bool) -> Result<Files> {
     let adapter = WebSyntax::default();
     let mut files = Files::new();
     let mut size = 0;
     for path in paths {
-        if !adapter.supports(path)
+        if !(browser && browser::asset(path))
+            && !adapter.supports(path)
             && !path.ends_with(".py")
             && !matches!(path.as_str(), "package.json" | "tsconfig.json")
         {
@@ -64,8 +66,8 @@ fn snapshot(root: &Path, paths: &[String]) -> Result<Files> {
             sources::valid_relative_path(path),
             "unsupported source path"
         );
-        let text =
-            sources::read(&root.join(path)).with_context(|| format!("cannot read {path:?}"))?;
+        let text = browser::read(&root.join(path), path)
+            .with_context(|| format!("cannot read {path:?}"))?;
         size += text.len() + path.len();
         ensure!(
             size <= 64 * 1024 * 1024 && files.len() < 20000,
@@ -119,7 +121,7 @@ fn review(
         });
     }
     for (file, text) in files {
-        if file.ends_with(".json") {
+        if file.ends_with(".json") || browser::asset(file) {
             continue;
         }
         let test = graph::test_path(file);
@@ -216,6 +218,7 @@ pub fn run(args: Args) -> Result<ExitCode> {
         let path = relative.to_string_lossy();
         ensure!(
             !WebSyntax::default().supports(&path)
+                && !browser::asset(&path)
                 && !path.ends_with(".py")
                 && !matches!(path.as_ref(), "package.json" | "tsconfig.json"),
             "keep the contract separate from runtime inputs"
@@ -233,7 +236,8 @@ pub fn run(args: Args) -> Result<ExitCode> {
         .transpose()?;
     let config = sources::config(&root)?;
     let paths = sources::inventory(&root)?;
-    let files = snapshot(&root, &paths)?;
+    let has_journeys = spec.requirements.iter().any(|r| !r.journeys.is_empty());
+    let files = snapshot(&root, &paths, has_journeys)?;
     let changed = args
         .diff
         .as_deref()
@@ -262,16 +266,29 @@ pub fn run(args: Args) -> Result<ExitCode> {
         .into_iter()
         .chain(files.iter().flat_map(|(k, v)| [k.as_str(), v.as_str()])),
     );
-    let (checks, requirements) = execute::run(&spec, &files, runner.as_ref())?;
+    let (checks, mut requirements) = execute::run(&spec, &files, runner.as_ref(), &mut issues)?;
     if runner.is_some() {
         let (current, origin) = load()?;
         ensure!(
             contract == origin
                 && serde_json::to_string(&current)? == spec_text
                 && sources::config(&root)?.disabled_rules == config.disabled_rules
-                && snapshot(&root, &sources::inventory(&root)?)? == files,
+                && snapshot(&root, &sources::inventory(&root)?, has_journeys)? == files,
             "inputs changed during audit, rerun on a stable checkout"
         );
+    }
+    if let Some(changes) = &impact {
+        for journey in requirements.iter_mut().flat_map(|r| &mut r.journeys) {
+            if let Some(files) = &journey.loaded_assets {
+                journey.changed_assets = Some(
+                    files
+                        .iter()
+                        .filter(|file| changes.changed.binary_search(file).is_ok())
+                        .cloned()
+                        .collect(),
+                );
+            }
+        }
     }
     if checks
         .iter()
@@ -312,6 +329,8 @@ pub fn run(args: Args) -> Result<ExitCode> {
     let test_files = modules.iter().filter(|m| m.test).count();
     let summary = Summary {
         source_files: modules.len() - test_files,
+        browser_assets: has_journeys
+            .then(|| files.keys().filter(|path| browser::available(path)).count()),
         test_files,
         passed: count(Status::Passed),
         failed: count(Status::Failed),

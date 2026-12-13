@@ -1,0 +1,6 @@
+body { margin: 0; background: #f5f2ea; color: #182b26; font: 1.1rem/1.5 system-ui, sans-serif; }
+main { width: 520px; margin: 10vh auto; }
+form { display: grid; gap: .75rem; }
+input, button { font: inherit; padding: .65rem; border: 1px solid #24463b; border-radius: .4rem; }
+button { background: #24463b; color: white; }
+output { font-weight: 700; }
