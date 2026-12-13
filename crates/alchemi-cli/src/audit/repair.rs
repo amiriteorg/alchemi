@@ -1,5 +1,7 @@
 //! Evaluate bounded changes in memory. All runtime work goes through the audit runner.
-use super::{Files, Project, edits, graph, snapshot, spec, validate_spec_path};
+use super::{
+    Files, Project, edits, graph, snapshot, spec, suggestions::Selection, validate_spec_path,
+};
 use crate::{sandbox::Runner, sources};
 use alchemi_adapters::{
     AnalyzerAdapter, WebSyntax,
@@ -8,7 +10,7 @@ use alchemi_adapters::{
 use alchemi_core::{
     audit::{Audit, Status},
     journey::{Step, Viewport},
-    repair::{Attempt, Report, Run, VerifiedRepair},
+    repair::{Attempt, Contribution, Control, Omission, Report, Run, VerifiedRepair},
 };
 use anyhow::{Context, Result, ensure};
 use clap::ValueEnum;
@@ -34,9 +36,9 @@ pub struct Args {
     /// Verify a unified diff from a file or stdin (-). Omit to generate targeted repairs.
     #[arg(long)]
     patch: Option<PathBuf>,
-    /// Verify one explicit GitHub suggestion against a pinned review and audit.
+    /// Verify a pinned GitHub suggestion. Repeat to test up to four together.
     #[arg(long, value_name="COMMENT_ID",requires_all=["github_reviews","review_id","snapshot"],conflicts_with="patch")]
-    suggestion: Option<u64>,
+    suggestion: Vec<u64>,
     #[command(flatten)]
     reviews: crate::analyzers::Reviews,
     /// Require the snapshot ID from a previous audit with the same image and contract.
@@ -250,10 +252,61 @@ fn evaluate(project: &Project, original: &Files, files: &Files) -> Result<Audit>
     Ok(report)
 }
 
+fn check_contributions(
+    project: &Project,
+    original: &Files,
+    selected: &Selection,
+    before: &Audit,
+    report: &mut Report,
+) -> Result<bool> {
+    report.original_mismatches = alchemi_core::challenge::Evidence::collect(before).mismatches;
+    let candidate = &report.attempts[0].candidate.snapshot_id;
+    let mut snapshots =
+        std::collections::BTreeSet::from([candidate.clone(), before.snapshot_id.clone()]);
+    for item in &selected.items {
+        let changes = selected.compose(original, Some(&item.comment_id))?;
+        let mut files = original.clone();
+        files.extend(changes);
+        ensure!(
+            snapshots.insert(project.snapshot_id(&files)?),
+            "indistinguishable suggestion controls"
+        );
+        let run = || -> Result<Control> {
+            let audit = evaluate(project, original, &files)?;
+            Ok(Control::collect(&report.baseline, &audit))
+        };
+        report.omissions.push(Omission::assess(
+            item.comment_id.clone(),
+            [run()?, run()?],
+            &report.original_mismatches,
+        ));
+    }
+    if report
+        .omissions
+        .iter()
+        .any(|o| o.status == Contribution::Inconclusive)
+    {
+        report.verdict = "incomplete";
+        report.reason =
+            "At least one omission did not give reliable evidence. No patch is available.";
+    } else if report
+        .omissions
+        .iter()
+        .any(|o| o.status == Contribution::Unnecessary)
+    {
+        report.reason =
+            "The audit still passed twice without at least one edit. Retry with fewer suggestions.";
+    } else {
+        return Ok(true);
+    }
+    Ok(false)
+}
+
 fn verify(
     project: &Project,
     original: &Files,
     submitted: Option<Files>,
+    selection: Option<&Selection>,
 ) -> Result<(Report, Option<VerifiedRepair>)> {
     let before = evaluate(project, original, original)?;
     let mut report = Report {
@@ -261,6 +314,9 @@ fn verify(
         image: before.image.clone().context("missing image")?,
         submission_id: None,
         suggestion: None,
+        suggestions: vec![],
+        original_mismatches: vec![],
+        omissions: vec![],
         review_id: None,
         baseline: Run::from_audit(&before),
         mode: if submitted.is_some() {
@@ -318,10 +374,18 @@ fn verify(
                     attempt.reason = "The confirmation lost coverage of a changed file.";
                 } else if let Some(verified) = attempt.confirm(&before, &repeat, diff) {
                     report.attempts.push(attempt);
+                    if let Some(set) = selection.filter(|s| s.items.len() > 1)
+                        && !check_contributions(project, original, set, &before, &mut report)?
+                    {
+                        return Ok((report, None));
+                    }
                     report.verified = true;
                     report.verdict = "verified";
-                    report.reason =
-                        "The failed behavior is fixed and both complete candidate runs passed.";
+                    report.reason = if report.omissions.is_empty() {
+                        "The failed behavior is fixed and both complete candidate runs passed."
+                    } else {
+                        "The combined edit passed twice. Removing each suggestion brought back an original failure twice."
+                    };
                     return Ok((report, Some(verified)));
                 }
             }
@@ -365,12 +429,27 @@ fn print(report: &Report, proof: Option<VerifiedRepair>, format: Format) -> Resu
                 "{}\nOriginal snapshot  {}",
                 report.reason, report.baseline.snapshot_id
             )?;
-            if let (Some(item), Some(id)) = (&report.suggestion, &report.review_id) {
-                writeln!(
-                    out,
-                    "Review ID   {id}\nSuggestion   {} #{}   {}:{}–{}",
-                    item.source, item.comment_id, item.file, item.line, item.end_line
-                )?;
+            if let Some(id) = &report.review_id {
+                writeln!(out, "Review ID   {id}")?;
+                for item in report.suggestion.iter().chain(&report.suggestions) {
+                    writeln!(
+                        out,
+                        "Suggestion   {} #{}   {}:{}–{}",
+                        item.source, item.comment_id, item.file, item.line, item.end_line
+                    )?;
+                }
+                for o in &report.omissions {
+                    writeln!(out, "  Without #{}   {:?}", o.comment_id, o.status)?;
+                    for (i, run) in o.runs.iter().enumerate() {
+                        writeln!(
+                            out,
+                            "    Run {}   {}   Mismatches [{}]",
+                            i + 1,
+                            run.snapshot_id,
+                            run.mismatches.join(", ")
+                        )?;
+                    }
+                }
                 writeln!(out, "Imported findings still need separate review.")?;
             }
             for (key, m) in &report.baseline.scaling {
@@ -475,25 +554,23 @@ pub fn run(args: Args) -> Result<ExitCode> {
         );
     }
     ensure!(
-        args.suggestion.is_some() || !args.reviews.selected(),
+        !args.suggestion.is_empty() || !args.reviews.selected(),
         "review inputs require --suggestion with a pinned review and snapshot"
     );
     let mut review = None;
-    let mut suggestion = None;
-    let input = if let Some(id) = args.suggestion {
+    let mut selection = None;
+    let input = if !args.suggestion.is_empty() {
         let mut reports = alchemi_adapters::reports::Reports::default();
         reports.suggestions = Some(Vec::new());
         review = args.reviews.load(&project.root, &mut reports)?;
-        let key = id.to_string();
-        let selected = reports
-            .suggestions
-            .unwrap_or_default()
-            .into_iter()
-            .find(|s| s.id == key)
-            .context("no supported suggestion for that comment")?;
-        let (item, diff) = super::suggestions::prepare(&original, selected)?;
+        let selected = Selection::new(
+            &original,
+            reports.suggestions.unwrap_or_default(),
+            &args.suggestion,
+        )?;
+        let diff = edits::canonical(&original, &selected.compose(&original, None)?)?;
         project.check_fresh(&original)?;
-        suggestion = Some(item);
+        selection = Some(selected);
         Some(diff)
     } else {
         args.patch.as_deref().map(read_patch).transpose()?
@@ -502,25 +579,36 @@ pub fn run(args: Args) -> Result<ExitCode> {
         .as_deref()
         .map(|text| edits::parse(text, &original))
         .transpose()?;
-    let (mut report, proof) = verify(&project, &original, submitted)?;
+    let (mut report, proof) = verify(&project, &original, submitted, selection.as_ref())?;
     report.submission_id = input
         .as_deref()
         .map(|text| alchemi_core::fingerprint([text]));
-    if let Some(item) = suggestion {
+    if let Some(mut set) = selection {
         args.reviews.check_imports(&project.root, &review)?;
         project.check_fresh(&original)?;
+        let paths = set
+            .items
+            .iter()
+            .map(|s| &s.file)
+            .collect::<std::collections::BTreeSet<_>>();
         ensure!(
-            report.submission_id.as_ref() == Some(&item.diff_id)
-                && report
-                    .attempts
-                    .iter()
-                    .all(|trial| trial.diff_id == item.diff_id
-                        && trial.files == [item.file.as_str()]),
-            "suggestion does not match the evaluated edit"
+            report.attempts.iter().all(|trial| Some(&trial.diff_id)
+                == report.submission_id.as_ref()
+                && trial.files.iter().eq(paths.iter().copied())),
+            "suggestions do not match the evaluated edit"
         );
-        report.mode = "suggestion";
         report.review_id = Some(review.context("missing review input")?.id);
-        report.suggestion = Some(item);
+        if set.items.len() == 1 {
+            ensure!(
+                report.submission_id.as_ref() == Some(&set.items[0].diff_id),
+                "suggestion does not match the evaluated edit"
+            );
+            report.mode = "suggestion";
+            report.suggestion = set.items.pop();
+        } else {
+            report.mode = "suggestions";
+            report.suggestions = set.items;
+        }
     }
     let code = match report.verdict {
         "verified" => 0,

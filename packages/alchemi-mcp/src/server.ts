@@ -13,7 +13,7 @@ import { compareLimit, compareInputs, compareReport, consistentComparison } from
 import { consistentStrength, strengthReport } from "./strengthen.js";
 import { challengeLimit, challengeReport, consistentChallenge, reviewContext, type ReviewContext } from "./challenge.js";
 import type { Measurements } from "./scaling.js";
-import { consistentRepair, repairReport, consistentSuggestion, suggestionReport, type Suggestion } from "./repair.js";
+import { consistentRepair, repairReport, consistentSuggestion, suggestionReport, setReport, type Suggestion } from "./repair.js";
 import { apiOutcomes, tableOutcomes, auditReport, consistentChecks, consistentOpenApi, consistentReviews, type Suite } from "./audit.js";
 
 const { values } = parseArgs({
@@ -23,6 +23,7 @@ const { values } = parseArgs({
     "enable-strengthening": { type: "boolean" },
     "enable-review-challenges": { type: "boolean" },
     "enable-challenges": { type: "boolean" },
+    "enable-review-sets": { type: "boolean" },
     "enable-review-repairs": { type: "boolean" },
     "enable-repairs": { type: "boolean" },
     "audit-snyk": { type: "string" },
@@ -128,6 +129,11 @@ if (reference !== undefined && (!isAbsolute(reference) || !auditSpec || !sandbox
 
 const repairs = values["enable-repairs"];
 const reviewRepairs = !!values["enable-review-repairs"];
+const reviewSets = !!values["enable-review-sets"];
+if (reviewSets && !reviewRepairs) {
+  console.error("Supply --enable-review-repairs with --enable-review-sets.");
+  process.exit(2);
+}
 const reviewChallenges = !!values["enable-review-challenges"];
 const challenges = reviewChallenges || values["enable-challenges"];
 const strengthening = values["enable-strengthening"];
@@ -236,7 +242,7 @@ type Request =
   | { operation: "explore"; page: string | undefined }
   | { operation: "audit" }
   | { operation: "repair"; diff: string; snapshot: string }
-  | { operation:"repair"; commentId:string; reviewId:string; snapshot:string }
+  | { operation:"repair"; commentIds:string[]; reviewId:string; snapshot:string }
   | { operation: "compare"; snapshot: string }
   | { operation: "challenge" | "strengthen"; snapshot: string; reviewId?: string }
   | { operation: "check"; paths: string[] }
@@ -264,10 +270,12 @@ function invocation(input: Request) {
           timeout: 4 * (32 + compareLimit) * 15_000, allowReport: true };
       }
       if (input.operation === "repair") {
-        if ("commentId" in input) {
-          if (!reviewRepairs) throw new ToolError("Review repairs disabled.");
-          return { args:[...args,...reviewArgs,"--review-id",input.reviewId,"--suggestion",input.commentId],
-            timeout:1_350_000, allowReport:true };
+        if ("commentIds" in input) {
+          if (!reviewRepairs || (input.commentIds.length > 1 && !reviewSets)) throw new ToolError("Review repairs disabled.");
+          const ids = input.commentIds.flatMap(id => ["--suggestion", id]);
+          const controls = input.commentIds.length > 1 ? 2 * input.commentIds.length : 0;
+          return { args:[...args,...reviewArgs,"--review-id",input.reviewId,...ids],
+            timeout:450_000 * (3 + controls), allowReport:true };
         }
         return { args: [...args, "--patch", "-"], timeout: 1_350_000, stdin: input.diff, allowReport: true };
       }
@@ -499,11 +507,41 @@ if (reviewRepairs && sandboxImage) server.registerTool("alchemi_verify_suggestio
   if (!selected || !audit || audit.verdict!=="failed" || audit.snapshot!==snapshotId || audit.edits?.id!==reviewId) {
     return failure("Use a listed suggestion and both IDs from the latest failing audit.");
   }
-  return request({operation:"repair",snapshot:snapshotId,reviewId,commentId},signal,(raw,code)=>{
+  return request({operation:"repair",snapshot:snapshotId,reviewId,commentIds:[commentId]},signal,(raw,code)=>{
     const report=suggestionReport.parse(raw);
     if (!consistentSuggestion(report,code,snapshotId,sandboxImage,reviewId,selected,audit.suite?.id,
         audit.scaling,audit.protectedOutcomes,audit.checks)) {
       return failure("Inconsistent suggestion evidence. Repeat the audit before retrying.");
+    }
+    return success(report);
+  });
+});
+
+if (reviewSets && sandboxImage) server.registerTool("alchemi_verify_suggestions", {
+  description: "Test two to four listed suggestions together after a failed audit. Remove each edit in turn and check twice which original failures return. Returns evidence only.",
+  annotations: {...annotations, readOnlyHint:false},
+  inputSchema: z.strictObject({snapshotId:id, reviewId:id,
+    commentIds:z.array(suggestionReport.shape.suggestion.shape.commentId).min(2).max(4)}),
+  outputSchema: setReport,
+}, async ({snapshotId, reviewId, commentIds}, {signal}) => {
+  const audit = latestAudit;
+  if (!audit?.edits || audit.verdict !== "failed" || audit.snapshot !== snapshotId ||
+      audit.edits.id !== reviewId || new Set(commentIds).size !== commentIds.length) {
+    return failure("Use distinct listed suggestions and both IDs from the latest failing audit.");
+  }
+  const selected: Suggestion[] = [];
+  for (const id of commentIds) {
+    const item = audit.edits.items.find(s => s.commentId === id);
+    if (!item || selected.some(s => s.file === item.file && s.line <= item.endLine && item.line <= s.endLine)) {
+      return failure("Select listed suggestions with non-overlapping lines.");
+    }
+    selected.push(item);
+  }
+  return request({operation:"repair", snapshot:snapshotId, reviewId, commentIds}, signal, (raw, code) => {
+    const report = setReport.parse(raw);
+    if (!consistentSuggestion(report, code, snapshotId, sandboxImage, reviewId, selected, audit.suite?.id,
+        audit.scaling, audit.protectedOutcomes, audit.checks)) {
+      return failure("Inconsistent combined suggestion evidence. Repeat the audit before retrying.");
     }
     return success(report);
   });

@@ -49,6 +49,7 @@ test("only pinned suggestions from the failed audit can be tried and no diff is 
     }));
     const tools=(await client.listTools()).tools;
     assert.equal(tools.some(t=>t.name===tool),live);
+    assert.ok(!tools.some(t=>t.name==="alchemi_verify_suggestions"));
     assert.ok(!tools.some(t=>t.name==="alchemi_verify_repair"));
     return async (args)=>{
       const result=await client.callTool({name:args?tool:"alchemi_audit",arguments:args??{}},undefined,{timeout:150000});
@@ -104,6 +105,67 @@ test("only pinned suggestions from the failed audit can be tried and no diff is 
   assert.equal((await call(pins)).isError,true);
   const update=(await call()).structuredContent;
   assert.notEqual(update.reviewInputs.id,pins.reviewId);
+  assert.equal((await call(pins)).isError,true);
+  assert.equal(git("status","--porcelain"),"");
+});
+
+test("combined suggestions require a separate opt-in and matching repeated controls", async t => {
+  const {setReport} = await import("../dist/repair.js");
+  const sets = "alchemi_verify_suggestions";
+  const dir = mkdtempSync(join(tmpdir(),"alchemi-combined-"));
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const root = join(dir,"project"), comments = join(dir,"review.json");
+  cpSync(fixture("combined-reviews"),root,{recursive:true});
+  const git=(...args)=>execFileSync("git",args,{cwd:root,env:{PATH:process.env.PATH},encoding:"utf8"}).trim();
+  git("init","-q");
+  git("add",".");
+  git("-c","user.name=Tests","-c","user.email=test@example.invalid","-c","commit.gpgSign=false","commit","-qm","test");
+  const data = readFileSync(fixture("reports/pricing-reviews.json"),"utf8").replaceAll("0".repeat(40),git("rev-parse","HEAD"));
+  writeFileSync(comments,data);
+  const flags = ["--root",root,"--audit-spec",fixture("combined-reviews/alchemi.audit.json"),
+    "--audit-github-reviews",comments,...execution.slice(2),"--enable-review-sets"];
+  assert.equal(spawnSync(process.execPath,[server,...flags]).status,2);
+  const client = new Client({name:"combined",version:"1"});
+  t.after(()=>client.close());
+  await client.connect(new StdioClientTransport({command:process.execPath,stderr:"pipe",args:[server,...flags,enable]}));
+  const call = async args => {
+    const result = await client.callTool({name:args?sets:"alchemi_audit", arguments:args??{}},undefined,{timeout:150000});
+    assert.doesNotMatch(JSON.stringify(result),/const bulk|const shipping|Synthetic proposal|diff --git|PRIVATE_/);
+    return result;
+  };
+  const audit=(await call()).structuredContent;
+  const {snapshotId,reviewInputs:{id:reviewId,suggestions}}=audit;
+  const pins={snapshotId,reviewId,commentIds:["401","402"]};
+  for (const change of [{commentIds:["401"]},{commentIds:["401","401"]},{commentIds:["401","999"]},
+      {reviewId:"d".repeat(64)},{snapshotId:"a".repeat(64)},{unifiedDiff:"PRIVATE_DIFF"}]) {
+    assert.equal((await call({...pins,...change})).isError,true);
+  }
+  const response=await call(pins);
+  assert.ok(!response.isError,JSON.stringify(response.content));
+  const proof=response.structuredContent;
+  assert.equal(proof.verified,true);
+  const outcomes=new Map(audit.requirements.flatMap(r=>r.cases.map((c,i)=>[r.id+" case "+(i+1),c.status])));
+  const checks=new Map(audit.checks.map(c=>[c.name,c.status]));
+  const check=r=>consistentSuggestion(setReport.parse(r),0,snapshotId,image,reviewId,suggestions.slice(0,2),
+    audit.checks.find(c=>c.suite).suite.id,{},outcomes,checks);
+  assert.ok(check(proof));
+  for (const tamper of [
+    r=>r.suggestions.reverse(),r=>r.submissionId="a".repeat(64),r=>r.attempts[0].files.push("extra.mjs"),
+    r=>delete r.omissions,r=>r.omissions.reverse(),r=>r.omissions[0].runs[1].mismatches.pop(),
+    r=>r.omissions[0].runs.forEach(c=>c.valid=false),r=>r.originalMismatches.push("BULK case 2"),
+    r=>r.omissions[1].runs.forEach(c=>c.snapshotId=snapshotId),r=>r.omissions[1].runs.forEach(c=>delete c.suiteId),
+    r=>r.omissions[1].runs.forEach(c=>c.checks["node:test"]="failed"),
+    r=>r.omissions[1].runs.forEach(c=>c.failures=[]),r=>r.attempts[0].confirmation=null,
+  ]) {
+    const copy=structuredClone(proof);
+    tamper(copy);
+    assert.equal(check(copy),false,String(tamper));
+  }
+  const redundant=await call({...pins,commentIds:["401","402","403"]});
+  assert.ok(!redundant.isError,JSON.stringify(redundant.content));
+  assert.equal(redundant.structuredContent.verified,false);
+  assert.equal(redundant.structuredContent.omissions[2].status,"unnecessary");
+  writeFileSync(comments,data+"\n");
   assert.equal((await call(pins)).isError,true);
   assert.equal(git("status","--porcelain"),"");
 });

@@ -31,6 +31,10 @@ td.empty{color:var(--quiet)}
 tr[hidden]{display:none}
 tr.loss{background:var(--bad)}
 #summary{font-size:14px}
+#edits{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));gap:12px}
+#edits article{margin:0;min-width:0;overflow-wrap:anywhere;break-inside:avoid}
+#edits code{display:block;color:var(--quiet);margin:7px 0 14px}
+#edits p{border-top:1px solid var(--line);padding-top:12px;margin:0}
 #evidence code{display:block;overflow-wrap:anywhere;margin-top:12px}
 #evidence summary{justify-content:space-between}
 article ul{padding-left:20px;font-size:14px}
@@ -63,6 +67,10 @@ article ul{padding-left:20px;font-size:14px}
 <div class="stats" id="stats"></div>
 <div id="context" hidden></div>
 </section>
+<section id="contributions" data-jump="Edits" hidden>
+<h2>What each edit changed</h2>
+<div id="edits"></div>
+</section>
 <div class="controls" id="verification" data-jump="Runs"><h2>Verification runs</h2><button id="changes" aria-pressed="false" aria-controls="runs">Show changes</button></div>
 <p class="muted" id="summary" aria-live="polite"></p>
 <div id="runs"></div>
@@ -82,9 +90,10 @@ function el(name,text,cls){
 }
 const item=r.suggestion, baseline=r.baseline, attempts=r.attempts;
 const last=attempts.at(-1), single=attempts.length===1;
-get("source").textContent=item?({coderabbit:"CodeRabbit",greptile:"Greptile",other:"GitHub"}[item.source]+" · Comment #"+item.commentId):r.mode==="automatic"?"Automatic repair":"Submitted patch";
+const author=s=>({coderabbit:"CodeRabbit",greptile:"Greptile",other:"GitHub"}[s.source]);
+get("source").textContent=r.suggestions?r.suggestions.length+" review suggestions":item?(author(item)+" · Comment #"+item.commentId):r.mode==="automatic"?"Automatic repair":"Submitted patch";
 get("headline").textContent=({verified:"Repair verified",rejected:"Repair rejected",incomplete:"Evidence incomplete"})[r.verdict];
-get("reason").textContent=single && r.verdict==="rejected"?last.reason:r.reason;
+get("reason").textContent=single && !r.omissions && r.verdict==="rejected"?last.reason:r.reason;
 if(item){
   const area=get("context");
   area.hidden=false;
@@ -101,13 +110,43 @@ const evidence=get("evidence");
 for(const [label,value] of [["Snapshot",baseline.snapshotId],["Review",r.reviewId],["Submission",r.submissionId],["Image",r.image]]){
   if(value)evidence.append(el("code",label+" / "+value));
 }
+if(r.suggestions){
+  get("contributions").hidden=false;
+  for(const s of r.suggestions){
+    const check=r.omissions?.find(o=>o.commentId===s.commentId);
+    const card=el("article"),heading=el("div",undefined,"row");
+    const [label,state]=({required:["Required","passed"],unnecessary:["Unnecessary","failed"],
+      inconclusive:["Inconclusive","unverified"]})[check?.status]||["Not tested","unverified"];
+    const tag=el("span",label,"tag "+state);
+    tag.id="edit-"+s.commentId;
+    heading.append(el("h3",author(s)+" #"+s.commentId),tag);
+    const path=s.file+" · Line "+s.line+(s.line===s.endLine?"":"–"+s.endLine);
+    let note="The combined edit needs two clean runs before this check can start.";
+    if(check){
+      note=check.status==="required"?"Failed twice without this edit · "+check.runs[0].mismatches.join(", "):
+        check.status==="unnecessary"?"All checks passed twice without this edit. Try removing it.":
+        "The two runs without this edit did not establish a repeatable original failure.";
+      const tests=Object.entries(check.runs[0].checks).filter(([name])=>["test","node:test"].includes(name));
+      if(check.status==="required" && tests.length){
+        note+=tests.every(([,status])=>status==="passed")?". Project tests still passed.":". Project tests also failed.";
+      }
+      for(const [i,run] of check.runs.entries()){
+        evidence.append(el("code","Without #"+s.commentId+" · Run "+(i+1)+" / "+run.snapshotId+
+          (run.valid?"":" · Invalid control")+" · Failures ["+run.failures.join(", ")+"] · Mismatches ["+run.mismatches.join(", ")+"]"));
+      }
+    }
+    evidence.append(el("code","Suggestion #"+s.commentId+" / "+s.diffId));
+    card.append(heading,el("code",path),el("p",note));
+    get("edits").append(card);
+  }
+}
 const tracked=[];
 for(const [i,t] of (attempts.length?attempts:[null]).entries()){
   const article=el("article"),heading=el("div",undefined,"row");
   const prefix=attempts.length>1?"Attempt "+(i+1)+" · ":"";
-  const confirmed=!!(r.verified && t===last);
+  const confirmed=!!((r.verified || r.omissions) && t===last);
   heading.append(el("h3",t?prefix+t.files.join(", "):"Original project"),
-    el("span",!t?"Baseline only":confirmed?"Confirmed twice":t.confirmation?"Unconfirmed":"No repeat","tag "+(confirmed?"passed":"")));
+    el("span",!t?"Baseline only":confirmed?(r.omissions?"Two passing runs":"Confirmed twice"):t.confirmation?"Unconfirmed":"No repeat","tag "+(confirmed?"passed":"")));
   article.append(heading);
   if(t){
     if(!single || r.verdict==="incomplete")article.append(el("p",t.reason,"muted"));
@@ -138,7 +177,7 @@ for(const [i,t] of (attempts.length?attempts:[null]).entries()){
   }
   get("runs").append(article);
 }
-if(item)get("runs").append(el("p","No review threads were modified. Recheck external findings after any change.","muted"));
+if(item || r.suggestions)get("runs").append(el("p","No review threads were modified. Recheck external findings after any change.","muted"));
 const toggle=get("changes");
 toggle.hidden=!tracked.some(x=>x.changed);
 function filter(active){

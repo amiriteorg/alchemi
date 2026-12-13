@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "nodeTests": {"minTests": 2},
+  "requirements": [
+    {
+      "id": "BULK",
+      "title": "The $4 unit price starts at ten items",
+      "cases": [
+        {"module":"src/quote.mjs","export":"quote","args":[10],"expect":{"subtotal":40,"shipping":0}},
+        {"module":"src/quote.mjs","export":"quote","args":[9],"expect":{"subtotal":45,"shipping":0}}
+      ]
+    },
+    {
+      "id": "SHIP",
+      "title": "Shipping is free from $40",
+      "cases": [
+        {"module":"src/quote.mjs","export":"quote","args":[8],"expect":{"subtotal":40,"shipping":0}},
+        {"module":"src/quote.mjs","export":"quote","args":[7],"expect":{"subtotal":35,"shipping":5}}
+      ]
+    }
+  ]
+}

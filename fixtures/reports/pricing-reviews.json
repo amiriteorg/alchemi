@@ -1,0 +1,20 @@
+[
+  {
+    "id": 401, "user": {"login": "coderabbitai[bot]"},
+    "commit_id": "0000000000000000000000000000000000000000",
+    "path": "src/quote.mjs", "side": "RIGHT", "line": 2,
+    "body": "Synthetic proposal for bulk pricing.\n\n```suggestion\n  const bulk = quantity >= 10;\n  const price = bulk ? 4 : 5;\n```"
+  },
+  {
+    "id": 402, "user": {"login": "greptile-apps[bot]"},
+    "commit_id": "0000000000000000000000000000000000000000",
+    "path": "src/quote.mjs", "side": "RIGHT", "line": 4,
+    "body": "Synthetic proposal for free shipping.\n\n```suggestion\n  const shipping = subtotal >= 40 ? 0 : 5;\n```"
+  },
+  {
+    "id": 403, "user": {"login": "example"},
+    "commit_id": "0000000000000000000000000000000000000000",
+    "path": "src/quote.mjs", "side": "RIGHT", "line": 3,
+    "body": "Synthetic proposal to swap factors.\n\n```suggestion\n  const subtotal = price * quantity;\n```"
+  }
+]

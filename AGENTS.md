@@ -74,6 +74,9 @@ For [inline suggestions](docs/decisions/0031-review-suggestions.md), run
 `cargo test --locked -p alchemi-cli --test suggestions` and `make check-suggestions`
 with Node, Python and browser images, socket and locked MCP dependencies.
 Bind the edit to the reviewed range and both input IDs. Keep review prose out of evidence.
+For [combined suggestions](docs/decisions/0037-combined-suggestions.md), repeat both
+omission runs per edit and verify each against the original failures. Run the same
+suggestion checks plus `make check-node-tests`.
 For repair changes, run `make check-repair` with the Node, Python and browser images.
 For [review challenges](docs/decisions/0021-review-challenges.md), run `make check-review-challenge`
 with the Node and Python images, socket and locked MCP dependencies. Keep review locations separate
