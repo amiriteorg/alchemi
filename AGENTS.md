@@ -26,6 +26,9 @@ MIT OR Apache-2.0. Reviewers, work tracker, supported platform matrix and privac
   the embedded benchmark. Run `cargo test --locked -p alchemi-cli --test policy --test arena`,
   `make check-mcp check-sandbox check-audit check-review` and `target/release/alchemi arena run`.
   Preserve source privacy and bind previews to the configured middleware policy.
+- [ADR 0047](docs/decisions/0047-specialist-review.md) covers `inspect`.
+  Run the CLI inspect, router, arena and index tests plus `cargo test --locked -p alchemi-router`.
+  Keep source strings out of model requests and preserve findings when triage fails.
 - [ADR 0046](docs/decisions/0046-incremental-graph.md) covers the optional index.
   `crates/alchemi-graph` owns in-memory linking and shared import resolution.
   SQLite belongs in the CLI. Keep cached sites out of repair proof. Run

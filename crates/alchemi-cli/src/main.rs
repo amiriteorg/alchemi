@@ -4,6 +4,7 @@ mod arena;
 mod audit;
 mod index;
 mod init;
+mod inspect;
 mod patch;
 mod report;
 mod sandbox;
@@ -30,6 +31,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Review cross-file behavior with exact symbol citations.
+    Inspect(inspect::Args),
     /// Update a local SQLite graph of symbols, calls, imports and routes.
     Index(index::Args),
     /// Score local checks against versioned fixtures.
@@ -103,7 +106,8 @@ enum Format {
 
 fn run() -> Result<ExitCode> {
     match Cli::parse().command {
-        Command::Arena(arena::Command::Run) => arena::run(),
+        Command::Arena(arena::Command::Run { specialists }) => arena::run(specialists),
+        Command::Inspect(args) => inspect::run(args),
         Command::Index(args) => index::run(args),
         Command::Init { path, dry_run } => {
             init::run(&path, dry_run)?;

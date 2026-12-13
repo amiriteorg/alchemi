@@ -13,8 +13,12 @@ use std::{
 
 #[derive(clap::Subcommand)]
 pub enum Command {
-    /// Benchmark built-in web rules against the embedded, labeled fixture corpus.
-    Run,
+    /// Benchmark local rules against the embedded, labeled fixture corpus.
+    Run {
+        /// Check graph passes against labeled sites and paired controls.
+        #[arg(long)]
+        specialists: bool,
+    },
 }
 
 const SETTINGS: &str = include_str!("../../../fixtures/arena/project.toml");
@@ -132,23 +136,90 @@ fn score(mut remaining: Vec<Hit>, observed: Vec<Hit>) -> (Counts, Value, Vec<Val
     (overall, json!(rules), differences)
 }
 
-pub fn run() -> Result<ExitCode> {
+const GRAPH: &[(&str, &str)] = &[
+    (
+        "prices.py",
+        include_str!("../../../fixtures/specialists/prices.py"),
+    ),
+    (
+        "routes.js",
+        include_str!("../../../fixtures/specialists/routes.js"),
+    ),
+    (
+        "app.ts",
+        include_str!("../../../fixtures/specialists/app.ts"),
+    ),
+    (
+        "logic.ts",
+        include_str!("../../../fixtures/specialists/logic.ts"),
+    ),
+    (
+        "View.swift",
+        include_str!("../../../fixtures/specialists/View.swift"),
+    ),
+    (
+        "Worker.swift",
+        include_str!("../../../fixtures/specialists/Worker.swift"),
+    ),
+];
+
+pub fn run(specialists: bool) -> Result<ExitCode> {
     let config = crate::sources::parse_config(SETTINGS)?;
-    let labels = expected();
+    let (corpus, cases, labels) = if specialists {
+        let labels = [
+            ("app.ts", "loop-io", 3),
+            ("app.ts", "forwarding-chain", 6),
+            ("app.ts", "route-guard", 9),
+            ("View.swift", "main-actor-sleep", 3),
+            ("Worker.swift", "main-actor-sleep", 13),
+            ("prices.py", "loop-io", 6),
+            ("prices.py", "forwarding-chain", 12),
+            ("routes.js", "route-guard", 2),
+        ]
+        .into_iter()
+        .map(|(file, rule, line)| Hit {
+            file: file.into(),
+            rule: format!("alchemi.graph.{rule}"),
+            line,
+        })
+        .collect();
+        ("specialists-v1", GRAPH, labels)
+    } else {
+        ("web-seed-v1", &CASES[..], expected())
+    };
     let id = fingerprint(
         [SETTINGS, &serde_json::to_string(&labels)?]
             .into_iter()
-            .chain(CASES.into_iter().flat_map(|(name, source)| [name, source])),
+            .chain(cases.iter().flat_map(|&(name, source)| [name, source])),
     );
-    let lines = CASES
+    let lines = cases
         .iter()
         .map(|(_, source)| source.lines().count())
         .sum::<usize>();
-    let reference = measure(&config)?;
+    let input = cases
+        .iter()
+        .map(|&(file, text)| (file.to_owned(), text.to_owned()))
+        .collect();
+    let run_pass = || -> Result<Vec<Hit>> {
+        if !specialists {
+            return measure(&config);
+        }
+        let mut hits: Vec<_> = crate::inspect::analyze(&input, &config, &Default::default(), None)?
+            .into_iter()
+            .map(|r| Hit {
+                file: r.finding.location.file,
+                rule: r.finding.rule_id,
+                line: r.finding.location.start_line,
+            })
+            .collect();
+        hits.sort();
+        Ok(hits)
+    };
+    let reference = run_pass()?;
     let mut elapsed = Vec::with_capacity(RUNS);
     for _ in 0..RUNS {
         let start = Instant::now();
-        let hits = measure(&config)?;
+        let hits = run_pass()?;
         elapsed.push(start.elapsed().as_micros());
         ensure!(hits == reference, "benchmark findings changed across runs");
     }
@@ -156,10 +227,10 @@ pub fn run() -> Result<ExitCode> {
     let percentile = |p: usize| elapsed[(RUNS * p).div_ceil(100) - 1];
     let (counts, rules, differences) = score(labels, reference);
     let output = json!({
-        "version":1,"toolVersion":env!("CARGO_PKG_VERSION"),"corpus":"web-seed-v1","corpusId":id,
+        "version":1,"toolVersion":env!("CARGO_PKG_VERSION"),"corpus":corpus,"corpusId":id,
         "host":{"os":std::env::consts::OS,"arch":std::env::consts::ARCH,
             "parallelism":std::thread::available_parallelism().ok().map(|n|n.get())},
-        "files":CASES.len(),"lines":lines,"summary":counts.metrics(),"rules":rules,
+        "files":cases.len(),"lines":lines,"summary":counts.metrics(),"rules":rules,
         "falsePositivesPerKloc":1000.0*counts.extra as f64/lines as f64,
         "latencyUs":{"runs":RUNS,"p50":percentile(50),"p95":percentile(95)},
         "differences":differences

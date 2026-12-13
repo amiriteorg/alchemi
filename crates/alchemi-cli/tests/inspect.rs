@@ -1,0 +1,227 @@
+use serde_json::{Value, json};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+};
+use tempfile::tempdir;
+fn sample() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/specialists")
+}
+fn run(root: &Path, args: &[&str], code: i32) -> Value {
+    let output = Command::new(env!("CARGO_BIN_EXE_alchemi"))
+        .current_dir(root)
+        .args(args)
+        .output()
+        .unwrap();
+    for stream in [&output.stdout, &output.stderr] {
+        assert!(!String::from_utf8_lossy(stream).contains("PRIVATE_"));
+    }
+    assert_eq!(
+        output.status.code(),
+        Some(code),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    if code == 2 {
+        assert!(output.stdout.is_empty());
+        return Value::Null;
+    }
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+#[test]
+fn citations_link_real_sites_and_skip_controls() {
+    let root = sample();
+    let result = run(&root, &["inspect", "--guard", "authorize"], 1);
+    let rows = result["findings"].as_array().unwrap();
+    assert_eq!(rows.len(), 8, "{result}");
+    for (pass, source, line, caller, dest, target, definition, site) in [
+        (
+            "efficiency",
+            "app.ts",
+            3,
+            "list",
+            "logic.ts",
+            "loadItem",
+            1,
+            2,
+        ),
+        (
+            "simplification",
+            "app.ts",
+            6,
+            "total",
+            "logic.ts",
+            "middle",
+            7,
+            8,
+        ),
+        (
+            "security", "app.ts", 9, "register", "logic.ts", "save", 10, 10,
+        ),
+        (
+            "apple",
+            "View.swift",
+            3,
+            "update",
+            "Worker.swift",
+            "slowWork",
+            3,
+            4,
+        ),
+        (
+            "apple",
+            "Worker.swift",
+            13,
+            "refresh",
+            "Worker.swift",
+            "slowWork",
+            3,
+            4,
+        ),
+        (
+            "efficiency",
+            "prices.py",
+            6,
+            "load",
+            "prices.py",
+            "read",
+            1,
+            2,
+        ),
+        (
+            "simplification",
+            "prices.py",
+            12,
+            "outer",
+            "prices.py",
+            "middle",
+            8,
+            9,
+        ),
+        (
+            "security",
+            "routes.js",
+            2,
+            "app.put",
+            "routes.js",
+            "updateRecord",
+            1,
+            1,
+        ),
+    ] {
+        let row = rows
+            .iter()
+            .find(|r| r["pass"] == pass && r["location"]["file"] == source)
+            .unwrap();
+        assert_eq!(row["location"]["file"], source);
+        assert_eq!(row["location"]["startLine"], line);
+        assert_eq!(row["location"]["symbol"], caller);
+        assert_eq!(
+            row["citations"][1],
+            json!({"file":dest,"symbol":target,"definitionLine":definition,"line":site})
+        );
+        assert_eq!(row["layer"], "deterministic");
+        assert!(row.get("patch").is_none());
+    }
+    assert_eq!(result["modelCalls"], 0);
+    assert_eq!(
+        run(&root, &["inspect", "--focus", "Worker.swift"], 1)["findings"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(
+        run(
+            &root,
+            &["inspect", "--pass", "apple", "--focus", "app.ts"],
+            0
+        )["findings"],
+        json!([])
+    );
+    run(&root, &["inspect", "--focus", "missing.ts"], 2);
+    run(&root, &["inspect", "--pass", "security"], 2);
+    run(&root, &["inspect", "--guard", "a()"], 2);
+}
+
+#[test]
+fn python_loop_and_wrapper_need_unambiguous_evidence() {
+    let dir = tempdir().unwrap();
+    let file = dir.path().join("prices.py");
+    let source = "def read(key):\n    return db.query(key)\ndef load(keys):\n    for key in keys:\n        read(key)\ndef middle(value):\n    return read(value)\ndef outer(value):\n    return middle(value)\n";
+    fs::write(&file, source).unwrap();
+    let report = run(dir.path(), &["inspect"], 1);
+    assert_eq!(report["findings"].as_array().unwrap().len(), 2);
+    fs::write(&file, format!("{source}def read(key):\n    return key\n")).unwrap();
+    assert_eq!(run(dir.path(), &["inspect"], 0)["findings"], json!([]));
+    fs::write(file, "def PRIVATE_BROKEN(").unwrap();
+    run(dir.path(), &["inspect"], 2);
+}
+
+#[test]
+fn arena_requires_all_four_passes() {
+    let report = run(&sample(), &["arena", "run", "--specialists"], 0);
+    assert_eq!(report["corpus"], "specialists-v1");
+    assert_eq!(
+        report["corpusId"],
+        "257118ae58199ebacd2619eba8c5bb481a20e62e544e0cf50e6dd2321019f620"
+    );
+    assert_eq!(report["summary"]["matched"], 8);
+    assert_eq!(report["summary"]["precision"], 1.0);
+    assert_eq!(report["summary"]["recall"], 1.0);
+    assert_eq!(report["rules"].as_object().unwrap().len(), 4);
+}
+
+#[test]
+fn diff_follows_changed_callee_back_to_unchanged_caller() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    for file in ["app.ts", "logic.ts", "Worker.swift"] {
+        fs::copy(sample().join(file), root.join(file)).unwrap();
+    }
+    for args in [
+        &["init", "-q"][..],
+        &["add", "."],
+        &[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit",
+            "-qm",
+            "base",
+        ],
+    ] {
+        assert!(
+            Command::new("git")
+                .current_dir(root)
+                .args(args)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+    let opts = ["inspect", "--diff", "HEAD", "--guard", "authorize"];
+    assert_eq!(run(root, &opts, 0)["scope"], json!([]));
+    let dest = root.join("logic.ts");
+    fs::write(
+        &dest,
+        format!("// change\n{}", fs::read_to_string(&dest).unwrap()),
+    )
+    .unwrap();
+    let report = run(root, &opts, 1);
+    assert_eq!(report["scope"], json!(["logic.ts"]));
+    let hits = report["findings"].as_array().unwrap();
+    assert_eq!(hits.len(), 3);
+    for hit in hits {
+        assert_eq!(hit["citations"][0]["file"], "app.ts");
+        assert_eq!(hit["citations"][1]["file"], "logic.ts");
+    }
+    run(
+        root,
+        &["inspect", "--diff", "HEAD", "--focus", "logic.ts"],
+        2,
+    );
+}

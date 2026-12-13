@@ -26,7 +26,7 @@ fn identifier(n: Node, src: &str) -> Option<String> {
     (name.len() <= 256 && !name.chars().any(char::is_control)).then(|| name.to_owned())
 }
 
-fn definition(n: Node, src: &str) -> Option<String> {
+pub(super) fn definition(n: Node, src: &str) -> Option<String> {
     match n.kind() {
         "function_declaration"
         | "generator_function_declaration"
@@ -130,6 +130,15 @@ impl Indexer {
     }
 
     pub fn extract(&mut self, file: &str, source: &str) -> Result<Facts> {
+        self.observe(file, source, |_, _, _| {})
+    }
+
+    pub(super) fn observe(
+        &mut self,
+        file: &str,
+        source: &str,
+        mut observe: impl FnMut(Node, &mut Facts, usize),
+    ) -> Result<Facts> {
         self.0
             .set_language(&language(file).context("unsupported graph input")?)?;
         let tree = self
@@ -153,7 +162,10 @@ impl Indexer {
                 out.symbols.push(Site { name, line });
             }
             if matches!(node.kind(), "call" | "call_expression") {
-                call(node, swift, source, &mut out);
+                let routes = out.routes.len();
+                if call(node, swift, source, &mut out).is_some() {
+                    observe(node, &mut out, routes);
+                }
             }
             let mut names = vec![];
             if python && matches!(node.kind(), "import_statement" | "import_from_statement") {
