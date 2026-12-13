@@ -568,3 +568,21 @@ fn matching_bytes_cannot_authorize_an_excluded_symlink() {
     std::os::unix::fs::symlink("target.txt", &file).unwrap();
     assert!(run(p, "scan", LISTED, 2).is_empty());
 }
+
+#[test]
+fn v2_sarif_properties_preserve_integrity_checks_on_reimport() {
+    let dir = prepare();
+    let root = dir.path();
+    let output = run(
+        root,
+        "scan",
+        &[HASHED, &["--report-version", "2"]].concat(),
+        1,
+    );
+    fs::write(root.join("manifest.sarif"), output).unwrap();
+    let audit = json_run(root, "audit", WEB, 2);
+    assert_eq!(audit["reviewInputs"]["sarifIntegrity"]["files"], 1);
+    assert_eq!(audit["reviewInputs"]["sarifFindings"], 1);
+    fs::write(root.join("math/sum.ts"), "// modified\n").unwrap();
+    assert!(run(root, "scan", WEB, 2).is_empty());
+}

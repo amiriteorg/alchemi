@@ -152,6 +152,51 @@ This example intentionally exits **1**. It finds the image without alternative t
 
 JSON is the default. It contains an array sorted by relative path and source position. SARIF carries the same IDs in `partialFingerprints["alchemi/v1"]`. Built-in IDs hash the rule, relative path, enclosing symbol when available, syntax tokens and duplicate occurrence. Blank lines and comments above a match leave its ID unchanged. Moving a file or changing matched tokens can change it.
 
+### Initialize a project
+
+Scans work without configuration. To see which stacks Alchemi recognizes, preview the
+file first. The second command creates `.alchemi.toml` in the selected directory.
+
+```sh
+alchemi init /path/to/project --dry-run
+alchemi init /path/to/project
+alchemi scan /path/to/project --report-version 2
+```
+
+`init` defaults to the current directory. It exits 0 on success and 2 on error.
+Only the preview writes TOML to stdout. It works even when a config already exists.
+Creation refuses to replace an existing file or link. See the [mixed example](fixtures/init/mixed.toml).
+
+| Marker anywhere in the project | Stack |
+| --- | --- |
+| `Cargo.toml` | `rust` |
+| `package.json`, `tsconfig.json` | `javascript`, `typescript` respectively |
+| `pyproject.toml`, `requirements.txt`, `requirements-*.txt` | `python` |
+| `Package.swift` | `swift-package` |
+| A directory ending in `.xcodeproj` or `.xcworkspace` | `xcode-project` |
+| `Podfile` | `cocoapods` |
+
+Detection reads marker names and respects scan exclusions. It also skips `.build`,
+`Pods`, `vendor`, `.venv` and `DerivedData`. The limit is 100,000 entries including
+the root. Tool names found in absolute PATH directories appear on stderr. Alchemi
+doesn't run them or check their versions. Stack hints never restrict coverage or
+authorize commands. A Swift marker alone provides no evidence of a Swift check.
+
+### Select a scan report version
+
+`scan --report-version 1` is the default. Version 2 wraps the sorted JSON array in
+`{"version":2,"findings":[...]}` and adds `platform` to each finding alongside
+`layer` and `category`. A clean scan returns an empty `findings` array.
+Platform is a file-name hint. For example, TypeScript maps to `web`, Swift to
+`apple`, Python to `server` and unrecognized files to `other`. A Node server
+written in TypeScript also receives the `web` hint.
+
+For `--format sarif --report-version 2`, the run has
+`properties.alchemiReportVersion = 2` and each result carries `platform`, `layer`
+and `category` in `properties`. SARIF stays at 2.1.0. Fingerprints, source hash
+restrictions, scan exit codes and MCP responses are unchanged. The config
+and report versions are independent. See [ADR 0041](docs/decisions/0041-project-init.md).
+
 ## Audit a generated project
 
 A test suite can pass while the product breaks a promise. In [Parcel Counter](fixtures/audit-store), the shop promises free shipping starting at $50. Its tests cover $15 and $80. The [acceptance contract](fixtures/audit-store/alchemi.audit.json) also tries $49, $50 and $51. The middle example returns **55 instead of 50**.
@@ -1660,7 +1705,11 @@ separately. See [repair design and limits](docs/decisions/0007-verified-repairs.
 
 These checks inspect syntax. They cannot resolve shadowed test helpers, decide if an image description is useful, or infer what a spread supplies.
 
-To disable a check, create an optional `.alchemi.toml` in the directory being scanned. Unknown keys and rule IDs are errors.
+To disable a check after [initialization](#initialize-a-project), edit `disabled_rules`
+under `[project]`. Version 2 also accepts stack hints and the fixed settings
+`privacy.telemetry = false` and `sandbox.network = "off"`. Unknown keys, unknown
+rules, unsupported versions and mixed layouts are errors. Existing unversioned
+files still accept a single top-level setting.
 
 ```toml
 disabled_rules = ["alchemi.quality.debugger"]

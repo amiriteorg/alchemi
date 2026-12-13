@@ -10,6 +10,9 @@ MIT OR Apache-2.0. Reviewers, work tracker, supported platform matrix and privac
 ## Repository map and invariants
 
 - `crates/alchemi-core` owns the report types, fingerprinting and configuration.
+- [ADR 0041](docs/decisions/0041-project-init.md) covers create-only initialization
+  and opt-in v2 scan output. Run `cargo test --locked -p alchemi-cli --test init --test scan --test imports`.
+  Preserve v1 defaults and keep stack hints independent of execution policy.
 - `crates/alchemi-adapters` implements syntax checks and report normalization. Keep filesystem, Git
   and compiler execution in `crates/alchemi-cli`. See [ADR 0001](docs/decisions/0001-local-scan.md)
   and [ADR 0002](docs/decisions/0002-external-diagnostics.md).

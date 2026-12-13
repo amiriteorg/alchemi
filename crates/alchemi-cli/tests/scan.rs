@@ -371,3 +371,79 @@ fn imports_reject_excluded_and_symlinked_targets() {
         assert!(run(root, &args, 2).stdout.is_empty());
     }
 }
+
+#[test]
+fn version_two_preserves_identity_and_sarif_integrity() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let v2 = &["--report-version", "2"];
+    assert_eq!(
+        scan(root, v2, 0),
+        serde_json::json!({"version":2,"findings":[]})
+    );
+    fs::write(root.join("demo.ts"), "debugger;").unwrap();
+    let old = scan(root, &[], 1);
+    assert_eq!(old, scan(root, &["--report-version", "1"], 1));
+    let mut new = scan(root, v2, 1);
+    assert_eq!(
+        new["findings"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("platform")
+            .unwrap(),
+        "web"
+    );
+    assert_eq!(new["findings"], old);
+    let args = ["--format", "sarif", "--include-source-hashes"];
+    let mut sarif = scan(root, &[args.as_slice(), v2].concat(), 1);
+    let run_data = &mut sarif["runs"][0];
+    assert_eq!(run_data["properties"]["alchemiReportVersion"], 2);
+    assert_eq!(
+        run_data["results"][0]["properties"],
+        serde_json::json!({"platform":"web","category":"quality","layer":"deterministic"})
+    );
+    run_data.as_object_mut().unwrap().remove("properties");
+    run_data["results"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("properties");
+    assert_eq!(sarif, scan(root, &args, 1));
+    assert!(run(root, &["--report-version", "3"], 2).stdout.is_empty());
+}
+
+#[test]
+fn imported_findings_use_their_own_paths_in_a_mixed_project() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let files = [
+        "App.swift",
+        "Package.resolved",
+        "api.py",
+        "client.mts",
+        "readme.txt",
+    ];
+    let mut entries = vec![];
+    for file in files {
+        fs::write(root.join(file), "\n").unwrap();
+        entries.push(serde_json::json!({"RuleID":"example","File":file,"StartLine":1,"EndLine":1}));
+    }
+    fs::write(root.join("in.json"), serde_json::to_vec(&entries).unwrap()).unwrap();
+    let args = ["--gitleaks-report", "in.json", "--report-version", "2"];
+    let report = scan(root, &args, 1);
+    let platforms: Vec<_> = report["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["platform"].as_str().unwrap())
+        .collect();
+    assert_eq!(platforms, ["apple", "apple", "server", "web", "other"]);
+    run(
+        root,
+        &[
+            args.as_slice(),
+            &["--format", "sarif", "--include-source-hashes"],
+        ]
+        .concat(),
+        2,
+    );
+}

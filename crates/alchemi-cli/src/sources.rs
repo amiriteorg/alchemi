@@ -37,7 +37,11 @@ pub fn config(root: &Path) -> Result<Config> {
         Ok(_) => {}
     }
     let text = read(&path).context("cannot read .alchemi.toml")?;
-    let config = Config::parse(&text)
+    parse_config(&text)
+}
+
+pub fn parse_config(text: &str) -> Result<Config> {
+    let config = Config::parse(text)
         .map_err(|err| anyhow::anyhow!("invalid .alchemi.toml: {}", err.message()))?;
     for rule in &config.disabled_rules {
         ensure!(
@@ -139,27 +143,38 @@ pub(crate) fn valid_relative_path(path: &str) -> bool {
         && path.split('/').all(|part| !matches!(part, "" | "." | ".."))
 }
 
-pub(crate) fn inventory(root: &Path) -> Result<Vec<String>> {
-    let walker = WalkBuilder::new(root)
+pub(crate) fn walk(
+    root: &Path,
+    excluded: &'static [&str],
+) -> impl Iterator<Item = Result<ignore::DirEntry>> {
+    WalkBuilder::new(root)
         .hidden(false)
         .follow_links(false)
         .parents(false)
         .git_global(false)
         .require_git(false)
-        .filter_entry(|e| {
+        .filter_entry(move |e| {
             e.depth() == 0
-                || !matches!(
-                    e.file_name().to_str(),
-                    Some(".git" | "node_modules" | "target" | "dist" | "coverage")
-                )
+                || (!excluded.contains(&e.file_name().to_str().unwrap_or_default())
+                    && !matches!(
+                        e.file_name().to_str(),
+                        Some(".git" | "node_modules" | "target" | "dist" | "coverage")
+                    ))
         })
-        .build();
+        .build()
+        .map(|item| {
+            let entry = item?;
+            if let Some(err) = entry.error() {
+                bail!("invalid ignore file: {err}");
+            }
+            Ok(entry)
+        })
+}
+
+pub(crate) fn inventory(root: &Path) -> Result<Vec<String>> {
     let mut paths = Vec::new();
-    for item in walker {
+    for item in walk(root, &[]) {
         let entry = item?;
-        if let Some(err) = entry.error() {
-            bail!("invalid ignore file: {err}");
-        }
         if !entry.file_type().is_some_and(|kind| kind.is_file()) {
             continue;
         }

@@ -1,4 +1,4 @@
-use crate::sources;
+use crate::{ReportVersion, sources};
 use alchemi_adapters::{WebSyntax, reports::Reports};
 use alchemi_core::{Finding, Severity, source_sha256};
 use anyhow::{Result, ensure};
@@ -14,7 +14,7 @@ const PATH: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'-')
     .remove(b'~');
 
-pub fn sarif(findings: &[Finding]) -> Value {
+pub fn sarif(findings: &[Finding], version: ReportVersion) -> Value {
     let mut rules = BTreeMap::new();
     let mut results = Vec::new();
     for f in findings {
@@ -29,7 +29,7 @@ pub fn sarif(findings: &[Finding]) -> Value {
             Severity::Low => "note",
         };
         let loc = &f.location;
-        results.push(json!({
+        let mut result = json!({
             "ruleId":f.rule_id,"level":level,
             "message":{"text":format!("{}. {}",f.title,f.evidence)},
             "partialFingerprints":{"alchemi/v1":f.id},
@@ -37,16 +37,26 @@ pub fn sarif(findings: &[Finding]) -> Value {
                 "artifactLocation":{"uri":utf8_percent_encode(&loc.file,PATH).to_string()},
                 "region":{"startLine":loc.start_line,"endLine":loc.end_line}
             }}]
-        }));
+        });
+        if matches!(version, ReportVersion::V2) {
+            result["properties"] = json!({
+                "platform": f.v2().platform, "category": f.category, "layer": f.layer
+            });
+        }
+        results.push(result);
     }
-    json!({
+    let mut output = json!({
         "$schema":"https://json.schemastore.org/sarif-2.1.0.json","version":"2.1.0",
         "runs":[{"tool":{"driver":{
             "name":"Alchemi","version":env!("CARGO_PKG_VERSION"),
             "informationUri":env!("CARGO_PKG_REPOSITORY"),
             "rules":rules.into_values().collect::<Vec<_>>()
         }},"results":results}]
-    })
+    });
+    if matches!(version, ReportVersion::V2) {
+        output["runs"][0]["properties"] = json!({"alchemiReportVersion": 2});
+    }
+    output
 }
 
 /// Hash the actual text passed to the syntax adapter, including clean files.

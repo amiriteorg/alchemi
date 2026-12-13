@@ -1,0 +1,11 @@
+version = 2
+
+[project]
+stacks = ["rust", "javascript", "typescript", "python", "swift-package", "xcode-project", "cocoapods"]
+disabled_rules = ["alchemi.quality.debugger"]
+
+[privacy]
+telemetry = false
+
+[sandbox]
+network = "off"
