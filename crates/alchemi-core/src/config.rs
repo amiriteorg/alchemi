@@ -18,6 +18,7 @@ pub enum Stack {
 pub struct Config {
     pub disabled_rules: Vec<String>,
     pub stacks: BTreeSet<Stack>,
+    pub required_route_guard: Option<String>,
 }
 
 // Keep the legacy spelling distinguishable from an explicitly empty v2 project.
@@ -46,6 +47,7 @@ fn section<'de, D: Deserializer<'de>, T: DeserializeOwned>(d: D) -> Result<Optio
 #[serde(default, deny_unknown_fields)]
 struct Project {
     stacks: Vec<String>,
+    required_route_guard: Option<String>,
     disabled_rules: Vec<String>,
 }
 
@@ -86,6 +88,16 @@ impl TryFrom<Document> for Config {
             return Err("sandbox network must be off");
         }
         let project = doc.project.unwrap_or_default();
+        if let Some(guard) = &project.required_route_guard
+            && (!(1..=128).contains(&guard.len())
+                || !guard.bytes().enumerate().all(|(i, c)| {
+                    c.is_ascii_alphabetic()
+                        || matches!(c, b'_' | b'$')
+                        || (i > 0 && c.is_ascii_digit())
+                }))
+        {
+            return Err("required_route_guard must be a simple ASCII middleware name");
+        }
         let mut stacks = BTreeSet::new();
         for name in project.stacks {
             let stack = toml::Value::String(name)
@@ -97,12 +109,24 @@ impl TryFrom<Document> for Config {
         }
         Ok(Self {
             disabled_rules: project.disabled_rules,
+            required_route_guard: project.required_route_guard,
             stacks,
         })
     }
 }
 
 impl Config {
+    pub fn same_policy(&self, other: &Self) -> bool {
+        self.disabled_rules == other.disabled_rules
+            && self.required_route_guard == other.required_route_guard
+    }
+
+    pub fn guard_identity(&self) -> Option<String> {
+        self.required_route_guard
+            .as_ref()
+            .map(|name| format!("required_route_guard={name}"))
+    }
+
     pub fn parse(text: &str) -> Result<Self, toml::de::Error> {
         toml::from_str(text)
     }

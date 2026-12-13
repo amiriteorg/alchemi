@@ -322,6 +322,7 @@ impl Project {
                 &serde_json::to_string(&config.disabled_rules)?,
             ]
             .into_iter()
+            .chain(config.guard_identity().as_deref())
             .chain(trace.as_deref())
             .chain(docs.as_deref())
             .chain(self.openapi.as_ref().map(|api| api.id.as_str()))
@@ -351,7 +352,7 @@ impl Project {
                 && examples == self.examples
                 && openapi == self.openapi
                 && serde_json::to_string(&current)? == serde_json::to_string(&self.spec)?
-                && sources::config(&self.root)?.disabled_rules == self.config.disabled_rules
+                && sources::config(&self.root)?.same_policy(&self.config)
                 && snapshot(
                     &self.root,
                     &sources::inventory(&self.root)?,

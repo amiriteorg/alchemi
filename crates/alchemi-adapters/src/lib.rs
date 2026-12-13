@@ -3,6 +3,7 @@ pub mod challenge;
 mod distinct;
 pub mod examples;
 pub mod openapi;
+mod policy;
 pub mod python;
 pub mod repair;
 pub mod reports;
@@ -27,7 +28,16 @@ pub struct WebSyntax {
 const DEBUGGER: &str = "alchemi.quality.debugger";
 const ONLY: &str = "alchemi.quality.focused-test";
 const ALT: &str = "alchemi.accessibility.img-alt";
-pub const RULES: [&str; 3] = [DEBUGGER, ONLY, ALT];
+pub const RULES: [&str; 8] = [
+    DEBUGGER,
+    ONLY,
+    ALT,
+    policy::CODE,
+    policy::HTML,
+    policy::LITERAL,
+    policy::DIGEST,
+    policy::GUARD,
+];
 
 fn grammar(file: &str) -> Option<tree_sitter::Language> {
     match file.rsplit_once('.')?.1 {
@@ -169,7 +179,8 @@ impl WebSyntax {
         let mut counts = HashMap::<String, usize>::new();
         visit(tree.root_node(), |node| {
             observe(node);
-            let Some(rule) = check(node, source) else {
+            let Some(rule) = check(node, source).or_else(|| policy::check(node, source, config))
+            else {
                 return;
             };
             if config.disabled_rules.iter().any(|r| r == rule.id) {
@@ -177,11 +188,16 @@ impl WebSyntax {
             }
             let symbol = context(node, source);
             let mut tokens = vec![rule.id, file, symbol.as_deref().unwrap_or("")];
-            visit(node, |part| {
-                if part.child_count() == 0 && !part.is_extra() {
-                    tokens.push(&source[part.byte_range()]);
-                }
-            });
+            if matches!(rule.category, Category::Security) {
+                // Keep literal values and child expressions out of policy fingerprints.
+                tokens.push(node.kind());
+            } else {
+                visit(node, |part| {
+                    if part.child_count() == 0 && !part.is_extra() {
+                        tokens.push(&source[part.byte_range()]);
+                    }
+                });
+            }
             let key = fingerprint(tokens);
             let count = counts.entry(key.clone()).or_default();
             let id = fingerprint([key.as_str(), &count.to_string()]);

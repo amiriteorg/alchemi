@@ -1,0 +1,17 @@
+export function render(panel: HTMLElement, label: string) {
+  panel.textContent = label;
+  panel.innerHTML = "";
+  panel.outerHTML = "<span></span>";
+  // eval(label); new Function(label);
+  const note = "crypto.createHash('md5')";
+  parser.eval(label);
+  const clientSecret = loadSetting();
+  const config = { api_key: process.env.KEY, password: "" };
+  crypto.createHash("sha256");
+  crypto.subtle.digest("SHA-256", data);
+  router.post("/demo", authorize, save);
+  app.get("/sample", log, authorize, show);
+  cache.get("key", fallback);
+  const icon = <img alt="" />;
+  return icon;
+}

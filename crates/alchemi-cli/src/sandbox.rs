@@ -84,10 +84,7 @@ fn bundle(
         eligible_target(file),
         "only non-test src files are supported"
     );
-    ensure!(
-        sources::config(root)?.disabled_rules == config.disabled_rules,
-        "policy changed"
-    );
+    ensure!(sources::config(root)?.same_policy(config), "policy changed");
     let manifest = sources::read(&root.join("package.json"))?;
     let package: Value = serde_json::from_str(&manifest)?;
     let scripts = package["scripts"]
@@ -540,5 +537,14 @@ mod tests {
         assert!(snapshot.data.contains("ok();"));
         assert!(!snapshot.data.contains("private"));
         assert!(!snapshot.data.contains("debugger;"));
+        fs::write(
+            root.join(".alchemi.toml"),
+            include_str!("../../../fixtures/arena/project.toml"),
+        )
+        .unwrap();
+        assert_eq!(
+            build("debugger;").err().unwrap().to_string(),
+            "policy changed"
+        );
     }
 }

@@ -1,5 +1,6 @@
 mod agent;
 mod analyzers;
+mod arena;
 mod audit;
 mod init;
 mod patch;
@@ -19,7 +20,7 @@ use std::{
 #[derive(Parser)]
 #[command(
     version,
-    about = "Local, deterministic code quality and accessibility checks"
+    about = "Local, deterministic security, quality and accessibility checks"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -28,6 +29,9 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Score local checks against versioned fixtures.
+    #[command(subcommand)]
+    Arena(arena::Command),
     /// Detect project markers and create .alchemi.toml without replacing existing files.
     Init {
         #[arg(default_value = ".")]
@@ -96,6 +100,7 @@ enum Format {
 
 fn run() -> Result<ExitCode> {
     match Cli::parse().command {
+        Command::Arena(arena::Command::Run) => arena::run(),
         Command::Init { path, dry_run } => {
             init::run(&path, dry_run)?;
             Ok(ExitCode::SUCCESS)
