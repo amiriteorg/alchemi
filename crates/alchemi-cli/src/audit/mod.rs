@@ -44,10 +44,10 @@ pub struct Args {
     #[arg(long, conflicts_with_all = ["checklist","examples"])]
     brief: Option<PathBuf>,
     /// Print an editable JSON contract from the examples, checklist, brief or README and stop.
-    #[arg(long,conflicts_with_all=["sandbox_image","docker_socket","diff","format","Analyzers"])]
+    #[arg(long,conflicts_with_all=["sandbox_image","docker_socket","diff","format","Analyzers","Reviews"])]
     draft: bool,
     /// Print a private contract with decision tables converted to literal cases. No execution.
-    #[arg(long,conflicts_with_all=["draft","brief","checklist","examples","sandbox_image","docker_socket","diff","format","Analyzers"])]
+    #[arg(long,conflicts_with_all=["draft","brief","checklist","examples","sandbox_image","docker_socket","diff","format","Analyzers","Reviews"])]
     expand_tables: bool,
     /// Include changed files and affected tests without narrowing the audit.
     #[arg(long)]
@@ -104,6 +104,8 @@ fn diagnostic(f: Finding) -> Issue {
         _ => Priority::Review,
     };
     Issue {
+        end_line: (f.rule_id.starts_with("sarif.") || f.rule_id.starts_with("github."))
+            .then_some(f.location.end_line),
         priority,
         rule: f.rule_id,
         file: f.location.file,
@@ -133,6 +135,7 @@ fn review(
         .collect();
     for file in &config.disabled_rules {
         issues.push(Issue {
+            end_line: None,
             priority: Priority::Review,
             file: ".alchemi.toml".into(),
             line: 1,
@@ -160,6 +163,7 @@ fn review(
             && text.len() > max
         {
             issues.push(Issue {
+                end_line: None,
                 priority: Priority::Blocker,
                 file: file.clone(),
                 line: 1,
@@ -201,6 +205,7 @@ fn review(
                     issues.extend(result.findings.into_iter().map(diagnostic));
                 }
                 Err(_) => issues.push(Issue {
+                    end_line: None,
                     priority: Priority::Blocker,
                     file: file.clone(),
                     line: 1,
@@ -222,6 +227,7 @@ fn review(
     for module in &modules {
         if module.reached_by_test == Some(false) {
             issues.push(Issue {
+                end_line: None,
                 priority: Priority::Review,
                 file: module.file.clone(),
                 line: 1,
@@ -360,6 +366,7 @@ impl Project {
             && let Some(module) = modules.iter().find(|m| m.test && m.file.ends_with(".py"))
         {
             issues.push(Issue {
+                end_line: None,
                 priority: Priority::Review,
                 rule:"testing.python-not-selected".into(),
                 file:module.file.clone(),
@@ -447,6 +454,7 @@ impl Project {
                     ("api.response", "API response differed from the contract")
                 };
                 issues.push(Issue {
+                    end_line: None,
                     priority: Priority::Blocker,
                     rule: rule.into(),
                     file: scenario.module.clone(),
@@ -469,6 +477,7 @@ impl Project {
                         .collect::<Vec<_>>()
                         .join(" / ");
                     issues.push(Issue {
+                        end_line: None,
                         priority: Priority::Blocker,
                         rule: "performance.scaling".into(),
                         file: case.module.clone(),
@@ -497,6 +506,7 @@ impl Project {
                         ),
                     };
                     issues.push(Issue {
+                        end_line: None,
                         priority: Priority::Blocker,
                         rule: "testing.missed-case".into(),
                         file: case.module.clone(),
@@ -637,7 +647,7 @@ pub fn run(args: Args) -> Result<ExitCode> {
     if project.runner.is_some() {
         project.check_fresh(&files)?;
     }
-    args.analyzers.check_imports(root, &inputs)?;
+    args.analyzers.reviews.check_imports(root, &inputs)?;
     report.review_inputs = inputs.map(|mut input| {
         input.group(&report.issues);
         input

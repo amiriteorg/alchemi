@@ -25,7 +25,8 @@ pub(super) fn html(
     let nonce = temp.path().file_name().unwrap().to_string_lossy();
     let page = template
         .replace("@NONCE@", &nonce)
-        .replace("@STYLE@", include_str!("report.css"));
+        .replace("@STYLE@", include_str!("report.css"))
+        .replace("@REVIEW_SCRIPT@", include_str!("challenge/locations.js"));
     // Repository data is inserted last, as inert JSON. Never interpolate in executable script.
     let encoded = serde_json::to_string(data)?.replace('<', "\\u003c");
     out.write_all(page.replace("@DATA@", &encoded).as_bytes())?;

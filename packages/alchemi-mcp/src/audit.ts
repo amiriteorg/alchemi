@@ -79,7 +79,7 @@ export const auditReport = z.object({
   })).max(100),
   checks: z.array(z.object({ name: z.enum(["build", "typecheck", "test", "node:test"]), status, evidence: z.string(), suite: suiteSchema.optional() })).max(4),
   issues: z.array(z.object({
-    priority: z.enum(["review", "blocker"]), file: path, line: count, rule: z.string(),
+    priority: z.enum(["review", "blocker"]), file: path, line: count, endLine: line.optional(), rule: z.string(),
     title: z.string(), evidence: z.string(), action: z.string(),
   })).max(200),
   impact: z.object({ changed: z.array(path), dependents: z.array(path), tests: z.array(path) }),
@@ -246,7 +246,7 @@ export function consistentReviews(report: Audit, reports: number, github: boolea
     const [tool, label]=issue.rule.split(".");
     const imported=tool==="sarif" || tool==="github";
     if (!imported && !["alchemi","semgrep","gitleaks","osv","typescript"].includes(tool!)) continue;
-    if (imported && (!label || !issue.line)) return false;
+    if (imported && (!label || !issue.line || (issue.endLine !== undefined && issue.endLine < issue.line))) return false;
     if (tool==="github") {
       if (!github || issue.priority!=="review" || !/^github\.(coderabbit|greptile|other)$/.test(issue.rule)) return false;
       comments++;

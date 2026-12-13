@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
-import type { Suite } from "./audit.js";
+import type { Suite, auditReport } from "./audit.js";
 import { z } from "zod";
 
 export const challengeLimit = 3;
@@ -16,7 +16,14 @@ const trial = z.strictObject({
   relatedTests: z.array(z.string()), runs: z.array(run).min(1).max(2),
   result: z.enum(["detected", "survived", "inconclusive"]), witnesses: examples,
 });
+const target = z.strictObject({
+  file: z.string().min(1).max(4096), line: count.positive(), endLine: count.positive(),
+  priority: z.enum(["review","blocker"]), rule: z.string(), evidence: z.string(),
+  available: count.nullable(), trials: z.array(count.max(challengeLimit-1)).max(challengeLimit),
+});
+const review = z.strictObject({ id, targets: z.array(target).max(200) });
 export const challengeReport = z.strictObject({
+  review: review.optional(),
   version: z.literal(1), image: z.string(), snapshotId: id, contract: z.literal("external"),
   nodeTests: z.strictObject({minTests:count.positive().max(10000)}).optional(),
   pythonTests: z.enum(["unittest", "pytest"]).optional(),
@@ -25,10 +32,53 @@ export const challengeReport = z.strictObject({
   verdict: z.enum(["detected", "gaps", "incomplete"]), reason: z.string(),
 });
 
+type Audit = z.infer<typeof auditReport>;
+export type ReviewContext = { id: string; targets: string[]; outcomes: Set<string> };
+function key(t: Pick<Audit["issues"][number], "file" | "line" | "endLine" | "rule" | "priority" | "evidence">) {
+  return JSON.stringify([t.file, t.line, t.endLine, t.rule, t.priority, t.evidence]);
+}
+
+// Only independent behavioral checks can establish a baseline. Imported
+// SARIF blockers stay in the audit even if tests detect every mutation.
+export function reviewContext(a: Audit): ReviewContext | undefined {
+  const inputs = a.reviewInputs;
+  if (!inputs || !a.requirements.length || a.requirements.some(r=>r.status!=="passed") ||
+      !a.checks.some(c=>c.name==="test" || c.name==="node:test") ||
+      a.checks.some(c=>c.status!=="passed") ||
+      a.issues.some(i=>i.priority==="blocker" && !i.rule.startsWith("sarif."))) return;
+  const targets = a.issues.filter(i=>/^(sarif|github)\./.test(i.rule));
+  if (!targets.length || targets.some(t=>!t.endLine || t.endLine<t.line)) return;
+  const outcomes = new Set<string>();
+  for (const r of a.requirements) {
+    r.cases.forEach((_,i)=>outcomes.add(r.id+" case "+(i+1)));
+    r.journeys?.forEach((_,i)=>outcomes.add(r.id+" journey "+(i+1)));
+    r.api?.forEach((s,i)=>s.steps.forEach((_,j)=>outcomes.add(r.id+" api "+(i+1)+" step "+(j+1))));
+  }
+  return {id:inputs.id, targets:targets.map(key).sort(), outcomes};
+}
+
+function consistentTargets(r: z.infer<typeof challengeReport>, ready: boolean, expected?: ReviewContext) {
+  if (!expected || !r.review) return !expected && !r.review;
+  const {id, targets} = r.review;
+  if (id!==expected.id || !isDeepStrictEqual(targets.map(key).sort(),expected.targets)) return false;
+  const seen = new Set<number>();
+  let total = 0;
+  for (const t of targets) {
+    const indices = r.trials.flatMap((trial,i)=>trial.file===t.file && trial.line>=t.line && trial.line<=t.endLine ? [i] : []);
+    if (!isDeepStrictEqual(indices,t.trials) || ready !== (t.available!==null)) return false;
+    const available = t.available ?? 0;
+    if (available < indices.length || available > r.summary.available ||
+        (r.trials.length===r.summary.available && available!==indices.length)) return false;
+    total += available;
+    for (const i of indices) seen.add(i);
+  }
+  return seen.size===r.trials.length && r.summary.available<=total;
+}
+
 // Check the evidence before an agent can present a sample as fully detected.
 export function consistentChallenge(
   report: z.infer<typeof challengeReport>, code: number, snapshot: string, image: string, suite?: Suite,
-  api: ReadonlyMap<string, string> = new Map(),
+  api: ReadonlyMap<string, string> = new Map(), expected?: ReviewContext,
 ): boolean {
   const { baseline, trials, summary } = report;
   if (report.snapshotId !== snapshot || report.image !== image) return false;
@@ -37,17 +87,21 @@ export function consistentChallenge(
         suite.collected < report.nodeTests.minTests || suite.collected > 10000) return false;
   } else if (report.nodeTests || report.pythonTests !== suite?.framework) return false;
   for (const run of [...baseline, ...trials.flatMap(t => t.runs)]) {
-    if ([...run.failures, ...run.mismatches].some(k => k.includes(" api ") && !api.has(k))) return false;
+    if ([...run.failures, ...run.mismatches].some(k => (expected && !expected.outcomes.has(k)) || (k.includes(" api ") && !api.has(k)))) return false;
   }
   const ready = baseline.length === 2 && baseline[0]?.suiteId === baseline[1]?.suiteId &&
     !!suite === !!baseline[0]?.suiteId && baseline.every(r =>
     r.test === "passed" && r.prerequisites && r.complete && !r.failures.length && !r.mismatches.length);
+  if (!consistentTargets(report, ready, expected)) return false;
   if (ready && baseline[0]?.suiteId !== suite?.id) return false;
   if (trials.length !== (ready ? Math.min(challengeLimit, summary.available) : 0)) return false;
   const counts = { available: summary.available, detected: 0, survived: 0, confirmedGaps: 0, inconclusive: 0 };
   const ids = new Set<string>();
+  const sites = new Set<string>();
   for (const t of trials) {
-    if (t.snapshotId === snapshot || ids.has(t.id)) return false;
+    const site = JSON.stringify([t.file,t.line,t.column]);
+    if (t.snapshotId === snapshot || ids.has(t.id) || sites.has(site)) return false;
+    sites.add(site);
     ids.add(t.id);
     const [a, b] = t.runs;
     const valid = a && b && isDeepStrictEqual(a, b) && a.prerequisites && a.complete && a.suiteId === suite?.id && a.test !== "unverified";
@@ -57,7 +111,8 @@ export function consistentChallenge(
     counts[outcome]++;
     if (t.witnesses.length) counts.confirmedGaps++;
   }
-  const verdict = !trials.length || counts.inconclusive ? "incomplete" : counts.survived ? "gaps" : "detected";
+  const missing = report.review?.targets.some(t=>!t.trials.length);
+  const verdict = !trials.length || counts.inconclusive || missing ? "incomplete" : counts.survived ? "gaps" : "detected";
   return isDeepStrictEqual(counts, summary) && report.verdict === verdict &&
     code === { detected: 0, gaps: 1, incomplete: 2 }[verdict];
 }

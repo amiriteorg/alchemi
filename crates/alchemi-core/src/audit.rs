@@ -196,7 +196,7 @@ impl Check {
     }
 }
 
-#[derive(Debug, Serialize, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Debug, Serialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "lowercase")]
 pub enum Priority {
     Blocker,
@@ -205,6 +205,8 @@ pub enum Priority {
 
 #[derive(Serialize)]
 pub struct Issue {
+    #[serde(rename = "endLine", skip_serializing_if = "Option::is_none")]
+    pub end_line: Option<usize>,
     pub priority: Priority,
     pub rule: String,
     pub file: String,

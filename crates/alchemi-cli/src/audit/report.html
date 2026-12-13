@@ -312,7 +312,7 @@ function inputSummary(){
 function finding(i) {
   const box=el("article");
   if(shared.has(i))box.append(el("small","GROUP  /  "+(shared.get(i)+1)));
-  box.append(line("div",i.priority,i.title,i.file+":"+i.line+"  /  "+i.rule),hint(i.evidence),el("p",i.action));
+  box.append(line("div",i.priority,i.title,i.file+":"+i.line+(i.endLine>i.line?"–"+i.endLine:"")+"  /  "+i.rule),hint(i.evidence),el("p",i.action));
   return box;
 }
 function source(m) {

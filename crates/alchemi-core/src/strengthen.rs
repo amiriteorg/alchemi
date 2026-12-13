@@ -85,6 +85,9 @@ impl Report {
             || after.summary.inconclusive != 0
             || self.retained_suite_id != before.baseline[0].suite_id
             || before.snapshot_id == after.snapshot_id
+            || before.verdict == "incomplete"
+            || after.verdict == "incomplete"
+            || before.review != after.review
             || before.image != after.image
             || before.contract != after.contract
             || before.python_tests != after.python_tests
@@ -109,6 +112,10 @@ impl Report {
         }
         before.trials.iter().zip(&after.trials).all(|(a, b)| {
             a.id == b.id
+                && a.file == b.file
+                && a.line == b.line
+                && a.column == b.column
+                && a.kind == b.kind
                 && a.snapshot_id != b.snapshot_id
                 && a.runs.len() == 2
                 && b.runs.len() == 2
@@ -195,6 +202,7 @@ mod tests {
         let runs = vec![run(status, true), run(status, true)];
         let (result, witnesses) = challenge::classify(&runs);
         let mut report = challenge::Report {
+            review: None,
             version: 1,
             snapshot_id: format!("baseline-{expanded}"),
             image: "node".into(),
@@ -248,8 +256,10 @@ mod tests {
 
     #[test]
     fn no_patch_identity_without_the_same_sample_and_repeated_controls() {
-        let variations: [fn(&mut Report); 8] = [
+        let variations: [fn(&mut Report); 10] = [
             |r| r.before.baseline.clear(),
+            |r| r.after.as_mut().unwrap().trials[0].column += 1,
+            |r| r.after.as_mut().unwrap().trials[0].kind = "arithmetic",
             |r| r.after.as_mut().unwrap().trials[0].id = "other".into(),
             |r| r.after.as_mut().unwrap().trials[0].runs.clear(),
             |r| r.tests[0].controls[0].status = Status::Passed,

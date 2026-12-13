@@ -35,6 +35,10 @@ summary .mono{font-size:13px}
   .stats{gap:12px}
   .tools{margin-top:22px}
 }
+.trial-links{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
+.trial-links button{font-weight:550;font-size:14px}
+.print-trial{display:none}
+@media print{.print-trial{display:inline}}
 </style>
 </head>
 <body>
@@ -45,6 +49,7 @@ summary .mono{font-size:13px}
 <div class="stats" id="stats"></div>
 </section>
 <noscript>Enable local JavaScript or request text output.</noscript>
+<section id="locations" aria-label="Review locations" hidden></section>
 <section id="baseline" hidden><h2>Original project</h2><div class="runs" id="original"></div></section>
 <div class="tools"><h2 id="sample"></h2>
 <select id="filter" aria-label="Filter trials">
@@ -100,7 +105,7 @@ function runs(evidence){
 byId("baseline").hidden=trials.length>0;
 byId("original").append(...runs(baseline));
 byId("filter").disabled=!trials.length;
-byId("sample").textContent=trials.length?"Sampled "+trials.length+" of "+s.available+" operators":"No trials completed";
+byId("sample").textContent=trials.length?"Sampled "+trials.length+" of "+count(s.available,"operator"):"No trials completed";
 byId("origin").textContent=suite+" · "+(report.contract==="draft"?"No executable contract":report.contract+" contract")+" · "+baseline.length+" baseline runs";
 byId("image").textContent="IMAGE  /  "+report.image.slice(7,19);
 byId("limits").textContent="A survivor may behave identically. A confirmed gap requires a repeated output mismatch. Detection means the test run failed on both runs.";
@@ -119,6 +124,11 @@ function card(t){
   const pair=el("div","","runs");
   pair.append(...runs(t.runs));
   body.append(pair,el("small","TRIAL  /  "+t.id.slice(0,12)+"   ·   SNAPSHOT  /  "+t.snapshotId.slice(0,12)));
+  if(report.review) {
+    const n=trials.indexOf(t);
+    item.id="trial-"+n;
+    heading.children[1].prepend("Trial "+(n+1)+" · ");
+  }
   item.append(heading,body);
   item.open=gap||t.result==="inconclusive";
   return item;
@@ -133,9 +143,26 @@ function show(){
 }
 byId("filter").addEventListener("change",show);
 byId("print").addEventListener("click",()=>window.print());
-let closed=[];
-window.addEventListener("beforeprint",()=>{closed=[...document.querySelectorAll("details:not([open])")];closed.forEach(x=>x.open=true);});
-window.addEventListener("afterprint",()=>closed.forEach(x=>x.open=false));
+@REVIEW_SCRIPT@
+showLocations(report,report,i=>{
+  byId("filter").value="all";
+  show();
+  const item=byId("trial-"+i);
+  item.open=true;
+  item.querySelector("summary").focus();
+});
+let closed=[],priorFilter,previous;
+window.addEventListener("beforeprint",()=>{
+  priorFilter=byId("filter").value;
+  previous=[...byId("content").children];
+  closed=[...document.querySelectorAll("details:not([open])")];
+  if(priorFilter!=="all"){byId("filter").value="all";show();}
+  document.querySelectorAll("details").forEach(x=>x.open=true);
+});
+window.addEventListener("afterprint",()=>{
+  if(priorFilter!=="all"){byId("filter").value=priorFilter;byId("content").replaceChildren(...previous);}
+  else closed.forEach(x=>x.open=false);
+});
 show();
 </script>
 </body>

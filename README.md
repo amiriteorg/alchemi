@@ -9,7 +9,7 @@ The default scan checks JavaScript, TypeScript, JSX, and TSX locally with Tree-s
 | What you have | Where to start |
 | --- | --- |
 | Source code or a Git diff | [Scan local changes](#try-it) and [combine existing reports](#combine-existing-reports). |
-| SARIF or GitHub review comments | [Group findings by line](#review-sarif-and-github-comments-together) and check the claims against your project. |
+| SARIF or GitHub review comments | [Group findings by line](#review-sarif-and-github-comments-together) and [challenge tests at the reviewed lines](#challenge-tests-at-review-locations). |
 | A generated site with no test plan | [Explore pages and controls](#explore-a-site-without-a-contract) on phone and desktop. |
 | A product brief, checklist or README | [Audit](#audit-a-generated-project) the [original promises](#audit-the-original-checklist) and [documented calls](#check-readme-examples). |
 | Pricing, eligibility or delivery rules | [Check every input combination](#check-every-input-combination) in a decision table. |
@@ -964,8 +964,8 @@ The client starts the process. It communicates over stdin and stdout. There is n
 | `alchemi_explain_finding` | `findingId` from the last check | Evidence, impact and guidance for that finding |
 | `alchemi_verify_patch` | `findingId` and `unifiedDiff` for the same file | Static comparison by default, plus optional isolated npm checks |
 | `alchemi_compare_behavior` (opt-in) | Latest passing audit’s `snapshotId` | [Output differences](#compare-a-rewrite-with-a-working-version) on supplied examples and up to four additional inputs |
-| `alchemi_challenge_tests` (opt-in) | Latest passing audit’s `snapshotId` | [Test strength](#challenge-a-passing-test-suite) and repeated examples the suite missed |
-| `alchemi_strengthen_tests` (opt-in) | Latest passing audit’s `snapshotId` | [Regression test evidence](#generate-regression-tests), including before and after trials and a patch ID on success |
+| `alchemi_challenge_tests` (opt-in) | Latest audit’s `snapshotId` and, in review mode, `reviewId` | [Test strength](#challenge-a-passing-test-suite) and repeated examples the suite missed |
+| `alchemi_strengthen_tests` (opt-in) | Latest audit’s `snapshotId` and, in review mode, `reviewId` | [Regression test evidence](#generate-regression-tests), including before and after trials and a patch ID on success |
 | `alchemi_verify_repair` (opt-in) | Latest failed audit’s `snapshotId` and a `unifiedDiff` | [Repair evidence](#verify-a-repair) for the submitted change |
 
 Ask your agent to **audit the project, explain which requirements lack evidence and identify the tests affected by my changes**. The audit reads the whole checkout and leaves the diff cache intact. By default it runs statically, even when patch verification uses Docker. Append `--audit-spec` and an absolute path to a trusted JSON contract to select independent requirements. With that option **and** both Docker options below, calling the audit tool runs the configured examples and eligible project scripts in isolation. Keep this contract outside the checkout. The client cannot choose a path, command, runtime image or expected answer.
@@ -976,9 +976,18 @@ For imported [review evidence](#review-sarif-and-github-comments-together),
 start the server with `--audit-sarif /absolute/path/to/code.sarif`
 (repeat up to eight times), `--audit-github-reviews /absolute/path/to/comments.json`
 or both. To pin the inputs, add `--audit-review-id ID` from the previous audit.
-These settings apply to `alchemi_audit` only. Report paths are fixed
-at startup. Use separate sessions for repair, challenge, strengthening and
-comparison tools because they cannot regenerate reports after edits.
+By default these settings apply only to `alchemi_audit`. Paths stay fixed at
+startup. Keep repair, ordinary challenges and comparison in separate sessions.
+
+For [reviewed lines](#challenge-tests-at-review-locations), use
+`--enable-review-challenges` with review imports, `--audit-spec`, the image and
+socket. Add `--enable-strengthening` to verify new tests in memory. Omit
+`--enable-challenges`. Both test tools now require `snapshotId` and `reviewId`
+from the latest audit (`reviewInputs.id`). All requirements and project checks
+must pass, including a project test run. Imported SARIF blockers may remain,
+and the audit stays failed in that case. The client cannot choose lines, edit
+files or close findings. Ask the agent to **challenge the reviewed lines, list
+untested locations and verify a regression test for any confirmed gap**.
 
 For a static site, start the server with `--root` pointing to its built
 directory. Supply `--enable-exploration`, `--sandbox-image` with the local
@@ -1161,6 +1170,7 @@ The CLI checks real line ranges in UTF-8 files up to 2 MiB each and
 64 MiB total. **Regenerate SARIF after changes.** Valid paths and line
 numbers alone cannot establish that the findings are current.
 
+Imported audit issues include an inclusive `endLine`.
 The optional `reviewInputs` object in audit JSON records the input ID,
 reviewed revision, report and location counts, comment count and
 `overlaps` as groups of zero-based indexes into `issues`. Report or target
@@ -1173,6 +1183,53 @@ reported location can change undetected, including when a report is empty.
 Comments, snippets, raw tool messages and suggestions are omitted.
 Paths, tool and rule IDs, comment numbers and Git revisions remain visible.
 See [supported inputs and limits](docs/decisions/0017-review-inputs.md).
+
+### Challenge tests at review locations
+
+Would the project tests catch a mistake where a reviewer flagged the code?
+In [this pricing example](fixtures/review-pricing), the first operator multiplies
+a quantity by the unit price. The tests catch a change there. A
+[review](fixtures/reports/price.sarif) points at line 4, where an order of
+exactly ten items qualifies for a discount. Changing `>=` to `>` leaves both
+project tests green but breaks the independent `BULK` example twice.
+
+Use the [local Node image and socket](#run-examples). The first command
+exits **1** with a confirmed test gap. The second exits **0** and writes a
+verified test patch for inspection. Neither edits the checkout.
+
+```sh
+pricing_review() {
+  ./target/release/alchemi "$1" fixtures/review-pricing \
+    --sarif-report fixtures/reports/price.sarif --limit 1 \
+    --sandbox-image "$ALCHEMI_SANDBOX_IMAGE" --docker-socket "$ALCHEMI_DOCKER_SOCKET" \
+    --format "$2"
+}
+pricing_review challenge html > reviewed-lines.html
+pricing_review strengthen patch > discount-test.patch
+```
+
+Use `--github-reviews`, `--sarif-report` or both with `challenge` and `strengthen`.
+For a repeatable handoff, first run `audit --format json` with the same project,
+contract, reports and image. Pass `snapshotId` as `--snapshot` and
+`reviewInputs.id` as `--review-id` to both follow-ups. The ID checks reject
+changed inputs. Regenerate reports for new revisions.
+
+- Alchemi samples implementation operators whose lines fall within the
+  imported ranges, inclusive. Overlapping ranges can share a trial. Use up to
+  200 locations and `--limit` from 1 to 16. Omit `--diff` in this mode.
+- In HTML, select a trial under **Review locations** to inspect both runs.
+  JSON adds `review.id` and `review.targets` to challenge reports. Each target
+  gives the file, `line`, `endLine`, rule, priority, normalized evidence,
+  `available` operator count and zero-based `trials` indexes. `available` is
+  null when the baseline prevented sampling. Count shared trials only once.
+- An empty report, untestable location, omitted range or inconclusive trial
+  gives **2** and prevents patch export. Otherwise the ordinary
+  [challenge](#challenge-a-passing-test-suite) and
+  [strengthen](#generate-regression-tests) exit rules apply.
+- A confirmed gap demonstrates a missed change on a reviewed line. The original
+  review may still be wrong. Detection cannot clear a SARIF blocker. Only
+  the test patch is verified against the sample. See the
+  [design and limits](docs/decisions/0021-review-challenges.md).
 
 ## Scan boundaries
 
@@ -1201,6 +1258,7 @@ make check-python       # also requires ALCHEMI_PYTEST_IMAGE and locked MCP depe
 make check-browser      # with ALCHEMI_BROWSER_IMAGE and locked MCP dependencies installed
 make check-tables       # requires Node and Python images, socket and locked MCP dependencies
 make check-explore      # requires the same browser image, socket and locked MCP dependencies
+make check-review-challenge # requires Node and Python images, socket and locked MCP dependencies
 make check-challenge    # requires Node and browser images, the socket and locked MCP dependencies
 make check-strengthen   # requires Node, Python and pytest images, the socket and locked MCP dependencies
 make check-compare      # requires Node and Python images, the socket and locked MCP dependencies

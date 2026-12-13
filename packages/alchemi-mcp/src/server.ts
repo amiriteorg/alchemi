@@ -10,7 +10,7 @@ import { z } from "zod";
 import { consistentExploration, exploration, sitePage } from "./explore.js";
 import { compareLimit, compareInputs, compareReport, consistentComparison } from "./compare.js";
 import { consistentStrength, strengthReport } from "./strengthen.js";
-import { challengeLimit, challengeReport, consistentChallenge } from "./challenge.js";
+import { challengeLimit, challengeReport, consistentChallenge, reviewContext, type ReviewContext } from "./challenge.js";
 import type { Measurements } from "./scaling.js";
 import { consistentRepair, repairReport } from "./repair.js";
 import { apiOutcomes, tableOutcomes, auditReport, consistentChecks, consistentReviews, type Suite } from "./audit.js";
@@ -20,6 +20,7 @@ const { values } = parseArgs({
     "compare-against": { type: "string" }, "compare-performance": { type: "boolean" },
     "enable-exploration": { type: "boolean" },
     "enable-strengthening": { type: "boolean" },
+    "enable-review-challenges": { type: "boolean" },
     "enable-challenges": { type: "boolean" },
     "enable-repairs": { type: "boolean" },
     "audit-sarif": { type: "string", multiple: true },
@@ -93,7 +94,8 @@ if (reference !== undefined && (!isAbsolute(reference) || !auditSpec || !sandbox
 }
 
 const repairs = values["enable-repairs"];
-const challenges = values["enable-challenges"];
+const reviewChallenges = !!values["enable-review-challenges"];
+const challenges = reviewChallenges || values["enable-challenges"];
 const strengthening = values["enable-strengthening"];
 if ((repairs || challenges || strengthening) && !(auditSpec && sandboxImage && dockerSocket)) {
   console.error("Enabling repairs, challenges or strengthening requires --audit-spec, --sandbox-image and --docker-socket.");
@@ -104,6 +106,12 @@ const sarif = values["audit-sarif"] ?? [];
 const github = values["audit-github-reviews"];
 const imports = !!sarif.length || github !== undefined;
 const reviewId = values["audit-review-id"];
+const reviewArgs = sarif.flatMap(file=>["--sarif-report",file]);
+if (github) reviewArgs.push("--github-reviews",github);
+if (reviewChallenges && (!imports || values["enable-challenges"])) {
+  console.error("Use --enable-review-challenges with review inputs and omit --enable-challenges.");
+  process.exit(2);
+}
 if (reviewId !== undefined && (!imports || !/^[a-f0-9]{64}$/.test(reviewId))) {
   console.error("Supply --audit-review-id with a review input and its 64-character lowercase hex ID.");
   process.exit(2);
@@ -113,13 +121,12 @@ if (imports) {
     console.error("Supply absolute review input paths and at most eight SARIF files.");
     process.exit(2);
   }
-  if (repairs || challenges || strengthening || reference) {
+  if (repairs || reference || (!reviewChallenges && (challenges || strengthening))) {
     console.error("Use a separate session for follow-up tools. Imported reviews apply to one checkout.");
     process.exit(2);
   }
   if (reviewId) auditArgs.push("--review-id", reviewId);
-  for (const file of sarif) auditArgs.push("--sarif-report", file);
-  if (github) auditArgs.push("--github-reviews", github);
+  auditArgs.push(...reviewArgs);
 }
 
 const id = z.string().regex(/^[a-f0-9]{64}$/);
@@ -158,12 +165,13 @@ function success(data: Record<string, unknown>): CallToolResult {
 
 // Arguments come from launch configuration and the last validated audit. Diffs go through stdin.
 let comparison: ReturnType<typeof compareInputs> | undefined;
-let latestAudit: { snapshot: string; verdict: "passed" | "failed"; suite?: Suite; checks: Map<string,string>; scaling: Measurements; api: Map<string, string>; table: Map<string, string>; eligible: Set<string> } | undefined;
+let latestAudit: { review?: ReviewContext; snapshot: string; verdict: "passed" | "failed"; suite?: Suite; checks: Map<string,string>; scaling: Measurements; api: Map<string, string>; table: Map<string, string>; eligible: Set<string> } | undefined;
 type Request =
   | { operation: "explore"; page: string | undefined }
   | { operation: "audit" }
   | { operation: "repair"; diff: string; snapshot: string }
-  | { operation: "compare" | "challenge" | "strengthen"; snapshot: string }
+  | { operation: "compare"; snapshot: string }
+  | { operation: "challenge" | "strengthen"; snapshot: string; reviewId?: string }
   | { operation: "check"; paths: string[] }
   | { operation: "preview"; file: string; findingId: string; snapshot: string; unifiedDiff: string };
 
@@ -190,6 +198,10 @@ function invocation(input: Request) {
       }
       if (input.operation === "repair") {
         return { args: [...args, "--patch", "-"], timeout: 1_350_000, stdin: input.diff, allowReport: true };
+      }
+      if (reviewChallenges) {
+        if (!input.reviewId) throw new ToolError("Missing review ID.");
+        args.push(...reviewArgs,"--review-id",input.reviewId);
       }
       const timeout = 450_000 * (2 + 2 * challengeLimit);
       return { args: [...args, "--limit", String(challengeLimit)],
@@ -283,8 +295,9 @@ server.registerTool("alchemi_audit", {
   }
   if (reference && result.verdict === "passed") comparison = compareInputs(result);
   const suite = result.checks.find(c=>c.suite)?.suite;
-  if ((repairs && result.verdict === "failed" && result.summary.failed > 0) ||
-      ((challenges || strengthening) && result.verdict === "passed" && (result.runtime === "node" || suite))) {
+  const review = reviewChallenges ? reviewContext(result) : undefined;
+  if ((review && result.verdict !== "incomplete") || (repairs && result.verdict === "failed" && result.summary.failed > 0) ||
+      (!reviewChallenges && (challenges || strengthening) && result.verdict === "passed" && (result.runtime === "node" || suite))) {
     const api = apiOutcomes(result);
     const eligible = new Set(api.keys());
     const scaling: Measurements = {};
@@ -292,7 +305,7 @@ server.registerTool("alchemi_audit", {
       if (!c.scaling) eligible.add(r.id + " case " + (i + 1));
       if (c.scaling) scaling[r.id + " case " + (i + 1)] = c.scaling;
     });
-    latestAudit = { snapshot: result.snapshotId, verdict: result.verdict, suite, checks: new Map(result.checks.map(c=>[c.name,c.status])), scaling, api, table: tableOutcomes(result), eligible };
+    latestAudit = { review, snapshot: result.snapshotId, verdict: result.verdict, suite, checks: new Map(result.checks.map(c=>[c.name,c.status])), scaling, api, table: tableOutcomes(result), eligible };
   }
   return success(result);
 }));
@@ -321,20 +334,37 @@ if (reference && sandboxImage) server.registerTool("alchemi_compare_behavior", {
   });
 });
 
+const challengeInput = reviewChallenges
+  ? z.strictObject({snapshotId:id,reviewId:id})
+  : z.strictObject({snapshotId:id});
+const challengeIntro = reviewChallenges
+  ? "Use the latest audit snapshotId and reviewInputs.id as reviewId after all behavioral checks pass. Only reviewed lines are sampled. Findings remain open. "
+  : "After a passing audit, ";
+const challengeError = reviewChallenges
+  ? "Run alchemi_audit with passing requirements and tests, then use its current snapshotId and reviewInputs.id."
+  : "Run alchemi_audit first and use its latest passing snapshot with Node or Python tests.";
+function challengeAudit(input: z.infer<typeof challengeInput>) {
+  if (!latestAudit || latestAudit.snapshot !== input.snapshotId) return;
+  if (reviewChallenges) {
+    if (!latestAudit.review || !("reviewId" in input) || latestAudit.review.id !== input.reviewId) return;
+  } else if (latestAudit.verdict !== "passed") return;
+  return latestAudit;
+}
+
 if (challenges && sandboxImage) server.registerTool("alchemi_challenge_tests", {
-  description: "After a passing audit, check whether project tests detect up to three isolated logic changes. " +
+  description: challengeIntro + "Check whether project tests detect up to three isolated logic changes. " +
     "Witnesses identify acceptance examples missed twice by the tests. Never writes to the checkout.",
   annotations: { ...annotations, readOnlyHint: false },
-  inputSchema: z.strictObject({ snapshotId: id }),
+  inputSchema: challengeInput,
   outputSchema: challengeReport,
-}, async ({ snapshotId }, { signal }) => {
-  if (latestAudit?.verdict !== "passed" || snapshotId !== latestAudit.snapshot) {
-    return failure("Run alchemi_audit first and use its latest passing snapshot with Node or Python tests.");
-  }
-  const { suite, api } = latestAudit;
-  return request({ operation: "challenge", snapshot: latestAudit.snapshot }, signal, (raw, code) => {
+}, async (input, { signal }) => {
+  const { snapshotId } = input;
+  const audit = challengeAudit(input);
+  if (!audit) return failure(challengeError);
+  const { suite, api, review } = audit;
+  return request({ operation: "challenge", snapshot: snapshotId, reviewId: review?.id }, signal, (raw, code) => {
     const report = challengeReport.parse(raw);
-    if (!consistentChallenge(report, code, snapshotId, sandboxImage, suite, api)) {
+    if (!consistentChallenge(report, code, snapshotId, sandboxImage, suite, api, review)) {
       return failure("Inconsistent challenge evidence. Check the Alchemi binary.");
     }
     return success(report);
@@ -342,20 +372,20 @@ if (challenges && sandboxImage) server.registerTool("alchemi_challenge_tests", {
 });
 
 if (strengthening && sandboxImage) server.registerTool("alchemi_strengthen_tests", {
-  description: "After a passing audit, generate regression tests in memory for confirmed gaps. " +
+  description: challengeIntro + "Generate regression tests in memory for confirmed gaps. " +
     "Compare up to three mutations before and after, then invert assertions to check discovery. " +
     "Returns evidence only. Use the local strengthen command to export a patch.",
   annotations: { ...annotations, readOnlyHint: false },
-  inputSchema: z.strictObject({snapshotId: id}),
+  inputSchema: challengeInput,
   outputSchema: strengthReport,
-}, async ({snapshotId}, {signal}) => {
-  if (latestAudit?.verdict !== "passed" || snapshotId !== latestAudit.snapshot) {
-    return failure("Run alchemi_audit first and use its latest passing snapshot with Node or Python tests.");
-  }
-  const {suite, eligible, api} = latestAudit;
-  return request({operation:"strengthen", snapshot:snapshotId}, signal, (raw, code) => {
+}, async (input, { signal }) => {
+  const { snapshotId } = input;
+  const audit = challengeAudit(input);
+  if (!audit) return failure(challengeError);
+  const { suite, api, review, eligible } = audit;
+  return request({ operation: "strengthen", snapshot: snapshotId, reviewId: review?.id }, signal, (raw, code) => {
     const report = strengthReport.parse(raw);
-    if (!consistentStrength(report, code, snapshotId, sandboxImage, eligible, api, suite)) {
+    if (!consistentStrength(report, code, snapshotId, sandboxImage, eligible, api, suite, review)) {
       return failure("Inconsistent test verification evidence. Check the Alchemi binary.");
     }
     return success(report);

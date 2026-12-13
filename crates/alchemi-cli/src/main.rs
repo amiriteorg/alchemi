@@ -131,7 +131,7 @@ fn scan(
     findings.sort_by(|a, b| {
         (&a.location.file, a.location.start_line).cmp(&(&b.location.file, b.location.start_line))
     });
-    analyzers.check_imports(&root, &inputs)?;
+    analyzers.reviews.check_imports(&root, &inputs)?;
     let mut stdout = io::stdout().lock();
     match format {
         Format::Json => serde_json::to_writer_pretty(&mut stdout, &findings)?,

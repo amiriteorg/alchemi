@@ -25,6 +25,12 @@ pub struct Analyzers {
     /// Merge a previously generated OSV-Scanner JSON report.
     #[arg(long, value_name = "JSON")]
     osv_report: Option<PathBuf>,
+    #[command(flatten)]
+    pub reviews: Reviews,
+}
+
+#[derive(Args)]
+pub struct Reviews {
     /// Merge up to eight SARIF 2.1.0 exports, one path per option.
     #[arg(long, value_name = "SARIF")]
     sarif_report: Vec<PathBuf>,
@@ -43,8 +49,8 @@ impl Analyzers {
             ("gitleaks", self.gitleaks_report.is_some()),
             ("semgrep", self.semgrep_report.is_some()),
             ("osv", self.osv_report.is_some()),
-            ("sarif", !self.sarif_report.is_empty()),
-            ("github", self.github_reviews.is_some()),
+            ("sarif", !self.reviews.sarif_report.is_empty()),
+            ("github", self.reviews.github_reviews.is_some()),
         ]
         .into_iter()
         .filter_map(|(name, selected)| selected.then_some(name))
@@ -87,7 +93,18 @@ impl Analyzers {
                 .typescript(&output, normalize)
                 .context("invalid TypeScript diagnostics")?;
         }
-        let inputs = self.imports(root, &mut reports)?;
+        let inputs = self.reviews.load(root, &mut reports)?;
+        Ok((reports, inputs))
+    }
+}
+
+impl Reviews {
+    pub fn load(
+        &self,
+        root: &Path,
+        reports: &mut Reports,
+    ) -> Result<Option<alchemi_core::audit::ReviewInputs>> {
+        let inputs = self.imports(root, reports)?;
         if let Some(expected) = &self.review_id {
             let actual = inputs
                 .as_ref()
@@ -97,7 +114,7 @@ impl Analyzers {
                 "review inputs changed since the previous audit"
             );
         }
-        Ok((reports, inputs))
+        Ok(inputs)
     }
 }
 

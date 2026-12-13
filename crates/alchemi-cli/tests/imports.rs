@@ -310,3 +310,68 @@ fn decoded_uris_default_levels_and_multiple_runs_are_reproducible() {
         json_run(p, "audit", args, 1)["reviewInputs"]["id"]
     );
 }
+
+#[test]
+fn review_challenges_reject_stale_mixed_or_invalid_inputs_before_running() {
+    let dir = checkout();
+    let p = dir.path();
+    let image = format!("sha256:{}", "0".repeat(64));
+    let args = &[
+        "--sandbox-image",
+        &image,
+        "--docker-socket",
+        "/tmp/no-engine.sock",
+    ][..];
+    let audit = json_run(p, "audit", BOTH, 1);
+    let id = audit["reviewInputs"]["id"].as_str().unwrap();
+    let report = json_run(
+        p,
+        "challenge",
+        &[BOTH, args, &["--review-id", id]].concat(),
+        2,
+    );
+    assert_eq!(report["review"]["id"], id);
+    assert_eq!(report["verdict"], "incomplete");
+    assert_eq!(report["review"]["targets"].as_array().unwrap().len(), 3);
+    assert!(
+        report["review"]["targets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|target| target["available"].is_null() && target["trials"] == json!([]))
+    );
+    assert_eq!(report["review"]["targets"][2]["endLine"], 4);
+    for mode in ["challenge", "strengthen"] {
+        for extra in [
+            vec!["--review-id", "stale"],
+            vec!["--diff", "HEAD"],
+            vec!["--github-reviews", "other.json"],
+        ] {
+            assert!(run(p, mode, &[BOTH, args, &extra].concat(), 2).is_empty());
+        }
+        assert!(run(p, mode, &[args, &["--review-id", id]].concat(), 2).is_empty());
+    }
+    for flag in ["--draft", "--expand-tables"] {
+        assert!(run(p, "audit", &[BOTH, &[flag]].concat(), 2).is_empty());
+    }
+    fs::write(p.join("in.sarif"), format!("{SARIF}\n")).unwrap();
+    assert!(
+        run(
+            p,
+            "challenge",
+            &[BOTH, args, &["--review-id", id]].concat(),
+            2
+        )
+        .is_empty()
+    );
+    fs::write(p.join("math/sum.ts"), "// changed\n".repeat(5)).unwrap();
+    assert!(
+        run(
+            p,
+            "strengthen",
+            &[BOTH, args, &["--format", "patch"]].concat(),
+            2
+        )
+        .is_empty()
+    );
+}

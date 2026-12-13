@@ -1,11 +1,13 @@
 //! Evaluate one syntax mutation at a time in disposable audit containers.
+mod locations;
 use super::Format;
 use super::{Files, Project, edits, graph, snapshot, spec, validate_spec_path};
+use crate::analyzers::Reviews;
 use crate::{sandbox::Runner, sources};
 use alchemi_adapters::{AnalyzerAdapter, WebSyntax, challenge::Mutation};
 use alchemi_core::{
-    audit::{Audit, Runtime},
-    challenge::{Evidence, Report, Summary, Trial, classify},
+    audit::{Audit, ReviewInputs, Runtime},
+    challenge::{Evidence, Report, Review, Summary, Trial, classify},
     fingerprint,
 };
 use anyhow::{Context, Result, ensure};
@@ -32,10 +34,12 @@ pub(super) struct Selection {
     /// Require the snapshot ID from the last audit.
     #[arg(long)]
     snapshot: Option<String>,
+    #[command(flatten)]
+    reviews: Reviews,
     /// Limit mutations to files changed against this Git revision. Always run the full suite.
-    #[arg(long)]
+    #[arg(long, conflicts_with = "Reviews")]
     diff: Option<String>,
-    /// Maximum sampled changes, cycling through files in path order.
+    /// Maximum sampled changes. Review imports restrict selection to their line ranges.
     #[arg(long,default_value_t=6,value_parser=clap::value_parser!(u8).range(1..=16))]
     limit: u8,
     /// Local immutable Node or Python image ID.
@@ -54,6 +58,17 @@ pub struct Args {
     format: Format,
 }
 
+fn eligible(name: &str, runtime: Runtime, syntax: &WebSyntax) -> bool {
+    edits::eligible(name)
+        && match runtime {
+            Runtime::Node => syntax.supports(name),
+            Runtime::Python => name.ends_with(".py"),
+        }
+        && ![".d.ts", ".d.mts", ".d.cts"]
+            .iter()
+            .any(|suffix| name.ends_with(suffix))
+}
+
 fn sample(
     files: &Files,
     scope: Option<&BTreeSet<String>>,
@@ -65,14 +80,7 @@ fn sample(
     let mut groups = Vec::new();
     let mut available = 0;
     for (name, source) in files {
-        if !edits::eligible(name)
-            || (runtime == Runtime::Node && !syntax.supports(name))
-            || (runtime == Runtime::Python && !name.ends_with(".py"))
-            || scope.is_some_and(|s| !s.contains(name))
-            || [".d.ts", ".d.mts", ".d.cts"]
-                .iter()
-                .any(|suffix| name.ends_with(suffix))
-        {
+        if !eligible(name, runtime, &syntax) || scope.is_some_and(|s| !s.contains(name)) {
             continue;
         }
         let (count, sites) = match runtime {
@@ -108,6 +116,9 @@ pub(super) struct Experiment {
     pub project: Project,
     pub original: Files,
     scope: Option<BTreeSet<String>>,
+    sources: Reviews,
+    inputs: Option<ReviewInputs>,
+    review: Option<Review>,
     diff: Option<String>,
     limit: usize,
 }
@@ -115,6 +126,8 @@ pub(super) struct Experiment {
 impl Experiment {
     pub fn check_fresh(&self) -> Result<()> {
         self.project.check_fresh(&self.original)?;
+        self.sources
+            .check_imports(&self.project.root, &self.inputs)?;
         ensure!(
             self.scope == scope(&self.project, self.diff.as_deref())?,
             "changed file selection is stale"
@@ -122,14 +135,26 @@ impl Experiment {
         Ok(())
     }
 
+    fn select(
+        &self,
+        base: &Files,
+        review: Option<&mut Review>,
+    ) -> Result<(usize, Vec<(String, Mutation)>)> {
+        if let Some(review) = review {
+            locations::sample(base, self.project.spec.runtime, review, self.limit)
+        } else {
+            sample(
+                base,
+                self.scope.as_ref(),
+                self.project.spec.runtime,
+                self.limit,
+            )
+        }
+    }
+
     // Reconstruct from the same deterministic sample, without trusting a report as patch input.
     pub fn replay(&self, base: &Files, trial: &Trial) -> Result<Files> {
-        let (_, selected) = sample(
-            base,
-            self.scope.as_ref(),
-            self.project.spec.runtime,
-            self.limit,
-        )?;
+        let (_, selected) = self.select(base, self.review.clone().as_mut())?;
         let (file, site) = selected
             .into_iter()
             .find(|(file, site)| {
@@ -161,6 +186,7 @@ impl Experiment {
             );
         }
         let mut report = Report {
+            review: self.review.clone(),
             version: 1,
             snapshot_id: first.snapshot_id.clone(),
             image: first.image.clone().context("missing image")?,
@@ -185,7 +211,7 @@ impl Experiment {
             return Ok((report, count));
         }
         let graph = graph::Graph::new(&mut first.modules, first.runtime == Runtime::Python);
-        let (available, selected) = sample(base, self.scope.as_ref(), first.runtime, self.limit)?;
+        let (available, selected) = self.select(base, report.review.as_mut())?;
         report.summary.available = available;
         for (file, site) in selected {
             let related_tests = graph.affected(BTreeSet::from([file.clone()])).tests;
@@ -239,6 +265,38 @@ impl Experiment {
     }
 }
 
+pub(super) fn print_review(out: &mut impl Write, report: &Report) -> Result<()> {
+    if let Some(review) = &report.review {
+        writeln!(out, "Review inputs   {}", review.id)?;
+        writeln!(
+            out,
+            "Trials measure the tests. They cannot confirm or dismiss a review finding."
+        )?;
+        for t in &review.targets {
+            let state = match t.available {
+                None => "Baseline unavailable".into(),
+                Some(0) => "No eligible operator".into(),
+                Some(_) if t.trials.is_empty() => "Outside sample limit".into(),
+                Some(n) => format!(
+                    "{} of {n} operators sampled   Trials {}",
+                    t.trials.len(),
+                    t.trials
+                        .iter()
+                        .map(|i| (i + 1).to_string())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+            };
+            writeln!(
+                out,
+                "  {:?}   {}:{}-{}   {}   {}   {state}",
+                t.priority, t.file, t.line, t.end_line, t.rule, t.evidence
+            )?;
+        }
+    }
+    Ok(())
+}
+
 fn print(report: &Report, format: Format) -> Result<()> {
     let mut out = io::stdout().lock();
     if matches!(format, Format::Html) {
@@ -266,7 +324,11 @@ fn print(report: &Report, format: Format) -> Result<()> {
         summary.confirmed_gaps,
         summary.inconclusive
     )?;
-    for trial in &report.trials {
+    print_review(&mut out, report)?;
+    for (index, trial) in report.trials.iter().enumerate() {
+        if report.review.is_some() {
+            write!(out, "\nTrial {}", index + 1)?;
+        }
         writeln!(
             out,
             "\n{:?}   {}:{}:{}   {}",
@@ -359,7 +421,11 @@ pub(super) fn prepare(args: Selection) -> Result<Experiment> {
             "stale audit snapshot, run audit again"
         );
     }
+    let (inputs, review) = locations::load(&args.reviews, &project.root)?;
     Ok(Experiment {
+        sources: args.reviews,
+        inputs,
+        review,
         scope: scope(&project, args.diff.as_deref())?,
         project,
         original: files,

@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import { suiteSchema, type Suite } from "./audit.js";
-import { challengeReport, consistentChallenge } from "./challenge.js";
+import { challengeReport, consistentChallenge, type ReviewContext } from "./challenge.js";
 
 const id = z.string().regex(/^[a-f0-9]{64}$/);
 const count = z.number().int().positive().max(1_000_000);
@@ -39,10 +39,10 @@ function validControls(checks: z.infer<typeof controls>, fail: boolean, suite?: 
 // Recompute detection, preservation and the outcomes of both assertion controls.
 export function consistentStrength(
   report: Evidence, code: number, snapshot: string, image: string, eligible: ReadonlySet<string>,
-  api: ReadonlyMap<string, string>, suite?: Suite,
+  api: ReadonlyMap<string, string>, suite?: Suite, review?: ReviewContext,
 ): boolean {
   const {before, after, tests, replays, verified, diffId} = report;
-  if (!consistentChallenge(before, exit[before.verdict], snapshot, image, suite, api) ||
+  if (!consistentChallenge(before, exit[before.verdict], snapshot, image, suite, api, review) ||
       report.originalCount !== (suite?.collected ?? null) || verified !== !!diffId) return false;
   const incomplete = before.verdict === "incomplete" || after?.verdict === "incomplete";
   if (code !== (incomplete ? 2 : verified ? 0 : 1)) return false;
@@ -50,9 +50,9 @@ export function consistentStrength(
   const candidate = tests[0]?.controls[0]?.suite;
   if (report.retainedSuiteId !== (suite?.id ?? null) || !tests.length || !before.summary.confirmedGaps || before.verdict !== "gaps" ||
       after.snapshotId === snapshot || before.summary.available !== after.summary.available ||
-      !isDeepStrictEqual(after.nodeTests,before.nodeTests) || after.pythonTests !== before.pythonTests ||
+      !isDeepStrictEqual(after.review,before.review) || !isDeepStrictEqual(after.nodeTests,before.nodeTests) || after.pythonTests !== before.pythonTests ||
       report.candidateCount !== (candidate?.collected ?? null) ||
-      !consistentChallenge(after, exit[after.verdict], after.snapshotId, image, candidate, api)) return false;
+      !consistentChallenge(after, exit[after.verdict], after.snapshotId, image, candidate, api, review)) return false;
   const gaps = before.trials.filter(t => t.witnesses.length);
   const known = new Set(gaps.flatMap(t => t.witnesses));
   if (new Set(tests.map(t => t.file)).size !== tests.length || replays.length !== gaps.length ||
@@ -67,7 +67,8 @@ export function consistentStrength(
     }) &&
     before.trials.every((t, i) => {
       const next = after.trials[i];
-      return next && next.id === t.id && next.snapshotId !== t.snapshotId &&
+      return next && next.id === t.id && next.file === t.file && next.line === t.line &&
+        next.column === t.column && next.kind === t.kind && next.snapshotId !== t.snapshotId &&
         isDeepStrictEqual(t.runs[0]?.failures, next.runs[0]?.failures) &&
         isDeepStrictEqual(t.runs[0]?.mismatches, next.runs[0]?.mismatches) &&
         ((t.result !== "detected" && !t.witnesses.length) || next.result === "detected");

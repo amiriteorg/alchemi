@@ -133,9 +133,32 @@ pub struct Summary {
     pub inconclusive: usize,
 }
 
+/// One normalized SARIF location or current GitHub comment. Trial indexes
+/// can be shared when several reviewers flag the same operator.
+#[derive(Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReviewTarget {
+    pub priority: crate::audit::Priority,
+    pub file: String,
+    pub line: usize,
+    pub end_line: usize,
+    pub rule: String,
+    pub evidence: String,
+    pub available: Option<usize>,
+    pub trials: Vec<usize>,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize)]
+pub struct Review {
+    pub id: String,
+    pub targets: Vec<ReviewTarget>,
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Report {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub review: Option<Review>,
     pub version: u8,
     pub snapshot_id: String,
     pub image: String,
@@ -178,10 +201,32 @@ impl Report {
             }
         }
         self.summary = summary;
+        if let Some(review) = &mut self.review {
+            for target in &mut review.targets {
+                target.trials = self
+                    .trials
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, t)| {
+                        (t.file == target.file && (target.line..=target.end_line).contains(&t.line))
+                            .then_some(i)
+                    })
+                    .collect();
+            }
+        }
         (self.verdict, self.reason) = if !self.ready() {
             (
                 "incomplete",
                 "Require two passing baselines. Check test discovery, suite identity, syntax, project checks and acceptance examples.",
+            )
+        } else if self
+            .review
+            .as_ref()
+            .is_some_and(|r| r.targets.is_empty() || r.targets.iter().any(|t| t.trials.is_empty()))
+        {
+            (
+                "incomplete",
+                "Some review locations were not sampled. Check eligible operators and the sample limit.",
             )
         } else if self.trials.is_empty() {
             (

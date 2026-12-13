@@ -85,6 +85,7 @@ impl Review {
         let line = node.start_position().row + 1;
         let mut add = |priority, rule: &str, title: &str, evidence: String, action: &str| {
             self.issues.push(Issue {
+                end_line: None,
                 priority,
                 rule: rule.into(),
                 file: file.into(),

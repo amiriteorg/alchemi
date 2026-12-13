@@ -56,6 +56,9 @@ with the local browser image, socket and locked MCP dependencies documented in t
 For [site exploration](docs/decisions/0016-site-exploration.md) changes, run `make check-explore`
 with the same browser setup. Report observed effects separately from acceptance checks.
 For repair changes, run `make check-repair` with the Node, Python and browser images.
+For [review challenges](docs/decisions/0021-review-challenges.md), run `make check-review-challenge`
+with the Node and Python images, socket and locked MCP dependencies. Keep review locations separate
+from mutation outcomes. Never export tests for an incomplete sample.
 For challenge changes, run `make check-challenge` with the Node and browser images.
 For [regression test generation](docs/decisions/0014-regression-tests.md), run `make check-strengthen`
 with Node, Python and pytest images, socket and MCP dependencies. Require both assertion controls.

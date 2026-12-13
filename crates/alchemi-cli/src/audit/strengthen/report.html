@@ -35,6 +35,10 @@ details[open]{padding-bottom:18px}
   .item .tag{justify-self:start}
 }
 @media print{select{display:none}}
+.trial-links{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
+.trial-links button{font-weight:550;font-size:14px}
+.print-trial{display:none}
+@media print{.print-trial{display:inline}}
 </style>
 </head>
 <body>
@@ -45,6 +49,7 @@ details[open]{padding-bottom:18px}
 <div id="comparison"></div>
 </section>
 <noscript>Enable local JavaScript or request text output.</noscript>
+<section id="locations" aria-label="Review locations" hidden></section>
 <section id="generated" hidden>
 <h2 id="testTitle"></h2>
 <div id="tests" class="results"></div>
@@ -124,6 +129,7 @@ const changes=before.trials.map((trial,i)=>{
   const label={new:"Newly detected",missed:"Missed",kept:"Detected",uncertain:"Unclear"}[state];
   const box=el("details"), top=el("summary",undefined,"item"), title=el("div");
   title.append(el("h3",trial.file+" · "+trial.line+":"+trial.column),el("small",trial.kind+"  /  "+trial.result+(updated?" → "+result:"")));
+  if(before.review)title.firstChild.prepend("Trial "+(i+1)+" · ");
   top.append(el("span",label,"tag "+(state==="missed"?"failed":state==="uncertain"?"":"passed")),title);
   box.append(top);
   if(trial.witnesses.length)box.append(el("p","Missed examples · "+trial.witnesses.join(", "),"mono"));
@@ -143,6 +149,14 @@ function draw(){
   byId("selection").textContent=rows.length?"Showing "+rows.length+" of "+changes.length+" sampled changes · "+count(before.summary.available,"eligible site"):"No matching changes.";
   byId("trials").replaceChildren(...rows.map(c=>c.box));
 }
+@REVIEW_SCRIPT@
+showLocations(before,last,i=>{
+  byId("filter").value="all";
+  draw();
+  const item=changes[i].box;
+  item.open=true;
+  item.querySelector("summary").focus();
+});
 byId("filter").onchange=draw;
 byId("filter").disabled=!changes.length;
 draw();

@@ -63,6 +63,21 @@ impl WebSyntax {
     ) -> Result<(usize, Vec<Mutation>)> {
         let mut sites = vec![];
         let mut count = 0;
+        self.visit_mutations(file, source, |site| {
+            count += 1;
+            if sites.len() < limit {
+                sites.push(site);
+            }
+        })?;
+        Ok((count, sites))
+    }
+
+    pub fn visit_mutations(
+        &mut self,
+        file: &str,
+        source: &str,
+        mut visit: impl FnMut(Mutation),
+    ) -> Result<()> {
         self.inspect(file, source, &Config::default(), |node| {
             // Visit the operator token itself so nested expressions stay in source order.
             if node.is_named()
@@ -73,13 +88,10 @@ impl WebSyntax {
                 return;
             }
             if let Some(site) = Mutation::at(node, source) {
-                count += 1;
-                if sites.len() < limit {
-                    sites.push(site);
-                }
+                visit(site);
             }
         })?;
-        Ok((count, sites))
+        Ok(())
     }
 }
 

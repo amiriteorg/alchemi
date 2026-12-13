@@ -1,4 +1,4 @@
-use super::{Analyzers, relative};
+use super::{Reviews, relative};
 use crate::sources::{self, git};
 use alchemi_adapters::reports::Reports;
 use alchemi_core::{audit::ReviewInputs, fingerprint};
@@ -89,7 +89,7 @@ fn check_blobs(root: &Path, head: &str, paths: &[&str]) -> Result<()> {
     Ok(())
 }
 
-impl Analyzers {
+impl Reviews {
     pub(super) fn imports(
         &self,
         root: &Path,

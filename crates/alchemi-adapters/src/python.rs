@@ -74,8 +74,18 @@ impl PythonSyntax {
     }
 
     pub fn mutations(&mut self, source: &str, limit: usize) -> Result<(usize, Vec<Mutation>)> {
-        let mut count = 0;
         let mut sites = vec![];
+        let mut count = 0;
+        self.visit_mutations(source, |site| {
+            count += 1;
+            if sites.len() < limit {
+                sites.push(site);
+            }
+        })?;
+        Ok((count, sites))
+    }
+
+    pub fn visit_mutations(&mut self, source: &str, mut visit: impl FnMut(Mutation)) -> Result<()> {
         self.inspect(source, |n| {
             if !n.is_named()
                 && n.parent().is_some_and(|p| {
@@ -86,13 +96,10 @@ impl PythonSyntax {
                 })
                 && let Some(site) = Mutation::at(n, source)
             {
-                count += 1;
-                if sites.len() < limit {
-                    sites.push(site);
-                }
+                visit(site);
             }
         })?;
-        Ok((count, sites))
+        Ok(())
     }
 
     pub fn candidates(&mut self, source: &str, numbers: &[f64]) -> Result<Vec<Edit>> {

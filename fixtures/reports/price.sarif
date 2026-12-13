@@ -1,0 +1,15 @@
+{
+  "version": "2.1.0",
+  "runs": [{
+    "tool": {"driver": {"name": "Example review"}},
+    "results": [{
+      "ruleId": "pricing/boundary",
+      "level": "warning",
+      "message": {"text": "Check the discount threshold."},
+      "locations": [{"physicalLocation": {
+        "artifactLocation": {"uri": "src/price.mjs"},
+        "region": {"startLine": 4}
+      }}]
+    }]
+  }]
+}

@@ -266,6 +266,7 @@ pub fn run(args: Args) -> Result<ExitCode> {
                 "Alchemi strengthen  /  {state}\n{}\nOriginal snapshot   {}",
                 report.reason, report.before.snapshot_id
             )?;
+            challenge::print_review(&mut out, &report.before)?;
             if let Some(after) = &report.after {
                 writeln!(
                     out,
