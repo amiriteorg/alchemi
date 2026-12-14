@@ -2619,6 +2619,38 @@ result, protected input, HTTP step or browser journey while the project tests st
   TypeScript and Python operators. A nonzero test exit may reflect a runtime error. See
   [test challenge design](docs/decisions/0008-test-challenges.md) for limitations.
 
+### Challenge a reviewed commit
+
+To check a PR, use its full reviewed head and merge base from the
+[PR inbox](#read-a-specific-pr). Both commits must be available in the
+local Git repository. Keep the approved contract outside the checkout.
+The example targets the discount comparison on line 2. Substitute the
+file and line you want to test.
+
+```sh
+alchemi challenge /path/to/shop --head "$head" --diff "$base" \
+  --spec "$HOME/contracts/shop.json" --at src/price.mjs:2 --limit 1 \
+  --sandbox-image "$ALCHEMI_SANDBOX_IMAGE" --docker-socket "$ALCHEMI_DOCKER_SOCKET" \
+  --format json > "$HOME/shop-challenge.json"
+```
+
+With `--head`, Alchemi reads committed blobs and ignores working edits.
+`--diff` limits the sample to added or modified files. Omit it to
+sample the entire commit. `--at FILE:LINE` narrows the sample to one
+line. A line with several operators can have multiple trials. Check
+`summary.available` before drawing conclusions. The full suite still runs.
+
+For a Node project with dependencies, use the [offline workspace](#run-workspace-tests-offline)
+image and append `--workspace "$HOME/contracts/shop.workspace.json"`.
+The same plan applies to the baseline and every trial. Check the
+`committed` object for the resolved commits and input hashes.
+
+If the tests miss a change, add a focused assertion in a separate test
+commit. Rerun with that head, the same base, contract, image, plan and
+target. Compare trial IDs. A matching ID with two passing baselines and
+two failing trial runs shows the suite now detects that change. Inspect
+the failure to understand why. See [ADR 0083](docs/decisions/0083-committed-challenges.md).
+
 ## Generate regression tests
 
 Use `strengthen` when a project passes its requirements but its tests miss a

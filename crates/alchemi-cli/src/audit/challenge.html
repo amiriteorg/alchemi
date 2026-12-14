@@ -78,6 +78,14 @@ function el(tag,text,cls){
   return node;
 }
 byId("snapshot").textContent="SNAPSHOT  /  "+report.snapshotId.slice(0,12);
+if(report.committed){
+  const c=report.committed;
+  const labels=["Commit "+c.headCommit.slice(0,12)];
+  if(c.baseCommit)labels.push("Changes from "+c.baseCommit.slice(0,12));
+  if(c.target)labels.push(c.target.file+":"+c.target.line);
+  if(c.workspaceSha256)labels.push("Workspace "+c.workspaceSha256.slice(0,12));
+  byId("scope").after(el("small",labels.join(" · "),"mono"));
+}
 byId("verdict").textContent="Test strength  ·  "+verdict;
 byId("headline").textContent=verdict==="incomplete"?"Evidence incomplete":
   s.confirmedGaps?count(s.confirmedGaps,"confirmed gap"):

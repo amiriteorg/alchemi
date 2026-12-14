@@ -47,6 +47,22 @@ pub fn load(
     documents: &Documents,
     draft: bool,
 ) -> Result<Loaded> {
+    load_checked(root, spec, brief, checklist, documents, draft, None)
+}
+
+pub(super) fn load_checked(
+    root: &Path,
+    spec: Option<&Path>,
+    brief: Option<&Path>,
+    checklist: Option<&Path>,
+    documents: &Documents,
+    draft: bool,
+    contract_sha256: Option<&str>,
+) -> Result<Loaded> {
+    ensure!(
+        contract_sha256.is_none() || spec.is_some(),
+        "missing pinned contract"
+    );
     let readme = root.join("README.md");
     let examples = documents
         .markdown
@@ -63,6 +79,12 @@ pub fn load(
     };
     let (mut contract, origin) = if let Some(path) = selected {
         let raw = sources::read(path).context("cannot read audit contract")?;
+        if let Some(sha) = contract_sha256 {
+            ensure!(
+                alchemi_core::strengthen::digest(&raw) == sha,
+                "contract changed during load"
+            );
+        }
         // Preserve the typed parser's source coordinates, but refuse duplicate
         // keys in free-form values (including schema predicates and examples).
         alchemi_adapters::openapi::unique_json(&raw).map_err(|e| {

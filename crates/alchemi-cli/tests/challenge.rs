@@ -24,7 +24,13 @@ fn challenge(dir: &TempDir, live: bool, args: &[&str], code: i32) -> Value {
     } else {
         format!("sha256:{}", "0".repeat(64))
     };
-    let out = Command::new(env!("CARGO_BIN_EXE_alchemi"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_alchemi"));
+    for (name, _) in std::env::vars_os() {
+        if name.to_string_lossy().starts_with("GIT_") {
+            command.env_remove(name);
+        }
+    }
+    let out = command
         .arg("challenge")
         .arg(dir.path())
         .args([
@@ -64,6 +70,7 @@ fn no_evidence_never_scores_as_success() {
     }
     let missing = challenge(&dir, false, &[], 2);
     assert_eq!(missing["verdict"], "incomplete");
+    assert!(missing.get("committed").is_none());
     assert_eq!(missing["summary"]["detected"], 0);
     assert_eq!(missing["trials"], json!([]));
     fs::write(
@@ -243,4 +250,195 @@ fn thrown_exception_does_not_confirm_a_wrong_return_value() {
         json!(["BULK case 1"])
     );
     assert_eq!(result["trials"][0]["witnesses"], json!([]));
+}
+
+fn git_commit(dir: &TempDir) -> String {
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap())
+            .current_dir(dir.path())
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    };
+    git(&["init", "-q"]);
+    git(&["add", "."]);
+    git(&[
+        "-c",
+        "user.name=Tests",
+        "-c",
+        "user.email=test@example.invalid",
+        "commit",
+        "-qm",
+        "fixture",
+    ]);
+    git(&["rev-parse", "HEAD"])
+}
+
+fn external_contract(dir: &TempDir) -> TempDir {
+    let operator = tempdir().unwrap();
+    fs::rename(
+        dir.path().join("alchemi.audit.json"),
+        operator.path().join("contract.json"),
+    )
+    .unwrap();
+    operator
+}
+
+#[test]
+fn committed_challenges_require_independent_inputs_and_an_eligible_target() {
+    let dir = fixture();
+    let operator = external_contract(&dir);
+    let path = operator.path().join("contract.json");
+    let spec = path.to_str().unwrap();
+    let head = git_commit(&dir);
+    let inside = dir.path().join("inside.json");
+    fs::copy(&path, &inside).unwrap();
+    for args in [
+        vec!["--head", "HEAD"],
+        vec!["--workspace", spec],
+        vec!["--at", "src/price.mjs:2"],
+        vec!["--head", "HEAD", "--spec", inside.to_str().unwrap()],
+        vec!["--head", "HEAD", "--spec", spec, "--workspace", spec],
+        vec!["--head", "HEAD", "--spec", spec, "--checklist", spec],
+        vec!["--head", "HEAD", "--spec", spec, "--promises"],
+        vec!["--head", "HEAD", "--spec", spec, "--github-reviews", spec],
+        vec![
+            "--head",
+            "HEAD",
+            "--spec",
+            spec,
+            "--diff",
+            &head,
+            "--at",
+            "src/price.mjs:2",
+        ],
+    ] {
+        assert!(challenge(&dir, false, &args, 2).is_null());
+    }
+    for value in [
+        "../other.js:1",
+        "src/price.mjs:0",
+        "src/price.mjs:99",
+        "src/price.mjs:02",
+        "test/price.test.mjs:1",
+        "missing.ts:1",
+    ] {
+        assert!(
+            challenge(
+                &dir,
+                false,
+                &["--head", &head, "--spec", spec, "--at", value],
+                2
+            )
+            .is_null()
+        );
+    }
+    let missing = challenge(
+        &dir,
+        false,
+        &["--head", "HEAD", "--spec", spec, "--at", "src/price.mjs:2"],
+        2,
+    );
+    assert_eq!(missing["committed"]["headCommit"], head);
+    assert_eq!(missing["verdict"], "incomplete");
+    assert_eq!(
+        missing["committed"]["target"],
+        json!({"file":"src/price.mjs","line":2})
+    );
+    assert!(missing["committed"].get("workspaceSha256").is_none());
+    assert!(!missing.to_string().contains(spec));
+}
+
+#[test]
+#[ignore = "uses the pinned Node image and a committed offline workspace"]
+fn workspace_challenge_ignores_dirty_files_then_detects_a_committed_regression_test() {
+    let dir = fixture();
+    let operator = external_contract(&dir);
+    let contract = operator.path().join("contract.json");
+    let root = dir.path();
+    fs::write(root.join("package-lock.json"), "{}").unwrap();
+    fs::write(root.join("PRIVATE_fixture.json"), "42").unwrap();
+    fs::write(root.join("test/workspace.test.mjs"),
+      "import {readFileSync} from 'node:fs'; import assert from 'node:assert/strict'; assert.equal(readFileSync('PRIVATE_fixture.json','utf8'),'42');").unwrap();
+    fs::write(root.join("src/other.mjs"), "export const x=1+2;").unwrap();
+    let base = git_commit(&dir);
+    let src = root.join("src/price.mjs");
+    fs::write(&src,"const ignored = 1 + 1;\nexport function price(items) {\nreturn items >= 10 ? items * 4 : items * 5;\n}").unwrap();
+    let weak = git_commit(&dir);
+    let plan = operator.path().join("plan.json");
+    let output = Command::new(env!("CARGO_BIN_EXE_alchemi"))
+        .arg("workspace-plan")
+        .arg(root)
+        .args([
+            "--head",
+            &weak,
+            "--sandbox-image",
+            &std::env::var("ALCHEMI_SANDBOX_IMAGE").unwrap(),
+            "--include",
+            "PRIVATE_fixture.json",
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    fs::write(&plan, &output.stdout).unwrap();
+    let test = root.join("test/threshold.test.mjs");
+    fs::write(&test,"import assert from 'node:assert/strict'; import {price} from '../src/price.mjs'; assert.equal(price(10),40);").unwrap();
+    let strong = git_commit(&dir);
+    fs::write(root.join("PRIVATE_fixture.json"), "0").unwrap();
+    let changed = git_commit(&dir);
+    fs::write(root.join(".alchemi.toml"), "invalid").unwrap();
+    fs::write(&src, "throw Error('PRIVATE_dirty')").unwrap();
+    let run = |head: &str, code| {
+        challenge(
+            &dir,
+            true,
+            &[
+                "--head",
+                head,
+                "--diff",
+                &base,
+                "--workspace",
+                plan.to_str().unwrap(),
+                "--spec",
+                contract.to_str().unwrap(),
+                "--at",
+                "src/price.mjs:3",
+                "--limit",
+                "1",
+            ],
+            code,
+        )
+    };
+    assert!(run(&changed, 2).is_null());
+    let original = run(&weak, 1);
+    assert_eq!(original["committed"]["baseCommit"], base);
+    assert_eq!(original["committed"]["headCommit"], weak);
+    assert_eq!(
+        original["committed"]["workspaceSha256"],
+        alchemi_core::strengthen::digest(std::str::from_utf8(&output.stdout).unwrap())
+    );
+    assert_eq!(
+        original["committed"]["contractSha256"],
+        alchemi_core::strengthen::digest(&fs::read_to_string(&contract).unwrap())
+    );
+    assert_eq!(original["summary"]["available"], 3);
+    assert_eq!(original["summary"]["confirmedGaps"], 1);
+    assert_eq!(original["trials"][0]["line"], 3);
+    assert_eq!(original["trials"][0]["witnesses"], json!(["BULK case 1"]));
+    let fixed = run(&strong, 0);
+    assert_eq!(fixed["summary"]["detected"], 1);
+    assert_eq!(fixed["trials"][0]["id"], original["trials"][0]["id"]);
+    assert_ne!(fixed["snapshotId"], original["snapshotId"]);
+    assert_eq!(
+        fs::read_to_string(src).unwrap(),
+        "throw Error('PRIVATE_dirty')"
+    );
 }
