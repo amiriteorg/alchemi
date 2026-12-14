@@ -29,7 +29,17 @@ def missing_slot(error):
 
 
 # Fixed categories only. Never copy exception names, messages or paths.
-def record_failure(name, error):
+def record_failure(name, error, trace):
+    if locate:
+        # Keep only the deepest frame in this exact staged test. Ignore
+        # conflicting locations for one parent (e.g. multiple subtests).
+        line = None
+        while trace is not None:
+            if trace.tb_frame.f_code.co_filename == str(target):
+                line = trace.tb_lineno
+            trace = trace.tb_next
+        if failure_lines.setdefault(name, line) != line:
+            failure_lines[name] = None
     if not diagnose:
         return
     if isinstance(error, AssertionError):
@@ -83,17 +93,17 @@ def unittest_results(paths, target):
 
         def addFailure(self, test, err):
             if diagnose:
-                record_failure(test.id(), err[1])
+                record_failure(test.id(), err[1], err[2])
             super().addFailure(test, err)
 
         def addError(self, test, err):
             if diagnose:
-                record_failure(test.id(), err[1])
+                record_failure(test.id(), err[1], err[2])
             super().addError(test, err)
 
         def addSubTest(self, test, subtest, err):
             if diagnose and err is not None:
-                record_failure(test.id(), err[1])
+                record_failure(test.id(), err[1], err[2])
             super().addSubTest(test, subtest, err)
 
         def addSuccess(self, test):
@@ -162,7 +172,7 @@ def pytest_results(pytest, target, async_plugin):
                 # The unittest adapter attaches exceptions during this hook.
                 report = yield
                 if report.failed and call.excinfo is not None:
-                    record_failure(item.nodeid, call.excinfo.value)
+                    record_failure(item.nodeid, call.excinfo.value, call.excinfo.value.__traceback__ if locate else None)
                 return report
 
         plugins.append(Categories())
@@ -218,6 +228,10 @@ if request["framework"] == "pytest":
     import pytest
 diagnose = request.get("diagnose", False)
 failure_kinds = {}
+locate = request.get("failureLines", False)
+failure_lines = {}
+if locate and not diagnose:
+    sys.exit(125)
 missing_slots = {}
 input_slots = None
 if "inputHashes" in request:
@@ -265,6 +279,8 @@ if "target" in request:
     if input_slots is not None:
         table = hashlib.sha256("\0".join(request["inputHashes"]).encode()).hexdigest()
         material.extend(["missing-inputs/v1", request["inputCommit"], table])
+    if locate:
+        material.append("failure-lines/v1")
     if request.get("original"):
         if not diagnose:
             sys.exit(125)
@@ -294,6 +310,7 @@ if diagnose:
     groups = {}
     mapping = []
     matches = {}
+    sites = {}
     for name in sorted(failed):
         kind = failure_kinds.get(name, "other")
         groups[kind] = groups.get(kind, 0) + 1
@@ -301,7 +318,17 @@ if diagnose:
         if slot is not None:
             matches[slot] = matches.get(slot, 0) + 1
         mapping.append([name, kind, slot] if input_slots is not None else [name, kind])
+        if locate:
+            line = failure_lines.get(name)
+            mapping[-1].append(line)
+            if line is not None:
+                sites[line, kind] = sites.get((line, kind), 0) + 1
     reply["profile"] = dict(id=digest(mapping), counts=groups)
+    if locate:
+        reply["profile"]["lines"] = [
+            dict(line=line, kind=kind, count=sites[line, kind])
+            for line, kind in sorted(sites)[:16]
+        ]
     if input_slots is not None:
         reply["profile"]["matches"] = sorted(matches.items())
 if request.get("replay") and failed:

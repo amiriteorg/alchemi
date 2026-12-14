@@ -155,3 +155,37 @@ test("original replay requires the exact approval, full repeated groups and matc
   assert.throws(()=>compareSelection({...fixed,testReplay:{...fixed.testReplay,files:[]}},
     approved,"0".repeat(64),[a.test]));
 });
+
+test("selected failure locations require opt-in and stay scoped to the tested commit",async t=>{
+  const {report,connect}=setup(t);
+  const a=report.tests[0];
+  const row={line:6,kind:"assertion",count:1};
+  const data=lines=>({...report,failureLines:true,tests:[{...a,diagnostics:{...a.diagnostics,lines}}]});
+  const approved=data([row]);
+  const {call}=await connect(approved);
+  const result=await call("alchemi_test_results");
+  assert.deepEqual(result.structuredContent.files[0].locations,{commit:report.headCommit,lines:[row]});
+  assert.throws(()=>parseSelected({...approved,failureLines:undefined}));
+  assert.throws(()=>parseSelected(data(undefined)));
+  for (const patch of [{line:0},{line:0.5},{line:2**22},{count:2},{count:0},
+    {kind:"other"},{path:"PRIVATE_name"},{message:"PRIVATE_log"}])
+    assert.throws(()=>parseSelected(data([{...row,...patch}])));
+  const larger=lines=>{
+    const f=data(lines).tests[0];
+    const trial={...f.first,failed:2,collected:2};
+    return parseSelected({...approved,tests:[{...f,first:trial,second:trial,
+      diagnostics:{...f.diagnostics,failures:{assertion:2}}}]});
+  };
+  assert.throws(()=>larger([row,row]));
+  assert.throws(()=>larger([row,{...row,line:5}]));
+  larger([{...row,line:5},row]);
+  const changed={...report.tests[0],status:"unverified",second:null,
+    diagnostics:{state:"incomplete",failures:{},next:[],lines:[]}};
+  assert.throws(()=>parseSelected({...approved,tests:[changed],status:"unverified"}));
+  const rerun={...approved,headCommit:"a".repeat(40),snapshotId:"b".repeat(64),selectionId:"c".repeat(64)};
+  const original={tests:approved.tests,selectionId:"d".repeat(64)};
+  const replay={...rerun,testReplay:{baseCommit:report.headCommit,baseSnapshotId:report.snapshotId,
+    files:[a.test],control:{selectionId:report.selectionId,tests:data([{...row,line:5}]).tests},original}};
+  assert.throws(()=>checkedReplay(replay,1,approved,rerun.headCommit,rerun.snapshotId,undefined,true),
+    /control did not reproduce/);
+});

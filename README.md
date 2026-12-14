@@ -1178,6 +1178,22 @@ An `incomplete` or `changed` result has no trusted category counts and
 remains unverified. Skipped tests also prevent a pass. See
 [diagnostic limits](docs/decisions/0096-selected-test-diagnostics.md).
 
+To locate a failure, add `--head "$head" --diagnose --failure-lines`.
+This optional setting travels with an approved test report through
+Autopilot and MCP. To print the test path, line and number of failing
+cases for each category, use the following filter.
+
+```sh
+jq -r '.headCommit as $rev | .tests[] | .test as $file |
+  .diagnostics.lines[]? | [$rev, $file, .line, .kind, .count] | @tsv' report.json
+```
+
+Open the file at that commit. The line can point to an assertion,
+a helper or a call into other code. Alchemi shows up to 16 groups per
+file and omits ambiguous locations. Compare their counts with
+`diagnostics.failures` for the full totals. No raw traceback leaves
+the guest. See [failure locations](docs/decisions/0102-test-failure-lines.md).
+
 For a committed run, add `--head "$head" --diagnose --diagnose-inputs`
 to match missing files against paths left out of the guest. Inspect
 the matches before changing your input manifest.
@@ -1331,7 +1347,11 @@ The CLI reports current tests under `tests`, the approved run under
 Budget up to six fresh guests per file.
 
 In MCP, counts at the top describe the current tests. Compare them with
-`testReplay.original` and inspect `files[].original`. If current tests pass
+`testReplay.original` and inspect `files[].original`. With `--failure-lines`,
+open each `test` at `locations.commit` for current failures or at
+`original.locations.commit` for the original assertions. A replay uses the
+approved test file, whose line numbers can differ from the candidate.
+If current tests pass
 and the originals fail, check the intended behavior before changing code.
 A deliberate change to a label can break an old assertion. Different
 test identities, skips or incomplete trials leave the comparison unverified.

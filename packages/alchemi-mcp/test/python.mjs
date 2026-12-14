@@ -158,7 +158,7 @@ test("Autopilot compares a fixed candidate and withholds a pass if its test chan
   const {root,headCommit,snapshotId,commit}=fixture;
   const image=process.env.ALCHEMI_PYTHON_IMAGE;
   const socket=process.env.ALCHEMI_DOCKER_SOCKET;
-  const result=spawnSync(binary,["run-tests",root,"--framework","unittest","--diagnose","--diagnose-inputs",
+  const result=spawnSync(binary,["run-tests",root,"--framework","unittest","--diagnose","--diagnose-inputs","--failure-lines",
     "--head",headCommit,"--snapshot-id",snapshotId,"--test",file,"--sandbox-image",image,"--docker-socket",socket],
     {encoding:"utf8"});
   assert.equal(result.status,1,result.stderr);
@@ -218,6 +218,9 @@ test("Autopilot compares a fixed candidate and withholds a pass if its test chan
   assert.equal(detail.original.status,"failed");
   assert.deepEqual(detail.original.failures,{assertion:1});
   assert.equal(detail.original.observation.failed,1);
+  assert.deepEqual(detail.locations,{commit:weakened,lines:[]});
+  assert.deepEqual(detail.original.locations,{commit:headCommit,lines:[{line:6,kind:"assertion",count:1}]});
+  assert.deepEqual(detail.original.controlLocations,detail.original.locations);
   assert.notEqual(detail.change,"nowPassing");
 
   const agent=await fixture.connect(source,["--test-image",image,"--test-docker-socket",socket,
