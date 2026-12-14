@@ -10,6 +10,9 @@ MIT OR Apache-2.0. Reviewers, work tracker, supported platform matrix and privac
 ## Repository map and invariants
 
 - `crates/alchemi-core` owns the report types, fingerprinting and configuration.
+- [ADR 0129](docs/decisions/0129-project-handoffs.md) covers per-project
+  batch handoffs. Run the 0067 suites. Keep sibling results, the plan
+  and its digest private. Require matching repository and commit.
 - [ADR 0128](docs/decisions/0128-batch-test-hints.md) covers nightly
   Python hints and private batch exports. Run the 0127 and 0050 suites.
   Preserve CI artifacts and independent contract evidence. Require one

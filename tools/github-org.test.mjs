@@ -2030,3 +2030,133 @@ test("embedded Python hints reject drift, unsafe paths and invented coverage cla
   assert.equal(missing.fileReview.files.length,5);
   assert.equal(missing.action.reason,"refresh-python-hints");
 });
+
+function handoffCheckout(f,id,name) {
+  const cwd=join(f.parent,String(id));
+  execFileSync("git",["config","--local","remote.origin.url","git@github.com:Sample/"+name+".git"],{cwd});
+  return (...args)=>spawnSync(resolve("tools/alchemi-inbox"),["--handoff",join(f.latest,"handoffs",String(id)),
+    "--json",...args],{cwd,encoding:"utf8"});
+}
+
+test("project handoffs isolate incomplete jobs and bind checkout origin, commit and generation",async t=>{
+  const f=batchFixture(t,["heads","summary"]);
+  for(const p of f.projects) {
+    f.commit(p.id);
+    p.sha256="0".repeat(64);
+  }
+  const read=handoffCheckout(f,1,"heads");
+  const args=[...f.flags(),"--handoffs"];
+  const result=await f.run(undefined,undefined,args);
+  assert.equal(result.exitCode,2);
+  const dir=join(f.latest,"handoffs/1");
+  const meta=join(dir,"metadata/summary.json");
+  const summary=json(meta);
+  assert.equal(summary.planSha256,undefined);
+  assert.deepEqual(summary.repositories,[result.repositories[0]]);
+  assert.equal(summary.exitCode,2);
+  assert.deepEqual(Object.keys(json(join(dir,"metadata/heads.json"))),["sample/heads"]);
+  assert(!existsSync(join(dir,"agents/summary.json")));
+  assert(!existsSync(join(dir,"summary.json")));
+  assert.equal(statSync(dir).mode&0o077,0);
+  assert.equal(statSync(meta).mode&0o077,0);
+  assert.equal(statSync(join(dir,"agents/heads.json")).nlink,1);
+  const current=read();
+  assert.equal(current.status,2,current.stderr);
+  const data=JSON.parse(current.stdout);
+  assert.equal(data.source,"handoff");
+  assert.equal(data.checkoutCommit,f.commits.get(1));
+  assert.deepEqual(data.repositories,[JSON.parse(f.inbox().stdout).repositories.find(r=>r.id===1)]);
+  assert.doesNotMatch(current.stdout,/sample\/summary/);
+  function withheld(output){
+    assert.equal(output.status,2,output.stderr);
+    assert.equal(output.stdout,"");
+  }
+  withheld(read("--repo","sample/heads"));
+  withheld(read("--github"));
+  withheld(read("--queue"));
+  withheld(read("--host","invalid"));
+  withheld(read("--directory",dir));
+  withheld(handoffCheckout(f,1,"summary")());
+  handoffCheckout(f,1,"heads");
+  writeFileSync(meta,JSON.stringify({...summary,repositories:result.repositories}));
+  withheld(read());
+  writeFileSync(meta,JSON.stringify({...summary,generatedAt:"2020-04-21T00:00:00Z"}));
+  withheld(read());
+  writeFileSync(meta,JSON.stringify(summary));
+  const copy=join(f.parent,"1","inside");
+  cpSync(dir,copy,{recursive:true});
+  withheld(spawnSync(resolve("tools/alchemi-inbox"),["--handoff",copy],{cwd:join(f.parent,"1"),encoding:"utf8"}));
+  f.change(1,"index.js","export const x=0;");
+  withheld(read());
+  await f.run(undefined,undefined,[...f.flags()]);
+  assert(!existsSync(join(f.latest,"handoffs")));
+  withheld(read());
+});
+
+test("project handoffs never deliver stale evidence after a branch change",async t=>{
+  const f=batchFixture(t);
+  f.commit(1);
+  const read=handoffCheckout(f,1,"store");
+  f.projects[0].sha256="0".repeat(64);
+  let discovery=0;
+  const result=await f.run(async(url,opts)=>{
+    if(url.includes("/orgs/") && ++discovery===2)f.commits.set(1,"e".repeat(40));
+    return f.request(url,opts);
+  },undefined,[...f.flags(),"--handoffs"]);
+  assert.equal(result.repositories[0].reason,"head-changed");
+  assert(!existsSync(join(f.latest,"handoffs/1/agents/store.json")));
+  assert(!existsSync(join(f.latest,"handoffs/1/store.json")));
+  assert.equal(read().status,2);
+  assert.equal(read().stdout,"");
+});
+
+test("project handoff carries isolated failures and hints, then refreshes on the corrected commit",
+  {skip:process.env.ALCHEMI_ORG_RUNTIME!=="1"},async t=>{
+    const f=batchFixture(t,["store","other"]);
+    f.commit(1,"audit-store");
+    f.commit(2);
+    f.projects[1].sha256="0".repeat(64);
+    const read=handoffCheckout(f,1,"store");
+    const flags=[...f.flags(),"--handoffs","--embedded-python"];
+    const first=await f.run(undefined,undefined,flags);
+    assert.equal(first.exitCode,2);
+    const dir=join(f.latest,"handoffs/1");
+    assert.equal(json(join(dir,"metadata/summary.json")).exitCode,1);
+    const current=read("--all-files");
+    assert.equal(current.status,3,current.stderr);
+    const [row]=JSON.parse(current.stdout).repositories;
+    assert.equal(row.action.reason,"test-failure");
+    assert.deepEqual(row.tests.failures,["POST-2 case 1"]);
+    assert.deepEqual(row,JSON.parse(f.inbox("--file-review","--embedded-python","--all-files").stdout).repositories.find(r=>r.id===1));
+    for (const suffix of ["store.json","agents/store.json","files/store.json","hints/store.json"]){
+      assert.deepEqual(readFileSync(join(dir,suffix)),readFileSync(join(f.latest,suffix)));
+      assert(!existsSync(join(dir,suffix.replace("store","other"))));
+    }
+    // A still-fresh receipt for the very same commit can be from a different run.
+    const receipt=join(dir,"store.json"),bytes=readFileSync(receipt);
+    writeFileSync(receipt,JSON.stringify({...json(receipt),generatedAt:new Date().toISOString()})+"\n");
+    const mixed=read();
+    assert.equal(mixed.status,2,mixed.stderr);
+    const [stale]=JSON.parse(mixed.stdout).repositories;
+    assert.equal(stale.tests,undefined);
+    assert.equal(stale.review.findings,row.review.findings);
+    assert.deepEqual(stale.warnings,["tests-unavailable"]);
+    writeFileSync(receipt,bytes);
+    const hints=join(dir,"hints/store.json");
+    rmSync(hints);
+    symlinkSync(join(f.latest,"hints/store.json"),hints);
+    const broken=read();
+    assert.equal(broken.status,2);
+    const [retained]=JSON.parse(broken.stdout).repositories;
+    assert.equal(retained.action.reason,"test-failure");
+    assert.equal(retained.tests.failed,1);
+    assert.deepEqual(retained.warnings,["python-hints-unavailable"]);
+    const file=join(f.parent,"1","src/postage.mjs");
+    f.change(1,"src/postage.mjs",readFileSync(file,"utf8").replace("> 50",">= 50"));
+    assert.equal(read().stdout,"");
+    await f.run(undefined,undefined,flags);
+    const passed=read();
+    assert.equal(passed.status,0,passed.stderr);
+    assert.equal(JSON.parse(passed.stdout).repositories[0].tests.behavior,"passed");
+    assert.equal(json(join(dir,"metadata/summary.json")).exitCode,0);
+  });

@@ -2,6 +2,10 @@
 
 ## 0.1.0 (unreleased)
 
+- `--handoffs` on the batch job exports a private review per project.
+  Run `alchemi-inbox --handoff /absolute/path` from the matching GitHub
+  checkout for prioritized findings, test results and suggested checks.
+
 - `ci --nightly --embedded-python` collects subprocess import locations
   for every Python module flagged for a missing test import in one pass.
   Add `--embedded-python` to file review batches and inbox queries to

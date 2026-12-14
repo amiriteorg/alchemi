@@ -28,10 +28,11 @@ function fields(value,names) {
 function configuration(args) {
   const s={type:"string"};
   const {tokens,values:v}=parseArgs({args,tokens:true,options:{plan:s,sha256:s,directory:s,
-    "docker-socket":s,"file-review":{type:"boolean"},"embedded-python":{type:"boolean"}}});
+    "docker-socket":s,"file-review":{type:"boolean"},"embedded-python":{type:"boolean"},handoffs:{type:"boolean"}}});
   const embedded=v["embedded-python"];
-  requirePlan(!embedded || v["file-review"]);
-  const count=embedded?6:v["file-review"]?5:4;
+  const files=v["file-review"] || v.handoffs;
+  requirePlan(!embedded || files);
+  const count=4+[embedded,v["file-review"],v.handoffs].filter(Boolean).length;
   requirePlan(tokens.length===count && Object.keys(v).length===count && isAbsolute(v.plan) &&
     isAbsolute(v.directory) && isAbsolute(v["docker-socket"]) && digest(v.sha256));
   const file=privateFile(v.plan);
@@ -60,7 +61,7 @@ function configuration(args) {
     seen.add(p.id);
   }
   const scope=settings([...ownerArgs,...plan.projects.flatMap(p=>["--repo",p.name])]);
-  return {owner,ownerArgs,scope,ids,embedded,projects:plan.projects,dir:v.directory,socket:v["docker-socket"],planSha256:v.sha256,files:v["file-review"]};
+  return {owner,ownerArgs,scope,ids,embedded,projects:plan.projects,dir:v.directory,socket:v["docker-socket"],planSha256:v.sha256,files,handoffs:v.handoffs};
 }
 
 function job(p,owner,socket) {
@@ -215,18 +216,43 @@ async function collect(config,home,request,analyze,head) {
   return {results,tips};
 }
 
-function publish(config,{results,tips}) {
-  const {owner,projects,dir,planSha256}=config;
-  const name="batch-"+randomUUID(),output=join(dir,name);
+function prepare(output,config) {
   mkdirSync(output,{mode:0o700});
   mkdirSync(join(output,"agents"),{mode:0o700});
   if (config.files) mkdirSync(join(output,"files"),{mode:0o700});
   if (config.embedded) mkdirSync(join(output,"hints"),{mode:0o700});
+  mkdirSync(join(output,"metadata"),{mode:0o700});
+}
+
+function status(rows) {
+  return rows.some(r=>r.reason)?2:rows.some(r=>r.behavior==="failed" || r.verdict==="blocked")?1:0;
+}
+
+function publish(config,{results,tips}) {
+  const {owner,projects,dir,planSha256}=config;
+  const name="batch-"+randomUUID(),output=join(dir,name);
+  prepare(output,config);
+  if (config.handoffs) mkdirSync(join(output,"handoffs"),{mode:0o700});
   const metadata=join(output,"metadata");
-  mkdirSync(metadata,{mode:0o700});
   const heads={};
+  const handoffs=new Map();
   const now=Date.now();
   const repositories=projects.map(p=>{
+    // Mirror only artifacts that pass the existing publication gates. Separate
+    // regular files allow an operator to transfer one directory independently.
+    const destinations=[output];
+    const receipts={brief:null,tests:null};
+    if (config.handoffs) {
+      const scoped=join(output,"handoffs",String(p.id));
+      prepare(scoped,config);
+      destinations.push(scoped);
+      handoffs.set(p.id,receipts);
+    }
+    const deliver=(folder,data)=>{
+      for (const root of destinations) save(join(root,folder,p.name+".json"),data);
+      if (config.handoffs && (folder==="agents" || !folder))
+        receipts[folder?"brief":"tests"]=hash(JSON.stringify(data)+"\n");
+    };
     const repository=owner+"/"+p.name;
     const tip=tips.get(p.name),result=results.get(p.name);
     const row={repository,id:p.id,head:tip?.head??null,behavior:"unverified"};
@@ -242,19 +268,19 @@ function publish(config,{results,tips}) {
     const age=now-Date.parse(brief.generatedAt);
     if (!(age>=-60000 && age<=7200000)) return incomplete("stale");
     row.verdict=brief.verdict;
-    save(join(output,"agents",p.name+".json"),brief);
+    deliver("agents",brief);
     if (tests.behavior!=="unverified" && (tests.head!==tip.head || tests.id!==p.id)) return incomplete("evidence");
-    save(join(output,p.name+".json"),tests);
+    deliver("",tests);
     if (tests.behavior==="unverified") return incomplete(tests.workspaceDrift?"workspace-drift":tests.stage);
     const completed={...row,behavior:tests.behavior,total:tests.total,failed:tests.failed};
     if (config.files) {
       if (!result.files) return {...completed,reason:"file-review-unavailable"};
-      save(join(output,"files",p.name+".json"),result.files);
+      deliver("files",result.files);
       completed.filesSha256=hash(JSON.stringify(result.files)+"\n");
     }
     if (config.embedded) {
       if (!result.hints) return {...completed,reason:"python-hints-unavailable"};
-      save(join(output,"hints",p.name+".json"),result.hints);
+      deliver("hints",result.hints);
       completed.pythonHintsSha256=hash(JSON.stringify(result.hints)+"\n");
       completed.pythonSnapshotId=result.hints.snapshotId;
     }
@@ -262,9 +288,15 @@ function publish(config,{results,tips}) {
   });
   // Pin files must represent the entire operator selection.
   save(join(metadata,"heads.json"),heads);
-  const exitCode=repositories.some(r=>r.reason)?2:repositories.some(r=>r.behavior==="failed" || r.verdict==="blocked")?1:0;
+  const exitCode=status(repositories);
   const summary={version:1,planSha256,generatedAt:new Date(now).toISOString(),repositories,exitCode};
   save(join(metadata,"summary.json"),summary);
+  if (config.handoffs) for (const row of repositories) {
+    const folder=join(output,"handoffs",String(row.id),"metadata");
+    save(join(folder,"heads.json"),{[row.repository]:heads[row.repository]});
+    save(join(folder,"summary.json"),{version:1,scope:"handoff",generatedAt:summary.generatedAt,
+      embeddedPython:Boolean(config.embedded),digests:handoffs.get(row.id),repositories:[row],exitCode:status([row])});
+  }
   symlinkSync(name,join(dir,"latest"));
   return summary;
 }
