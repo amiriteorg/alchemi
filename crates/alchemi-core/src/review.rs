@@ -285,6 +285,8 @@ pub struct SelectedRuns {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub head_commit: Option<String>,
     pub framework: crate::audit::PythonTests,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub pytest_asyncio: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub python_root: Option<String>,
     pub min_tests: u32,

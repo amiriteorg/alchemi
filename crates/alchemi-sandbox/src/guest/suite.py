@@ -54,7 +54,7 @@ def unittest_results(paths, target):
     return names, failed, len(skipped - failed)
 
 
-def pytest_results(pytest, target):
+def pytest_results(pytest, target, async_plugin):
     class Outcomes:
         def __init__(self):
             self.names = []
@@ -72,6 +72,13 @@ def pytest_results(pytest, target):
                 self.incomplete = True
 
         def pytest_collection_finish(self, session):
+            config = session.config
+            if async_plugin and (
+                not config.pluginmanager.is_registered(async_plugin)
+                or config.getoption("asyncio_mode") != "auto"
+                or config.getini("asyncio_default_fixture_loop_scope") != "function"
+            ):
+                self.incomplete = True
             if target and any(item.path.resolve() != target for item in session.items):
                 self.incomplete = True
             self.names = [item.nodeid for item in session.items]
@@ -86,9 +93,13 @@ def pytest_results(pytest, target):
 
     stats = Outcomes()
     args = ["-q", "-p", "no:cacheprovider", "--capture=no"]
+    plugins = [stats]
+    if async_plugin:
+        plugins.append(async_plugin)
+        args.extend(["--asyncio-mode=auto", "-o", "asyncio_default_fixture_loop_scope=function"])
     if target:
         args.append(str(target))
-    status = pytest.main(args, plugins=[stats])
+    status = pytest.main(args, plugins=plugins)
     if status not in (0, 1, 5) or (status == 1) != bool(stats.failed):
         raise ValueError("collection or infrastructure failure")
     if stats.incomplete or set(stats.names) != stats.finished | stats.failed | stats.skipped:
@@ -121,6 +132,12 @@ signal.alarm(6)
 os.environ["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] = "1"
 if request["framework"] == "pytest":
     import pytest
+async_plugin = None
+if request.get("pytestAsyncio"):
+    if request["framework"] != "pytest" or "target" not in request:
+        sys.exit(125)
+    # Import from the isolated image before either project root is visible.
+    import pytest_asyncio.plugin as async_plugin
 sys.path.insert(0, "/work")
 target = None
 if "target" in request:
@@ -138,11 +155,13 @@ if "target" in request:
     material = [request["framework"], root, str(selected)]
     for path, checksum in sorted(fixtures.items()):
         material.extend([path, checksum])
+    if async_plugin:
+        material.append("pytest-asyncio/auto/function/v1")
     selection = hashlib.sha256("\0".join(material).encode()).hexdigest()
 if request["framework"] == "unittest":
     names, failed, skipped = unittest_results(paths, target)
 elif request["framework"] == "pytest":
-    names, failed, skipped = pytest_results(pytest, target)
+    names, failed, skipped = pytest_results(pytest, target, async_plugin)
 else:
     sys.exit(125)
 if len(set(names)) != len(names):
