@@ -30,7 +30,7 @@ impl Inventory {
             };
             let kind = if path.ends_with(".py") {
                 "python"
-            } else if path.ends_with(".sh") {
+            } else if manifest::shell_source(path) {
                 "shellSource"
             } else if executable {
                 "executable"

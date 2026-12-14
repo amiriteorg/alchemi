@@ -552,3 +552,142 @@ fn image_tools_reject_unsafe_paths_modes_and_pins() {
     m["shellSources"] = m["imageTools"].clone();
     invalid(&m);
 }
+
+#[test]
+#[ignore = "uses the pinned Python image"]
+fn packaged_inputs_are_pinned_and_hooks_are_plain_files() {
+    let dir = project();
+    let root = dir.path();
+    let hook = "#!/bin/sh\necho PRIVATE_HOOK\n";
+    fs::create_dir_all(root.join("kit/hooks")).unwrap();
+    fs::write(root.join("kit/VERSION"), "1.2.3\n").unwrap();
+    for name in ["pre-commit", "pre-push"] {
+        fs::write(root.join("kit/hooks").join(name), hook).unwrap();
+    }
+    fs::write(
+        root.join("test_price.py"),
+        r#"from pathlib import Path
+import unittest
+class Package(unittest.TestCase):
+    def test_version(self):
+        self.assertEqual(Path("kit/VERSION").read_text(), "1.2.3\n")
+    def test_hooks(self):
+        for name in ["pre-commit", "pre-push"]:
+            script = Path("kit/hooks") / name
+            self.assertIn("PRIVATE_HOOK",script.read_text())
+            self.assertFalse(script.is_symlink())
+            self.assertEqual(script.stat().st_mode & 0o111,0)
+"#,
+    )
+    .unwrap();
+    commit(root);
+    git(
+        root,
+        &["update-index", "--chmod=+x", "kit/hooks/pre-commit"],
+    );
+    git(
+        root,
+        &[
+            "-c",
+            "user.name=Tests",
+            "-c",
+            "user.email=test@example.invalid",
+            "-c",
+            "commit.gpgSign=false",
+            "commit",
+            "-qm",
+            "mode",
+        ],
+    );
+    let id = plan(root);
+    let mut m = json!({"version":1,"pythonPaths":["src","test_price.py"],"fixtures":{}});
+    let run_inputs = |m: &Value, code| {
+        run_with(
+            root,
+            &id,
+            &m.to_string(),
+            true,
+            code,
+            &["--diagnose", "--diagnose-inputs"],
+        )
+        .0
+    };
+    let control = run_inputs(&m, 1);
+    assert_eq!(
+        control["tests"][0]["diagnostics"]["missingInputs"],
+        json!([
+            {"path":"kit/VERSION","kind":"fixture","count":1},
+            {"path":"kit/hooks/pre-commit","kind":"shellSource","count":1}
+        ])
+    );
+    m["shellSources"] =
+        json!({"kit/hooks/pre-commit":digest(hook),"kit/hooks/pre-push":digest(hook)});
+    let version = digest("1.2.3\n");
+    let probe = run_with(
+        root,
+        &id,
+        &m.to_string(),
+        true,
+        1,
+        &[
+            "--diagnose",
+            "--probe-fixture",
+            &format!("kit/VERSION={version}"),
+        ],
+    )
+    .0;
+    assert_eq!(probe["fixtureProbe"]["changes"][0]["nowPassing"], 1);
+    m["fixtures"] = json!({"kit/VERSION":version});
+    fs::write(root.join("kit/hooks/pre-commit"), "PRIVATE_DIRTY").unwrap();
+    let r = run_inputs(&m, 0);
+    assert_eq!(r["shellSources"], m["shellSources"]);
+    assert_eq!(r["fixtures"], m["fixtures"]);
+    assert_eq!(r["tests"][0]["first"], r["tests"][0]["second"]);
+    assert_eq!(
+        r["tests"][0]["first"]["suiteId"],
+        control["tests"][0]["first"]["suiteId"]
+    );
+    assert_ne!(r["selectionId"], control["selectionId"]);
+    m["shellSources"]["kit/hooks/pre-push"] = json!(digest("stale"));
+    assert!(run_inputs(&m, 2).is_null());
+}
+
+#[test]
+fn packaged_inputs_reject_wrong_roles_and_non_shell_hooks() {
+    let dir = project();
+    let root = dir.path();
+    fs::create_dir(root.join("hooks")).unwrap();
+    let text = "#!/usr/bin/env python3\nprint(0)\n";
+    fs::write(root.join("hooks/pre-push"), text).unwrap();
+    commit(root);
+    let id = plan(root);
+    let pin = digest(text);
+    let mut m = json!({"version":1,"pythonPaths":["src","test_price.py"],"fixtures":{}});
+    let reject = |m: &Value, reason: &str| {
+        let (r, err) = run(root, &id, &m.to_string(), false, 2);
+        assert!(r.is_null() && err.contains(reason), "{err}");
+    };
+    for name in [
+        "pre-commit",
+        "hooks/post-other",
+        "kit/not-hooks/pre-push",
+        ".git/hooks/pre-commit",
+        "VERSION",
+    ] {
+        m["shellSources"] = json!({name:pin});
+        reject(&m, "shell source");
+    }
+    m["shellSources"] = json!({"hooks/pre-push":pin});
+    reject(&m, "hook");
+    m["shellSources"] = json!({});
+    for name in [
+        "hooks/pre-commit",
+        "VERSION.env",
+        "SUBVERSION",
+        "kit/version",
+        ".hidden/VERSION",
+    ] {
+        m["fixtures"] = json!({name:pin});
+        reject(&m, "fixture pin");
+    }
+}

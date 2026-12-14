@@ -222,11 +222,16 @@ for filename, content in request["files"].items():
         continue
     if path.suffix == ".py":
         paths.append(path)
-    elif path.suffix == ".sh" and filename in shell_sources:
+    elif filename in shell_sources and (path.suffix == ".sh" or (
+        path.parent.name == "hooks" and path.name in ("pre-commit", "pre-push")
+        and content.startswith(("#!/bin/sh\n", "#!/bin/bash\n", "#!/usr/bin/env bash\n"))
+    )):
         staged_shell[filename] = fixtures[filename] = hashlib.sha256(content.encode()).hexdigest()
     elif "target" in request and (
         path.suffix in (".txt", ".json", ".csv", ".order")
-        or ("pythonPaths" in request and path.suffix in (".svg", ".yaml", ".yml", ".md", ".toml", ".conf"))
+        or ("pythonPaths" in request and (
+            path.name == "VERSION" or path.suffix in (".svg", ".yaml", ".yml", ".md", ".toml", ".conf")
+        ))
     ):
         fixtures[filename] = hashlib.sha256(content.encode()).hexdigest()
     else:

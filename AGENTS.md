@@ -53,6 +53,10 @@ MIT OR Apache-2.0. Reviewers, work tracker, supported platform matrix and privac
   Run `cargo test --locked -p alchemi-cli --test swift_build`, `make check-macos-vm` with
   the trusted test binary and `make check-swift-build` on a provisioned Mac. Keep project
   builds in the disposable VM. Never send compiler prose or declaration names to the host.
+- [ADR 0107](docs/decisions/0107-packaged-inputs.md) covers packaged hook
+  sources and VERSION metadata. Run the 0106 suites and the packaged_inputs
+  tests with the Python image. Keep hooks as plain text, reject hidden paths
+  and keep VERSION out of legacy fixture flags.
 - [ADR 0106](docs/decisions/0106-image-tools.md) covers reviewed image
   tools for selected Python tests. Run the 0103 and 0048 suites plus
   `make check-image-tools` with the documented local launcher image.

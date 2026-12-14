@@ -113,8 +113,7 @@ fn fixtures(
         pins.extend(m.image_tools.iter().map(|(p, h)| (p.as_str(), h.as_str())));
         for (path, hash) in &m.shell_sources {
             ensure!(
-                manifest::allowed(path)
-                    && path.ends_with(".sh")
+                manifest::shell_source(path)
                     && hash.len() == 64
                     && hash.bytes().all(|c| c.is_ascii_hexdigit()),
                 "invalid shell source pin"
@@ -165,13 +164,20 @@ fn fixtures(
         "fixture missing or digest mismatch"
     );
     if let Some(m) = manifest {
+        for name in m
+            .shell_sources
+            .keys()
+            .filter(|p| manifest::packaged_hook(p))
+        {
+            ensure!(
+                manifest::shell_header(&files[name]),
+                "expected a packaged shell hook"
+            );
+        }
         for name in m.image_tools.keys() {
             let text = &files[name];
             ensure!(
-                text.len() <= 65536
-                    && (text.starts_with("#!/bin/sh\n")
-                        || text.starts_with("#!/bin/bash\n")
-                        || text.starts_with("#!/usr/bin/env bash\n")),
+                text.len() <= 65536 && manifest::shell_header(text),
                 "invalid image tool script"
             );
         }
@@ -378,7 +384,7 @@ fn evaluate(
     for (name, body) in &data_files {
         let hash = digest(body);
         binding.push_str(&format!("\0{name}\0{hash}"));
-        if !name.ends_with(".sh") && !image_tools.is_some_and(|tools| tools.contains_key(name)) {
+        if manifest.is_none_or(|m| m.fixtures.contains_key(name)) {
             pins.insert(name.clone(), hash);
         }
         files.insert(name.as_str(), body.as_str());

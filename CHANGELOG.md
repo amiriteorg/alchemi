@@ -2,6 +2,10 @@
 
 ## 0.1.0 (unreleased)
 
+- Selected Python test manifests accept pinned `VERSION` files and
+  packaged `hooks/pre-commit` and `hooks/pre-push` shell sources.
+  The guest stages the hooks as plain text without executable permissions.
+
 - Selected Python tests can invoke reviewed launchers from a pinned
   Docker image using `imageTools`. Agent rechecks and scheduled selections
   preserve the launcher pins and reject changed inputs.
