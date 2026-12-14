@@ -174,7 +174,7 @@ export const inboxReport = z.strictObject({
   pull:pull.optional(),
   repository:projectName, reviewedCommit:sha, previousCommit:sha.nullable(), generatedAt:z.iso.datetime(),
   warnings:z.array(z.enum(["stale","clock-skew","incomplete-brief","working-changes","incomplete-review",
-    "tests-unavailable","tests-stale","render-unavailable","selected-unavailable","rust-unavailable"])),
+    "tests-unavailable","tests-stale","render-unavailable","selected-unavailable","rust-unavailable","rust-approval-required"])),
   rendered:renderSummary.optional(),
   rust:rustSummary.optional(),
   scheduled:scheduled.optional(),

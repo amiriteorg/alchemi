@@ -2,14 +2,14 @@
 import { api, usage, appStoreReport, consistentAppStore } from "./app-store.js";
 import { consistentTriage, runId, triageReport } from "./triage.js";
 import { bisectReport, commitId, consistentBisect, testKey } from "./bisect.js";
-import { readScheduledSelection, scheduledSelection, selectedSnapshot } from "./scheduled.js";
+import { readScheduledRust, readScheduledSelection, scheduledSelection, selectedSnapshot } from "./scheduled.js";
 import { checkedReplay, readSelected, replaySelected, selectedSummary, summarizeSelected, testImage, type Selected } from "./selected.js";
 import { traceInput, traceReport, consistentTrace, planInput, planReport, consistentPlan } from "./trace.js";
 import { consistentReview, reviewReport } from "./review.js";
 import { pageFixSummary, summarizePageFix } from "./render.js";
 import { nextInput, nextReport, prioritize } from "./next.js";
 import {checkRust,parseRust,rustInvocation,rustSummary,summarizeRust,type RustReport} from "./rust.js";
-import { inboxReport, projectName, readBrief, readPageApproval, readExternal, summarize } from "./inbox.js";
+import { inboxReport, projectName, readBrief, readPageApproval, readExternal, summarize, type Brief } from "./inbox.js";
 import { consistentDependencies } from "./dependency.js";
 import { execFile } from "node:child_process";
 import { isAbsolute } from "node:path";
@@ -33,6 +33,7 @@ const { values } = parseArgs({
     "triage-run": { type: "string" }, "triage-report": { type: "string" }, "triage-spec": { type: "string" },
     "bisect-good": { type: "string" }, "bisect-bad": { type: "string" }, "bisect-spec": { type: "string" },
     "review-base": { type: "string" }, "review-spec": { type: "string" },
+    "inbox-rust": {type:"string"},
     "inbox-selected": { type:"string" }, "inbox": { type: "string" }, "inbox-repo": { type: "string" }, "inbox-tests": { type:"string" },
     "rust-report": {type:"string"}, "rust-report-sha256": {type:"string"},
     "rust-image": {type:"string"}, "rust-docker-socket": {type:"string"},
@@ -148,6 +149,11 @@ if ([good, bad, bisectSpec].some(v => v !== undefined) &&
 
 const base = values["review-base"];
 const inbox = values.inbox, inboxRepo = values["inbox-repo"], inboxTests=values["inbox-tests"];
+const inboxRust=values["inbox-rust"];
+if (inboxRust!==undefined && (!inbox || !isAbsolute(inboxRust) || !rustFile || !rustDigest)) {
+  console.error("Supply absolute --inbox-rust with the inbox and an approved --rust-report and digest.");
+  process.exit(2);
+}
 const inboxSelected=values["inbox-selected"];
 if (inboxSelected!==undefined && (!inbox || !isAbsolute(inboxSelected) || !testReport || !testDigest)) {
   console.error("Supply absolute --inbox-selected with the inbox and an approved --test-report and digest.");
@@ -556,10 +562,11 @@ async function snapshotFor(report:Selected, head:string, signal:AbortSignal) {
   return id.parse(result.structuredContent?.snapshotId);
 }
 
-async function rustEvidence(signal:AbortSignal,head?:string,runSnapshot?:string) {
+class RustApprovalRequired extends Error {}
+async function rustEvidence(signal:AbortSignal,brief?:Brief,runSnapshot?:string) {
   if (!rustFile || !rustDigest) throw Error("Rust results disabled");
   const approved=parseRust(readExternal(root,rustFile,rustDigest,1024*1024,"pretty"));
-  if (head && head!==approved.headCommit) throw Error("Different reviewed commit");
+  if (brief && brief.head!==approved.headCommit) throw new RustApprovalRequired();
   const canRun=!!rustSocket && rustImage===approved.image;
   const run=runSnapshot!==undefined;
   if (run && (!canRun || runSnapshot!==approved.snapshotId)) throw Error("Unapproved Rust recheck");
@@ -569,6 +576,7 @@ async function rustEvidence(signal:AbortSignal,head?:string,runSnapshot?:string)
     return rustSummary.parse(result.structuredContent);
   };
   const existing=await check(false);
+  if (brief && inboxRust) return readScheduledRust(root,inboxRust,brief,approved,rustDigest,canRun);
   return run?check(true):existing;
 }
 
@@ -617,10 +625,10 @@ async function loadInbox(inbox:string,inboxRepo:string,signal:AbortSignal,focus?
         testDigest,(r,head)=>snapshotFor(r,head,signal));
     } catch { /* Preserve the independent static comparison and warn below. */ }
   }
-  let rust:z.infer<typeof rustSummary>|undefined;
+  let rust:z.infer<typeof rustSummary>|undefined,needsApproval=false;
   if (rustFile) {
-    try { rust=await rustEvidence(signal,brief.head); }
-    catch { /* Keep independent evidence available. */ }
+    try { rust=await rustEvidence(signal,brief); }
+    catch (error) { needsApproval=!!inboxRust && error instanceof RustApprovalRequired; }
   }
   return request({operation:"inbox",commit:brief.head},signal,(raw,code)=>{
     const report=reviewReport.parse(raw);
@@ -628,7 +636,7 @@ async function loadInbox(inbox:string,inboxRepo:string,signal:AbortSignal,focus?
     const result=summarize(brief,report,inboxTests?{root,file:inboxTests}:undefined,
       renderFile && renderDigest ? {root,file:renderFile,digest:renderDigest} : undefined);
     if (inboxSelected && !selected) result.warnings.push("selected-unavailable");
-    if (rustFile && !rust) result.warnings.push("rust-unavailable");
+    if (rustFile && !rust) result.warnings.push(needsApproval?"rust-approval-required":"rust-unavailable");
     if (rust && !result.warnings.includes("stale") && !result.warnings.includes("clock-skew")) result.rust=rust;
     if (focus) return success(prioritize(result,selected,focus));
     return success(selected ? {...result,selected} : result);

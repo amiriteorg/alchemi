@@ -40,7 +40,8 @@ export type RustReport=z.infer<typeof report>;
 export const rustSummary=z.strictObject({
   ...report.pick({headCommit:true,snapshotId:true,image:true,package:true,standalone:true,minTests:true,
     buildProfile:true,behavior:true,reason:true}).shape,
-  approvalSha256:digest,source:z.enum(["approved","recheck"]),canRecheck:z.boolean(),
+  approvalSha256:digest,source:z.enum(["approved","recheck","scheduled"]),canRecheck:z.boolean(),
+  reviewedAt:z.iso.datetime().optional(),generatedAt:z.iso.datetime().optional(),
   inputs:count,fixtures:count,observed:complete.optional(),
   probe:z.strictObject({file:path,guards:count,returnedEarly:lines}).optional(),
   nextStep:z.string(),verifiedPatch:z.literal(false),

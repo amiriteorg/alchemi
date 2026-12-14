@@ -119,7 +119,9 @@ export function prioritize(r:Inbox, selection:Selection|undefined, focus:z.infer
   const stale=warnings.includes("stale") || warnings.includes("clock-skew");
   if (warnings.some(w=>w!=="working-changes")) add(Rank.Refresh,{
     source:"evidence",priority:"investigate",reason:"refresh",
-    suggestion:r.workspaceDrift?.nextStep ?? "Check the clock, refresh the affected reports and confirm the reviewed revision.",
+    suggestion:!stale && warnings.includes("rust-approval-required")
+      ? "The Rust approval covers another commit. Review a new plan for the scanned revision before scheduling tests."
+      : r.workspaceDrift?.nextStep ?? "Check the clock, refresh the affected reports and confirm the reviewed revision.",
     verify:"Read alchemi_inbox again and resolve the evidence warnings before relying on its results.",
   });
   if (!stale) {

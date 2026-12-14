@@ -2,6 +2,10 @@
 
 ## 0.1.0 (unreleased)
 
+- Autopilot can repeat approved Rust tests after a branch or PR scan.
+  Agents can read the fresh result without Docker access and see when
+  the new commit needs approval.
+
 - Coding agents can inspect pinned Rust plans and test results, see
   early returns in their inbox and repeat the approved snapshot with
   a dedicated, opt-in Docker runtime.

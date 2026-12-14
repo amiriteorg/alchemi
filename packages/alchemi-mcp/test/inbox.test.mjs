@@ -3,12 +3,13 @@ import { approvePage, summarizePageFix, summarizeRender } from "../dist/render.j
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import {checkProject} from "../../../tools/autopilot-checks.mjs";
 import { brief } from "../../../tools/agent-brief.mjs";
 import { readBrief } from "../dist/inbox.js";
 
@@ -740,3 +741,104 @@ test("Rust recheck runs only the approved commit, image, snapshot and guard sele
     assert.deepEqual(r.probe.returnedEarly,[2]);
     assert.equal((await rustCall(client)).structuredContent.reason,"notRun");
   });
+
+test("scheduled Rust evidence requires a current scan and never falls back to the approved result",async t=>{
+  const f=rustFixture(t),home=dirname(f.root),share=join(home,".local/share");
+  const owner=join(share,"alchemi/sample"),scan="scan-"+Date.now()+"-"+"a".repeat(36);
+  const dir=join(owner,scan),briefFile=join(dir,"agents/shop.json");
+  const file=join(share,"alchemi-rust/sample/shop.json");
+  const write=(path,data)=>writeFileSync(path,JSON.stringify(data)+"\n");
+  const read=()=>JSON.parse(readFileSync(file));
+  mkdirSync(join(dir,"agents"),{recursive:true,mode:0o700});
+  symlinkSync(scan,join(owner,"latest"));
+  const pin=head=>{
+    write(briefFile,{...f.data,head});
+    write(join(dir,"summary.json"),{version:1,org:"sample",repositories:[{name:"shop",id:9,head,verdict:"review"}]});
+    write(join(owner,"status.json"),{state:"attention",report:scan,finishedAt:new Date().toISOString()});
+  };
+  pin(f.head);
+  const pass={...f.plan,attempts:[run,run],reason:"repeatedPass",behavior:"passed",
+    returnProbe:{...f.plan.returnProbe,attempts:[run,run]}};
+  const approved=f.approve(pass);
+  const args=["--repo","sample/shop","--id","9","--rust-report",f.rustFile,"--sha256",approved[3],
+    "--sandbox-image",f.plan.image,"--docker-socket","/unused"];
+  const flags=[...f.flags,...approved,"--inbox-rust",file];
+  const check=(fn,options=args)=>checkProject(options,home,fn);
+  for (const extra of [["--inbox-rust",file],[...f.flags,"--inbox-rust",file],[...flags.slice(0,-1),"relative"]])
+    assert.equal(spawnSync(process.execPath,[server,"--root",f.root,...extra]).status,2);
+  const client=await f.start(flags);
+  const inbox=async()=> (await call(client)).structuredContent;
+  const next=async()=> (await rustCall(client,"alchemi_next")).structuredContent;
+  const report={...pass,reason:"earlyReturnObserved",behavior:"unverified",
+    returnProbe:{...pass.returnProbe,returnedEarly:[2]}};
+  const simulate=async({head,base,env,selected})=>{
+    assert.equal(typeof selected,"function");
+    assert.equal(head,f.head);
+    assert.equal(base,head);
+    assert.deepEqual(env,{PATH:process.env.PATH});
+    assert.equal(read().stage,"running");
+    assert.equal((await inbox()).rust,undefined);
+    await assert.rejects(check(assert.fail),{code:"EEXIST"});
+    return {code:2,report};
+  };
+  const summary=await check(simulate);
+  assert.equal(summary.earlyReturns,1);
+  assert.doesNotMatch(JSON.stringify(summary),/guards.rs|PRIVATE|attempts/);
+  const saved=read();
+  assert.equal(statSync(file).mode&0o777,0o600);
+  assert.equal(saved.kind,"rust");
+  assert.equal(saved.code,2);
+  assert.equal(saved.report.snapshotId,f.plan.snapshotId);
+  assert.equal((await rustCall(client)).structuredContent.behavior,"passed");
+  const result=await inbox();
+  assert.equal(result.rust.source,"scheduled");
+  assert.equal(result.rust.generatedAt,saved.generatedAt);
+  assert.equal(result.rust.canRecheck,false);
+  assert.equal(result.rust.behavior,"unverified");
+  assert.equal(result.verifiedPatch,false);
+  assert.equal((await next()).actions[0].reason,"earlyReturnObserved");
+  for(const change of [{repository:"sample/other"},{head:"b".repeat(40)},{kind:"selection"},{behavior:"passed"},
+    {briefAt:"2001-01-01T00:00:00Z"},{reviewedAt:"2001-01-01T00:00:00Z"},{generatedAt:"2100-01-01T00:00:00Z"},
+    {base:f.head},{code:0},{report:pass},{approvalSha256:"f".repeat(64)},{report:{...report,inputs:["PRIVATE"]}},
+    {report:{...report,snapshotId:"b".repeat(64)}},{extra:"PRIVATE"}]){
+    write(file,{...saved,...change});
+    const rejected=await inbox();
+    assert.equal(rejected.rust,undefined);
+    assert(rejected.warnings.includes("rust-unavailable"));
+    assert.equal(rejected.autopilot.findings,1);
+    assert(!JSON.stringify(rejected).includes("PRIVATE"));
+  }
+  write(file,saved);
+  const pull={number:3,id:91,repositoryId:9,draft:false,target:"f".repeat(40),newBlockers:0};
+  const base="c".repeat(40);
+  f.save({...f.data,pull,base,comparison:"no-new-findings",newFindings:0});
+  assert.equal((await inbox()).rust,undefined);
+  write(file,{...saved,pull,base});
+  assert.equal((await inbox()).rust.reason,"earlyReturnObserved");
+  write(file,{...saved,pull:{...pull,target:"a".repeat(40)},base});
+  assert.equal((await inbox()).rust,undefined);
+  f.save();
+  let calls=0;
+  const unexpected=()=>{calls++;throw Error("unexpected execution");};
+  for (const [key,value] of [["--id","8"],["--sandbox-image","sha256:"+"f".repeat(64)],["--sha256","1".repeat(64)]]) {
+    const bad=[...args];
+    bad[bad.indexOf(key)+1]=value;
+    assert.equal((await check(unexpected,bad)).behavior,"unverified");
+  }
+  for(const extra of ["--selection","--contract","--plan"]) await assert.rejects(check(unexpected,[...args,extra,f.rustFile]));
+  assert.equal((await check(async()=>({code:0,report}))).stage,"evidence");
+  writeFileSync(join(f.root,"guards.rs"),"// changed");
+  f.git("add","guards.rs");
+  f.git("-c","user.name=Tests","-c","user.email=test@example.invalid","-c","commit.gpgSign=false","commit","-qm","change");
+  const moved=f.git("rev-parse","HEAD");
+  const rotated=await check(async()=>{pin(moved);return {code:0,report:pass};});
+  assert.equal(rotated.stage,"evidence");
+  assert.equal(read().head,null);
+  assert.equal((await check(unexpected)).stage,"approval-required");
+  assert.equal(calls,0);
+  f.save({...f.data,head:moved});
+  const action=await next();
+  assert.equal(action.rust,undefined);
+  assert(action.warnings.includes("rust-approval-required"));
+  assert.match(action.actions[0].suggestion,/new plan/);
+});

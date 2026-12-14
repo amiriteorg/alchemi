@@ -338,6 +338,50 @@ Alchemi recognizes direct invocations of `bun`, `eslint`, `jest`, `pnpm`,
 unknown. Controls can add up to six guests to a failed nightly run.
 See [how the controls work](docs/decisions/0071-nightly-tools.md).
 
+#### Schedule Rust tests
+
+To repeat isolated Rust tests after a scan, first [review a Rust plan
+or result](#give-agents-rust-results) for the exact commit. Save the original
+CLI output and record its SHA-256 outside the project. Give the worker
+the same pinned Docker image. Use a separate machine suited to untrusted
+builds. Only the test worker needs the socket.
+
+From a trusted Alchemi checkout with Node 22+, install the locked dependencies
+with `npm ci --prefix packages/alchemi-mcp --ignore-scripts` and run
+`make build-mcp`. Schedule this command after each successful static scan
+with your repository ID, absolute paths and reviewed digests.
+
+```sh
+node tools/autopilot-checks.mjs --repo example/shop --id 123456 \
+  --rust-report /private/approved/shop-rust.json --sha256 APPROVED_REPORT_SHA256 \
+  --sandbox-image sha256:IMAGE_ID --docker-socket /var/run/docker.sock
+```
+
+Append `--pr 56` for one [reviewed PR](#test-a-reviewed-pull-request).
+The worker writes a private result to `~/.local/share/alchemi-rust/example/shop.json`
+or `~/.local/share/alchemi-rust/example/pulls/tests/shop/pr-56.json`.
+Exit 0 means the selected tests passed, 1 means they failed and 2 means
+the run is unverified. When the scanned head changes, the job stops at
+`approval-required`. Review a new plan before updating the path and digest.
+
+Copy the matching brief, approval and result together if the agent works
+elsewhere. Keep them outside the project. Add these arguments to the
+[MCP server](#bring-autopilot-into-an-agent-session) with the commit in local Git.
+
+```json
+["--inbox", "/private/results/shop-brief.json", "--inbox-repo", "example/shop",
+ "--rust-report", "/private/approved/shop-rust.json",
+ "--rust-report-sha256", "APPROVED_REPORT_SHA256",
+ "--inbox-rust", "/private/results/shop.json"]
+```
+
+Read `alchemi_inbox` for `rust.source` set to `scheduled` and ask
+`alchemi_next` what to investigate. A different approved commit gives
+`rust-approval-required`. A missing, mismatched or expired result gives
+`rust-unavailable`. Refresh the scan and job within two hours. The inbox
+never substitutes an earlier pass. The separate `alchemi_rust_results`
+tool still reads the original approval. See [ADR 0116](docs/decisions/0116-scheduled-rust.md).
+
 #### Schedule selected Python tests
 
 To repeat a project's own tests after each Autopilot scan, start with
@@ -1256,7 +1300,8 @@ The package stays unverified. See `nextStep` for what to check.
 
 When using [Autopilot](#bring-autopilot-into-an-agent-session), the
 matching fresh brief also gets a `rust` section in `alchemi_inbox` and
-a verdict in `alchemi_next`. A changed report or a different commit gives
+a verdict in `alchemi_next`. Without [scheduled Rust tests](#schedule-rust-tests),
+a changed report or a different commit gives
 `rust-unavailable`. Scheduled contract results remain independent.
 
 To let the agent repeat that exact snapshot, explicitly add both options
