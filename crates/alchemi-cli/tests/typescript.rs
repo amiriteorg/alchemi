@@ -49,6 +49,11 @@ fn real_typescript_diagnostics() {
     assert_eq!(scan(1)[0]["id"], report[0]["id"]);
     fs::write(file, "export function itemCount(): number {return 2;}").unwrap();
     assert_eq!(scan(0), serde_json::json!([]));
+    fs::write(
+        root.join("loader.ts"),
+        "declare function load<T>(): Promise<T>;\nexport async function read() { return { ...(await load<typeof import('./order')>()) }; }",
+    ).unwrap();
+    assert_eq!(scan(0), serde_json::json!([]));
     fs::write(root.join("tsconfig.json"), "{broken").unwrap();
     scan(2);
 }

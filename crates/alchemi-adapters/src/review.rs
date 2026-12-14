@@ -178,7 +178,7 @@ impl Review {
                 );
             }
             "call_expression"
-                if node.child_by_field_name("function").is_some_and(|n| {
+                if super::callee(node).is_some_and(|n| {
                     matches!(
                         &source[n.byte_range()],
                         "test.skip"

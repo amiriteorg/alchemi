@@ -469,3 +469,44 @@ fn python_file_loads_relink_when_a_target_appears_and_disappears() {
     assert_eq!(removed["impact"]["tests"], json!([test]));
     assert_eq!(removed["snapshotId"], cold["snapshotId"]);
 }
+
+#[test]
+fn import_queries_refresh_old_typescript_facts_without_changing_snapshot_ids() {
+    let dir = tempdir().unwrap();
+    let cache = tempdir().unwrap();
+    let root = dir.path();
+    let file = "adapter.test.ts";
+    fs::write(root.join("source.js"), "export const price=1;").unwrap();
+    fs::write(
+        root.join(file),
+        "async function read() { return await load<typeof import('./source.js')>(value); }",
+    )
+    .unwrap();
+    let run_index = || run(root, cache.path(), &["--focus", "source.js"], true);
+    let cold = run_index();
+    let sites = &cold["files"][file];
+    assert_eq!(sites["imports"][0]["target"], "source.js");
+    assert_eq!(sites["calls"].as_array().unwrap().len(), 1);
+    assert_eq!(sites["calls"][0]["name"], "load");
+    assert_eq!(cold["impact"]["tests"], json!([file]));
+    assert_eq!(run_index()["parsed"], 0);
+
+    let conn = Connection::open(db(cache.path())).unwrap();
+    let digest = alchemi_core::source_sha256(&fs::read(root.join(file)).unwrap());
+    let mut stale = sites.clone();
+    stale["calls"] = json!([]);
+    let facts = stale.to_string();
+    let checksum = alchemi_core::fingerprint([file, &digest, &facts]);
+    conn.execute(
+        "UPDATE files SET digest=?1,facts=?2,checksum=?3 WHERE path=?4",
+        rusqlite::params![digest, facts, checksum, file],
+    )
+    .unwrap();
+    drop(conn);
+    let upgraded = run_index();
+    assert_eq!(upgraded["parsed"], 1);
+    assert_eq!(upgraded["reused"], 1);
+    assert_eq!(cold["snapshotId"], upgraded["snapshotId"]);
+    assert_eq!(cold["files"], upgraded["files"]);
+    assert_eq!(run_index()["parsed"], 0);
+}

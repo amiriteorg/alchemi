@@ -516,3 +516,108 @@ fn typed_template_tags_never_swallow_unrelated_syntax_errors() {
         assert!(Indexer::default().extract("store.ts", src).is_err());
     }
 }
+
+#[test]
+fn import_queries_recover_generic_calls_and_preserve_byte_offsets() {
+    use alchemi_adapters::{WebSyntax, index::Indexer};
+    let dir = tempdir().unwrap();
+    let src = concat!(
+        "async function prepare() {\r\n",
+        "  const x = { ...(await load<typeof import('./store')>()) };\r\n",
+        "  await test.only<\r\n    typeof import(\"./store\").default\r\n  >('Æ', run);\r\n",
+        "  return other<typeof import('./store')>(x.count + 1);\r\n",
+        "}\r\ndebugger;\r\n",
+    );
+    fs::write(dir.path().join("store.test.ts"), src).unwrap();
+    let findings = scan(dir.path(), &[], 1);
+    assert_eq!(findings[0]["ruleId"], "alchemi.quality.focused-test");
+    assert_eq!(findings[0]["location"]["startLine"], 3);
+    assert_eq!(findings[1]["location"]["startLine"], 8);
+    for path in ["store.ts", "store.tsx", "store.cts", "store.mts"] {
+        let facts = Indexer::default().extract(path, src).unwrap();
+        assert_eq!(
+            facts
+                .calls
+                .iter()
+                .map(|c| (c.name.as_str(), c.line))
+                .collect::<Vec<_>>(),
+            [("load", 2), ("only", 3), ("other", 6)]
+        );
+        assert_eq!(
+            facts
+                .imports
+                .iter()
+                .map(|i| (i.name.as_str(), i.line))
+                .collect::<Vec<_>>(),
+            [("./store", 2), ("./store", 4), ("./store", 6)]
+        );
+        let (count, sites) = WebSyntax::default().mutations(path, src, 16).unwrap();
+        assert_eq!(count, 1);
+        assert_eq!(&src[sites[0].span.clone()], "+");
+        assert_eq!(sites[0].line, 6);
+    }
+}
+
+#[test]
+fn import_queries_with_arguments_are_calls_even_without_parse_errors() {
+    use alchemi_adapters::WebSyntax;
+    let src = "test.only<typeof import('./a')>(run); const ok = x < y && y > z;";
+    let dir = tempdir().unwrap();
+    fs::write(dir.path().join("a.ts"), src).unwrap();
+    assert_eq!(
+        scan(dir.path(), &[], 1)[0]["ruleId"],
+        "alchemi.quality.focused-test"
+    );
+    let (count, sites) = WebSyntax::default().mutations("a.ts", src, 16).unwrap();
+    assert_eq!(count, 3);
+    assert!(sites.iter().all(|m| m.span.start > src.find(';').unwrap()));
+}
+
+#[test]
+fn import_queries_do_not_hide_invalid_calls_or_other_errors() {
+    use alchemi_adapters::index::Indexer;
+    let dir = tempdir().unwrap();
+    for src in [
+        "load<typeof import(name)>()",
+        "load<typeof import('./a', other)>()",
+        "load<typeof import('./a')>() ; const = ;",
+        "load<typeof import('./a')>(a + )",
+        "load<typeof import('./a')>(",
+        "load<typeof import('./a')?.value>()",
+        "load<typeof import('./a')>() ; load<typeof import(>",
+        "const s = 'load<typeof import(\"./a\")>()'; const x = ;",
+    ] {
+        fs::write(dir.path().join("broken.ts"), src).unwrap();
+        assert!(run(dir.path(), &[], 2).stdout.is_empty());
+        assert!(
+            Indexer::default().extract("broken.ts", src).is_err(),
+            "{src}"
+        );
+    }
+    assert!(
+        Indexer::default()
+            .extract("broken.js", "load<typeof import('./a')>()")
+            .is_err()
+    );
+}
+
+#[test]
+fn import_queries_preserve_typed_tags_and_runtime_comparisons() {
+    use alchemi_adapters::WebSyntax;
+    let src = concat!(
+        "const data = rows<Row[]>`select`;\n",
+        "test.only<typeof import('./a')>(run);\n",
+        "const ok = x < typeof import('./b') && y > (z);",
+    );
+    let dir = tempdir().unwrap();
+    fs::write(dir.path().join("a.ts"), src).unwrap();
+    let result = scan(dir.path(), &[], 1);
+    assert_eq!(result[0]["location"]["startLine"], 2);
+    let mut syntax = WebSyntax::default();
+    let (count, sites) = syntax.mutations("a.ts", src, 16).unwrap();
+    assert_eq!(count, 3);
+    assert!(sites.iter().all(|m| m.line == 3));
+    let comparison = "x < typeof import('./a') > (z)";
+    assert_eq!(syntax.mutations("a.js", comparison, 16).unwrap().0, 2);
+    assert_eq!(syntax.mutations("a.ts", comparison, 16).unwrap().0, 0);
+}

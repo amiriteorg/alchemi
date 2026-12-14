@@ -96,7 +96,11 @@ pub(super) fn check(n: Node, source: &str, config: &Config) -> Option<Rule> {
         }
         "call_expression" | "new_expression" => {
             let call = n.kind() == "call_expression";
-            let target = n.child_by_field_name(if call { "function" } else { "constructor" })?;
+            let target = if call {
+                super::callee(n)?
+            } else {
+                n.child_by_field_name("constructor")?
+            };
             let args = n.child_by_field_name("arguments")?;
             if args.kind() != "arguments" {
                 return None;
