@@ -2,6 +2,8 @@
 
 # Alchemi
 
+[Website](https://alchemi.sh) · [From first scan to verified fix](https://alchemi.sh/guide) · [GitHub Action](packages/alchemi-action/README.md)
+
 Alchemi is an open-source, self-hosted code reviewer for AI-generated projects. It compares a Git change with its base, shows which tests could be affected and checks whether the implementation still meets your requirements. Run it locally, in your CI environment or through a [coding agent](#use-with-a-coding-agent).
 
 The built-in reviewer works offline with JavaScript, TypeScript, JSX, TSX and Python. It needs Git and the Alchemi binary. No reviewer account, API key, model or external report is required. Project code stays idle until you explicitly configure a local sandbox.

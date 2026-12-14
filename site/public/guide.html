@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#101215">
+  <title>From first scan to verified fix · Alchemi guide</title>
+  <meta name="description" content="Review AI-generated code, test requirements in a local sandbox and verify repairs before opening a pull request. Open source and self-hosted.">
+  <link rel="canonical" href="https://alchemi.sh/guide">
+  <link rel="icon" href="/mark.webp">
+  <link rel="stylesheet" href="/style.css">
+  <script defer src="/site.js"></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="wrap">
+    <a class="brand" href="/" aria-label="Alchemi home"><img src="/mark.webp" width="56" height="56" alt="">Alchemi</a>
+    <nav aria-label="Main">
+      <a href="/">Home</a><a href="/#examples">Examples</a>
+      <a href="/#start">Quickstart</a>
+      <a href="https://github.com/amiriteorg/alchemi#readme">Docs <span aria-hidden="true">↗</span></a>
+    </nav>
+    <a class="button repo" href="https://github.com/amiriteorg/alchemi">
+      <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
+        <circle cx="6" cy="5" r="2.6"/><circle cx="18" cy="5" r="2.6"/><circle cx="12" cy="19" r="2.6"/>
+        <path d="M6 8v1a3 3 0 0 0 3 3h6a3 3 0 0 0 3-3V8m-6 4v4"/>
+      </svg>GitHub<span aria-hidden="true">↗</span>
+    </a>
+  </header>
+  <main class="wrap" id="main">
+    <div class="guide-head">
+      <p class="label"><i></i> Field guide &nbsp; / &nbsp; 01</p>
+      <h1>From first scan<br>to <em>verified fix.</em></h1>
+      <p class="lead">Two tests pass. A customer still pays $5 too much. Catch the bug in a sample shop, prove the fix and bring the same checks to your project.</p>
+    </div>
+    <div class="guide-layout">
+      <aside aria-label="Guide contents">
+        <a href="#scan">01 &nbsp; Scan the code</a>
+        <a href="#promise">02 &nbsp; Define the promise</a>
+        <a href="#audit">03 &nbsp; Run the audit</a>
+        <a href="#repair">04 &nbsp; Verify the fix</a>
+        <a href="#project">05 &nbsp; Use your repo</a>
+        <a href="#github">06 &nbsp; Set up GitHub</a>
+      </aside>
+      <div class="guide-body">
+        <section id="scan">
+          <p class="label">01 &nbsp; / &nbsp; Local CLI</p>
+          <h2>Read the code first.</h2>
+          <p>Start in an empty directory on macOS or Linux with Git, rustup and a C compiler. Build from the public repository. Keep the same terminal open for the rest of the guide.</p>
+          <pre><code>git clone https://github.com/amiriteorg/alchemi.git
+cd alchemi
+cargo build --locked --release
+./target/release/alchemi scan fixtures/checkout</code></pre>
+          <p>The scanner flags <code>test.only</code> on line 1. This can leave other tests out of the run. Exit code 1 means it found a problem. The scan reads source without executing it.</p>
+        </section>
+        <section id="promise">
+          <p class="label">02 &nbsp; / &nbsp; Requirements</p>
+          <h2>Test the exact promise.</h2>
+          <p>Switch to <a href="https://github.com/amiriteorg/alchemi/tree/main/fixtures/audit-store">Parcel Counter</a>. The shop promises free shipping on orders of $50 or more. Its tests try $15 and $80. Both pass even though the implementation uses <code>subtotal &gt; 50</code>.</p>
+          <p>A useful acceptance test checks just below, exactly at and just above the threshold. Compare these cases from the <a href="https://github.com/amiriteorg/alchemi/blob/main/fixtures/audit-store/alchemi.audit.json">sample contract</a>.</p>
+          <div class="calculator">
+            <table>
+              <caption>Shipping example · totals with postage</caption>
+              <thead><tr><th>Cart</th><th>Expected</th><th>Before</th><th>Fixed</th></tr></thead>
+              <tbody>
+                <tr><th scope="row">$49</th><td>$54</td><td>$54</td><td>$54</td></tr>
+                <tr><th scope="row">$50</th><td>$50</td><td><mark>$55</mark></td><td>$50</td></tr>
+                <tr><th scope="row">$51</th><td>$51</td><td>$51</td><td>$51</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <p>Write the expected result independently of the implementation. Otherwise an agent can accidentally copy the same mistake into both.</p>
+        </section>
+        <section id="audit">
+          <p class="label">03 &nbsp; / &nbsp; Sandbox</p>
+          <h2>Reproduce the failure.</h2>
+          <p>Use a trusted local Docker engine for this Node example. The commands select Docker Desktop on macOS or the default Linux socket. Adjust the absolute socket path for a different setup. Keep the image ID fixed across runs.</p>
+          <pre><code>docker pull node:24-alpine
+export ALCHEMI_DOCKER_SOCKET=/var/run/docker.sock
+if [ "$(uname)" = Darwin ]; then
+  export ALCHEMI_DOCKER_SOCKET="$HOME/.docker/run/docker.sock"
+fi
+export ALCHEMI_SANDBOX_IMAGE="$(docker image inspect --format '{{.Id}}' node:24-alpine)"</code></pre>
+          <pre><code>./target/release/alchemi audit fixtures/audit-store \
+  --docker-socket "$ALCHEMI_DOCKER_SOCKET" \
+  --sandbox-image "$ALCHEMI_SANDBOX_IMAGE" \
+  --format html &gt; parcel-audit.html</code></pre>
+          <p>Expect exit 1. Open <code>parcel-audit.html</code> locally. The build and tests pass, but the first case under <code>POST-2</code> fails. If the result is unverified, check the socket, image and missing cases before proceeding.</p>
+        </section>
+        <section id="repair">
+          <p class="label">04 &nbsp; / &nbsp; Repair</p>
+          <h2>Check the change twice.</h2>
+          <p>Alchemi can try a small boundary correction for this case. It first reproduces the failure and checks the candidate in two fresh containers. The command writes a patch and leaves the shop unchanged.</p>
+          <pre><code>./target/release/alchemi repair fixtures/audit-store \
+  --docker-socket "$ALCHEMI_DOCKER_SOCKET" \
+  --sandbox-image "$ALCHEMI_SANDBOX_IMAGE" \
+  --format patch &gt; shipping-fix.patch
+cat shipping-fix.patch</code></pre>
+          <p>Look for the change from <code>&gt; 50</code> to <code>&gt;= 50</code>. Recheck that exact patch to keep a machine-readable record.</p>
+          <pre><code>./target/release/alchemi repair fixtures/audit-store \
+  --patch shipping-fix.patch \
+  --docker-socket "$ALCHEMI_DOCKER_SOCKET" \
+  --sandbox-image "$ALCHEMI_SANDBOX_IMAGE" \
+  --format json &gt; shipping-proof.json</code></pre>
+          <p>Inspect <code>shipping-proof.json</code>. Look for a failed baseline, two passing candidate runs and <code>"verified": true</code>. That evidence covers the cases you supplied. Add a permanent $50 regression test before shipping a real fix.</p>
+        </section>
+        <section id="project">
+          <p class="label">05 &nbsp; / &nbsp; Your project</p>
+          <h2>Review your own repo.</h2>
+          <p>Set an absolute path to a trusted local Git checkout. Run this from the Alchemi directory. The report compares working changes with the latest commit and lists tests that could be affected.</p>
+          <pre><code>PROJECT=/absolute/path/to/your/project
+./target/release/alchemi scan "$PROJECT"
+./target/release/alchemi review "$PROJECT" --base HEAD \
+  --format html &gt; review.html</code></pre>
+          <p>For a committed branch, add <code>--base origin/main --head HEAD --merge-base</code> in place of <code>--base HEAD</code>. Read each finding in context. A clean static review leaves runtime behavior unverified.</p>
+          <p>Pick one customer promise. Write it under a “Requirements” heading as a Markdown bullet in <code>product.md</code> outside the project. Generate a draft, then edit it to add independent examples with the right module, export, arguments and expected values.</p>
+          <pre><code>./target/release/alchemi audit "$PROJECT" \
+  --brief product.md --draft &gt; acceptance.json</code></pre>
+          <p>Choose a trusted runtime image that already contains your offline dependencies. For a compatible Node project, repeat the audit with the reviewed contract. Use a disposable runner for untrusted code.</p>
+          <pre><code>./target/release/alchemi audit "$PROJECT" \
+  --spec "$PWD/acceptance.json" \
+  --sandbox-image "$ALCHEMI_SANDBOX_IMAGE" \
+  --docker-socket "$ALCHEMI_DOCKER_SOCKET" \
+  --format html &gt; project-audit.html</code></pre>
+          <p>For a proposed fix, use <a href="https://github.com/amiriteorg/alchemi#verify-a-repair">repair with an external patch</a> against the failing checkout. Review the diff, add the regression case and rerun the full project suite. For UI work, also <a href="https://github.com/amiriteorg/alchemi#test-a-browser-flow-from-a-checklist">test the flow on phone and desktop</a>.</p>
+        </section>
+        <section id="github">
+          <p class="label">06 &nbsp; / &nbsp; Continuous review</p>
+          <h2>Keep it checked on GitHub.</h2>
+          <ol>
+            <li>Start with one repository. Review the <a href="https://github.com/amiriteorg/alchemi/blob/main/packages/alchemi-action/example.yml">example workflow</a> and its pinned commits. Copy it to <code>.github/workflows/alchemi.yml</code> on a branch.</li>
+            <li>Keep read-only permissions. Open a PR, inspect the job summary and review the retained reports before merging. The example scans PRs and runs a daily inventory at 03:17 UTC.</li>
+            <li>Use a separate trusted job for sandbox tests. Keep the contract, image, credentials and reviewer outside the proposed checkout. Require review of changes to the workflow itself.</li>
+            <li>Roll out to more repos after checking false positives and coverage. The default Action does not push code or merge PRs.</li>
+          </ol>
+          <a class="button primary" href="https://github.com/amiriteorg/alchemi/tree/main/packages/alchemi-action">GitHub Action setup ↗</a>
+        </section>
+      </div>
+    </div>
+  </main>
+  <footer class="wrap"><a href="/">← Alchemi</a><a href="#main">Back to top ↑</a></footer>
+</body>
+</html>
