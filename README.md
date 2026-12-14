@@ -603,6 +603,13 @@ For your own project, pass a trusted `--spec` from outside the checkout with bot
 
 Review covers the [supported web extensions](#scan-boundaries), Python source, root `package.json` and `tsconfig.json`, plus supported site assets for browser contracts. Static review also reads Rust dependency sites, Cargo manifests, nested package manifests and TypeScript configs for [test impact](docs/decisions/0055-build-links.md). Generated directories and ignored untracked files are excluded. Both snapshots must fit the [review limits](docs/decisions/0038-local-git-review.md). Reports include paths, check identifiers and hashes. Inspect them before sharing. The Rust CLI writes to stdout and leaves the checkout and PR conversation untouched.
 
+Both `review` and `ci` read [Hatch package roots](docs/decisions/0087-python-roots.md)
+from each revision's `pyproject.toml`, including when you supply `--spec`.
+Removing a package declaration can break a static test link even when
+all contract examples pass. The manifest stays on the host. Contract
+snapshot IDs track execution inputs, so a manifest-only edit can change
+the reported impact without changing those IDs.
+
 ### Catch a changed test that hides a regression
 
 In the [price fixture](fixtures/test-replay), both versions pass their own

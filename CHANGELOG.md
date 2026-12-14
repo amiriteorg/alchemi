@@ -2,6 +2,9 @@
 
 ## 0.1.0 (unreleased)
 
+- Resolve Python test imports through Hatch package roots in contract
+  reviews and nightly CI. Keep manifests out of execution and replay.
+
 - Link Swift calls such as `Size.area()` to static methods and simple
   extensions. Trace tests, inspect main actor calls and preview a local
   rule for the qualified name. Existing bare-call rules keep their scope.

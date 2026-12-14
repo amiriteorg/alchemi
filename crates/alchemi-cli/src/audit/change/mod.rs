@@ -79,11 +79,11 @@ impl Imports {
         }
     }
 
-    fn new(files: &Files, enabled: bool) -> Result<Self> {
-        let build = if enabled {
+    fn new(files: &Files, full_build: bool, workspace: Option<&Files>) -> Result<Self> {
+        let build = if full_build {
             alchemi_graph::build::Build::from_sources(files).map_err(anyhow::Error::msg)?
         } else {
-            Default::default()
+            alchemi_graph::build::Build::for_contract(files, workspace)
         };
         Ok(Self {
             build,
@@ -252,11 +252,8 @@ fn compare(
     let mut new = vec![];
     // Always use the built-in policy. A candidate cannot silence its own review.
     let config = Config::default();
-    let mut prior = Imports::new(before, build)?;
-    let mut imports = match workspace {
-        Some(files) => Imports::pinned(files),
-        None => Imports::new(after, build)?,
-    };
+    let mut prior = Imports::new(before, build, None)?;
+    let mut imports = Imports::new(after, build, workspace)?;
     let (modules, left) = review(
         before,
         &config,
@@ -543,9 +540,10 @@ fn evaluate(
         browser: project.as_ref().is_some_and(Project::has_journeys),
         swift: project.is_none() && rules.supports("file.swift"),
         build: project.is_none(),
+        python_roots: project.is_some(),
     };
-    let before = base::load(&root, &id, selection)?;
-    let after = match &head {
+    let mut before = base::load(&root, &id, selection)?;
+    let mut after = match &head {
         Some(sha) => base::load(&root, sha, selection)?,
         None => base::working_tree(&root, &before, selection)?,
     };
@@ -584,6 +582,14 @@ fn evaluate(
     report.head_commit = head;
     report.target_commit = args.merge_base.then(|| target.clone());
     if let Some(p) = project {
+        // Only the ordinary audit selection may enter execution, replay or
+        // proof IDs. Keep the rest for the working-tree freshness check.
+        let base_metadata = Selection::separate_metadata(&mut before, selection.browser);
+        let head_metadata = Selection::separate_metadata(&mut after, selection.browser);
+        ensure!(
+            !before.is_empty() || !after.is_empty(),
+            "no supported review inputs"
+        );
         let committed = report.head_commit.is_some();
         let check_inputs = || -> Result<()> {
             if committed {
@@ -642,6 +648,8 @@ fn evaluate(
             gate.observe(&p, &report, &before, &after, audit.test_suite())?;
             check_inputs()?;
         }
+        before.extend(base_metadata);
+        after.extend(head_metadata);
     }
     report.workspace_sha256 = workspace_sha256;
     ensure!(

@@ -13,11 +13,16 @@ pub fn xcodegen(path: &str) -> bool {
     )
 }
 
+pub fn python_manifest(path: &str) -> bool {
+    path.rsplit('/').next() == Some("pyproject.toml")
+}
+
 pub fn metadata(path: &str) -> bool {
     xcodegen(path)
+        || python_manifest(path)
         || matches!(
             path.rsplit('/').next(),
-            Some("tsconfig.json" | "Cargo.toml" | "package.json" | "pyproject.toml")
+            Some("tsconfig.json" | "Cargo.toml" | "package.json")
         )
 }
 
@@ -281,22 +286,33 @@ impl Build {
         self.workspace.target(file, name)
     }
 
+    /// Contract review can read Python package declarations without enabling
+    /// any additional npm workspace or compiler configuration.
+    pub fn for_contract(sources: &Sources, workspace: Option<&Sources>) -> Self {
+        let mut build = workspace.map(Self::from_workspace).unwrap_or_default();
+        build.read_python_roots(sources);
+        build
+    }
+
+    fn read_python_roots(&mut self, sources: &Sources) {
+        for (path, text) in sources.iter().filter(|(p, _)| python_manifest(p)) {
+            self.python.add(prefix(path), text);
+        }
+    }
+
     pub fn from_sources(sources: &Sources) -> Result<Self, &'static str> {
         let mut build = Self::from_workspace(sources);
+        build.read_python_roots(sources);
         let mut swift_budget = 100_000usize;
         let mut budget = 1_000_000usize;
         let mut bytes = 64 * 1024 * 1024usize;
         for (path, text) in sources.iter().filter(|(p, _)| metadata(p)) {
-            if path.ends_with("package.json") {
+            if path.ends_with("package.json") || python_manifest(path) {
                 continue;
             }
             let dir = prefix(path);
             if xcodegen(path) {
                 build.swift.add(dir, text, sources, &mut swift_budget)?;
-                continue;
-            }
-            if path.ends_with("pyproject.toml") {
-                build.python.add(dir, text);
                 continue;
             }
             if path.ends_with("Cargo.toml") {

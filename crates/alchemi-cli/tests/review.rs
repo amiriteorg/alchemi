@@ -1360,6 +1360,38 @@ fn workspace_links_require_local_dependencies_and_follow_manifest_changes() {
 }
 
 #[test]
+#[ignore = "uses the pinned Python image"]
+fn contract_review_relinks_python_roots_without_staging_manifests() {
+    let dir = project(&[
+        (
+            "pkg/pyproject.toml",
+            include_str!("../../../fixtures/python-roots/pyproject.toml"),
+        ),
+        ("pkg/src/shop/rates.py", "def tax(): return 4\n"),
+        (
+            "pkg/tests/test_rates.py",
+            include_str!("../../../fixtures/python-roots/tests/test_rates.py"),
+        ),
+    ]);
+    let p = dir.path();
+    fs::write(p.join("contract.json"),r#"{"version":1,"runtime":"python","requirements":[{"id":"PY","title":"Tax","cases":[{"module":"pkg/src/shop/rates.py","export":"tax","args":[],"expect":4}]}]}"#).unwrap();
+    let linked = live(p, "ALCHEMI_PYTHON_IMAGE", 0);
+    assert_eq!(linked["behavior"], "passed");
+    assert_eq!(linked["existing"], 0);
+    fs::remove_file(p.join("pkg/pyproject.toml")).unwrap();
+    let lost = live(p, "ALCHEMI_PYTHON_IMAGE", 1);
+    assert_eq!(lost["behavior"], "passed");
+    assert_eq!(lost["baselineId"], lost["snapshotId"]);
+    assert_eq!(lost["snapshotId"], linked["snapshotId"]);
+    assert_eq!(
+        lost["impact"]["changed"],
+        serde_json::json!(["pkg/pyproject.toml"])
+    );
+    assert!(lost["findings"].as_array().unwrap().iter().any(|f|
+        f["rule"] == "change.missing-module" && f["file"] == "pkg/tests/test_rates.py"));
+}
+
+#[test]
 fn python_roots_reevaluate_each_snapshot_and_report_lost_packages() {
     let dir = project(&[
         (

@@ -85,9 +85,21 @@ struct Selection {
     browser: bool,
     swift: bool,
     build: bool,
+    python_roots: bool,
 }
 
 impl Selection {
+    fn separate_metadata(files: &mut Files, browser: bool) -> Files {
+        let execution = Self {
+            browser,
+            ..Self::default()
+        };
+        let adapter = WebSyntax::default();
+        files
+            .extract_if(.., |path, _| !execution.includes(&adapter, path))
+            .collect()
+    }
+
     fn includes(self, adapter: &WebSyntax, path: &str) -> bool {
         if alchemi_graph::build::xcodegen(path) {
             return self.build && self.swift;
@@ -97,6 +109,7 @@ impl Selection {
             || path.ends_with(".py")
             || matches!(path, "package.json" | "tsconfig.json")
             || self.swift && path.ends_with(".swift")
+            || self.python_roots && alchemi_graph::build::python_manifest(path)
             || self.build && (path.ends_with(".rs") || alchemi_graph::build::metadata(path))
     }
 }
@@ -812,6 +825,45 @@ mod snapshot_tests {
     use super::*;
 
     #[test]
+    fn contract_review_reads_only_python_manifests_beyond_execution_inputs() {
+        let adapter = WebSyntax::default();
+        for browser in [true, false] {
+            let selection = Selection {
+                browser,
+                python_roots: true,
+                ..Default::default()
+            };
+            let mut files: Files = [
+                "pyproject.toml",
+                "pkg/pyproject.toml",
+                "pkg/badpyproject.toml",
+                "index.html",
+                "pkg/main.py",
+                "pkg/package.json",
+                "Cargo.toml",
+                "src/main.rs",
+                "tsconfig.json",
+                "package.json",
+                "project.yml",
+            ]
+            .into_iter()
+            .filter(|p| selection.includes(&adapter, p))
+            .map(|p| (p.to_owned(), String::new()))
+            .collect();
+            let metadata = Selection::separate_metadata(&mut files, browser);
+            assert_eq!(
+                metadata.into_keys().collect::<Vec<_>>(),
+                ["pkg/pyproject.toml", "pyproject.toml"]
+            );
+            assert_eq!(files.remove("index.html").is_some(), browser);
+            assert_eq!(
+                files.into_keys().collect::<Vec<_>>(),
+                ["package.json", "pkg/main.py", "tsconfig.json"]
+            );
+        }
+    }
+
+    #[test]
     fn static_graph_inputs_do_not_expand_runtime_snapshots() {
         let adapter = WebSyntax::default();
         for path in [
@@ -848,7 +900,8 @@ mod snapshot_tests {
                             Selection {
                                 browser,
                                 swift,
-                                build
+                                build,
+                                ..Default::default()
                             }
                             .includes(&adapter, path),
                             swift && build

@@ -43,7 +43,7 @@ pub fn run(args: Args) -> Result<ExitCode> {
             Selection {
                 build: true,
                 swift: true,
-                browser: false,
+                ..Default::default()
             },
         )?,
         None => index::snapshot(&root)?,
