@@ -46,7 +46,7 @@ test("SDK handshake, diff selection, explanation and read-only patch preview", a
   const { root, git, client, call } = await project(t);
   const { tools } = await client.listTools();
   assert.deepEqual(tools.map(tool => tool.name).sort(), [
-    "alchemi_audit", "alchemi_check_diff", "alchemi_explain_finding", "alchemi_trace_tests", "alchemi_verify_patch",
+    "alchemi_audit", "alchemi_check_diff", "alchemi_explain_finding", "alchemi_test_plan", "alchemi_trace_tests", "alchemi_verify_patch",
   ]);
   assert.ok(tools.every(tool => tool.annotations.readOnlyHint));
   const result = await call("check_diff");
@@ -299,6 +299,57 @@ test("app review reads only the startup artifact and never verifies signatures",
   assert.equal((await call("app_store_check")).isError, true);
   const control = await project(t, ["--app-store-artifact", join(cases, "Control.app")]);
   assert.deepEqual((await control.call("app_store_check")).structuredContent.findings, []);
+});
+
+test("test plans group sources once and report unlinked paths after edits", async t => {
+  const {root, git, call} = await project(t);
+  const target = "other.test.js";
+  const paths = [file, "unchanged.js", target];
+  writeFileSync(join(root, target), "import './order details.ts';\nimport './unchanged.js';\nthrow Error('PRIVATE_BODY');");
+  const before = git("status", "--porcelain").toString();
+  const result = await call("test_plan", {paths});
+  assert.equal(result.isError, undefined, JSON.stringify(result.content));
+  const data = result.structuredContent;
+  assert.equal(data.behavior, "unverified");
+  assert.equal(data.tests.length, 1);
+  assert.equal(data.tests[0].requested, true);
+  assert.equal(data.tests[0].test, target);
+  assert.deepEqual(data.tests[0].paths.map(p => p.focus), paths.slice(0,2));
+  assert.deepEqual(data.unlinked, []);
+  assert(!JSON.stringify(result).includes("PRIVATE_"));
+  assert.equal(git("status", "--porcelain").toString(), before);
+  const trace = (await call("trace_tests", {focus:file})).structuredContent;
+  assert.equal(data.snapshotId, trace.snapshotId);
+  assert.deepEqual(data.tests[0].paths[0].steps, trace.tests[0].steps);
+  for (const input of [{paths:[]}, {paths:[file,file]}, {paths:["../escape.ts"]},
+    {paths:[file,"absent.ts"]}, {paths,head:"HEAD"}, {paths,root},
+    {paths:["--help"]}, {paths:Array.from({length:257},(_,i)=>i+".ts")}]) {
+    assert.equal((await call("test_plan", input)).isError, true);
+  }
+  writeFileSync(join(root, target), "export {};");
+  const fresh = (await call("test_plan", {paths:[file]})).structuredContent;
+  assert.deepEqual(fresh.unlinked, [file]);
+  assert.deepEqual(fresh.tests, []);
+  assert.notEqual(fresh.snapshotId, data.snapshotId);
+});
+
+test("test plans reject missing inputs, duplicate assignments, discontinuities and execution claims", async () => {
+  const {planReport, consistentPlan} = await import("../dist/trace.js");
+  const test = "a.test.ts", focus = "a.ts";
+  const step = {file:test, line:3, target:focus, kind:"import"};
+  const group = {test, requested:false, paths:[{focus, steps:[step]}]};
+  const raw = {version:1, snapshotId:"b".repeat(64), behavior:"unverified", tests:[group], unlinked:["b.ts"]};
+  const valid = value => {
+    const parsed = planReport.safeParse(value);
+    return parsed.success && consistentPlan(parsed.data, {paths:[focus,"b.ts"]});
+  };
+  assert(valid(raw));
+  for (const extra of [{headCommit:"a".repeat(40)}, {behavior:"passed"}, {tests:[]},
+    {tests:[group,group]}, {unlinked:[focus]}, {unlinked:[]}, {unlinked:["b.ts","b.ts"]},
+    {tests:[{...group, requested:true}]}, {tests:[{...group,paths:[]}]},
+    {tests:[{...group,paths:[{focus,steps:[{...step,file:"other.ts"}]}]}]},
+    {tests:[{...group,paths:[{focus,steps:[step,{...step,file:focus,target:test},step]}]}]},
+  ]) assert(!valid({...raw,...extra}));
 });
 
 test("test traces are fresh, local and static even for paths containing spaces", async t => {
