@@ -2,6 +2,9 @@
 
 ## 0.1.0 (unreleased)
 
+- Review GitLab and Forgejo changes in trusted self-hosted jobs. Preview
+  offline or opt into one bot-owned comment and a commit status. JSON,
+  SARIF and the full digest stay in local job storage.
 - Verify a repair at a pinned commit with `alchemi fix`. The optional
   GitHub adapter can create a separate branch or stacked PR after proof.
   Inspect, pause and resume delivery with `alchemi autopilot`.

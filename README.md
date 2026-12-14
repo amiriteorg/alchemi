@@ -9,6 +9,7 @@ The built-in reviewer works offline with JavaScript, TypeScript, JSX, TSX and Py
 | What you have | Where to start |
 | --- | --- |
 | A pull request or local changes | [Review a Git change](#review-a-git-change) to find new problems, affected tests and regressions. |
+| A GitLab merge request or Forgejo pull request | [Review on your own forge](#review-on-gitlab-or-forgejo) with one comment, a commit status and private SARIF. |
 | A self-hosted GitHub review job | [Preview a PR summary](#review-a-pull-request) or update one comment with links to the reviewed lines. |
 | A call that needs closer review | [Inspect linked functions](#inspect-linked-functions) and see evidence at both ends of a call. |
 | A mistake that keeps coming back | [Compile a local rule](#compile-a-local-rule) from accepted findings and catch repeats in scans and PRs. |
@@ -120,6 +121,45 @@ The [GitHub Action](packages/alchemi-action/README.md) annotates the job and
 can update one review comment. Publication is opt-in. Alchemi never pushes
 or merges. See [ADR 0050](docs/decisions/0050-suggest-only-ci.md) for the
 artifact contract, limits and failure handling.
+
+### Review on GitLab or Forgejo
+
+Use Node 22+ and `make build` in a trusted Alchemi installation outside
+the checkout. Run this job with both full lowercase commit IDs from trusted
+CI metadata. The target tip goes in `BASE_SHA`, the source tip in `HEAD_SHA`.
+Start with an offline preview. Choose a new output directory for each run.
+
+```sh
+reports=$(mktemp -d)
+node "$ALCHEMI_HOME/tools/forge-review.mjs" --root "$LOCAL_REPO" \
+  --base "$BASE_SHA" --head "$HEAD_SHA" --output "$reports/preview"
+```
+
+The command prints a Markdown summary and produces the same three
+[CI artifacts](#run-suggest-only-ci). Retain them privately even if the
+job fails. Add an external `--spec`, `--sandbox-image` and `--docker-socket`
+to check behavior. Without those flags, behavior stays unverified.
+
+To enable publication, inject `ALCHEMI_FORGE_TOKEN` from trusted job
+secrets, pin the numeric bot ID separately and serialize jobs per review.
+Use `gitlab` with a project path and merge request IID or `forgejo` with
+`owner/repo` and a pull request number. Use the HTTPS installation URL
+without an API suffix. Never take the server URL or credentials from the
+reviewed project. Keep forks in preview mode.
+
+```sh
+node "$ALCHEMI_HOME/tools/forge-review.mjs" --root "$LOCAL_REPO" \
+  --base "$BASE_SHA" --head "$HEAD_SHA" --output "$reports/published" \
+  --forge gitlab --server https://gitlab.example.org \
+  --repo group/team/project --pr "$MR_IID" --bot-id "$BOT_ID" --publish
+```
+
+The adapter rechecks both branches, updates one bot-owned comment and
+sets a status on the exact proposed commit. Findings that need review,
+blocked changes and incomplete evidence fail the job. The comment includes
+paths and rule IDs. Source and raw evidence stay local. Set
+`ALCHEMI_PAUSED=true` to stop new jobs. See [ADR 0061](docs/decisions/0061-self-hosted-forge-reviews.md)
+for token permissions, review budgets, races and live Forgejo testing.
 
 ### Catch a regression despite passing tests
 
@@ -3110,7 +3150,10 @@ make check-quarantine   # requires Node, Python and pytest images and the local 
 make check-triage       # requires Node and Python images, socket and locked MCP dependencies
 make check-bisect       # requires Node, Python, pytest and browser images, socket and locked MCP dependencies
 make check-review       # requires Node, Python, pytest and browser images, socket and locked MCP dependencies
-make check-ci            # Node 22+, three local Git projects and simulated GitHub
+make check-ci            # Node 22+, local Git projects and simulated GitHub, GitLab and Forgejo
+make check-forge-review  # GitLab and Forgejo adapter tests with simulated APIs
+make check-forge-runtime # adds the Node image and socket for isolated acceptance checks
+make check-forgejo-live  # requires a local rootless Forgejo 17 image ID in ALCHEMI_FORGEJO_IMAGE
 make check-github-review # Node 22+, Node image and socket. Uses a simulated GitHub API
 make check-suggestions  # requires Node, Python and browser images, socket and locked MCP dependencies
 make check-repair       # requires all three images, the socket and locked MCP dependencies

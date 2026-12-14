@@ -226,8 +226,20 @@ check-swift-build:
 	@test -n "$$ALCHEMI_MACOS_BUNDLE" && test -n "$$ALCHEMI_MACOS_IMAGE" || { echo "Set ALCHEMI_MACOS_BUNDLE and ALCHEMI_MACOS_IMAGE"; exit 2; }
 	"$(CARGO)" test --locked --release -p alchemi-cli --test swift_build -- --include-ignored --test-threads=1
 
+.PHONY: check-forge-review check-forge-runtime check-forgejo-live
+check-forge-review: build
+	node --test tools/forge-review.test.mjs
+
+check-forge-runtime: build
+	@test -n "$$ALCHEMI_SANDBOX_IMAGE" && test -n "$$ALCHEMI_DOCKER_SOCKET" || { echo "Set the Node image ID and local Docker socket"; exit 2; }
+	ALCHEMI_FORGE_RUNTIME=1 node --test tools/forge-review.test.mjs
+
+check-forgejo-live: build
+	@test -n "$$ALCHEMI_FORGEJO_IMAGE" || { echo "Set the local rootless Forgejo image ID"; exit 2; }
+	node --test tools/forgejo-live.test.mjs
+
 .PHONY: check-ci
-check-ci: build
+check-ci: check-forge-review
 	node --test packages/alchemi-action/run.test.mjs
 
 .PHONY: check-xcode-test
