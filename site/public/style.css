@@ -65,7 +65,16 @@ em { font-family: "Iowan Old Style", "Times New Roman", serif; font-weight: 400;
 p { color: var(--muted); max-width: 64ch }
 .lead { font-size: clamp(1.05rem,1.42vw,1.21rem); max-width: 43ch; line-height: 1.55; letter-spacing: 0 }
 .art { width: 100%; aspect-ratio: 1; position: relative; display: grid; place-items: center }
-.art img { position: absolute; width: 107%; height: auto; filter: drop-shadow(0 22px 18px #0007) drop-shadow(0 0 34px #c5eeff22) }
+.art img {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 107%;
+  height: auto;
+  /* Center the visible mark at (599.5, 586.5) in the 1200px square asset. */
+  transform: translate(-49.95833%, -48.875%);
+  filter: drop-shadow(0 22px 18px #0007) drop-shadow(0 0 34px #c5eeff22);
+}
 .dial, .dial::before, .dial::after { position: absolute; border-radius: 50%; content: "" }
 .dial {
   inset: 5%; border: 1px solid #dceeff36;
