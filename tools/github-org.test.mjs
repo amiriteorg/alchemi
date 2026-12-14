@@ -503,7 +503,7 @@ function scheduled(t) {
   const inbox=()=>spawnSync("tools/alchemi-inbox",["--repo","sample/store","--tests","--json"],
     {env:{PATH:env.PATH,HOME:f.parent},encoding:"utf8"});
   pin();
-  return {...f,file,flags,pin,inbox,check:(run=assert.fail,args=flags)=>checkProject(args,f.parent,run)};
+  return {...f,file,flags,pin,inbox,dir,check:(run=assert.fail,args=flags)=>checkProject(args,f.parent,run)};
 }
 
 test("scheduled checks refuse missing, stale, incomplete and replaced targets before execution",async t=>{
@@ -712,4 +712,139 @@ test("nightly workspace stages see pinned Git inputs, cases retain the original 
     f.pin();
     assert.equal((await run()).behavior,"unverified");
     assert.equal(f.inbox().status,2);
+  });
+
+function pageJob(t) {
+  const f=scheduled(t);
+  f.commit(1);
+  const template="review.js";
+  f.change(1,template,"const state = @@STATE@@;");
+  for (const path of ["render.py","page.html"]) f.change(1,path,readFileSync("fixtures/rendered-page/"+path));
+  const baseline=f.commits.get(1);
+  const plan={...json("fixtures/rendered-page/plan.json"),commit:baseline,script:"render.py",
+    files:["render.py","page.html",template],followFiles:["page.html",template]};
+  const file=join(f.parent,"page.json");
+  writeFileSync(file,JSON.stringify(plan));
+  const digest=createHash("sha256").update(readFileSync(file)).digest("hex");
+  const python=process.env.ALCHEMI_PYTHON_IMAGE??"sha256:"+"b".repeat(64);
+  const browser=process.env.ALCHEMI_BROWSER_IMAGE??"sha256:"+"c".repeat(64);
+  const flags=["--repo","sample/store","--id","1","--plan",file,"--sha256",digest,
+    "--python-image",python,"--browser-image",browser,"--docker-socket",f.flags.at(-1)];
+  const output=join(f.parent,".local/share/alchemi-render/sample/store.json");
+  const runPage=(analyze,args=flags)=>f.check(analyze,args);
+  const acquire=input=>inspect(input,(command,args,settings,timeout,stdout)=>{
+    assert.deepEqual(Object.keys(input.env),["PATH"]);
+    assert.equal(settings.env.GIT_CONFIG_VALUE_0,undefined);
+    assert(!existsSync(join(settings.cwd,"page.html")));
+    if (args.includes("fetch")) {
+      assert.equal(command,"git");
+      assert.equal(args.at(-2),"https://github.com/sample/store.git");
+      assert([input.head,baseline].includes(args.at(-1)));
+      return run(command,[...args.slice(0,-2),join(f.parent,"1"),args.at(-1)],
+        {cwd:settings.cwd,env:{PATH:env.PATH,GIT_ALLOW_PROTOCOL:"file"}},timeout);
+    }
+    if (command!=="git") {
+      assert.equal(args[0],"render");
+      assert(!args.includes("--spec"));
+      assert.equal(args[args.indexOf("--head")+1],input.head);
+    }
+    return run(command,args,settings,timeout,stdout);
+  });
+  f.pin();
+  return {...f,template,baseline,plan,digest,python,browser,output,runPage,acquire,pageFlags:flags};
+}
+
+test("scheduled render requires a reviewed plan, fresh project and the exact incomplete template",async t=>{
+  const f=pageJob(t);
+  const flags=[...f.pageFlags,"--template",f.template];
+  let calls=0;
+  const unexpected=()=>{calls++; throw Error("must not run");};
+  const bad=[...flags]; bad[7]="a".repeat(64);
+  assert.equal((await f.runPage(unexpected,bad)).stage,"plan");
+  for (const extra of [["--contract","/extra"],["--repo","sample/store"],["--sandbox-image",f.python]]) {
+    assert.equal((await f.runPage(unexpected,[...flags,...extra])).stage,"configuration");
+  }
+  for (const [row,offset] of [[{id:2}],[{name:"other"}],[{},-7201000],[{error:"snapshot"}],
+    [{verdict:"incomplete",blockers:1}]]) {
+    f.pin(row,offset);
+    assert.equal((await f.runPage(unexpected,flags)).stage,"inventory");
+  }
+  const output=join(f.dir,"repo-1");
+  const result=await f.analyze({repository:"sample/store",head:f.baseline,output,env});
+  assert.equal(result.code,2);
+  assert.deepEqual(json(join(output,"review.json")).unparsed,[f.template]);
+  assert.equal((await f.runPage(unexpected)).stage,"inventory");
+  assert.equal((await f.runPage(unexpected,[...f.pageFlags,"--template","page.html"])).stage,"inventory");
+  assert.equal((await f.check(unexpected)).stage,"inventory");
+  assert.equal(calls,0);
+  const allowed=await f.runPage(async input=>{
+    assert.equal(input.head,f.baseline);
+    calls++;
+    return {code:2};
+  },flags);
+  assert.equal(allowed.stage,"render");
+  assert.equal(calls,1);
+  const review=join(output,"review.json");
+  writeFileSync(review,JSON.stringify({...json(review),unparsed:[f.template,"another.js"]}));
+  assert.equal((await f.runPage(unexpected,flags)).stage,"inventory");
+  assert.equal(calls,1);
+  assert.equal(json(f.output).behavior,"unverified");
+  assert.equal(json(f.file).kind,"contract");
+});
+
+test("scheduled render never reuses prior evidence or publishes mismatched attempts",async t=>{
+  const f=pageJob(t);
+  const result={page:"index.html",viewport:"mobile",status:"passed",blockedRequests:0,overflowPx:0,
+    pageErrors:0,completedSteps:1,assertions:1,mismatches:[],accessibility:[]};
+  const report={version:1,commit:f.baseline,planSha256:f.digest,pythonImage:f.python,browserImage:f.browser,
+    inputs:3,pageSha256:"f".repeat(64),pageBytes:320,status:"passed",attempts:[[{result,issues:[]}],[{result,issues:[]}]]};
+  const sample=(change=()=>{},code=0)=>f.runPage(async input=>{
+    assert.equal(json(f.output).stage,"running");
+    const r=JSON.parse(JSON.stringify(report));
+    change(r);
+    writeFileSync(input.output,JSON.stringify(r));
+    return {code};
+  });
+  const first=await sample();
+  assert.equal(first.behavior,"passed");
+  assert.equal(first.reportSha256,createHash("sha256").update(readFileSync(f.output)).digest("hex"));
+  assert.equal(statSync(f.output).mode & 0o077,0);
+  assert(!existsSync(f.file));
+  for (const change of [r=>r.commit="b".repeat(40),r=>r.planSha256="b".repeat(64),r=>r.inputs=2,
+    r=>r.pythonImage="latest",r=>r.browserImage="latest",r=>r.attempts.pop(),r=>r.attempts[1].pop(),
+    r=>r.attempts[1][0].result.blockedRequests=1,r=>r.attempts[1][0].result.overflowPx=2,
+    r=>r.attempts[1][0].result.mismatches=["PRIVATE"],r=>r.attempts[1][0].result.status="failed",
+    r=>r.attempts[1][0].issues.push({priority:"review",rule:"private"}),
+    ()=>f.pin({head:"b".repeat(40)})]) {
+    const bad=await sample(change);
+    assert.equal(bad.stage,"evidence");
+    assert.equal(json(f.output).behavior,"unverified");
+    assert(!("attempts" in json(f.output)));
+  }
+  f.pin();
+  assert.equal((await sample(undefined,1)).stage,"evidence");
+  mkdirSync(f.output+".lock");
+  await assert.rejects(f.runPage(assert.fail),/EEXIST/);
+});
+
+test("scheduled render follows only selected web blobs in fresh offline guests",
+  {skip:process.env.ALCHEMI_RENDER_RUNTIME!=="1"},async t=>{
+    const f=pageJob(t);
+    const run=()=>f.runPage(f.acquire);
+    const original=await run();
+    assert.equal(original.behavior,"passed",JSON.stringify(original));
+    f.change(1,"page.html",readFileSync("fixtures/rendered-page/page.html","utf8").replace("@@PRICE@@","41"));
+    f.pin();
+    const wrong=await run();
+    assert.equal(wrong.behavior,"failed",JSON.stringify(wrong));
+    assert.equal(wrong.failed,1);
+    assert.equal(wrong.head,f.commits.get(1));
+    assert.equal(wrong.planSha256,f.digest);
+    assert.doesNotMatch(JSON.stringify(wrong),/evidence|amount|render.py|fixture-only/);
+    for (const [visit] of json(f.output).attempts) assert.equal(visit.issues[0].rule,"browser.result");
+    f.change(1,"render.py",readFileSync("fixtures/rendered-page/render.py","utf8")+"\n# new generator");
+    f.pin();
+    assert.equal((await run()).stage,"render");
+    assert.equal(json(f.output).behavior,"unverified");
+    assert(!("attempts" in json(f.output)));
   });

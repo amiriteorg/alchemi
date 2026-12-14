@@ -2,6 +2,10 @@
 
 ## 0.1.0 (unreleased)
 
+- Schedule offline generated-page checks with `tools/autopilot-checks.mjs
+  --plan`. Use `alchemi render --head` and an explicit `followFiles`
+  list to check revised web assets while keeping generator inputs pinned.
+
 - Share a reviewed generated-page report with `alchemi_inbox` using
   `--inbox-render` and `--inbox-render-sha256`. Show repeated viewport
   findings and local repair guidance alongside static review.
