@@ -60,6 +60,52 @@ fn stub(node: Node, source: &str) -> Option<bool> {
     )
 }
 
+// Explicitly type-only package references can inform the syntax index,
+// but cannot establish a test path to an implementation.
+fn type_only(node: Node) -> bool {
+    if node.kind() == "call_expression" {
+        let mut parent = node.parent();
+        while let Some(p) = parent.filter(|p| p.kind() == "member_expression") {
+            parent = p.parent();
+        }
+        return parent.is_some_and(|p| {
+            matches!(
+                p.kind(),
+                "type_query" | "type_alias_declaration" | "type_annotation" | "type_arguments"
+            ) || p.kind().ends_with("_type")
+        });
+    }
+    if node.children(&mut node.walk()).any(|n| n.kind() == "type") {
+        return true;
+    }
+    let Some(clause) = node
+        .named_children(&mut node.walk())
+        .find(|n| matches!(n.kind(), "import_clause" | "export_clause"))
+    else {
+        return false;
+    };
+    let names = if clause.kind() == "import_clause" {
+        let mut cursor = clause.walk();
+        let mut children = clause.named_children(&mut cursor).filter(|n| !n.is_extra());
+        let Some(list) = children.next() else {
+            return false;
+        };
+        if list.kind() != "named_imports" || children.next().is_some() {
+            return false;
+        }
+        list
+    } else {
+        clause
+    };
+    let mut cursor = names.walk();
+    let mut names = names
+        .named_children(&mut cursor)
+        .filter(|n| !n.is_extra())
+        .peekable();
+    names.peek().is_some()
+        && names.all(|n| n.children(&mut n.walk()).any(|part| part.kind() == "type"))
+}
+
 impl WebSyntax {
     pub fn review(
         &mut self,
@@ -68,9 +114,29 @@ impl WebSyntax {
         config: &Config,
         max_lines: Option<usize>,
     ) -> Result<Review> {
+        self.review_with_build(file, source, config, max_lines, None)
+    }
+
+    pub fn review_with_build(
+        &mut self,
+        file: &str,
+        source: &str,
+        config: &Config,
+        max_lines: Option<usize>,
+        build: Option<&alchemi_graph::build::Build>,
+    ) -> Result<Review> {
         let mut review = Review::default();
         review.findings = self.inspect(file, source, config, |node| {
             review.observe(node, file, source, max_lines);
+            if let Some(build) = build
+                && let Some(name) = specifier(node, source)
+                && !name.starts_with('.')
+                && build.workspace_target(file, name).is_some()
+                && !type_only(node)
+            {
+                review.imports.push(name.to_owned());
+                review.import_lines.push(node.start_position().row + 1);
+            }
         })?;
         Ok(review)
     }

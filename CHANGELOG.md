@@ -2,6 +2,10 @@
 
 ## 0.1.0 (unreleased)
 
+- Trace imports through explicit local workspace dependencies and package
+  exports in Git review, the index, specialist checks and pinned npm runs.
+  Changes to manifests refresh the links even when source files stay the same.
+
 - Recognize TypeScript generic calls with `typeof import("./module")`.
   Preserve test selection findings and skip spurious comparison mutations.
   Refresh existing TypeScript index entries on the next run.

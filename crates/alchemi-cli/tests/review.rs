@@ -1289,3 +1289,72 @@ fn explicit_python_file_load_selects_tests_and_detects_a_removed_target() {
             .any(|f| f["rule"] == "testing.no-import" && f["file"] == "lib/price.py")
     );
 }
+
+#[test]
+fn workspace_links_require_local_dependencies_and_follow_manifest_changes() {
+    let dir = project(&[
+        ("package.json", r#"{"workspaces":["packages/*","apps/ui"]}"#),
+        (
+            "packages/price/package.json",
+            r#"{"name":"@shop/price","exports":{".":"./src/index.ts","./tax":"./src/tax.ts"}}"#,
+        ),
+        (
+            "packages/price/src/index.ts",
+            "export { tax } from './tax';",
+        ),
+        ("packages/price/src/tax.ts", "export const tax = 1;"),
+        (
+            "apps/ui/package.json",
+            r#"{"name":"ui","dependencies":{"@shop/price":"workspace:*"}}"#,
+        ),
+        ("apps/ui/main.ts", "import {tax} from '@shop/price';"),
+        (
+            "apps/ui/app.test.ts",
+            "import './main'; import 'PRIVATE_external';",
+        ),
+        (
+            "apps/ui/sub.test.ts",
+            "const rate = require('@shop/price/tax');",
+        ),
+        (
+            "apps/ui/types.test.ts",
+            "import type {Rate} from '@shop/price'; import {type Price} from '@shop/price/tax'; type T = typeof import('@shop/price'); type U = import('@shop/price').Price; export {type Money} from '@shop/price';",
+        ),
+        (
+            "apps/ui/nested/package.json",
+            r#"{"dependencies":{"@shop/price":"1.0.0"}}"#,
+        ),
+        ("apps/ui/nested/external.test.ts", "import '@shop/price';"),
+        ("other.test.ts", "import '@shop/price';"),
+    ]);
+    let root = dir.path();
+    fs::write(
+        root.join("packages/price/src/tax.ts"),
+        "export const tax = 2;",
+    )
+    .unwrap();
+    let r = review(root, &[], 0);
+    assert_eq!(r["behavior"], "unverified");
+    assert_eq!(r["existing"], 0);
+    assert_eq!(
+        r["impact"]["tests"],
+        serde_json::json!(["apps/ui/app.test.ts", "apps/ui/sub.test.ts"])
+    );
+    git(root, &["restore", "packages/price/src/tax.ts"]);
+    fs::write(
+        root.join("packages/price/package.json"),
+        r#"{"name":"@shop/price","exports":{".":"./src/index.ts","./tax":"./src/missing.ts"}}"#,
+    )
+    .unwrap();
+    let r = review(root, &[], 1);
+    assert_eq!(
+        r["impact"]["changed"],
+        serde_json::json!(["packages/price/package.json"])
+    );
+    assert_eq!(
+        r["impact"]["tests"],
+        serde_json::json!(["apps/ui/sub.test.ts"])
+    );
+    assert_eq!(r["findings"][0]["rule"], "change.missing-module");
+    assert_eq!(r["findings"][0]["file"], "apps/ui/sub.test.ts");
+}

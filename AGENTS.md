@@ -53,6 +53,11 @@ MIT OR Apache-2.0. Reviewers, work tracker, supported platform matrix and privac
   Run `cargo test --locked -p alchemi-cli --test swift_build`, `make check-macos-vm` with
   the trusted test binary and `make check-swift-build` on a provisioned Mac. Keep project
   builds in the disposable VM. Never send compiler prose or declaration names to the host.
+- [ADR 0085](docs/decisions/0085-workspace-links.md) covers workspace
+  exports. Run the 0055 suites, `make check-github-org-runtime check-ci`,
+  `make check-github-review check-challenge check-sandbox` and the CLI
+  workspace tests. Require explicit local links. Keep pinned manifests
+  out of independent acceptance inputs and source selection.
 - [ADR 0084](docs/decisions/0084-typescript-import-queries.md) covers
   TypeScript import queries in generic calls. Run the 0055 suites, CLI
   scan and policy tests and `make check-typescript`. Keep source positions

@@ -510,3 +510,49 @@ fn import_queries_refresh_old_typescript_facts_without_changing_snapshot_ids() {
     assert_eq!(cold["files"], upgraded["files"]);
     assert_eq!(run_index()["parsed"], 0);
 }
+
+#[test]
+fn workspace_exports_relink_on_a_manifest_only_edit() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let cache = tempdir().unwrap();
+    fs::create_dir(root.join("lib")).unwrap();
+    fs::write(
+        root.join("package.json"),
+        r#"{"workspaces":["lib"],"devDependencies":{"prices":"workspace:^"}}"#,
+    )
+    .unwrap();
+    let manifest = root.join("lib/package.json");
+    fs::write(&manifest, r#"{"name":"prices","exports":"./a.js"}"#).unwrap();
+    for file in ["lib/a.js", "lib/b.js"] {
+        fs::write(root.join(file), "export function price() {}").unwrap();
+    }
+    fs::write(
+        root.join("cart.test.ts"),
+        "import {price} from 'prices'; price()",
+    )
+    .unwrap();
+    let index = || run(root, cache.path(), &[], true);
+    let initial = index();
+    let test = "cart.test.ts";
+    assert_eq!(initial["files"][test]["imports"][0]["target"], "lib/a.js");
+    assert_eq!(
+        initial["files"][test]["calls"][0]["target"]["file"],
+        "lib/a.js"
+    );
+    assert_eq!(index()["parsed"], 0);
+    fs::write(&manifest, r#"{"name":"prices","exports":"./b.js"}"#).unwrap();
+    let moved = index();
+    assert_eq!(moved["parsed"], 1);
+    assert_eq!(moved["impact"]["tests"], json!([test]));
+    assert_eq!(moved["files"][test]["imports"][0]["target"], "lib/b.js");
+    assert_eq!(
+        moved["files"][test]["calls"][0]["target"]["file"],
+        "lib/b.js"
+    );
+    assert_ne!(initial["snapshotId"], moved["snapshotId"]);
+    fs::remove_file(manifest).unwrap();
+    let gone = index();
+    assert!(gone["files"][test]["imports"][0]["target"].is_null());
+    assert_eq!(gone["impact"]["tests"], json!([test]));
+}

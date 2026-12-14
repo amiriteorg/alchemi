@@ -1,6 +1,7 @@
 //! Shared graph algorithms over local, in-memory snapshots.
 pub mod build;
 pub mod imports;
+mod workspace;
 
 use alchemi_core::audit::Impact;
 use serde::{Deserialize, Serialize};
