@@ -7,6 +7,7 @@ pub mod page;
 pub mod quarantine;
 mod replay;
 pub mod run_tests;
+pub mod rust_test;
 mod tools;
 pub mod trace;
 pub mod triage;

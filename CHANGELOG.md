@@ -2,6 +2,10 @@
 
 ## 0.1.0 (unreleased)
 
+- `alchemi rust-test` plans and repeats a locked Cargo package or a
+  standalone Rust file in two offline Docker guests. Reports include
+  test counts and fixed reasons. Ignored tests prevent a passing verdict.
+
 - External Node function contracts can map scoped package names to staged
   source files with `nodeImports`. The mapping works without installing
   packages or copying workspace metadata into acceptance checks.
