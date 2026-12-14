@@ -2326,6 +2326,34 @@ Inspect `collectionChanged` before comparing results. Even a `nowPassing`
 file requires independent checks before delivering a fix.
 See [agent test evidence](docs/decisions/0097-agent-test-results.md).
 
+#### Give an agent several test reports without execution access
+
+For tests run in different guest images or with special permissions,
+keep one private report per selection. Start with the original compact
+`run-tests --diagnose` output. Review each report and record its SHA-256
+outside the checkout. Add one argument per file to the MCP server.
+
+```sh
+node packages/alchemi-mcp/dist/server.js --root "$project" \
+  --test-evidence "$installer_sha=/private/reports/installer.json" \
+  --test-evidence "$scanner_sha=/private/reports/scanner.json"
+```
+
+Ask the agent to call `alchemi_test_evidence` with `{}`. Check the commit
+and compare `observedFiles` with `reportFiles`. Only repeated observations
+contribute to counts. A skipped case keeps the set unverified. Use up to
+16 reports for one commit with at most 64 distinct test files. Each test
+file can occur only once. Use `--test-report` separately for a scheduled
+approval, original-test replay or fixture probe.
+
+With an [agent handoff](#give-a-coding-agent-the-handoff-over-mcp),
+`alchemi_next` and `alchemi_inbox` also show `operatorTests` for the
+reviewed commit. If the agent sees `different-results`, compare
+`differentSettings` on that file. For example, when a scheduled test
+fails and a second run passes in a larger image, repeat with only one
+prerequisite changed. Preserve the failing assertion and the scheduled
+verdict. See [evidence limits and interpretation](docs/decisions/0141-operator-evidence.md).
+
 ### Review pinned test inputs
 
 When an approved Python suite stops running, compare its data files,
@@ -4680,6 +4708,7 @@ The client starts the process. It communicates over stdin and stdout. There is n
 | `alchemi_repo_health` (opt-in) | Optional `windowDays` | [Default branch trends](#track-recurring-findings) and optional confirmed defect metrics |
 | `alchemi_inbox` (opt-in) | None | Autopilot suggestions and a fresh static comparison of the working tree against the reviewed commit |
 | `alchemi_test_inputs` (opt-in) | None | [Compare approved inputs](#review-pinned-test-inputs) at the inbox commit without running tests |
+| `alchemi_test_evidence` (opt-in) | None | [Read independent test reports](#give-an-agent-several-test-reports-without-execution-access) at one commit |
 | `alchemi_test_results` (opt-in) | None | [Read a pinned report](#give-agents-a-test-report) with repeated counts and guidance |
 | `alchemi_recheck_tests` (opt-in) | `reportSha256`, `candidate`, optional listed `test` | Rerun selected files in isolated Docker guests and compare observations |
 | `alchemi_test_plan` | Relative source and test `paths` | [Group files by nearest candidate test](#choose-tests-for-a-change) and identify unlinked sources |
