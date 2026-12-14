@@ -260,7 +260,13 @@ fn review(
             let result = if python_file {
                 py.review(file, text, limit)
             } else {
-                adapter.review(file, text, config, limit)
+                adapter.review_with_build(
+                    file,
+                    text,
+                    config,
+                    limit,
+                    unresolved.as_deref().map(|u| &u.build),
+                )
             };
             match result {
                 Ok(result) => {
@@ -313,7 +319,8 @@ fn review(
                 line: 1,
                 rule: "testing.no-import".into(),
                 title: "No test import path found".into(),
-                evidence: "No recognized test reaches this module through relative imports.".into(),
+                evidence: "No recognized test reaches this module through resolved local imports."
+                    .into(),
                 action: "Check for indirect coverage or add a test of the public interface.".into(),
             });
         }
@@ -438,13 +445,18 @@ impl Project {
         let spec = &self.spec;
         let has_journeys = self.has_journeys();
         let snapshot_id = self.snapshot_id(files)?;
+        let mut pinned = self
+            .runner
+            .as_ref()
+            .and_then(|r| r.workspace.as_ref())
+            .map(change::Imports::pinned);
         let (modules, graph) = review(
             files,
             &self.config,
             &spec.budgets,
             spec.runtime == Runtime::Python,
             &changed,
-            None,
+            pinned.as_mut(),
             &mut issues,
         );
         if spec.runtime == Runtime::Python
@@ -804,6 +816,7 @@ mod snapshot_tests {
             "Cargo.toml",
             "pkg/Cargo.toml",
             "pkg/tsconfig.json",
+            "pkg/package.json",
         ] {
             assert!(
                 Selection {

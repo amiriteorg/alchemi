@@ -366,6 +366,18 @@ fn workspace_challenge_ignores_dirty_files_then_detects_a_committed_regression_t
     let root = dir.path();
     fs::write(root.join("package-lock.json"), "{}").unwrap();
     fs::write(root.join("PRIVATE_fixture.json"), "42").unwrap();
+    // Node can resolve a member's own export without installing dependencies.
+    fs::write(
+        root.join("package.json"),
+        r#"{"workspaces":["src"],"scripts":{"test":"node --test"}}"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("src/package.json"),
+        r#"{"name":"@shop/price","exports":"./price.mjs"}"#,
+    )
+    .unwrap();
+    fs::write(root.join("src/member.test.mjs"),"import {price} from '@shop/price'; import assert from 'node:assert/strict'; assert.equal(price(1),5);").unwrap();
     fs::write(root.join("test/workspace.test.mjs"),
       "import {readFileSync} from 'node:fs'; import assert from 'node:assert/strict'; assert.equal(readFileSync('PRIVATE_fixture.json','utf8'),'42');").unwrap();
     fs::write(root.join("src/other.mjs"), "export const x=1+2;").unwrap();
@@ -432,6 +444,12 @@ fn workspace_challenge_ignores_dirty_files_then_detects_a_committed_regression_t
     assert_eq!(original["summary"]["available"], 3);
     assert_eq!(original["summary"]["confirmedGaps"], 1);
     assert_eq!(original["trials"][0]["line"], 3);
+    assert!(
+        original["trials"][0]["relatedTests"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("src/member.test.mjs"))
+    );
     assert_eq!(original["trials"][0]["witnesses"], json!(["BULK case 1"]));
     let fixed = run(&strong, 0);
     assert_eq!(fixed["summary"]["detected"], 1);

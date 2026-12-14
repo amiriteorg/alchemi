@@ -59,7 +59,7 @@ Open `review.html` locally. Omit `--format` for terminal output or use `--format
 - **Working changes** use the final file contents on disk, including staged edits, unstaged edits, deletions and nonignored untracked files. `HEAD` is the default base.
 - **Committed changes** use `--head` to read both snapshots from local Git objects. Uncommitted files and local rule overrides stay out of the result. Add `--merge-base` to focus on changes since the branches diverged.
 - **Local rules** come from the comparison base for both sides. A candidate deleting a rule still faces that check. Nightly inventories use the selected commit. Static review includes Swift files when the base has a Swift rule. Reviews with a runtime contract retain their web and Python source scope.
-- **Test impact** follows relative imports through simple TypeScript builds and traces Cargo tests through binary entry points, Rust modules and embedded scripts. A shared binary can bring many tests into scope. These are candidates to run.
+- **Test impact** follows [local workspace exports](#workspace-imports) and relative imports through simple TypeScript builds and traces Cargo tests through binary entry points, Rust modules and embedded scripts. A shared binary can bring many tests into scope. These are candidates to run.
 
 ### Review a pull request
 
@@ -601,7 +601,7 @@ The example expects exit **1**. The project tests pass in both versions. Select 
 
 For your own project, pass a trusted `--spec` from outside the checkout with both runner flags. Alchemi audits each snapshot once in isolation and can repeat the original suite when tests change. Unparsed source, missing checks, skipped tests or unexecuted requirements prevent a clean comparison. Keep the contract under independent control and repeat timing-sensitive runs before drawing conclusions.
 
-Review covers the [supported web extensions](#scan-boundaries), Python source, root `package.json` and `tsconfig.json`, plus supported site assets for browser contracts. Static review also reads Rust dependency sites, Cargo manifests and nested TypeScript configs for [test impact](docs/decisions/0055-build-links.md). Generated directories and ignored untracked files are excluded. Both snapshots must fit the [review limits](docs/decisions/0038-local-git-review.md). Reports include paths, check identifiers and hashes. Inspect them before sharing. The Rust CLI writes to stdout and leaves the checkout and PR conversation untouched.
+Review covers the [supported web extensions](#scan-boundaries), Python source, root `package.json` and `tsconfig.json`, plus supported site assets for browser contracts. Static review also reads Rust dependency sites, Cargo manifests, nested package manifests and TypeScript configs for [test impact](docs/decisions/0055-build-links.md). Generated directories and ignored untracked files are excluded. Both snapshots must fit the [review limits](docs/decisions/0038-local-git-review.md). Reports include paths, check identifiers and hashes. Inspect them before sharing. The Rust CLI writes to stdout and leaves the checkout and PR conversation untouched.
 
 ### Catch a changed test that hides a regression
 
@@ -1066,6 +1066,29 @@ refreshes links even if the test stays unchanged. Ambiguous outputs and
 inherited configurations stay unresolved. The index also records literal
 Rust dependencies and Cargo binary links. See [ADR 0055](docs/decisions/0055-build-links.md)
 for supported layouts and limits.
+
+### Workspace imports
+
+Suppose a test imports `@shop/price/tax`. The root `package.json` lists
+`packages/*` in `workspaces`, the consumer declares `"@shop/price": "workspace:*"`,
+and the package exports `"./tax": "./src/tax.ts"`. To find tests affected
+by a change to the tax calculation, run this from your project root.
+
+```sh
+alchemi index . --cache "$(mktemp -d)" --focus packages/price/src/tax.ts
+```
+
+Look at `impact.tests` and the import sites in `files`. A path to a test
+helps you pick what to run. Check the test runner’s include patterns too.
+An integration test may require a separate command.
+
+Static Git review, index and inspect read package manifests as data.
+Nightly CI and committed challenges use only the manifests in a pinned
+[workspace plan](#run-workspace-tests-offline). Alchemi skips ambiguous
+package names, registry versions, conditional exports and wildcard exports.
+See [ADR 0085](docs/decisions/0085-workspace-links.md) for limits.
+
+### Python imports
 
 For Python, Alchemi follows dotted imports and simple file loads through
 `importlib.util`. Try the [Python fixture](fixtures/python-file-links).

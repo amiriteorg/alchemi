@@ -270,3 +270,35 @@ fn awaited_typed_routes_keep_guard_citations() {
         assert_eq!(row["citations"][1]["symbol"], "save");
     }
 }
+
+#[test]
+fn specialist_requires_an_explicit_workspace_dependency() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    fs::create_dir(root.join("lib")).unwrap();
+    fs::copy(sample().join("logic.ts"), root.join("lib/logic.ts")).unwrap();
+    fs::write(
+        root.join("lib/package.json"),
+        r#"{"name":"@shop/data","exports":{".":"./logic.ts"}}"#,
+    )
+    .unwrap();
+    fs::write(root.join("app.ts"),"import {loadItem} from '@shop/data';\nfunction list(ids){for(const id of ids) loadItem(id);}").unwrap();
+    let args = ["inspect", "--pass", "efficiency"];
+    fs::write(
+        root.join("package.json"),
+        r#"{"workspaces":["lib"],"dependencies":{"@shop/data":"1.0.0"}}"#,
+    )
+    .unwrap();
+    assert_eq!(run(root, &args, 0)["findings"], json!([]));
+    fs::write(
+        root.join("package.json"),
+        r#"{"workspaces":["lib"],"dependencies":{"@shop/data":"workspace:*"}}"#,
+    )
+    .unwrap();
+    let report = run(root, &args, 1);
+    assert_eq!(
+        report["findings"][0]["citations"][1]["file"],
+        "lib/logic.ts"
+    );
+    assert_eq!(report["modelCalls"], 0);
+}

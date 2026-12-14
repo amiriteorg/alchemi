@@ -9,7 +9,7 @@ type Sources = BTreeMap<String, String>;
 pub fn metadata(path: &str) -> bool {
     matches!(
         path.rsplit('/').next(),
-        Some("tsconfig.json" | "Cargo.toml")
+        Some("tsconfig.json" | "Cargo.toml" | "package.json")
     )
 }
 
@@ -252,17 +252,33 @@ struct Binary {
 
 #[derive(Default)]
 pub struct Build {
+    workspace: crate::workspace::Workspace,
     outputs: BTreeMap<String, Option<String>>,
     cargo: BTreeMap<String, Cargo>,
     bin_roots: BTreeSet<String>,
 }
 
 impl Build {
+    /// Use only manifest data from an already pinned npm workspace.
+    pub fn from_workspace(files: &Sources) -> Self {
+        Self {
+            workspace: crate::workspace::Workspace::read(files),
+            ..Default::default()
+        }
+    }
+
+    pub fn workspace_target(&self, file: &str, name: &str) -> Option<String> {
+        self.workspace.target(file, name)
+    }
+
     pub fn from_sources(sources: &Sources) -> Result<Self, &'static str> {
-        let mut build = Self::default();
+        let mut build = Self::from_workspace(sources);
         let mut budget = 1_000_000usize;
         let mut bytes = 64 * 1024 * 1024usize;
         for (path, text) in sources.iter().filter(|(p, _)| metadata(p)) {
+            if path.ends_with("package.json") {
+                continue;
+            }
             let dir = prefix(path);
             if path.ends_with("Cargo.toml") {
                 let cargo: Cargo = toml::from_str(text).unwrap_or_default();
@@ -328,7 +344,9 @@ impl Build {
             return self.rust(file, name, known);
         }
         if !name.starts_with('.') {
-            return None;
+            return self
+                .workspace_target(file, name)
+                .filter(|p| known.contains(p));
         }
         imports::resolve(file, name, known).or_else(|| {
             let output = imports::relative(file, name)?;

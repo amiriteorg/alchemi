@@ -67,10 +67,17 @@ pub(crate) struct Runtime {
 #[derive(Default)]
 pub(super) struct Imports {
     missing: BTreeMap<(String, String), Vec<usize>>,
-    build: alchemi_graph::build::Build,
+    pub(super) build: alchemi_graph::build::Build,
 }
 
 impl Imports {
+    pub(super) fn pinned(files: &Files) -> Self {
+        Self {
+            build: alchemi_graph::build::Build::from_workspace(files),
+            ..Default::default()
+        }
+    }
+
     fn new(files: &Files, enabled: bool) -> Result<Self> {
         let build = if enabled {
             alchemi_graph::build::Build::from_sources(files).map_err(anyhow::Error::msg)?
@@ -110,6 +117,7 @@ impl Imports {
                 if let Some(old) = &old {
                     findings.push(missing(&file, line, old));
                 } else if web.supports(&file)
+                    && import.starts_with('.')
                     && !import.contains(['?', '#', '\\'])
                     && (std::path::Path::new(&import).extension().is_none()
                         || web.supports(&import))
@@ -231,6 +239,7 @@ fn compare(
     budgets: &Budgets,
     rules: &mut alchemi_compiler::Scanner,
     build: bool,
+    workspace: Option<&Files>,
 ) -> Result<Report> {
     let changed: BTreeSet<_> = before
         .keys()
@@ -243,7 +252,10 @@ fn compare(
     // Always use the built-in policy. A candidate cannot silence its own review.
     let config = Config::default();
     let mut prior = Imports::new(before, build)?;
-    let mut imports = Imports::new(after, build)?;
+    let mut imports = match workspace {
+        Some(files) => Imports::pinned(files),
+        None => Imports::new(after, build)?,
+    };
     let (modules, left) = review(
         before,
         &config,
@@ -551,11 +563,22 @@ fn evaluate(
             budgets,
             &mut rules,
             selection.build,
+            project
+                .as_ref()
+                .and_then(|p| p.runner.as_ref()?.workspace.as_ref()),
         )?;
         inventory.baseline_id = identity(&before);
         inventory
     } else {
-        compare(id, &before, &after, budgets, &mut rules, selection.build)?
+        compare(
+            id,
+            &before,
+            &after,
+            budgets,
+            &mut rules,
+            selection.build,
+            None,
+        )?
     };
     report.head_commit = head;
     report.target_commit = args.merge_base.then(|| target.clone());
