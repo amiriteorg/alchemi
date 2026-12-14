@@ -53,6 +53,10 @@ MIT OR Apache-2.0. Reviewers, work tracker, supported platform matrix and privac
   Run `cargo test --locked -p alchemi-cli --test swift_build`, `make check-macos-vm` with
   the trusted test binary and `make check-swift-build` on a provisioned Mac. Keep project
   builds in the disposable VM. Never send compiler prose or declaration names to the host.
+- [ADR 0081](docs/decisions/0081-python-file-imports.md) covers
+  Python file loaders. Run the 0055 suites and `make check-python`.
+  Preserve source-only snapshot IDs and reparse legacy Python cache rows.
+  A file link never proves execution or binds an unqualified function.
 - [ADR 0080](docs/decisions/0080-pr-inbox.md) covers PR-specific
   agent exports. Run the 0067 and 0079 suites. Check PR identity,
   target and comparison counts. Preserve standalone advice parity

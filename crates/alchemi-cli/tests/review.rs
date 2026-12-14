@@ -1232,3 +1232,60 @@ fn workspace_plan_is_deterministic_and_reads_only_committed_inputs() {
         assert!(rejected.stdout.is_empty());
     }
 }
+
+#[test]
+fn explicit_python_file_load_selects_tests_and_detects_a_removed_target() {
+    let dir = project(&[
+        (
+            "lib/price.py",
+            include_str!("../../../fixtures/python-file-links/lib/price.py"),
+        ),
+        (
+            "tests/test_price.py",
+            include_str!("../../../fixtures/python-file-links/tests/test_price.py"),
+        ),
+    ]);
+    let p = dir.path();
+    fs::write(
+        p.join("lib/price.py"),
+        "def price(count): return 4 * count\n",
+    )
+    .unwrap();
+    let r = review(p, &[], 0);
+    assert_eq!(r["behavior"], "unverified");
+    assert_eq!(
+        r["impact"]["tests"],
+        serde_json::json!(["tests/test_price.py"])
+    );
+    assert_eq!(r["existing"], 0);
+    fs::remove_file(p.join("lib/price.py")).unwrap();
+    let r = review(p, &[], 1);
+    assert!(
+        r["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["rule"] == "change.missing-module"
+                && f["file"] == "tests/test_price.py"
+                && f["line"] == 5)
+    );
+    let test = include_str!("../../../fixtures/python-file-links/tests/test_price.py");
+    fs::write(
+        p.join("lib/price.py"),
+        "def price(count): return 3 * count\n",
+    )
+    .unwrap();
+    fs::write(
+        p.join("tests/test_price.py"),
+        test.replace("spec.loader.exec_module(pricing)", "# no load"),
+    )
+    .unwrap();
+    let r = review(p, &[], 1);
+    assert!(
+        r["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["rule"] == "testing.no-import" && f["file"] == "lib/price.py")
+    );
+}

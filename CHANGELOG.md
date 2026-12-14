@@ -2,6 +2,10 @@
 
 ## 0.1.0 (unreleased)
 
+- Follow Python tests that load a module from a literal file path with
+  `importlib.util`. Match the loader to the module and refresh older
+  Python index entries automatically.
+
 - Read a single private PR review with `alchemi-inbox --pr NUMBER`.
   Check the target with `--target SHA` and pass the same brief to MCP
   to compare local edits with the reviewed PR head.
