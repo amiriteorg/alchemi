@@ -1,0 +1,59 @@
+import {test} from "node:test";
+import assert from "node:assert/strict";
+import {checkRust,parseRust,rustInvocation,summarizeRust} from "../dist/rust.js";
+
+const digest="a".repeat(64),image="sha256:"+digest;
+const plan={version:1,headCommit:"b".repeat(40),snapshotId:digest,image,
+  package:"app",standalone:null,minTests:2,buildProfile:"large",
+  inputs:["Cargo.lock","Cargo.toml","data.json","src/lib.rs"],fixtures:{"data.json":digest},
+  attempts:[],reason:"notRun",behavior:"unverified"};
+const row={stage:"complete",harnesses:1,passed:2,failed:0,ignored:0};
+const pass={...plan,attempts:[row,row],reason:"repeatedPass",behavior:"passed"};
+
+test("Rust rechecks recreate fixture pins and preserve the CLI verdict and scope",()=>{
+  const flags=rustInvocation("/root",parseRust(plan));
+  assert.equal(flags.allowReport,false);
+  assert(flags.args.includes("--plan") && flags.args.includes("--large-build"));
+  assert(flags.args.includes("--fixture=data.json="+digest));
+  assert(!flags.args.includes("--docker-socket"));
+  const rerun=rustInvocation("/root",parseRust(plan),"/socket");
+  assert(rerun.allowReport && !rerun.args.includes("--plan"));
+  assert.deepEqual(rerun.args.slice(-2),["--docker-socket","/socket"]);
+  assert.deepEqual(checkRust(plan,0,pass,false),pass);
+  assert.deepEqual(checkRust(pass,0,plan,true),pass);
+  for (const [result,reason] of [[{failed:1},"testFailure"],[{ignored:1},"ignoredTests"],[{passed:1},"insufficientTests"]]) {
+    const attempt={...row,...result},failed=reason==="testFailure";
+    const run={...plan,attempts:[attempt,attempt],behavior:failed?"failed":"unverified",reason};
+    assert.equal(checkRust(run,failed?1:2,plan,true).reason,reason);
+    assert.throws(()=>checkRust(run,0,plan,true));
+    assert.throws(()=>parseRust({...run,behavior:"passed",reason:"repeatedPass"}));
+  }
+  for(const stage of ["buildUnavailable","executionUnavailable","collectionUnavailable","runnerUnavailable"]) {
+    const run={...plan,attempts:[{stage},{stage}],reason:stage};
+    assert.equal(checkRust(run,2,plan,true).reason,stage);
+  }
+  const differing={...pass,reason:"inconsistentRuns",behavior:"unverified"};
+  assert.equal(summarizeRust(parseRust(differing),digest,true).observed,undefined);
+  for(const change of [{headCommit:"d".repeat(40)},{snapshotId:"b".repeat(64)},{buildProfile:undefined},
+    {image:"sha256:"+"f".repeat(64)},{fixtures:{}},{minTests:1},{package:"lib"},{inputs:plan.inputs.slice(1)},
+    {attempts:[]},{attempts:[row]},{attempts:[row,{...row,failed:1}]},{attempts:[row,{...row,signature:digest}]},
+    {attempts:Array(2).fill({...row,passed:10000,failed:1})},{message:"PRIVATE"}])
+    assert.throws(()=>checkRust({...pass,...change},0,plan,true));
+  assert.throws(()=>checkRust(plan,0,plan,true));
+  assert.throws(()=>checkRust(pass,0,plan,false));
+});
+
+test("Rust probes require two comparable pairs and an ordered subset of the planned lines",()=>{
+  const probe={file:"src/lib.rs",lines:[3,17],attempts:[],returnedEarly:[]};
+  const base={...plan,returnProbe:probe};
+  const observed={...probe,attempts:[row,row],returnedEarly:[17]};
+  const run={...base,attempts:[row,row],reason:"earlyReturnObserved",returnProbe:observed};
+  assert.deepEqual(checkRust(run,2,base,true),run);
+  for (const change of [{lines:[3,3]},{returnedEarly:[3,3]},{returnedEarly:[17,3]},{returnedEarly:[]},
+    {returnedEarly:[4]},{attempts:[row]},{attempts:[]},{attempts:[row,{...row,passed:1}]},
+    {file:"PRIVATE.rs"},{lines:[17,18,19]}])
+    assert.throws(()=>checkRust({...run,returnProbe:{...observed,...change}},2,base,true));
+  assert.throws(()=>checkRust({...pass,returnProbe:observed},0,base,true));
+  const incomplete={...run,reason:"returnProbeIncomplete",returnProbe:{...observed,returnedEarly:[]}};
+  assert.equal(checkRust(incomplete,2,base,true).behavior,"unverified");
+});

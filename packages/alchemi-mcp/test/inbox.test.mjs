@@ -13,7 +13,7 @@ import { brief } from "../../../tools/agent-brief.mjs";
 import { readBrief } from "../dist/inbox.js";
 
 const server=fileURLToPath(new URL("../dist/server.js",import.meta.url));
-function setup(t) {
+function setup(t,rust=false) {
   const dir=mkdtempSync(join(tmpdir(),"alchemi-inbox-"));
   t.after(()=>rmSync(dir,{recursive:true,force:true}));
   const root=join(dir,"checkout"), file=join(dir,"shop.json");
@@ -23,6 +23,8 @@ function setup(t) {
   writeFileSync(join(root,"price.js"),"export const price = 3;\n");
   const testFile=join(root,"price.test.js");
   writeFileSync(testFile,"import './price.js';\n");
+  if (rust) writeFileSync(join(root,"guards.rs"),
+    '#[test]\nfn private_case(){ if true {return;} panic!("PRIVATE_FAILURE"); }\n');
   git("add",".");
   git("-c","user.name=Tests","-c","user.email=test@example.invalid","-c","commit.gpgSign=false","commit","-qm","fixture");
   const head=git("rev-parse","HEAD");
@@ -631,3 +633,110 @@ test("the top five distinguish blockers, security reviews, test hints and repeat
   assert.deepEqual(r.actions.map(a=>a.file),[".agents/check.js","login.js","page.js","a.js","b.js"]);
   assert.equal(r.actions[2].reason,"quality.empty-catch");
 });
+
+function rustFixture(t,image="sha256:"+"a".repeat(64)) {
+  const f=setup(t,true),file=f.file+".rust";
+  const binary=fileURLToPath(new URL("../../../target/release/alchemi",import.meta.url));
+  const plan=JSON.parse(execFileSync(binary,["rust-test",f.root,"--head",f.head,"--standalone","guards.rs",
+    "--probe-returns","guards.rs","--plan","--sandbox-image",image]));
+  const save=(value,bytes=JSON.stringify(value,null,2)+"\n")=>{
+    writeFileSync(file,bytes);
+    return ["--rust-report",file,"--rust-report-sha256",createHash("sha256").update(bytes).digest("hex")];
+  };
+  return {...f,plan,approve:save,rustFile:file};
+}
+
+const rustCall=(client,name="alchemi_rust_results",args={})=>client.callTool({name,arguments:args},undefined,{timeout:300000});
+const run={stage:"complete",harnesses:1,passed:1,failed:0,ignored:0};
+
+test("Rust evidence is bound to the local plan, never promotes early exits and never follows a rotated file",async t=>{
+  const f=rustFixture(t),plan=f.plan;
+  const report={...plan,attempts:[run,run],reason:"earlyReturnObserved",returnProbe:{
+    ...plan.returnProbe,attempts:[run,run],returnedEarly:[2]}};
+  const flags=f.approve(report);
+  const client=await f.start([...f.flags,...flags]);
+  const tools=(await client.listTools()).tools.map(x=>x.name);
+  assert(tools.includes("alchemi_rust_results") && !tools.includes("alchemi_recheck_rust"));
+  const result=await rustCall(client);
+  const r=result.structuredContent;
+  assert.equal(r.source,"approved");
+  assert.equal(r.canRecheck,false);
+  assert.equal(r.observed.passed,1);
+  assert.deepEqual(r.probe.returnedEarly,[2]);
+  assert.equal(r.behavior,"unverified");
+  assert.equal(r.verifiedPatch,false);
+  assert.equal(r.approvalSha256,flags[3]);
+  assert.doesNotMatch(JSON.stringify(result),/PRIVATE|private_case/);
+  const inbox=(await call(client)).structuredContent;
+  assert.deepEqual(inbox.rust,r);
+  const next=async()=> (await rustCall(client,"alchemi_next",{focus:"reviewed"})).structuredContent;
+  const n=await next();
+  assert.equal(n.rust,"unverified");
+  const task=n.actions.find(a=>a.source==="rust");
+  assert.equal(task.line,2);
+  assert.equal(task.file,"guards.rs");
+  assert.equal(task.reason,"earlyReturnObserved");
+  assert.equal(task.cases,1);
+  assert.match(task.suggestion,/prerequisites/);
+  f.save({...f.data,generatedAt:"2001-01-01T00:00:00Z"});
+  assert.equal((await next()).rust,undefined);
+  assert.equal((await call(client)).structuredContent.rust,undefined);
+  f.save();
+  writeFileSync(join(f.root,"guards.rs"),"// changed\n");
+  f.git("add","guards.rs");
+  f.git("-c","user.name=Tests","-c","user.email=test@example.invalid","-c","commit.gpgSign=false","commit","-qm","change");
+  f.save({...f.data,head:f.git("rev-parse","HEAD")});
+  const moved=(await call(client)).structuredContent;
+  assert(moved.warnings.includes("rust-unavailable"));
+  assert.equal(moved.rust,undefined);
+  assert.equal((await rustCall(client)).structuredContent.headCommit,f.head);
+  f.approve(plan);
+  assert.equal((await rustCall(client)).isError,true);
+  f.save();
+  const unavailable=(await call(client)).structuredContent;
+  assert.equal(unavailable.rust,undefined);
+  assert(unavailable.warnings.includes("rust-unavailable"));
+  assert.equal(unavailable.autopilot.findings,1);
+  const altered=await f.start(f.approve({...report,inputs:["PRIVATE.rs"]}));
+  const rejected=await rustCall(altered);
+  assert(rejected.isError && !JSON.stringify(rejected).includes("PRIVATE"));
+  const ambiguous=await f.start(f.approve(plan,JSON.stringify(plan,null,2).replace('{','{\n  "version": 1,')+"\n"));
+  assert((await rustCall(ambiguous)).isError);
+  const inside=join(f.root,"report.json");
+  writeFileSync(inside,JSON.stringify(report,null,2)+"\n");
+  rmSync(f.rustFile);
+  symlinkSync(inside,f.rustFile);
+  assert((await rustCall(client)).isError);
+  for (const extra of [flags.slice(0,2),["--rust-report","relative",...flags.slice(2)],
+    [...flags,"--rust-image",plan.image],[...flags,"--rust-docker-socket","/tmp/socket"]])
+    assert.equal(spawnSync(process.execPath,[server,"--root",f.root,...extra]).status,2);
+});
+
+test("Rust recheck runs only the approved commit, image, snapshot and guard selection",
+  {skip:process.env.ALCHEMI_RUST_MCP!=="1"},async t=>{
+    const image=process.env.ALCHEMI_RUST_IMAGE,socket=process.env.ALCHEMI_DOCKER_SOCKET;
+    assert(image && socket);
+    const f=rustFixture(t,image);
+    const flags=[...f.approve(f.plan),"--rust-docker-socket",socket,"--rust-image",image];
+    const client=await f.start(flags);
+    const a=(await rustCall(client)).structuredContent;
+    assert.equal(a.reason,"notRun");
+    assert.equal(a.canRecheck,true);
+    const args={snapshotId:a.snapshotId,approvalSha256:a.approvalSha256};
+    const recheck=(c,change={})=>rustCall(c,"alchemi_recheck_rust",{...args,...change});
+    for (const extra of [{snapshotId:"a".repeat(64)},{approvalSha256:"b".repeat(64)},{socket},{head:f.head},{file:"guards.rs"}])
+      assert.equal((await recheck(client,extra)).isError,true);
+    const wrong=await f.start([...flags.slice(0,-1),"sha256:"+"f".repeat(64)]);
+    assert.equal((await rustCall(wrong)).structuredContent.canRecheck,false);
+    assert.equal((await recheck(wrong)).isError,true);
+    writeFileSync(join(f.root,"guards.rs"),"invalid edit");
+    const result=await recheck(client);
+    assert.doesNotMatch(JSON.stringify(result),/private_case|PRIVATE_FAILURE/);
+    const r=result.structuredContent;
+    assert.equal(r.source,"recheck");
+    assert.equal(r.reason,"earlyReturnObserved");
+    assert.equal(r.behavior,"unverified");
+    assert.equal(r.snapshotId,a.snapshotId);
+    assert.deepEqual(r.probe.returnedEarly,[2]);
+    assert.equal((await rustCall(client)).structuredContent.reason,"notRun");
+  });

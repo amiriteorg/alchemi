@@ -2,6 +2,10 @@
 
 ## 0.1.0 (unreleased)
 
+- Coding agents can inspect pinned Rust plans and test results, see
+  early returns in their inbox and repeat the approved snapshot with
+  a dedicated, opt-in Docker runtime.
+
 - Scheduled workspace checks explain changed inputs in the agent inbox.
   Use `ci --workspace-diagnostics` with a pinned workspace for local
   counts. Rejected runs still exit 2 and leave behavior unverified.

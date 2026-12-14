@@ -1,0 +1,122 @@
+// Approvals cover the entire Rust CLI report. Private harness signatures
+// stay in the CLI, so counts alone can never upgrade an inconclusive run.
+import {isDeepStrictEqual} from "node:util";
+import {z} from "zod";
+
+const digest=z.string().regex(/^[a-f0-9]{64}$/);
+const path=z.string().min(1).max(4096).regex(/^[^\x00-\x1f\x7f]+$/);
+const count=z.number().int().min(0).max(10000);
+const lines=z.array(z.number().int().positive()).max(128);
+const complete=z.strictObject({
+  stage:z.literal("complete"),harnesses:count.min(1).max(64),passed:count,failed:count,ignored:count,
+}).refine(a=>a.passed+a.failed+a.ignored<=10000);
+const unavailable=z.enum(["buildUnavailable","collectionUnavailable","executionUnavailable","runnerUnavailable"]);
+const attempts=z.array(z.union([complete,z.strictObject({stage:unavailable})])).max(2);
+const guidance={
+  notRun:"This is a plan. Review the inputs and run the pinned snapshot in isolation.",
+  repeatedPass:"Only the selected tests passed on this commit. Check coverage before relying on them.",
+  testFailure:"Reproduce the failing harness in isolation. Keep its original assertions when checking a fix.",
+  ignoredTests:"Inspect ignored tests and restore their prerequisites before claiming coverage.",
+  insufficientTests:"Check test discovery and feature selection against the approved minimum.",
+  inconsistentRuns:"Reproduce both runs under the same image and investigate differences in collection or outcomes.",
+  buildUnavailable:"Check the compiler and frozen dependency cache in the approved image.",
+  collectionUnavailable:"Check native test discovery and harness compatibility in isolation.",
+  executionUnavailable:"Check harness execution, time limits and guest resources.",
+  runnerUnavailable:"Check the isolated runner and approved image before retrying.",
+  returnProbeIncomplete:"Check the instrumented build and repeat both pairs before drawing conclusions about test guards.",
+  earlyReturnObserved:"Inspect the opening guards at the reported lines. Restore their prerequisites and verify that the assertions run.",
+};
+const status=z.enum(["passed","failed","unverified"]);
+const report=z.strictObject({
+  version:z.literal(1),headCommit:z.string().regex(/^(?!0+$)(?:[a-f0-9]{40}|[a-f0-9]{64})$/),
+  snapshotId:digest,image:z.string().regex(/^sha256:[a-f0-9]{64}$/),
+  package:z.string().regex(/^[A-Za-z0-9_][A-Za-z0-9_-]{0,63}$/).nullable(),standalone:path.nullable(),
+  minTests:count.positive(),buildProfile:z.literal("large").optional(),
+  inputs:z.array(path).min(1).max(1000),fixtures:z.record(path,digest).optional(),
+  returnProbe:z.strictObject({file:path,lines:lines.min(1),attempts,returnedEarly:lines}).optional(),
+  attempts,behavior:status,reason:z.enum(Object.keys(guidance) as (keyof typeof guidance)[]),
+});
+export type RustReport=z.infer<typeof report>;
+export const rustSummary=z.strictObject({
+  ...report.pick({headCommit:true,snapshotId:true,image:true,package:true,standalone:true,minTests:true,
+    buildProfile:true,behavior:true,reason:true}).shape,
+  approvalSha256:digest,source:z.enum(["approved","recheck"]),canRecheck:z.boolean(),
+  inputs:count,fixtures:count,observed:complete.optional(),
+  probe:z.strictObject({file:path,guards:count,returnedEarly:lines}).optional(),
+  nextStep:z.string(),verifiedPatch:z.literal(false),
+});
+
+function check(ok:boolean) {
+  if (!ok) throw Error("Inconsistent Rust evidence");
+}
+
+function outcome(pair:RustReport["attempts"],minimum:number) {
+  const [a,b]=pair;
+  if (!a) return "notRun";
+  check(!!b);
+  if (!isDeepStrictEqual(a,b)) return "inconsistentRuns";
+  if (a.stage!=="complete") return a.stage;
+  if (a.failed) return "testFailure";
+  if (a.ignored) return "ignoredTests";
+  return a.passed<minimum?"insufficientTests":"repeatedPass";
+}
+
+export function parseRust(raw:unknown) {
+  const r=report.parse(raw), p=r.returnProbe;
+  check((r.package===null)!==(r.standalone===null) && Object.keys(r.fixtures??{}).length<=32);
+  let reason:RustReport["reason"]=outcome(r.attempts,r.minTests);
+  // Matching public counts may conceal divergent names or outcomes.
+  if (r.reason==="inconsistentRuns" && r.attempts[0]?.stage==="complete") reason=r.reason;
+  if (p) {
+    check(p.attempts.length!==1 && new Set(p.lines).size===p.lines.length &&
+      isDeepStrictEqual(p.lines.filter(n=>p.returnedEarly.includes(n)),p.returnedEarly));
+    if (reason!=="repeatedPass") check(!p.attempts.length && !p.returnedEarly.length);
+    else if (r.reason==="returnProbeIncomplete") {
+      check(!p.returnedEarly.length && p.attempts.length===2);
+      reason=r.reason;
+    } else {
+      const first=r.attempts[0];
+      check(first?.stage==="complete" && p.lines.length<=first.passed && isDeepStrictEqual(r.attempts,p.attempts));
+      if (p.returnedEarly.length) reason="earlyReturnObserved";
+    }
+  }
+  check(r.reason===reason && r.behavior===(reason==="repeatedPass"?"passed":reason==="testFailure"?"failed":"unverified"));
+  return r;
+}
+
+function plan(r:RustReport) {
+  const {attempts,reason,behavior,returnProbe,...selection}=r;
+  return {...selection,attempts:[],reason:"notRun",behavior:"unverified",
+    ...(returnProbe && {returnProbe:{...returnProbe,attempts:[],returnedEarly:[]}})};
+}
+
+export function checkRust(raw:unknown,code:number,approved:RustReport,run:boolean) {
+  const r=parseRust(raw);
+  check(isDeepStrictEqual(plan(approved),plan(r)));
+  if (run) check(r.attempts.length===2 && code===({passed:0,failed:1,unverified:2})[r.behavior]);
+  else check(code===0 && r.reason==="notRun");
+  return run?r:approved;
+}
+
+export function rustInvocation(root:string,r:RustReport,socket?:string) {
+  const args=["rust-test",root,"--head",r.headCommit,"--sandbox-image",r.image,"--min-tests",String(r.minTests),
+    "--snapshot",r.snapshotId,r.package?"--package="+r.package:"--standalone="+r.standalone];
+  if (r.buildProfile) args.push("--large-build");
+  if (r.returnProbe) args.push("--probe-returns="+r.returnProbe.file);
+  for (const [file,hash] of Object.entries(r.fixtures??{})) args.push("--fixture="+file+"="+hash);
+  if (socket) args.push("--docker-socket",socket);
+  else args.push("--plan");
+  const seconds=(r.buildProfile?240:60)*(r.returnProbe?4:2)+60;
+  return {args,timeout:socket?seconds*1000:60_000,allowReport:!!socket};
+}
+
+export function summarizeRust(r:RustReport,approvalSha256:string,canRecheck:boolean,recheck=false) {
+  const {headCommit,snapshotId,image,buildProfile,minTests,standalone,behavior,reason,returnProbe:p}=r;
+  const first=r.attempts[0];
+  return rustSummary.parse({headCommit,snapshotId,image,buildProfile,minTests,standalone,package:r.package,
+    behavior,reason,approvalSha256,source:recheck?"recheck":"approved",canRecheck,
+    observed:first?.stage==="complete" && reason!=="inconsistentRuns"?first:undefined,
+    inputs:r.inputs.length,fixtures:Object.keys(r.fixtures??{}).length,
+    probe:p?{file:p.file,guards:p.lines.length,returnedEarly:p.returnedEarly}:undefined,
+    nextStep:guidance[reason],verifiedPatch:false});
+}
