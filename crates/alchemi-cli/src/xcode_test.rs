@@ -1,4 +1,6 @@
 //! Only the pinned companion can launch Xcode. No fallback to a local build.
+mod journeys;
+
 use crate::analyzers::{encode, swift_sources, validate_swift};
 use alchemi_core::{
     source_sha256,
@@ -46,6 +48,9 @@ pub struct Args {
     /// Require at least one test from a UI test bundle on each run.
     #[arg(long)]
     require_ui: bool,
+    /// External JSON contract for generated UI tests and accessibility audits.
+    #[arg(long, requires_all = ["xcode_project", "simulator"])]
+    journeys: Option<PathBuf>,
 }
 
 fn identifier(value: &str, prefix: &str) -> bool {
@@ -155,9 +160,27 @@ pub fn run(args: Args) -> Result<ExitCode> {
         .context("missing Xcode project root")?;
     ensure!(root.is_dir(), "expected a project directory");
     let sources = swift_sources(&root)?;
+    let plan = args
+        .journeys
+        .as_deref()
+        .map(|path| {
+            journeys::Plan::load(
+                path,
+                &root,
+                args.xcode_project
+                    .as_deref()
+                    .context("missing Xcode project")?,
+                &sources,
+            )
+        })
+        .transpose()?;
     let mut files = BTreeMap::new();
     let mut lines = BTreeMap::new();
     for (name, data) in &sources {
+        let data = match &plan {
+            Some(plan) if *name == plan.source => plan.swift.as_bytes(),
+            _ => data.as_slice(),
+        };
         if name.ends_with(".swift") {
             lines.insert(
                 name.as_str(),
@@ -174,7 +197,7 @@ pub fn run(args: Args) -> Result<ExitCode> {
     let policy = Policy {
         min_tests: args.min_tests,
         max_test_ms: args.max_test_ms,
-        require_ui: args.require_ui,
+        require_ui: args.require_ui || plan.is_some(),
     };
     let mut digests = Vec::new();
     let mut destinations = Vec::new();
@@ -193,12 +216,29 @@ pub fn run(args: Args) -> Result<ExitCode> {
                 status.success(),
                 "Xcode tests incomplete. Check VM pin, scheme, destination and worker limits"
             );
-            let tests = validate(&data, &digest, &lines)?;
+            let mut tests = validate(&data, &digest, &lines)?;
+            if let Some(plan) = &plan {
+                plan.recheck(&root)?;
+                // Generated line numbers do not refer to lines in the checked-in placeholder.
+                for test in &mut tests {
+                    if test
+                        .location
+                        .as_ref()
+                        .is_some_and(|loc| loc.file == plan.source)
+                    {
+                        test.location = None;
+                    }
+                }
+            }
             digests.push(digest);
             Ok::<_, anyhow::Error>(tests)
         };
         let attempts = [execute(1)?, execute(2)?];
-        destinations.push(policy.assess(simulator, attempts));
+        let mut destination = policy.assess(simulator, attempts);
+        if let Some(plan) = &plan {
+            destination.require_probes(&plan.probes);
+        }
+        destinations.push(destination);
     }
     ensure!(
         sources == swift_sources(&root)?,
@@ -254,3 +294,6 @@ mod tests {
         assert!(check(&row).is_err());
     }
 }
+
+#[cfg(all(test, target_os = "macos", target_arch = "aarch64"))]
+mod simulator;

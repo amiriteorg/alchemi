@@ -13,6 +13,7 @@ The built-in reviewer works offline with JavaScript, TypeScript, JSX, TSX and Py
 | A self-hosted GitHub review job | [Preview a PR summary](#review-a-pull-request) or update one comment with links to the reviewed lines. |
 | A call that needs closer review | [Inspect linked functions](#inspect-linked-functions) and see evidence at both ends of a call. |
 | A mistake that keeps coming back | [Compile a local rule](#compile-a-local-rule) from accepted findings and catch repeats in scans and PRs. |
+| An iOS app with a UI test target | [Check button behavior and accessibility](#verify-an-ios-journey) on multiple simulators with an independent contract. |
 | A change to a shared function | [Index the project](#index-a-project) and find possible callers and affected tests. |
 | A new Alchemi build | [Run the local Arena benchmark](#benchmark-the-built-in-web-rules) against labeled examples. |
 | Source code without Git history | [Scan local web files](#try-it) or [audit a directory](#audit-a-generated-project). |
@@ -2755,6 +2756,49 @@ The default minimum is one test. Use `--min-tests` to guard against missing
 coverage. Allow up to two 420-second VM runs per destination. See
 [ADR 0053](docs/decisions/0053-xcode-tests.md) for evidence and limitations.
 
+### Verify an iOS journey
+
+Use `xcode-test --journeys` with a trusted JSON contract outside the project.
+The [Mac guest](tools/macos-vm/README.md) needs Xcode, a compatible iOS
+simulator runtime, and permission to run UI tests. Include a UI test
+target for iOS 17 or newer in the shared scheme. Add a dedicated Swift
+file to that target containing only `// alchemi:journeys:v1`. Alchemi
+replaces that line in the guest snapshot. The checkout stays untouched.
+
+For example, to check a Pay button in the Checks target, save this as
+`journeys.json` in the operator directory. Use accessibility identifiers
+from your app. Keep the identifiers free of personal data and secrets.
+
+```json
+{
+  "version": 1,
+  "source": "Checks/Alchemi.swift",
+  "target": "Checks",
+  "journeys": [{"tap": "pay", "appears": "success"}],
+  "audits": ["textClipped", "hitRegion"]
+}
+```
+
+```sh
+alchemi xcode-test ./App --xcode-project App.xcodeproj --scheme App \
+  --sandbox-endpoint "$BASE" --sandbox-image "$PIN" \
+  --ios-runtime "$RUNTIME" --simulator "$PHONE" --simulator "$LARGE_PHONE" \
+  --large-text --journeys "$OPERATOR_DIR/journeys.json"
+```
+
+Each journey checks that the result starts absent, appears after the tap
+and stays absent in a separate launch without the tap. Add `"via": ["cart"]`
+to tap a navigation button before both checks. Buttons must be unique,
+enabled and hittable. Audits run separately on the launch screen.
+Use deterministic initial state because app data can persist between launches.
+
+Read `destinations[].uiChecks` for the one-based journey number or audit
+type and two statuses per device. A missing UI case appears as `null` and
+prevents a pass. Existing test failures still fail the run. See
+[ADR 0063](docs/decisions/0063-ios-journeys.md) for the contract and limits.
+The [synthetic checkout](fixtures/ios-journeys) includes a working Pay
+button, a dead Refund button and a clipped label.
+
 ### Check Swift syntax and Apple metadata
 
 Rebuild the Swift image above to include the Apple analyzer. Run it on the
@@ -3178,6 +3222,7 @@ make check-strengthen   # requires Node, Python and pytest images, the socket an
 make check-http-compare # requires Node, Python and browser images, the socket and locked MCP dependencies
 make check-compare      # requires Node and Python images, the socket and locked MCP dependencies
 make check-fix          # requires Node 22+, the Node image and local socket
+make check-ios-journeys # Apple silicon, Xcode, XcodeGen, compatible compact and Max simulators
 make check-forge-fix    # real Node sandbox and Git, simulated GitLab and Forgejo APIs
 make check-forgejo-fix-live # also requires ALCHEMI_FORGEJO_IMAGE for live branch and PR creation
 make check-quarantine   # requires Node, Python and pytest images and the local socket

@@ -1,0 +1,59 @@
+// Compiled only inside the selected UI test target. Never return app text or screenshots.
+import XCTest
+
+final class AlchemiJourney: XCTestCase {
+  @MainActor
+  private func launch() -> XCUIApplication {
+    continueAfterFailure = false
+    let app = XCUIApplication()
+    app.launch()
+    XCTAssertTrue(app.wait(for: .runningForeground, timeout: 5))
+    return app
+  }
+
+  @MainActor
+  private func button(_ app: XCUIApplication, _ key: String) throws -> XCUIElement {
+    let query = app.buttons.matching(NSPredicate(format: "identifier == %@", key))
+    let deadline = Date().addingTimeInterval(3)
+    while query.count == 0 && Date() < deadline {
+      RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+    }
+    guard query.count == 1, query.element.isHittable, query.element.isEnabled else {
+      throw JourneyError.unavailable
+    }
+    return query.element
+  }
+
+  private enum JourneyError: Error { case unavailable }
+
+  @MainActor
+  private func observe(_ via: [String], _ tap: String, _ appears: String, control: Bool) throws {
+    let app = launch()
+    for key in via { try button(app, key).tap() }
+    let trigger = try button(app, tap)
+    let result = app.descendants(matching: .any).matching(NSPredicate(format: "identifier == %@", appears))
+    XCTAssertEqual(result.count, 0)
+    if !control { trigger.tap() }
+    let deadline = Date().addingTimeInterval(3)
+    repeat {
+      XCTAssertEqual(app.state, .runningForeground)
+      let count = result.count
+      if control {
+        XCTAssertEqual(count, 0)
+      } else if count > 0 {
+        XCTAssertEqual(count, 1)
+        XCTAssertTrue(result.element.isHittable)
+        return
+      }
+      RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+    } while Date() < deadline
+    if control {
+      _ = try button(app, tap)
+      XCTAssertEqual(result.count, 0)
+    } else {
+      XCTFail("Expected transition missing")
+    }
+  }
+
+  // Generated test methods follow.
+}

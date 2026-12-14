@@ -260,3 +260,8 @@ check-xcode-test:
 .PHONY: check-app-store
 check-app-store:
 	"$(CARGO)" test --locked -p alchemi-cli --test app_store -- --include-ignored
+
+.PHONY: check-ios-journeys
+check-ios-journeys:
+	@test "$$(uname -s)-$$(uname -m)" = Darwin-arm64 || { echo "Requires Apple silicon with Xcode and XcodeGen"; exit 2; }
+	"$(CARGO)" test --locked -p alchemi-cli --bin alchemi synthetic_ios_journeys -- --ignored --nocapture
