@@ -56,7 +56,7 @@ const replayScope=z.strictObject({
 });
 const hook=(p:string)=>/(?:^|\/)hooks\/(?:pre-commit|pre-push)$/.test(p);
 const shellSource=(p:string)=>p.endsWith(".sh") || hook(p);
-const versionFile=(p:string)=>/(?:^|\/)VERSION$/.test(p);
+const versionFile=(p:string)=>/(?:^|\/)(?:VERSION|versions\.env)$/.test(p);
 const dataFile=(p:string)=>/\.(txt|json|csv|order|svg|yaml|yml|md|toml|conf)$/.test(p) || versionFile(p);
 const probePins=z.record(visiblePath.refine(p=>Buffer.byteLength(p)<=512 && dataFile(p)),hash);
 const transition=z.strictObject({nowPassing:count,nowFailing:count,stillFailing:count}).nullable();
@@ -213,7 +213,7 @@ export function parseSelected(data:unknown,approved?:Selected) {
       (r.imageTools && (r.tests.length>4 || r.backend!=="docker" || !r.pythonPaths || !tools.length || tools.length>8 ||
         tools.some(p=>scripts.includes(p) || Object.hasOwn(r.fixtures,p)))) ||
       (r.shellSources && (!r.pythonPaths || !scripts.length || scripts.length>32)) ||
-      Object.keys(r.fixtures).some(p=>shellSource(p) ||
+      Object.keys(r.fixtures).some(p=>shellSource(p) || (p.endsWith(".env") && !versionFile(p)) ||
         (versionFile(p) && (!r.pythonPaths || !visiblePath.safeParse(p).success))) ||
       Object.keys(r.fixtures).length+scripts.length+tools.length>(r.pythonPaths ? 512 : 32) ||
       (r.pythonPaths && new Set(r.pythonPaths).size!==r.pythonPaths.length)) throw Error("Invalid test evidence");

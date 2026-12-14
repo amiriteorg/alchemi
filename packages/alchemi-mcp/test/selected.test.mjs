@@ -213,6 +213,9 @@ test("fixture comparisons reject invented recoveries, scope changes and unapprov
   const delta={nowPassing:1,nowFailing:0,stillFailing:0};
   const proof={selectionId:"8".repeat(64),fixtures,tests:[pass],changes:[delta]};
   const raw={...report,pythonPaths:["tests"],fixtureProbe:proof};
+  const versions={"pkg/versions.env":"b".repeat(64)};
+  const probe=parseSelected({...raw,fixtureProbe:{...proof,fixtures:versions}});
+  assert.deepEqual(probe.fixtureProbe.fixtures,versions);
   const approved=parseSelected(raw);
   assert.throws(()=>parseSelected({...raw,status:"passed"}));
   assert.throws(()=>parseSelected({...raw,fixtures}));
@@ -255,6 +258,17 @@ test("image tools stay bound to the approved Docker selection and agent replay",
     assert.throws(()=>parseSelected({...base,...update}));
   for (const imageTools of [undefined,{"bin/run":pin},{"kit/bin/run":"b".repeat(64),"ops.sh":pin}])
     assert.throws(()=>checkedReplay({...base,imageTools},1,base,base.headCommit,base.snapshotId));
+});
+
+test("numeric versions require a visible manifest fixture on replay",t=>{
+  const {root,report}=setup(t);
+  const pin="a".repeat(64), fixtures={"pkg/versions.env":pin};
+  const approved=parseSelected({...report,pythonPaths:["tests"],fixtures});
+  const m=JSON.parse(replaySelected(root,approved,approved.headCommit,approved.snapshotId,"/socket").stdin);
+  assert.deepEqual(m.fixtures,fixtures);
+  assert.throws(()=>parseSelected({...report,fixtures}));
+  for (const path of [".env","pkg/subversions.env",".private/versions.env","other.env"])
+    assert.throws(()=>parseSelected({...approved,fixtures:{[path]:pin}}));
 });
 
 test("package hooks retain their source role and VERSION needs manifest approval",t=>{

@@ -10,6 +10,26 @@ import unittest
 # insert trusted imports.py
 
 
+def version_data(text):
+    # Match the host's literal version format. Treat even comments as untrusted data.
+    import re
+    if len(text) > 8192 or re.search(r"[^\n -~]", text):
+        return False
+    keys = set()
+    for line in text.split("\n"):
+        line = line.strip(" ")
+        if not line or line.startswith("#"):
+            continue
+        entry = line.partition(" #")[0].rstrip(" ")
+        match = re.fullmatch(
+            r"([A-Z][A-Z0-9_]*_VERSION)=v?[0-9]{1,6}(?:\.[0-9]{1,6}){2}(?:rc[0-9]{1,6})?", entry
+        )
+        if not match or match[1] in keys:
+            return False
+        keys.add(match[1])
+    return bool(keys)
+
+
 def missing_slot(error):
     # Compare literal names only. Do not query the filesystem or interpret
     # parent traversals, subprocess search paths, or exception messages.
@@ -230,7 +250,8 @@ for filename, content in request["files"].items():
     elif "target" in request and (
         path.suffix in (".txt", ".json", ".csv", ".order")
         or ("pythonPaths" in request and (
-            path.name == "VERSION" or path.suffix in (".svg", ".yaml", ".yml", ".md", ".toml", ".conf")
+            path.name == "VERSION" or (path.name == "versions.env" and version_data(content))
+            or path.suffix in (".svg", ".yaml", ".yml", ".md", ".toml", ".conf")
         ))
     ):
         fixtures[filename] = hashlib.sha256(content.encode()).hexdigest()
