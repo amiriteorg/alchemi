@@ -682,6 +682,7 @@ test("workspace drift is scoped to the attempted scan and never substitutes for 
   }
   const pr=await scheduledPull(t);
   const failed=await pr.check(run(expected),[...pr.flags(),...flags]);
+  assert.equal(failed.stage,"review");
   assert.equal(failed.workspaceDrift.pull.number,4);
   const read=()=>pr.inbox("--pr","4","--json");
   assert.equal(read().status,2);
@@ -1072,8 +1073,10 @@ async function scheduledPull(t) {
   await f.scan();
   const share=join(f.parent,".local/share"),root=join(share,"alchemi/sample");
   const report="scan-"+Date.now()+"-"+"a".repeat(36),dir=join(root,report);
-  mkdirSync(root,{recursive:true,mode:0o700});
+  // Node 22 can create a new copy destination with the process default mode.
+  mkdirSync(dir,{recursive:true,mode:0o700});
   cpSync(f.output,dir,{recursive:true});
+  assert.equal(statSync(dir).mode&0o777,0o700);
   symlinkSync(report,join(root,"latest"));
   writeFileSync(join(root,"status.json"),JSON.stringify({state:"attention",report,pulls:1,finishedAt:new Date().toISOString()}));
   const summary=join(dir,"summary.json"),saved=json(summary);
