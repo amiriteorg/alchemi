@@ -255,6 +255,8 @@ if "target" in request:
         material.extend(sorted(str(path) for path in paths))
     if staged_shell:
         material.append("shell-sources/v1")
+    if request.get("original"):
+        original_paths = sorted(str(path) for path in paths)
     paths = [selected]
     if async_plugin:
         material.append("pytest-asyncio/auto/function/v1")
@@ -263,6 +265,12 @@ if "target" in request:
     if input_slots is not None:
         table = hashlib.sha256("\0".join(request["inputHashes"]).encode()).hexdigest()
         material.extend(["missing-inputs/v1", request["inputCommit"], table])
+    if request.get("original"):
+        if not diagnose:
+            sys.exit(125)
+        entries = [item for path in original_paths for item in
+                   (path, hashlib.sha256(request["files"][path].encode()).hexdigest())]
+        material.extend(["original-python/v1", hashlib.sha256("\0".join(entries).encode()).hexdigest()])
     selection = hashlib.sha256("\0".join(material).encode()).hexdigest()
 if request["framework"] == "unittest":
     names, failed, skipped = unittest_results(paths, target)

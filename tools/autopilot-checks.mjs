@@ -155,7 +155,7 @@ function renderResult(bytes,code,head,render,plan,digest) {
 export async function checkProject(args,home=homedir(),analyze=inspect) {
   const s={type:"string"};
   const parsed=parseArgs({args,tokens:true,options:{
-    repo:s,id:s,pr:s,selection:s,contract:s,sha256:s,workspace:s,"workspace-sha256":s,"sandbox-image":s,"docker-socket":s,
+    repo:s,id:s,pr:s,selection:s,"replay-original":{type:"boolean"},contract:s,sha256:s,workspace:s,"workspace-sha256":s,"sandbox-image":s,"docker-socket":s,
     plan:s,template:s,"python-image":s,"browser-image":s,
   }});
   const v=parsed.values;
@@ -165,6 +165,8 @@ export async function checkProject(args,home=homedir(),analyze=inspect) {
   const share=join(home,".local/share");
   const root=join(share,"alchemi",owner);
   const rendering=v.plan!==undefined,selection=v.selection!==undefined;
+  const originals=v["replay-original"]===true;
+  requireValid(!originals || selection);
   requireValid(!selection || (!rendering && v.contract===undefined));
   const pr=v.pr===undefined?undefined:Number(v.pr);
   if (pr!==undefined) requireValid(!rendering && Number.isSafeInteger(pr) && pr>0 && String(pr)===v.pr &&
@@ -218,7 +220,7 @@ export async function checkProject(args,home=homedir(),analyze=inspect) {
     requireValid(parsed.tokens.length===count && (process.env.ALCHEMI_PAUSED??"false")==="false" &&
       Number.isSafeInteger(id) && id>0 && String(id)===v.id && isAbsolute(socket) && /^[a-f0-9]{64}$/.test(v.sha256));
     if (selection) {
-      requireValid(count===6+(pr?1:0) && pinned(image) && isAbsolute(v.selection));
+      requireValid(count===6+(pr?1:0)+(originals?1:0) && pinned(image) && isAbsolute(v.selection));
       stage="selection";
       const {approve,runSelection,validateRun}=await import("./scheduled-selection.mjs");
       const approved=approve(read(v.selection,1024*1024),v.sha256,image);
@@ -227,9 +229,9 @@ export async function checkProject(args,home=homedir(),analyze=inspect) {
       const pin=current();
       stage="tests";
       const trial=await analyze({repository,head:pin.head,base:approved.headCommit,env:{PATH:process.env.PATH},
-        selected:context=>runSelection(context,approved,pin.head,socket)});
+        selected:context=>runSelection(context,approved,pin.head,socket,originals)});
       stage="evidence";
-      const record=validateRun(trial,approved,pin.head,v.sha256);
+      const record=validateRun(trial,approved,pin.head,v.sha256,originals);
       requireValid(isDeepStrictEqual(pin,current()));
       const {report,changedTests,code,...summary}=publish({...pin,id,approvalSha256:v.sha256,...record});
       // Console logs contain counts and identifiers only. Keep paths in the private file.

@@ -2,6 +2,10 @@
 
 ## 0.1.0 (unreleased)
 
+- Replay original Python tests and helpers against proposed code with
+  `run-tests --replay-from`, optionally in Autopilot and MCP. Show agents
+  when current tests pass but earlier expectations fail.
+
 - Schedule approved Python selections for a public project's default
   branch or one reviewed PR. Read fresh results in `alchemi_inbox`
   without giving the agent a Docker socket.

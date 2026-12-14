@@ -359,7 +359,8 @@ node tools/autopilot-checks.mjs --repo example/shop --id 123456 \
 ```
 
 Use the same scheduler as the contract job. For one [reviewed PR](#test-a-reviewed-pull-request),
-append `--pr 56`. The selection uses its own private result file. The
+append `--pr 56`. Add `--replay-original` to [check original assertions](#check-original-assertions)
+when the tests change. The selection uses its own private result file. The
 default branch writes to `~/.local/share/alchemi-selected/example/shop.json`.
 PR 56 writes to `~/.local/share/alchemi-selected/example/pulls/tests/shop/pr-56.json`.
 
@@ -377,7 +378,8 @@ The local repository must contain both commits.
 Ask the agent to call `alchemi_inbox` and check `selected.behavior` first.
 Use `selected.results.files` to see which failures changed, then reproduce
 them before proposing a fix. Changed test files or collections, skipped
-cases and incomplete comparisons keep the scheduled result unverified.
+cases and incomplete comparisons prevent a scheduled pass. With replay
+enabled, a comparable failure of the original tests can still fail the job.
 The job exits 0 for a comparable pass, 1 for comparable failures and 2
 for an unverified run. A missing or stale result adds `selected-unavailable`
 and leaves the static review available. This workflow grants the agent
@@ -1301,6 +1303,40 @@ single-file pass cannot clear failures elsewhere. A new commit can change the te
 Inspect `collectionChanged` before comparing results. Even a `nowPassing`
 file requires independent checks before delivering a fix.
 See [agent test evidence](docs/decisions/0097-agent-test-results.md).
+
+### Check original assertions
+
+A change can make tests pass by editing what they expect. To check for
+this, start with a reviewed commit and its ordinary `--diagnose` report.
+Plan the proposed commit separately. Use the same test paths, framework,
+runtime and approved inputs as the baseline. For example, add these flags
+to the candidate's `run-tests` command.
+
+```sh
+--head "$candidate" --snapshot-id "$candidate_snapshot" --diagnose \
+  --replay-from "$approved_commit" --replay-snapshot-id "$approved_snapshot"
+```
+
+For direct MCP rechecks, add `--test-replay-original` to the server's
+runtime arguments above. Both commits must be available locally. Call
+`alchemi_recheck_tests` without `test` to compare the entire selection.
+For a scheduled check, only the job needs the runtime. The agent can
+read the result through `alchemi_inbox`.
+
+Inspect `testReplay.files` for changed Python tests and helpers. If any
+changed, each selected file runs twice in each of three configurations.
+The CLI reports current tests under `tests`, the approved run under
+`testReplay.control`, and the approved tests on proposed code under
+`testReplay.original`. Unchanged inputs need only the current run.
+Budget up to six fresh guests per file.
+
+In MCP, counts at the top describe the current tests. Compare them with
+`testReplay.original` and inspect `files[].original`. If current tests pass
+and the originals fail, check the intended behavior before changing code.
+A deliberate change to a label can break an old assertion. Different
+test identities, skips or incomplete trials leave the comparison unverified.
+This check covers recognized tests and helpers in the selected Python
+paths. It cannot prove a repair. See [the replay rules](docs/decisions/0101-selected-original-tests.md).
 
 ## Trace a test path
 

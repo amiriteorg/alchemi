@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
+import { compareSelection } from "../dist/scheduled.js";
 import { setup } from "./selected-fixture.mjs";
 import { checkedReplay, parseSelected, summarizeSelected } from "../dist/selected.js";
 
@@ -111,4 +112,46 @@ test("missing inputs require approval, plausible counts, eligible paths and comm
   assert.throws(()=>checkedReplay({...base,headCommit:head},1,base,head,base.snapshotId));
   const rerun=checkedReplay({...data([]),headCommit:head,selectionId:"8".repeat(64)},1,base,head,base.snapshotId);
   assert.equal(summarizeSelected(rerun,"9".repeat(64),head,base).files[0].change,"differentFailures");
+});
+
+test("original replay requires the exact approval, full repeated groups and matching verdict",t=>{
+  const {report}=setup(t);
+  const approved=parseSelected(report);
+  const head="a".repeat(40),snapshot="3".repeat(64);
+  const a=report.tests[0];
+  const clean={suiteId:a.first.suiteId,collected:1,failed:0,skipped:0};
+  const pass={...a,first:clean,second:clean,status:"passed",diagnostics:{state:"repeated",failures:{},next:[]}};
+  const proof={baseCommit:report.headCommit,baseSnapshotId:report.snapshotId,files:[a.test],
+    control:{tests:[a],selectionId:report.selectionId},
+    original:{tests:[a],selectionId:"8".repeat(64)}};
+  const candidate={...report,headCommit:head,snapshotId:snapshot,selectionId:"9".repeat(64),tests:[pass],testReplay:proof};
+  const check=(r,code=1)=>checkedReplay(r,code,approved,head,snapshot,undefined,true);
+  const result=summarizeSelected(check(candidate),"0".repeat(64),null,approved);
+  assert.equal(result.testReplay.currentStatus,"passed");
+  assert.equal(result.testReplay.original.failed,1);
+  assert.equal(result.status,"failed");
+  assert.ok(!JSON.stringify(result).includes("PRIVATE_"));
+  assert.throws(()=>parseSelected(candidate));
+  assert.throws(()=>check({...candidate,status:"passed"},0));
+  assert.throws(()=>check({...candidate,testReplay:undefined}));
+  for (const patch of [
+    {files:[]},{files:[a.test,a.test]},{files:["mathlib.py"]},{files:[".hidden/test.py"]},
+    {baseCommit:head},{baseSnapshotId:snapshot},{original:undefined},{control:undefined},
+    {control:{...proof.control,tests:[pass]}},{original:{...proof.original,selectionId:report.selectionId}},
+    {original:{...proof.original,tests:[{...a,second:clean}]}},
+    {original:{...proof.original,tests:[{...a,test:"tests/other.py"}]}},
+  ]) assert.throws(()=>check({...candidate,testReplay:{...proof,...patch}}));
+  const other={...clean,suiteId:"b".repeat(64)};
+  const changed={...candidate,tests:[{...pass,first:other,second:other}]};
+  assert.throws(()=>check(changed));
+  const different=check({...changed,status:"unverified"},2);
+  assert.equal(different.status,"unverified");
+  const scheduled=compareSelection(different,approved,"0".repeat(64),[a.test]);
+  assert.equal(scheduled.behavior,"unverified");
+  assert.doesNotMatch(scheduled.results.files[0].next.join(" "),/rerun the original/);
+  const fixed=check({...candidate,status:"passed",testReplay:{...proof,
+    original:{...proof.original,tests:[pass]}}},0);
+  assert.equal(compareSelection(fixed,approved,"0".repeat(64),[a.test]).behavior,"unverified");
+  assert.throws(()=>compareSelection({...fixed,testReplay:{...fixed.testReplay,files:[]}},
+    approved,"0".repeat(64),[a.test]));
 });

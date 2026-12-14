@@ -15,7 +15,7 @@ export function approve(bytes,digest,image) {
   return a;
 }
 
-export function runSelection({binary,cwd,env},approved,head,socket) {
+export function runSelection({binary,cwd,env},approved,head,socket,originals=false) {
   const paths=approved.tests.map(f=>f.test);
   const invoke=(command,args,input,timeout=60000)=>{
     const child=spawnSync(command,args,{cwd,env,input,timeout,killSignal:"SIGKILL",
@@ -35,15 +35,15 @@ export function runSelection({binary,cwd,env},approved,head,socket) {
   if (diff.status!==0) throw Error("Cannot compare test files");
   const files=new Set(diff.stdout.toString("utf8").split("\0"));
   const changedTests=paths.filter(p=>files.has(p));
-  const {args,stdin,timeout}=replaySelected(cwd,approved,head,snapshot,socket);
+  const {args,stdin,timeout}=replaySelected(cwd,approved,head,snapshot,socket,originals);
   const {status:code,stdout}=invoke(binary,args,stdin,timeout);
   const report=JSON.parse(stdout);
   if (report.snapshotId!==snapshot) throw Error("Wrong candidate snapshot");
   return {code,report,changedTests};
 }
 
-export function validateRun({code,report,changedTests},approved,head,digest) {
-  const verified=checkedReplay(report,code,approved,head,report.snapshotId);
+export function validateRun({code,report,changedTests},approved,head,digest,originals=false) {
+  const verified=checkedReplay(report,code,approved,head,report.snapshotId,undefined,originals);
   const {behavior}=compareSelection(verified,approved,digest,changedTests);
-  return {code,report:verified,changedTests,behavior};
+  return {code,report:verified,changedTests,behavior,...(originals && {replayOriginal:true})};
 }
