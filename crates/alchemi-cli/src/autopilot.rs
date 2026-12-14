@@ -1,4 +1,4 @@
-//! Local operator controls for the GitHub fix publisher. Never contact a forge.
+//! Local operator controls for fix publishers. Never contact a forge.
 use alchemi_core::strengthen::digest;
 use anyhow::{Result, ensure};
 use serde_json::json;
@@ -28,7 +28,7 @@ pub struct Args {
     /// Limit this operation to one organization or owner.
     #[arg(long, conflicts_with = "repo")]
     org: Option<String>,
-    /// Limit this operation to one OWNER/REPO.
+    /// Limit this operation to one OWNER/REPO or GitLab group/subgroup/project.
     #[arg(long)]
     repo: Option<String>,
     /// Limit this operation to one PR in --repo.
@@ -54,28 +54,19 @@ pub fn run(args: Args) -> Result<ExitCode> {
     let mut attempts = None;
     if let Some(value) = args.repo.as_ref().or(args.org.as_ref()) {
         let slug = value.to_ascii_lowercase();
-        let owner = if args.repo.is_some() {
-            let Some((owner, name)) = slug.split_once('/') else {
-                anyhow::bail!("expected OWNER/REPO")
-            };
-            ensure!(
-                !name.trim_matches('.').is_empty()
-                    && name
-                        .bytes()
-                        .all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c)),
-                "invalid repository name"
-            );
-            owner
-        } else {
-            &slug
-        };
+        let parts: Vec<_> = slug.split('/').collect();
         ensure!(
-            !owner.is_empty()
-                && owner
+            (if args.repo.is_some() {
+                parts.len() >= 2
+            } else {
+                parts.len() == 1
+            }) && parts.iter().all(|part| !part.trim_matches('.').is_empty()
+                && part
                     .bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || c == b'-'),
-            "invalid owner"
+                    .all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c))),
+            "invalid owner or project path"
         );
+        let owner = parts[0];
         scopes.push((
             "organization",
             dir.join(format!("org-{}.paused", digest(owner))),

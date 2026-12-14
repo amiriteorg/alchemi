@@ -118,7 +118,7 @@ Add the same external `--spec`, pinned `--sandbox-image` and local
 Nightly runs repeat the head audit in independent guests and flag disagreements.
 
 The [GitHub Action](packages/alchemi-action/README.md) annotates the job and
-can update one review comment. Publication is opt-in. Alchemi never pushes
+can update one review comment. Publication is opt-in. The Action never pushes
 or merges. See [ADR 0050](docs/decisions/0050-suggest-only-ci.md) for the
 artifact contract, limits and failure handling.
 
@@ -160,6 +160,7 @@ blocked changes and incomplete evidence fail the job. The comment includes
 paths and rule IDs. Source and raw evidence stay local. Set
 `ALCHEMI_PAUSED=true` to stop new jobs. See [ADR 0061](docs/decisions/0061-self-hosted-forge-reviews.md)
 for token permissions, review budgets, races and live Forgejo testing.
+Use a [separate fix job](#optional-gitlab-and-forgejo-delivery) to propose a verified repair.
 
 ### Catch a regression despite passing tests
 
@@ -363,6 +364,37 @@ Omit selectors to pause every fix job sharing that directory. Use
 selector for one PR. Wider pauses remain effective. Pausing stops new
 requests. In-flight requests can still finish. See
 [ADR 0060](docs/decisions/0060-verified-fix-delivery.md) for limits and rollback.
+
+#### Optional GitLab and Forgejo delivery
+
+Run [the self-hosted fix adapter](tools/forge-fix.mjs) in a separate trusted
+job with Node 22+, Git and a matching release build. Use the same external
+contract, native test requirement and attempt limits as GitHub delivery.
+The default prints a verified patch locally without credentials.
+
+For publication, pin the numeric bot ID and inject `ALCHEMI_FIX_TOKEN` into
+this job alone. Use a dedicated state directory per forge installation.
+Check the [permissions and rollback procedure](docs/decisions/0062-self-hosted-fix-delivery.md)
+before enabling writes. Serialize jobs for the same review.
+
+```sh
+state="$HOME/.local/state/alchemi/gitlab-fixes"
+mkdir -p "$state"
+node "$ALCHEMI_HOME/tools/forge-fix.mjs" --mode stacked-pr \
+  --forge gitlab --server https://gitlab.example.org --bot-id "$BOT_ID" \
+  --repo group/team/project --pr "$MR_IID" --state "$state" \
+  --root "$LOCAL_REPO" --base "$BASE_SHA" --head "$HEAD_SHA" \
+  --finding "PRICE case 1" --spec "$SPEC" \
+  --sandbox-image "$ALCHEMI_SANDBOX_IMAGE" --docker-socket "$ALCHEMI_DOCKER_SOCKET"
+alchemi autopilot status --state "$state" --repo group/team/project --pr "$MR_IID"
+```
+
+For Forgejo, set `--forge forgejo`, the installation URL, `owner/repo` and
+the pull request number. Use `--mode branch-commit` to create only a branch.
+Both modes require an open, same-project review and Git over HTTPS. A
+successful run prints JSON with the fix URL and identifiers. Only the new
+branch can be created. Review and merge it manually. On errors, check for a
+partially published branch or review before retrying.
 
 ### Track a flaky native test
 
@@ -3146,6 +3178,8 @@ make check-strengthen   # requires Node, Python and pytest images, the socket an
 make check-http-compare # requires Node, Python and browser images, the socket and locked MCP dependencies
 make check-compare      # requires Node and Python images, the socket and locked MCP dependencies
 make check-fix          # requires Node 22+, the Node image and local socket
+make check-forge-fix    # real Node sandbox and Git, simulated GitLab and Forgejo APIs
+make check-forgejo-fix-live # also requires ALCHEMI_FORGEJO_IMAGE for live branch and PR creation
 make check-quarantine   # requires Node, Python and pytest images and the local socket
 make check-triage       # requires Node and Python images, socket and locked MCP dependencies
 make check-bisect       # requires Node, Python, pytest and browser images, socket and locked MCP dependencies

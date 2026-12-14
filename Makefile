@@ -226,6 +226,15 @@ check-swift-build:
 	@test -n "$$ALCHEMI_MACOS_BUNDLE" && test -n "$$ALCHEMI_MACOS_IMAGE" || { echo "Set ALCHEMI_MACOS_BUNDLE and ALCHEMI_MACOS_IMAGE"; exit 2; }
 	"$(CARGO)" test --locked --release -p alchemi-cli --test swift_build -- --include-ignored --test-threads=1
 
+.PHONY: check-forge-fix check-forgejo-fix-live
+check-forge-fix: build
+	@test -n "$$ALCHEMI_SANDBOX_IMAGE" && test -n "$$ALCHEMI_DOCKER_SOCKET" || { echo "Set the Node image ID and local Docker socket"; exit 2; }
+	ALCHEMI_CONTROLLED_FIX_TEST=0 node --test tools/forge-fix.test.mjs
+
+check-forgejo-fix-live: build
+	@test -n "$$ALCHEMI_SANDBOX_IMAGE" && test -n "$$ALCHEMI_DOCKER_SOCKET" && test -n "$$ALCHEMI_FORGEJO_IMAGE" || { echo "Set the Node and Forgejo image IDs and local Docker socket"; exit 2; }
+	ALCHEMI_FORGE_FIX_LIVE=1 node --test tools/forgejo-live.test.mjs
+
 .PHONY: check-forge-review check-forge-runtime check-forgejo-live
 check-forge-review: build
 	node --test tools/forge-review.test.mjs
@@ -240,6 +249,7 @@ check-forgejo-live: build
 
 .PHONY: check-ci
 check-ci: check-forge-review
+	ALCHEMI_CONTROLLED_FIX_TEST=1 node --test tools/forge-fix.test.mjs
 	node --test packages/alchemi-action/run.test.mjs
 
 .PHONY: check-xcode-test
