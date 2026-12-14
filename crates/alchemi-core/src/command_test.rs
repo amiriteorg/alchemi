@@ -110,6 +110,96 @@ pub fn verdict(cases: &[CaseResult]) -> Status {
     }
 }
 
+/// Only the examples in this comparison are in scope. No patch is issued.
+#[derive(Serialize, PartialEq, Debug)]
+#[serde(rename_all = "camelCase")]
+pub enum Outcome {
+    Plan,
+    Incomplete,
+    BaselinePassed,
+    Regressed,
+    StillFailing,
+    Resolved,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Comparison {
+    pub version: u8,
+    pub snapshot_id: String,
+    pub changed_files: usize,
+    pub original: Report,
+    pub candidate: Report,
+    pub resolved: Vec<String>,
+    pub regressed: Vec<String>,
+    pub still_failing: Vec<String>,
+    pub unverified: Vec<String>,
+    pub outcome: Outcome,
+    pub verified_patch: bool,
+}
+
+impl Comparison {
+    pub fn pin(original: &Report, candidate: &Report) -> String {
+        crate::fingerprint([
+            "node-command-comparison/v1",
+            &original.snapshot_id,
+            &candidate.snapshot_id,
+        ])
+    }
+
+    pub fn new(original: Report, candidate: Report, changed_files: usize) -> Self {
+        let mut result = Self {
+            version: 1,
+            snapshot_id: Self::pin(&original, &candidate),
+            changed_files,
+            original,
+            candidate,
+            resolved: vec![],
+            regressed: vec![],
+            still_failing: vec![],
+            unverified: vec![],
+            outcome: Outcome::Incomplete,
+            verified_patch: false,
+        };
+        let before = &result.original.cases;
+        let after = &result.candidate.cases;
+        if before.is_empty()
+            || before.len() != after.len()
+            || before.iter().zip(after).any(|(a, b)| a.id != b.id)
+            || result.original.head_commit == result.candidate.head_commit
+            || changed_files == 0
+            || result.original.image != result.candidate.image
+            || result.original.inputs != result.candidate.inputs
+        {
+            return result;
+        }
+        use Status::{Failed, Passed, Unverified};
+        for (a, b) in before.iter().zip(after) {
+            match (a.behavior, b.behavior) {
+                (Failed, Passed) => result.resolved.push(a.id.clone()),
+                (Passed, Failed) => result.regressed.push(a.id.clone()),
+                (Failed, Failed) => result.still_failing.push(a.id.clone()),
+                (Unverified, _) | (_, Unverified) => result.unverified.push(a.id.clone()),
+                (Passed, Passed) => {}
+            }
+        }
+        result.outcome = if before.iter().chain(after).all(|c| c.reason == Reason::Plan) {
+            Outcome::Plan
+        } else if !result.unverified.is_empty() {
+            Outcome::Incomplete
+        } else if !result.regressed.is_empty() {
+            Outcome::Regressed
+        } else if !result.still_failing.is_empty() {
+            Outcome::StillFailing
+        } else if result.resolved.is_empty() {
+            Outcome::BaselinePassed
+        } else {
+            Outcome::Resolved
+        };
+        result
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

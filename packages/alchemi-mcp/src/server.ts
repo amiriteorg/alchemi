@@ -2,6 +2,7 @@
 import { api, usage, appStoreReport, consistentAppStore } from "./app-store.js";
 import { consistentTriage, runId, triageReport } from "./triage.js";
 import { bisectReport, commitId, consistentBisect, testKey } from "./bisect.js";
+import {summarizeComparison,commandPlan} from "./command.js";
 import { readScheduledCommand, readScheduledRust, readScheduledSelection, scheduledSelection, selectedSnapshot } from "./scheduled.js";
 import { checkedReplay, readSelected, replaySelected, selectedSummary, summarizeSelected, testImage, type Selected } from "./selected.js";
 import { traceInput, traceReport, consistentTrace, planInput, planReport, consistentPlan } from "./trace.js";
@@ -35,6 +36,7 @@ const { values } = parseArgs({
     "bisect-good": { type: "string" }, "bisect-bad": { type: "string" }, "bisect-spec": { type: "string" },
     "review-base": { type: "string" }, "review-spec": { type: "string" },
     "inbox-health": {type:"string"}, "health-id": {type:"string"}, "health-outcomes": {type:"string"},
+    "command-comparison": {type:"string"}, "command-comparison-sha256": {type:"string"},
     "inbox-command": {type:"string"}, "command-id": {type:"string"},
     "command-plan": {type:"string"}, "command-plan-sha256": {type:"string"},
     "inbox-rust": {type:"string"},
@@ -167,6 +169,12 @@ if ([inboxCommand,values["command-id"],commandFile,commandDigest].some(v=>v!==un
       !commandDigest || !/^[a-f0-9]{64}$/.test(commandDigest) || !Number.isSafeInteger(commandId) ||
       commandId<=0 || String(commandId)!==values["command-id"])) {
   console.error("Supply the inbox, absolute --inbox-command and --command-plan, --command-plan-sha256 and positive --command-id.");
+  process.exit(2);
+}
+const commandPair=values["command-comparison"],commandPairDigest=values["command-comparison-sha256"];
+if ((commandPair!==undefined || commandPairDigest!==undefined) &&
+    (!inboxCommand || !commandPair || !isAbsolute(commandPair) || !commandPairDigest || !/^[a-f0-9]{64}$/.test(commandPairDigest))) {
+  console.error("Supply absolute --command-comparison and --command-comparison-sha256 with the scheduled command inbox.");
   process.exit(2);
 }
 const inboxRust=values["inbox-rust"];
@@ -638,6 +646,7 @@ if (inbox && inboxRepo) {
   server.registerTool("alchemi_inbox", {
     description:"Read the configured Autopilot brief and compare the current working tree with its local commit. " +
       "Check warnings first. Scheduled tests and generated-page results cover the reviewed commit only. Local changes remain unverified." +
+      (commandPair ? " Check command.comparison for a separate candidate commit. The working tree remains unverified." : "") +
       (inboxCommand ? " Inspect command.cases for repeated mismatches and incomplete attempts." : "") +
       (inboxSelected ? " Use selected.behavior for the scheduled verdict. Raw counts may include changed tests." : ""),
     annotations, inputSchema:z.strictObject({}), outputSchema:inboxSelected ? inboxReport.extend({selected:scheduledSelection.optional()}) : inboxReport,
@@ -669,7 +678,15 @@ async function loadInbox(inbox:string,inboxRepo:string,signal:AbortSignal,focus?
       try {
         const run=readScheduledCommand(root,brief,inboxCommand,commandFile,commandDigest,commandId);
         if (!run) result.warnings.push("command-approval-required");
-        else if (!result.warnings.includes("stale") && !result.warnings.includes("clock-skew")) result.command=run;
+        else if (!result.warnings.includes("stale") && !result.warnings.includes("clock-skew")) {
+          result.command=run;
+          if (commandPair && commandPairDigest) {
+            try {
+              const plan=commandPlan(readExternal(root,commandFile,commandDigest,65536,"pretty"));
+              run.comparison=summarizeComparison(readExternal(root,commandPair,commandPairDigest,131072,"pretty"),plan,run);
+            } catch { result.warnings.push("command-comparison-unavailable"); }
+          }
+        }
       } catch { result.warnings.push("command-unavailable"); }
     }
     if (inboxSelected && !selected) result.warnings.push("selected-unavailable");

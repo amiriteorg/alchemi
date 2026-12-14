@@ -1,4 +1,5 @@
 // Validate the exact CLI plan and verdict on both sides of the worker boundary.
+import {createHash} from "node:crypto";
 import {isDeepStrictEqual} from "node:util";
 import {z} from "zod";
 
@@ -29,6 +30,12 @@ export function commandPlan(raw:unknown) {
 }
 
 export function checkedCommand(raw:unknown,code:number,plan:CommandPlan) {
+  const run=validatedRun(raw,plan);
+  if (code!==({passed:0,failed:1,unverified:2})[run.behavior]) throw Error("Inconsistent command exit");
+  return run;
+}
+
+function validatedRun(raw:unknown,plan:CommandPlan) {
   const run=report.parse(raw);
   const projected={...run,behavior:"unverified",cases:run.cases.map(({id})=>({
     id,behavior:"unverified",reason:"plan",completed:0,mismatches:[],
@@ -43,15 +50,28 @@ export function checkedCommand(raw:unknown,code:number,plan:CommandPlan) {
   }
   const status=run.cases.some(c=>c.behavior==="unverified")?"unverified":
     run.cases.some(c=>c.behavior==="failed")?"failed":"passed";
-  if (run.behavior!==status || code!==({passed:0,failed:1,unverified:2})[status])
+  if (run.behavior!==status)
     throw Error("Inconsistent command verdict");
   return run;
 }
 
+const ids=z.array(item.shape.id).max(16);
+const comparisonFields={
+  snapshotId:digest,changedFiles:z.number().int().min(1).max(17),
+  resolved:ids,regressed:ids,stillFailing:ids,unverified:ids,
+  outcome:z.enum(["resolved","regressed","stillFailing","baselinePassed","incomplete"]),
+  verifiedPatch:z.literal(false),
+};
+const pair=z.strictObject({version:z.literal(1),original:report,candidate:report,...comparisonFields});
+export const commandComparison=z.strictObject({
+  ...comparisonFields,candidateCommit:commit,candidateSnapshotId:digest,
+  candidateBehavior:behavior,cases,
+});
+
 export const commandSummary=z.strictObject({
   headCommit:commit,snapshotId:digest,approvalSha256:digest,
   reviewedAt:z.iso.datetime(),generatedAt:z.iso.datetime(),
-  cases,behavior,verifiedPatch:z.literal(false),
+  cases,behavior,verifiedPatch:z.literal(false),comparison:commandComparison.optional(),
 });
 
 export function commandAdvice(c:z.infer<typeof item>) {
@@ -63,4 +83,41 @@ export function commandAdvice(c:z.infer<typeof item>) {
     stderr:"Check diagnostic routing and unexpected warnings on stderr.",
   };
   return c.mismatches.map(f=>advice[f]).join(" ");
+}
+
+// Same length-prefixed UTF-8 bytes as alchemi_core::fingerprint.
+function pairId(original:string,candidate:string) {
+  const hash=createHash("sha256");
+  for (const value of ["node-command-comparison/v1",original,candidate]) {
+    const length=Buffer.alloc(8);
+    length.writeBigUInt64BE(BigInt(Buffer.byteLength(value)));
+    hash.update(length).update(value);
+  }
+  return hash.digest("hex");
+}
+
+export function summarizeComparison(raw:unknown,plan:CommandPlan,scheduled:z.infer<typeof commandSummary>) {
+  const {original,candidate,version,...fields}=pair.parse(raw);
+  validatedRun(original,plan);
+  validatedRun(candidate,{...plan,headCommit:candidate.headCommit,snapshotId:candidate.snapshotId});
+  if (original.headCommit!==scheduled.headCommit || original.snapshotId!==scheduled.snapshotId ||
+      original.behavior!==scheduled.behavior || !isDeepStrictEqual(original.cases,scheduled.cases) ||
+      candidate.headCommit===original.headCommit || candidate.snapshotId===original.snapshotId ||
+      fields.changedFiles>original.inputs.length || fields.snapshotId!==pairId(original.snapshotId,candidate.snapshotId))
+    throw Error("Command comparison does not match the reviewed run");
+
+  const changes={resolved:[] as string[],regressed:[] as string[],stillFailing:[] as string[],unverified:[] as string[]};
+  for (const [i,a] of original.cases.entries()) {
+    const b=candidate.cases[i]!;
+    if (a.behavior==="unverified" || b.behavior==="unverified") changes.unverified.push(a.id);
+    else if (a.behavior==="failed") (b.behavior==="passed"?changes.resolved:changes.stillFailing).push(a.id);
+    else if (b.behavior==="failed") changes.regressed.push(a.id);
+  }
+  const expected=changes.unverified.length?"incomplete":changes.regressed.length?"regressed":
+    changes.stillFailing.length?"stillFailing":changes.resolved.length?"resolved":"baselinePassed";
+  if (fields.outcome!==expected || !isDeepStrictEqual(changes,{
+    resolved:fields.resolved,regressed:fields.regressed,stillFailing:fields.stillFailing,unverified:fields.unverified,
+  })) throw Error("Inconsistent command changes");
+  return commandComparison.parse({...fields,candidateCommit:candidate.headCommit,candidateSnapshotId:candidate.snapshotId,
+    candidateBehavior:candidate.behavior,cases:candidate.cases});
 }

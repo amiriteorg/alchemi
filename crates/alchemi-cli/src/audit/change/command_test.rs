@@ -6,7 +6,7 @@ use crate::{
 };
 use alchemi_core::{
     audit::Status,
-    command_test::{CaseResult, Report, verdict},
+    command_test::{CaseResult, Comparison, Outcome, Report, verdict},
     fingerprint,
 };
 use anyhow::{Context, Result, ensure};
@@ -26,6 +26,9 @@ pub struct Args {
     /// Full commit ID for the entry point and default modules.
     #[arg(long)]
     head: String,
+    /// Compare a second full commit against the original under the same examples.
+    #[arg(long)]
+    candidate: Option<String>,
     /// Absolute path to a trusted JSON contract outside the checkout.
     #[arg(long)]
     spec: PathBuf,
@@ -205,6 +208,66 @@ fn payload(files: &Files, entry: &str, case: &Case) -> String {
     json!({"files":input, "entry":entry, "args":case.args, "stdin":case.stdin}).to_string()
 }
 
+fn plan(head: &str, image: &str, raw: &str, files: &Files, spec: &Spec) -> Result<Report> {
+    let snapshot_id = fingerprint([
+        "node-command/v1",
+        head,
+        image,
+        raw,
+        &serde_json::to_string(files)?,
+    ]);
+    Ok(Report {
+        version: 1,
+        head_commit: head.to_owned(),
+        snapshot_id,
+        image: image.to_owned(),
+        inputs: files.keys().cloned().collect(),
+        cases: spec
+            .cases
+            .iter()
+            .map(|case| CaseResult::plan(case.id.clone()))
+            .collect(),
+        behavior: Status::Unverified,
+    })
+}
+
+fn execute(report: &mut Report, files: &Files, spec: &Spec, runner: &Runner) {
+    for (result, case) in report.cases.iter_mut().zip(&spec.cases) {
+        let input = payload(files, &spec.entry, case);
+        let pair = std::array::from_fn(|_| {
+            runner
+                .node_command(&input)
+                .ok()
+                .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        });
+        *result = CaseResult::evaluate(
+            case.id.clone(),
+            pair,
+            case.exit_code,
+            &case.stdout,
+            &case.stderr,
+        );
+    }
+    report.behavior = verdict(&report.cases);
+}
+
+fn runner(args: &Args, pin: &str) -> Result<Option<Runner>> {
+    if args.plan {
+        return Ok(None);
+    }
+    ensure!(
+        args.snapshot.as_deref() == Some(pin),
+        "unexpected command snapshot"
+    );
+    Ok(Some(Runner::new(
+        args.sandbox_image.clone(),
+        args.docker_socket
+            .clone()
+            .context("missing Docker socket")?,
+        Backend::Docker,
+    )?))
+}
+
 pub fn run(args: Args) -> Result<ExitCode> {
     alchemi_sandbox::validate_image(&args.sandbox_image)?;
     let root = args.path.canonicalize()?;
@@ -221,55 +284,39 @@ pub fn run(args: Args) -> Result<ExitCode> {
         )
     })?;
     let files = committed(&root, &args.head, &spec)?;
-    let snapshot_id = fingerprint([
-        "node-command/v1",
-        &args.head,
-        &args.sandbox_image,
-        &raw,
-        &serde_json::to_string(&files)?,
-    ]);
-    let runner = if args.plan {
-        None
-    } else {
-        ensure!(
-            args.snapshot.as_ref() == Some(&snapshot_id),
-            "unexpected command snapshot"
-        );
-        Some(Runner::new(
-            args.sandbox_image.clone(),
-            args.docker_socket.context("missing Docker socket")?,
-            Backend::Docker,
-        )?)
-    };
-    let mut cases = vec![];
-    for case in spec.cases {
-        let result = if let Some(runner) = &runner {
-            let input = payload(&files, &spec.entry, &case);
-            let pair = std::array::from_fn(|_| {
-                runner
-                    .node_command(&input)
-                    .ok()
-                    .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            });
-            CaseResult::evaluate(case.id, pair, case.exit_code, &case.stdout, &case.stderr)
-        } else {
-            CaseResult::plan(case.id)
-        };
-        cases.push(result);
+    let mut original = plan(&args.head, &args.sandbox_image, &raw, &files, &spec)?;
+    if let Some(head) = &args.candidate {
+        let after = committed(&root, head, &spec)?;
+        // Compare source paths, never aliases in the staged guest or frozen modules.
+        let allowed = std::iter::once(spec.entry.as_str())
+            .chain(
+                spec.modules
+                    .iter()
+                    .filter(|m| m.commit.is_none())
+                    .map(|m| m.path.as_str()),
+            )
+            .collect();
+        let changed = base::fix_scope(&root, &args.head, head, allowed)?;
+        let mut candidate = plan(head, &args.sandbox_image, &raw, &after, &spec)?;
+        if let Some(runner) = runner(&args, &Comparison::pin(&original, &candidate))? {
+            execute(&mut original, &files, &spec, &runner);
+            execute(&mut candidate, &after, &spec, &runner);
+        }
+        let pair = Comparison::new(original, candidate, changed);
+        serde_json::to_writer_pretty(io::stdout().lock(), &pair)?;
+        println!();
+        return Ok(ExitCode::from(match pair.outcome {
+            Outcome::Plan | Outcome::Resolved => 0,
+            Outcome::Regressed | Outcome::StillFailing => 1,
+            Outcome::BaselinePassed | Outcome::Incomplete => 2,
+        }));
     }
-    let behavior = verdict(&cases);
-    let report = Report {
-        version: 1,
-        head_commit: args.head,
-        snapshot_id,
-        image: args.sandbox_image,
-        inputs: files.into_keys().collect(),
-        cases,
-        behavior,
-    };
-    serde_json::to_writer_pretty(io::stdout().lock(), &report)?;
+    if let Some(runner) = runner(&args, &original.snapshot_id)? {
+        execute(&mut original, &files, &spec, &runner);
+    }
+    serde_json::to_writer_pretty(io::stdout().lock(), &original)?;
     println!();
-    Ok(ExitCode::from(match behavior {
+    Ok(ExitCode::from(match original.behavior {
         Status::Passed => 0,
         Status::Failed => 1,
         Status::Unverified if args.plan => 0,
