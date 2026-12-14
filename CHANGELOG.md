@@ -2,6 +2,10 @@
 
 ## 0.1.0 (unreleased)
 
+- Run `challenge --head REV` directly against a reviewed commit.
+  Sample a specific line with `--at FILE:LINE` and supply pinned
+  npm inputs with `--workspace PLAN`.
+
 - Test one reviewed PR with `autopilot-checks.mjs --pr NUMBER`.
   Read its isolated results with `alchemi-inbox --pr NUMBER --tests`
   or a matching pair of MCP exports.

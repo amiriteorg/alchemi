@@ -1,4 +1,4 @@
-//! Operator-approved additions to committed nightly npm inputs only.
+//! Operator-approved additions to committed npm checks only.
 use super::{Files, Project, base};
 use crate::sources;
 use alchemi_core::{audit::Runtime, fingerprint, strengthen::digest};

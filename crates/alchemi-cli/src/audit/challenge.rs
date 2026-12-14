@@ -1,7 +1,7 @@
 //! Evaluate one syntax mutation at a time in disposable audit containers.
 mod locations;
-use super::Format;
 use super::{Files, Project, edits, graph, snapshot, spec, validate_spec_path};
+use super::{Format, change::trial};
 use crate::analyzers::Reviews;
 use crate::{sandbox::Runner, sources};
 use alchemi_adapters::{AnalyzerAdapter, WebSyntax, challenge::Mutation};
@@ -56,6 +56,15 @@ pub(super) struct Selection {
 pub struct Args {
     #[command(flatten)]
     selection: Selection,
+    /// Test this commit directly with an external contract. Ignore working files.
+    #[arg(long, requires="spec", conflicts_with_all=["checklist","examples","promises","openapi","Reviews"])]
+    head: Option<String>,
+    /// Absolute, reviewed npm workspace plan for the selected commit.
+    #[arg(long, requires = "head")]
+    workspace: Option<PathBuf>,
+    /// Only sample operators on this one-based line of the selected commit.
+    #[arg(long,requires="head",value_name="FILE:LINE",value_parser=trial::target)]
+    at: Option<trial::Target>,
     #[arg(long, value_enum, default_value = "text")]
     format: Format,
 }
@@ -75,6 +84,7 @@ fn sample(
     files: &Files,
     scope: Option<&BTreeSet<String>>,
     runtime: Runtime,
+    target: Option<&trial::Target>,
     limit: usize,
 ) -> Result<(usize, Vec<(String, Mutation)>)> {
     let mut syntax = WebSyntax::default();
@@ -85,10 +95,23 @@ fn sample(
         if !eligible(name, runtime, &syntax) || scope.is_some_and(|s| !s.contains(name)) {
             continue;
         }
-        let (count, sites) = match runtime {
-            Runtime::Node => syntax.mutations(name, source, limit)?,
-            Runtime::Python => py.mutations(source, limit)?,
+        if target.is_some_and(|t| t.file != *name) {
+            continue;
+        }
+        let mut count = 0;
+        let mut sites = vec![];
+        let mut visit = |site: Mutation| {
+            if target.is_none_or(|t| t.line == site.line) {
+                count += 1;
+                if sites.len() < limit {
+                    sites.push(site);
+                }
+            }
         };
+        match runtime {
+            Runtime::Node => syntax.visit_mutations(name, source, &mut visit)?,
+            Runtime::Python => py.visit_mutations(source, &mut visit)?,
+        }
         available += count;
         if count > 0 && groups.len() < limit {
             groups.push((name, sites.into_iter()));
@@ -108,13 +131,8 @@ fn sample(
     Ok((available, selected))
 }
 
-fn evaluate(project: &Project, original: &Files, files: &Files) -> Result<Audit> {
-    let result = project.evaluate(files, None, vec![], vec![])?;
-    project.check_fresh(original)?;
-    Ok(result)
-}
-
 pub(super) struct Experiment {
+    committed: Option<trial::Pin>,
     pub project: Project,
     pub original: Files,
     scope: Option<BTreeSet<String>>,
@@ -126,7 +144,20 @@ pub(super) struct Experiment {
 }
 
 impl Experiment {
+    fn evaluate(&self, files: &Files) -> Result<Audit> {
+        let result = self.project.evaluate(files, None, vec![], vec![])?;
+        if let Some(pin) = &self.committed {
+            pin.check(&self.project)?;
+        } else {
+            self.project.check_fresh(&self.original)?;
+        }
+        Ok(result)
+    }
+
     pub fn check_fresh(&self) -> Result<()> {
+        if let Some(pin) = &self.committed {
+            return pin.check(&self.project);
+        }
         self.project.check_fresh(&self.original)?;
         self.sources
             .check_imports(&self.project.root, &self.inputs)?;
@@ -149,6 +180,7 @@ impl Experiment {
                 base,
                 self.scope.as_ref(),
                 self.project.spec.runtime,
+                self.committed.as_ref().and_then(|p| p.target.as_ref()),
                 self.limit,
             )
         }
@@ -175,11 +207,10 @@ impl Experiment {
         Ok(files)
     }
 
-    // The baseline may include candidate tests. Freshness always refers to the unmodified checkout.
+    // The baseline may include candidate tests. Check freshness against the original inputs.
     pub fn measure(&self, base: &Files, strict: bool) -> Result<(Report, Option<u32>)> {
         let project = &self.project;
-        let original = &self.original;
-        let mut first = evaluate(project, original, base)?;
+        let mut first = self.evaluate(base)?;
         let count = first.test_suite().map(|s| s.collected);
         if strict {
             ensure!(
@@ -202,7 +233,7 @@ impl Experiment {
             reason: "",
         };
         if report.baseline[0].ready() {
-            let second = evaluate(project, original, base)?;
+            let second = self.evaluate(base)?;
             if strict {
                 ensure!(second.verdict == "passed", "second baseline did not pass");
             }
@@ -232,7 +263,7 @@ impl Experiment {
             let snapshot_id = project.snapshot_id(&files)?;
             let mut runs = vec![];
             for _ in 0..2 {
-                let audit = evaluate(project, original, &files)?;
+                let audit = self.evaluate(&files)?;
                 ensure!(
                     audit.snapshot_id == snapshot_id,
                     "mutation snapshot mismatch"
@@ -302,13 +333,22 @@ pub(super) fn print_review(out: &mut impl Write, report: &Report) -> Result<()> 
     Ok(())
 }
 
-fn print(report: &Report, format: Format) -> Result<()> {
+#[derive(serde::Serialize)]
+struct Output<'a> {
+    #[serde(flatten)]
+    report: &'a Report,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    committed: Option<&'a trial::Pin>,
+}
+
+fn print(report: &Report, committed: Option<&trial::Pin>, format: Format) -> Result<()> {
+    let output = Output { report, committed };
     let mut out = io::stdout().lock();
     if matches!(format, Format::Html) {
-        return super::render::html(&mut out, include_str!("challenge.html"), report);
+        return super::render::html(&mut out, include_str!("challenge.html"), &output);
     }
     if matches!(format, Format::Json) {
-        serde_json::to_writer_pretty(&mut out, report)?;
+        serde_json::to_writer_pretty(&mut out, &output)?;
         writeln!(out)?;
         return Ok(());
     }
@@ -319,6 +359,19 @@ fn print(report: &Report, format: Format) -> Result<()> {
         report.verdict.to_uppercase()
     )?;
     writeln!(out, "{}", report.reason)?;
+    if let Some(pin) = committed {
+        writeln!(out, "Commit   {}", pin.head_commit)?;
+        if let Some(base) = &pin.base_commit {
+            writeln!(out, "Changes from   {base}")?;
+        }
+        if let Some(t) = &pin.target {
+            writeln!(out, "Target   {}:{}", t.file, t.line)?;
+        }
+        writeln!(out, "Contract SHA-256   {}", pin.contract_sha256)?;
+        if let Some(sha) = &pin.workspace_sha256 {
+            writeln!(out, "Workspace SHA-256   {sha}")?;
+        }
+    }
     writeln!(
         out,
         "Sampled {} of {} operators   {} detected   {} survived   {} confirmed gaps   {} inconclusive",
@@ -379,11 +432,28 @@ fn scope(project: &Project, diff: Option<&str>) -> Result<Option<BTreeSet<String
 }
 
 pub(super) fn prepare(args: Selection) -> Result<Experiment> {
+    prepare_inputs(args, None, None, None)
+}
+
+fn prepare_inputs(
+    args: Selection,
+    head: Option<String>,
+    workspace: Option<PathBuf>,
+    target: Option<trial::Target>,
+) -> Result<Experiment> {
     let root = args
         .path
         .canonicalize()
         .context("cannot open challenge root")?;
     ensure!(root.is_dir(), "challenge path must be a directory");
+    let contract_sha256 = if head.is_some() {
+        Some(trial::external(
+            &root,
+            args.spec.as_deref().context("missing contract")?,
+        )?)
+    } else {
+        None
+    };
     validate_spec_path(&root, args.spec.as_deref())?;
     let spec::Loaded {
         spec,
@@ -391,20 +461,25 @@ pub(super) fn prepare(args: Selection) -> Result<Experiment> {
         checklist,
         examples,
         openapi,
-    } = spec::load(
+    } = spec::load_checked(
         &root,
         args.spec.as_deref(),
         None,
         args.checklist.as_deref(),
         &args.documents,
         false,
+        contract_sha256.as_deref(),
     )?;
     ensure!(
         spec.runtime == Runtime::Node || spec.python_tests.is_some(),
         "Python challenges require pythonTests in the audit contract"
     );
-    let project = Project {
-        config: sources::config(&root)?,
+    let mut project = Project {
+        config: if head.is_some() {
+            Default::default()
+        } else {
+            sources::config(&root)?
+        },
         root,
         spec,
         contract,
@@ -421,11 +496,24 @@ pub(super) fn prepare(args: Selection) -> Result<Experiment> {
         checklist,
         brief_path: None,
     };
-    let files = snapshot(
-        &project.root,
-        &sources::inventory(&project.root)?,
-        project.has_journeys(),
-    )?;
+    let (committed, files, scope) = if let Some(head) = head {
+        let (pin, files, scope) = trial::Pin::load(
+            &mut project,
+            head,
+            args.diff.clone(),
+            workspace,
+            contract_sha256.context("missing contract hash")?,
+            target,
+        )?;
+        (Some(pin), files, scope)
+    } else {
+        let files = snapshot(
+            &project.root,
+            &sources::inventory(&project.root)?,
+            project.has_journeys(),
+        )?;
+        (None, files, scope(&project, args.diff.as_deref())?)
+    };
     if let Some(id) = args.snapshot {
         ensure!(
             id == project.snapshot_id(&files)?,
@@ -437,7 +525,8 @@ pub(super) fn prepare(args: Selection) -> Result<Experiment> {
         sources: args.reviews,
         inputs,
         review,
-        scope: scope(&project, args.diff.as_deref())?,
+        committed,
+        scope,
         project,
         original: files,
         diff: args.diff,
@@ -446,10 +535,10 @@ pub(super) fn prepare(args: Selection) -> Result<Experiment> {
 }
 
 pub fn run(args: Args) -> Result<ExitCode> {
-    let experiment = prepare(args.selection)?;
+    let experiment = prepare_inputs(args.selection, args.head, args.workspace, args.at)?;
     let (report, _) = experiment.measure(&experiment.original, false)?;
     experiment.check_fresh()?;
-    print(&report, args.format)?;
+    print(&report, experiment.committed.as_ref(), args.format)?;
     Ok(ExitCode::from(match report.verdict {
         "detected" => 0,
         "gaps" => 1,
@@ -473,7 +562,7 @@ mod tests {
         .map(|path| (path.to_string(), "const x = a+b*c;".to_string()))
         .into_iter()
         .collect();
-        let (available, sites) = sample(&files, None, Runtime::Node, 3).unwrap();
+        let (available, sites) = sample(&files, None, Runtime::Node, None, 3).unwrap();
         assert_eq!(available, 4);
         assert_eq!(
             sites.iter().map(|(f, _)| f.as_str()).collect::<Vec<_>>(),

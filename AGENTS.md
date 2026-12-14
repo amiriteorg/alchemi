@@ -53,6 +53,11 @@ MIT OR Apache-2.0. Reviewers, work tracker, supported platform matrix and privac
   Run `cargo test --locked -p alchemi-cli --test swift_build`, `make check-macos-vm` with
   the trusted test binary and `make check-swift-build` on a provisioned Mac. Keep project
   builds in the disposable VM. Never send compiler prose or declaration names to the host.
+- [ADR 0083](docs/decisions/0083-committed-challenges.md) covers
+  committed mutation tests. Run `make check-challenge check-review-challenge`,
+  `make check-strengthen check-node-tests check-python check-review check-mcp`
+  and the CLI challenge tests. Use only Git blobs and operator inputs.
+  Keep test detection separate from a confirmed behavior gap.
 - [ADR 0082](docs/decisions/0082-pr-contracts.md) covers scheduled PR
   tests. Run the 0064 suites with `ALCHEMI_RENDER_RUNTIME=1` and a
   failing control. Require both static bundles and the same PR brief

@@ -8,6 +8,7 @@ pub mod quarantine;
 mod replay;
 mod tools;
 pub mod triage;
+pub(super) mod trial;
 pub mod workspace;
 
 use super::{Files, Format, Project, Selection, graph, render, review, spec, validate_spec_path};
