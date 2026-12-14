@@ -130,10 +130,12 @@ fn respects_exact_limits_for_path_expressions_segments_identifiers_and_bindings(
         assert_eq!(accepts(&src), size == 1024);
         let prefix = "file:lib/";
         let name = "a".repeat(size - prefix.len() - 3) + ".py";
-        let chain = format!("ROOT / '{name}'");
+        let chain = format!("R / '{name}'");
+        // Exercise the resulting identifier cap independently of expression length.
+        assert!(chain.len() < 1024);
         let src = SCRIPT
             .replace(template, &chain)
-            .replace("SOURCE =", "ROOT = Path(__file__).parent / 'lib'\nSOURCE =");
+            .replace("SOURCE =", "R = Path(__file__).parent / 'lib'\nSOURCE =");
         assert_eq!(accepts(&src), size == 1024);
     }
     for count in [32, 33] {
