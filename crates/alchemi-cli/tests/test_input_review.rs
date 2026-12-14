@@ -41,6 +41,7 @@ fn setup() -> (tempfile::TempDir, Value) {
         ("private[0].txt", "original"),
         ("private0.txt", "untouched"),
         ("other.json", "{}"),
+        ("versions.env", "APP_VERSION=1.2.3"),
         ("helper.sh", "echo original"),
         ("build.sh", "#!/bin/sh\nexit 0\n"),
     ] {
@@ -474,5 +475,24 @@ fn impact_preserves_the_candidate_suite_and_measures_one_input() {
         let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
         assert_eq!(doc["files"][1]["before"]["executed"], 0);
         assert!(doc["files"][1]["caseChange"].is_null());
+    }
+}
+
+#[test]
+fn version_changes_must_still_be_numeric_and_non_executable() {
+    let (dir, mut report) = setup();
+    let root = dir.path();
+    report["fixtures"] = json!({"versions.env":digest("APP_VERSION=1.2.3")});
+    let raw = report.to_string();
+    for (text, mode, kind) in [
+        ("APP_VERSION=1.2.4", "--chmod=-x", "changed"),
+        ("SETTING=other", "--chmod=-x", "invalid"),
+        ("APP_VERSION=1.2.3", "--chmod=+x", "invalid"),
+    ] {
+        fs::write(root.join("versions.env"), text).unwrap();
+        git(root, &["add", mode, "versions.env"]);
+        let head = commit(root);
+        let r = review(root, &head, &raw, &digest(&raw), false, false, 1);
+        assert_eq!(r["fixtures"][kind], 1);
     }
 }

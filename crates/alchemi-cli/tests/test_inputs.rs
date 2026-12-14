@@ -764,3 +764,84 @@ class Cases(unittest.TestCase):
     let drift = compare();
     assert_eq!(drift["testReplay"]["caseChanges"], json!([null]));
 }
+
+#[test]
+fn version_pins_reject_invalid_committed_data_before_execution() {
+    let dir = project();
+    let root = dir.path();
+    let path = "src/versions.env";
+    let invalid = "PRIVATE_TOOL_VERSION=1.2.3\nPRIVATE_SETTING=4.5.6\n";
+    fs::write(root.join(path), invalid).unwrap();
+    commit(root);
+    fs::write(root.join(path), "TOOL_VERSION=1.2.3\n").unwrap();
+    let id = plan(root);
+    let mut m = json!({"version":1,"pythonPaths":["src","test_price.py"],"fixtures":{(path):digest(invalid)}});
+    let (result, err) = run(root, &id, &m.to_string(), false, 2);
+    assert!(
+        result.is_null() && err.contains("invalid version data"),
+        "{err}"
+    );
+    m["fixtures"][path] = json!(digest("TOOL_VERSION=1.2.3\n"));
+    assert!(
+        run(root, &id, &m.to_string(), false, 2)
+            .1
+            .contains("digest mismatch")
+    );
+    m["fixtures"] = json!({});
+    m["shellSources"] = json!({(path):digest(invalid)});
+    assert!(
+        run(root, &id, &m.to_string(), false, 2)
+            .1
+            .contains("shell source")
+    );
+}
+
+#[test]
+#[ignore = "uses the pinned Python image"]
+fn version_pins_are_data_only_and_leave_existing_diagnostics_intact() {
+    let dir = project();
+    let root = dir.path();
+    let text = "# versions\nPRIVATE_TOOL_VERSION=1.2.3  # stable\n  # also pinned\nOTHER_VERSION=v0.1.23\nSDK_VERSION=1.2.3rc4\n";
+    fs::write(root.join("src/versions.env"), text).unwrap();
+    fs::write(
+        root.join("test_price.py"),
+        r#"import os, unittest
+from pathlib import Path
+class Versions(unittest.TestCase):
+    def test_file(self):
+        path = Path("src/versions.env")
+        self.assertIn("PRIVATE_TOOL_VERSION=1.2.3  # stable",path.read_text())
+        self.assertNotIn("PRIVATE_TOOL_VERSION",os.environ)
+        self.assertEqual(path.stat().st_mode & 0o111,0)
+"#,
+    )
+    .unwrap();
+    commit(root);
+    fs::write(root.join("src/versions.env"), "PRIVATE_DIRTY").unwrap();
+    let id = plan(root);
+    let mut m = json!({"version":1,"pythonPaths":["src","test_price.py"],"fixtures":{}});
+    let pin = digest(text);
+    let r = run_with(
+        root,
+        &id,
+        &m.to_string(),
+        true,
+        1,
+        &[
+            "--diagnose",
+            "--diagnose-inputs",
+            "--probe-fixture",
+            &format!("src/versions.env={pin}"),
+        ],
+    )
+    .0;
+    assert_eq!(
+        r["tests"][0]["diagnostics"]["missingInputs"],
+        json!([{"path":"src/versions.env","kind":"unsupported","count":1}])
+    );
+    assert_eq!(r["fixtureProbe"]["changes"][0]["nowPassing"], 1);
+    m["fixtures"] = json!({"src/versions.env":pin});
+    let pinned = run(root, &id, &m.to_string(), true, 0).0;
+    assert_eq!(pinned["fixtures"], m["fixtures"]);
+    assert_eq!(pinned["tests"][0]["first"], pinned["tests"][0]["second"]);
+}

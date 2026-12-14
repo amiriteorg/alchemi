@@ -47,7 +47,57 @@ pub(super) fn data_path(path: &str, manifest: bool) -> bool {
         && (matches!(ext, Some("txt" | "json" | "csv" | "order"))
             || (manifest
                 && (matches!(ext, Some("svg" | "yaml" | "yml" | "md" | "toml" | "conf"))
+                    || version_file(path)
                     || path.rsplit('/').next() == Some("VERSION"))))
+}
+
+pub(super) fn version_file(path: &str) -> bool {
+    path.rsplit('/').next() == Some("versions.env")
+}
+
+// This is a data format. Never source the file or populate the process environment.
+pub(super) fn version_data(text: &str) -> bool {
+    if text.len() > 8192 || !text.bytes().all(|b| matches!(b, b'\n' | b' '..=b'~')) {
+        return false;
+    }
+    let mut keys = std::collections::BTreeSet::new();
+    for line in text.split('\n') {
+        let line = line.trim_matches(' ');
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let entry = line
+            .split_once(" #")
+            .map_or(line, |(entry, _)| entry.trim_end());
+        let Some((key, value)) = entry.split_once('=') else {
+            return false;
+        };
+        let Some(name) = key.strip_suffix("_VERSION") else {
+            return false;
+        };
+        if !name.starts_with(|c: char| c.is_ascii_uppercase())
+            || !name
+                .bytes()
+                .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+            || !keys.insert(key)
+            || !tool_version(value)
+        {
+            return false;
+        }
+    }
+    !keys.is_empty()
+}
+
+fn tool_version(value: &str) -> bool {
+    let numeric =
+        |part: &str| (1..=6).contains(&part.len()) && part.bytes().all(|b| b.is_ascii_digit());
+    let value = value.strip_prefix('v').unwrap_or(value);
+    let version = match value.split_once("rc") {
+        Some((version, candidate)) if numeric(candidate) => version,
+        Some(_) => return false,
+        None => value,
+    };
+    version.split('.').count() == 3 && version.split('.').all(numeric)
 }
 
 fn tool_path(path: &str) -> bool {
@@ -141,6 +191,52 @@ impl Manifest {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn version_files_require_literal_numeric_pins() {
+        let valid = "  # packages\n APP_V2_VERSION=0.1.234567   # pinned\n";
+        assert!(version_data(valid));
+        assert!(version_data("APP_VERSION=v1.20.0\nSDK_VERSION=1.2.3rc4"));
+
+        assert!(version_data(&format!("{valid:8192}")));
+        assert!(!version_data(&format!("{valid:8193}")));
+        assert!(data_path("pkg/versions.env", true));
+        assert!(!data_path("versions.env", false));
+        for path in [
+            ".env",
+            ".private/versions.env",
+            "myversions.env",
+            "other.env",
+            "Versions.env",
+        ] {
+            assert!(!data_path(path, true));
+        }
+        for bad in [
+            "",
+            "# only",
+            "A=1.2.3",
+            "export A_VERSION=1.2.3",
+            "A_VERSION=1.2.3\nA_VERSION=1.2.3",
+            "_VERSION=1.2.3",
+            "a_VERSION=1.2.3",
+            "A_VERSION=1.2.3#text",
+            "A_VERSION=1.2.3; exit",
+            "A_VERSION=$(id)",
+            "A_VERSION=1.2.3\nOTHER=value",
+            "A_VERSION=1.2.3\r\n",
+            "A_VERSION=1.2.",
+            "A_VERSION=1.2.1234567",
+            "A_VERSION=1.2.3.4",
+            "A_VERSION=vv1.2.3",
+            "A_VERSION=1.2.3rc",
+            "A_VERSION=1.2.3rc1rc2",
+            "A_VERSION=1.2.3rc1; exit",
+            "A_VERSION=1.2.3\n# \0",
+        ] {
+            assert!(!version_data(bad), "{bad:?}");
+        }
+    }
+
     #[test]
     fn packaged_inputs_require_exact_names_and_roles() {
         for name in ["hooks/pre-commit", "kit/hooks/pre-push"] {

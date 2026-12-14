@@ -2157,6 +2157,14 @@ Use either this option or `--fixture`. Both require `--head`.
 Never accept a candidate's own manifest as approval or supply secrets.
 See [manifest validation and evidence](docs/decisions/0095-test-input-manifests.md).
 
+If setup needs a committed `versions.env`, review the entire file,
+including comments. Pin its SHA-256 in `fixtures` or try it first with
+`--probe-fixture path/to/versions.env=SHA256`. Alchemi accepts only
+[plain numeric versions](docs/decisions/0138-version-pins.md) such as
+`TOOL_VERSION=1.2.3` in a regular non-executable file up to 8 KiB.
+It never loads environment variables. A missing file still shows up as
+`unsupported` because diagnostics only inspect the name.
+
 #### Include shell sources that tests inspect
 
 Some Python tests read a shell script to check that its settings agree

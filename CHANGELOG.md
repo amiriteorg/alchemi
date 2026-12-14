@@ -2,6 +2,9 @@
 
 ## 0.1.0 (unreleased)
 
+- Selected Python tests can use an explicitly pinned `versions.env`
+  fixture with numeric tool versions. Alchemi treats it as plain data.
+
 - `alchemi test-input-impact` compares current Python tests with two
   reviewed versions of a single fixture or shell helper. It keeps
   existing approvals intact and reports which failures changed.

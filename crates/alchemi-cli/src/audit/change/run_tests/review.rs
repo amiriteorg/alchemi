@@ -1,6 +1,6 @@
 //! Static comparison of the non-Python inputs from an operator-pinned report.
 use super::{
-    Manifest, base, check_script, fixture_limit, fixtures, inspect, python, sources, trace,
+    Manifest, base, check_input, fixture_limit, fixtures, inspect, python, sources, trace,
     valid_mode,
 };
 use alchemi_core::strengthen::digest;
@@ -247,7 +247,7 @@ pub fn run(args: Args) -> Result<ExitCode> {
                 counts.matched += 1;
                 continue;
             }
-            Some(text) if !text.contains('\0') && check_script(manifest, path, text).is_ok() => {
+            Some(text) if !text.contains('\0') && check_input(manifest, path, text).is_ok() => {
                 counts.changed += 1;
                 "changed"
             }

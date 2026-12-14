@@ -157,7 +157,7 @@ fn fixtures(
         "fixture missing or digest mismatch"
     );
     for (name, text) in &files {
-        check_script(manifest, name, text)?;
+        check_input(manifest, name, text)?;
     }
     Ok(files)
 }
@@ -181,8 +181,11 @@ fn valid_mode(manifest: Option<&Manifest>, path: &str, mode: &str) -> bool {
     }
 }
 
-fn check_script(manifest: Option<&Manifest>, name: &str, text: &str) -> Result<()> {
+fn check_input(manifest: Option<&Manifest>, name: &str, text: &str) -> Result<()> {
     if let Some(m) = manifest {
+        if manifest::version_file(name) {
+            ensure!(manifest::version_data(text), "invalid version data");
+        }
         if m.shell_sources.contains_key(name) && manifest::packaged_hook(name) {
             ensure!(
                 manifest::shell_header(text),

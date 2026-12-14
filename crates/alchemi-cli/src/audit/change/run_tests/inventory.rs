@@ -34,6 +34,9 @@ impl Inventory {
                 "shellSource"
             } else if executable {
                 "executable"
+            } else if manifest::version_file(path) {
+                // Preserve exact replay. A filename alone cannot establish numeric contents.
+                "unsupported"
             } else if manifest::data_path(path, true) {
                 "fixture"
             } else {
