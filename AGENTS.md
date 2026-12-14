@@ -53,6 +53,9 @@ MIT OR Apache-2.0. Reviewers, work tracker, supported platform matrix and privac
   Run `cargo test --locked -p alchemi-cli --test swift_build`, `make check-macos-vm` with
   the trusted test binary and `make check-swift-build` on a provisioned Mac. Keep project
   builds in the disposable VM. Never send compiler prose or declaration names to the host.
+- [ADR 0070](docs/decisions/0070-agent-contract-results.md) covers the optional
+  scheduled results in the MCP inbox. Run the 0067 suites. Match the brief
+  commit, keep report prose private and preserve the static comparison.
 - [ADR 0069](docs/decisions/0069-scheduled-contracts.md) covers the separate
   operator job for one public project. Run the 0064 suites. Pin the ID,
   contract and image. Keep the static worker free of Docker access and

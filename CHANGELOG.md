@@ -2,6 +2,10 @@
 
 ## 0.1.0 (unreleased)
 
+- Show scheduled test results in the MCP inbox for the exact reviewed
+  commit. Distinguish case failures from project check failures and
+  withhold stale results without losing static feedback.
+
 - Run isolated acceptance checks on the exact public commit reviewed
   by Autopilot. Use `alchemi-inbox --tests` for repeated failures and
   passing checks, separately from suggested fixes.

@@ -28,7 +28,7 @@ type Brief = z.infer<typeof source>;
 
 // Only operator files outside the checkout. Read one bounded descriptor even
 // if the scheduler rotates its latest symlink during the request.
-export function readBrief(root:string, file:string, repo:string):Brief {
+function readExternal(root:string, file:string):unknown {
   if (!lstatSync(file).isFile()) throw Error("Expected a regular file");
   const path = realpathSync(file);
   const rel = relative(realpathSync(root), path);
@@ -40,22 +40,69 @@ export function readBrief(root:string, file:string, repo:string):Brief {
     const bytes = Buffer.alloc(info.size);
     if (readSync(fd,bytes,0,bytes.length,0)!==bytes.length || fstatSync(fd).size!==info.size)
       throw Error("Incomplete brief");
-    const b = source.parse(JSON.parse(bytes.toString("utf8")));
-    const inventory=b.tasks.filter(t=>t.scope==="inventory");
-    const delta=b.tasks.length-inventory.length;
-    if (b.repository.toLowerCase()!==repo.toLowerCase() || b.blockers>b.findings ||
-        inventory.length>b.findings || inventory.filter(t=>t.priority==="blocker").length>b.blockers ||
-        (b.verdict==="no-new-findings" && (b.findings || b.behavior==="failed")) ||
-        (b.blockers && b.verdict!=="blocked" && b.verdict!=="incomplete") ||
-        (b.comparison==="unchanged" && (b.base!==b.head || b.newFindings)) ||
-        (delta && (!b.base || !b.comparison || delta>(b.newFindings??0)))) throw Error("Inconsistent brief");
-    return b;
+    return JSON.parse(bytes.toString("utf8"));
   } finally { closeSync(fd); }
+}
+
+export function readBrief(root:string, file:string, repo:string):Brief {
+  const b = source.parse(readExternal(root,file));
+  const inventory=b.tasks.filter(t=>t.scope==="inventory");
+  const delta=b.tasks.length-inventory.length;
+  if (b.repository.toLowerCase()!==repo.toLowerCase() || b.blockers>b.findings ||
+      inventory.length>b.findings || inventory.filter(t=>t.priority==="blocker").length>b.blockers ||
+      (b.verdict==="no-new-findings" && (b.findings || b.behavior==="failed")) ||
+      (b.blockers && b.verdict!=="blocked" && b.verdict!=="incomplete") ||
+      (b.comparison==="unchanged" && (b.base!==b.head || b.newFindings)) ||
+      (delta && (!b.base || !b.comparison || delta>(b.newFindings??0)))) throw Error("Inconsistent brief");
+  return b;
+}
+
+const digest=z.string().regex(/^[a-f0-9]{64}$/);
+const labels=z.array(z.string().regex(/^[a-zA-Z0-9_. -]{1,128}$/)).max(12);
+const record=z.strictObject({
+  version:z.literal(1),kind:z.literal("contract"),repository:projectName,id:count.positive(),head:sha,
+  generatedAt:z.iso.datetime(),reviewedAt:z.iso.datetime(),contractSha256:digest,
+  image:z.string().regex(/^sha256:[a-f0-9]{64}$/),behavior:z.enum(["passed","failed"]),
+  total:count.positive(),failed:count,failures:labels,passed:labels,
+  checkoutChecked:z.boolean().optional(),warnings:z.array(z.string()).optional(),
+});
+const scheduled=z.strictObject({
+  ...record.pick({head:true,generatedAt:true,reviewedAt:true,contractSha256:true,image:true,
+    behavior:true,total:true,failed:true}).shape,
+  failedCases:labels,failedProjectChecks:labels,passed:labels,
+  unlistedFailures:count,unlistedPasses:count,nextSteps:z.array(z.string()).max(3),
+});
+
+// Keep project script exits separate from assertion failures. Only known
+// label formats survive, never advice, commands or exporter warnings.
+const caseName=/^[a-z0-9_.-]+ (?:case [1-9]\d*(?: inputs)?|journey [1-9]\d*|api [1-9]\d* step [1-9]\d*)$/i;
+const projectCheck=/^project (?:build|test|typecheck)$/;
+function readScheduled(root:string,file:string,b:Brief) {
+  const c=record.parse(readExternal(root,file));
+  const {head,generatedAt,reviewedAt,contractSha256,image,behavior,total,failed}=c;
+  if (c.repository.toLowerCase()!==b.repository.toLowerCase() || head!==b.head ||
+      failed>total || (failed>0)!==(behavior==="failed") ||
+      c.failures.length!==Math.min(12,failed) || c.passed.length!==Math.min(12,total-failed) ||
+      Date.parse(reviewedAt)>Date.parse(generatedAt)) throw Error("Inconsistent test record");
+  const named=[...c.failures,...c.passed].filter(k=>caseName.test(k)||projectCheck.test(k));
+  if (new Set(named).size!==named.length) throw Error("Duplicate outcome");
+  const failedCases=c.failures.filter(k=>caseName.test(k));
+  const failedProjectChecks=c.failures.filter(k=>projectCheck.test(k));
+  const passed=c.passed.filter(k=>caseName.test(k)||projectCheck.test(k));
+  const unlistedFailures=failed-failedCases.length-failedProjectChecks.length;
+  const nextSteps=[];
+  if (failedProjectChecks.length) nextSteps.push("Check the sandbox toolchain and dependencies. Reproduce the project check in isolation before attributing the failure to source code.");
+  if (failedCases.length) nextSteps.push("Reproduce the failed cases with the pinned contract and image. Keep the expected answers fixed and rerun both attempts after the change.");
+  if (unlistedFailures) nextSteps.push("Repeat the pinned nightly review to inspect unlisted failures.");
+  return scheduled.parse({head,generatedAt,reviewedAt,contractSha256,image,behavior,total,failed,
+    failedCases,failedProjectChecks,passed,unlistedFailures,unlistedPasses:total-failed-passed.length,nextSteps});
 }
 
 export const inboxReport = z.strictObject({
   repository:projectName, reviewedCommit:sha, previousCommit:sha.nullable(), generatedAt:z.iso.datetime(),
-  warnings:z.array(z.enum(["stale","clock-skew","incomplete-brief","working-changes","incomplete-review"])),
+  warnings:z.array(z.enum(["stale","clock-skew","incomplete-brief","working-changes","incomplete-review",
+    "tests-unavailable","tests-stale"])),
+  scheduled:scheduled.optional(),
   autopilot:z.strictObject({
     verdict, findings:count, blockers:count, comparison:comparison.optional(),
     newFindings:count.optional(), tasks:z.array(task).max(12),
@@ -68,7 +115,7 @@ export const inboxReport = z.strictObject({
   behavior:z.literal("unverified"), verifiedPatch:z.literal(false),
 });
 
-export function summarize(b:Brief, r:z.infer<typeof reviewReport>) {
+export function summarize(b:Brief, r:z.infer<typeof reviewReport>, tests?:{root:string,file:string}) {
   const warnings:string[] = [];
   const age = Date.now()-Date.parse(b.generatedAt);
   if (age>7200000) warnings.push("stale");
@@ -76,7 +123,19 @@ export function summarize(b:Brief, r:z.infer<typeof reviewReport>) {
   if (b.verdict==="incomplete" || b.comparison==="incomplete") warnings.push("incomplete-brief");
   if (r.impact.changed.length) warnings.push("working-changes");
   if (r.verdict==="incomplete") warnings.push("incomplete-review");
+  let results;
+  if (tests) {
+    try {
+      const c=readScheduled(tests.root,tests.file,b);
+      if ([c.generatedAt,c.reviewedAt].some(t=>{
+        const age=Date.now()-Date.parse(t);
+        return age>7200000 || age< -60000;
+      })) warnings.push("tests-stale");
+      else results=c;
+    } catch { warnings.push("tests-unavailable"); }
+  }
   return inboxReport.parse({
+    scheduled:results,
     repository:b.repository, reviewedCommit:b.head, previousCommit:b.base, generatedAt:b.generatedAt,
     warnings, behavior:"unverified", verifiedPatch:false,
     // Rebuild every suggestion from fixed local text. Never relay input prose.
