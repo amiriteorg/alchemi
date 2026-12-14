@@ -2,6 +2,7 @@
 pub mod api;
 pub mod app_store;
 pub mod audit;
+pub mod bisect;
 pub mod challenge;
 pub mod compare;
 pub mod dependency;

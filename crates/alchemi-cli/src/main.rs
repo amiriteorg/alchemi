@@ -56,6 +56,8 @@ enum Command {
         #[arg(long)]
         dry_run: bool,
     },
+    /// Locate the first reproducible regression in local Git history.
+    Bisect(audit::change::bisect::Args),
     /// Review committed changes or a full nightly snapshot and write a CI bundle.
     Ci(audit::change::ci::Args),
     /// Review local changes against a Git commit with built-in checks and optional isolated audits.
@@ -131,6 +133,7 @@ fn run() -> Result<ExitCode> {
             init::run(&path, dry_run)?;
             Ok(ExitCode::SUCCESS)
         }
+        Command::Bisect(args) => audit::change::bisect::run(args),
         Command::Ci(args) => audit::change::ci::run(args),
         Command::Review(args) => audit::change::run(args),
         Command::Audit(args) => audit::run(*args),

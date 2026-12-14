@@ -160,6 +160,12 @@ check-suggestions: build-mcp
 	"$(CARGO)" test --locked -p alchemi-cli --test suggestions -- --ignored --test-threads=1
 	node --test packages/alchemi-mcp/test/suggestions.mjs
 
+.PHONY: check-bisect
+check-bisect: build-mcp
+	"$(CARGO)" test --locked -p alchemi-core bisect
+	"$(CARGO)" test --locked -p alchemi-cli --test bisect -- --include-ignored --test-threads=1
+	node --test packages/alchemi-mcp/test/bisect.mjs
+
 .PHONY: check-review
 check-review: build-mcp
 	"$(CARGO)" test --locked -p alchemi-cli --test review -- --include-ignored --test-threads=1
