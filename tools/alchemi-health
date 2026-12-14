@@ -1,0 +1,120 @@
+#!/usr/bin/env python3
+"""Export one project's retained static scan counts for alchemi_repo_health."""
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import stat
+import sys
+
+SCAN = re.compile(r"scan-([0-9]{13})-[a-f0-9-]{36}")
+SHA = re.compile(r"(?!0{40}$)[a-f0-9]{40}")
+LIMIT = 1024 * 1024
+
+
+def require(ok):
+    if not ok:
+        raise ValueError()
+
+
+def read(path, limit=65536):
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as stream:
+        info = os.fstat(fd)
+        require(stat.S_ISREG(info.st_mode) and 0 < info.st_size <= limit)
+        data = stream.read(limit + 1)
+        require(len(data) == info.st_size)
+        return json.loads(data)
+
+
+def number(n):
+    require(type(n) is int and 0 <= n <= 10_000_000)
+    return n
+
+
+def counts(row):
+    require(row["behavior"] == "unverified" and type(row["rules"]) is list and len(row["rules"]) <= 256)
+    findings, blockers = number(row["findings"]), number(row["blockers"])
+    require(row["verdict"] == ("blocked" if blockers else "review" if findings else "no-new-findings"))
+    rules = []
+    for entry in row["rules"]:
+        key = entry["rule"]
+        require(re.fullmatch(r"[a-zA-Z0-9._-]{1,128}", key))
+        total, blocked = number(entry["findings"]), number(entry["blockers"])
+        require(total and blocked <= total)
+        rules.append([key, total, blocked])
+    require(len({x[0] for x in rules}) == len(rules))
+    require(sum(x[1] for x in rules) == findings and sum(x[2] for x in rules) == blockers)
+    return dict(findings=findings, blockers=blockers, rules=sorted(rules))
+
+
+def sample(folder, owner, name, repo_id):
+    require(stat.S_ISDIR(folder.lstat().st_mode))
+    summary = read(folder / "summary.json", 16 * LIMIT)
+    require(summary["version"] == 1 and (summary.get("org") or summary.get("user")).lower() == owner)
+    rows = [r for r in summary["repositories"] if r.get("id") == repo_id or r["name"].lower() == name]
+    require(len(rows) == 1)
+    row = rows[0]
+    require(type(row["id"]) is int and row["id"] == repo_id and row["name"].lower() == name)
+    require(not row.get("error") and SHA.fullmatch(row["head"]) and number(row["inputs"]))
+    record = dict(head=row["head"], inputs=row["inputs"], **counts(row))
+    change = row.get("changes")
+    if change:
+        require(change["verdict"] != "incomplete" and SHA.fullmatch(row["base"]))
+        record["base"] = row["base"]
+        if change["verdict"] == "unchanged":
+            require(row["base"] == row["head"])
+        else:
+            require(row["base"] != row["head"])
+            record["delta"] = counts(change)
+    return record
+
+
+def export(root, owner, name, repo_id):
+    status = read(root / "status.json")
+    latest = os.readlink(root / "latest")
+    require(status["state"] in ("clean", "attention", "incomplete") and
+            SCAN.fullmatch(latest) and latest == status["report"])
+    scans = sorted(p.name for p in root.iterdir() if SCAN.fullmatch(p.name) and p.name <= latest)[-24:]
+    require(scans and scans[-1] == latest)
+    history = []
+    for scan in scans:
+        at = int(SCAN.fullmatch(scan)[1])
+        try:
+            row = sample(root / scan, owner, name, repo_id)
+        except (OSError, KeyError, TypeError, ValueError, AttributeError, RecursionError):
+            if scan == latest:
+                raise
+            row = dict(gap=True)
+        history.append(dict(at=at, **row))
+    agents = root / latest / "agents"
+    require(stat.S_ISDIR(agents.lstat().st_mode))
+    brief = read(agents / (name + ".json"))
+    repo = owner + "/" + name
+    require(brief["repository"].lower() == repo and brief["head"] == row["head"] and
+            re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z", brief["generatedAt"]))
+    require(read(root / "status.json") == status and os.readlink(root / "latest") == latest)
+    return dict(version=1, repository=repo, id=repo_id, briefAt=brief["generatedAt"], scans=history)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("--repo", required=True, help="GitHub OWNER/NAME")
+    parser.add_argument("--id", type=int, required=True, help="Pinned numeric GitHub repository ID")
+    parser.add_argument("--directory", type=Path, help="Owner report directory")
+    args = parser.parse_args()
+    require(re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9-]{0,38}/[a-zA-Z0-9_.-]{1,100}", args.repo))
+    owner, name = args.repo.lower().split("/")
+    require(name.strip(".") and 0 < args.id < 2**53)
+    root = args.directory or Path.home() / ".local/share/alchemi" / owner
+    payload = json.dumps(export(root, owner, name, args.id), separators=(",", ":")) + "\n"
+    require(len(payload) <= LIMIT)
+    sys.stdout.write(payload)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, KeyError, TypeError, ValueError, AttributeError, RecursionError):
+        sys.exit("Cannot export current history. Check scan status, project identity and complete reports.")

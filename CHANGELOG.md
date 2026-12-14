@@ -2,6 +2,11 @@
 
 ## 0.1.0 (unreleased)
 
+- `alchemi_repo_health` shows recurring findings across distinct commits
+  and flags changed measurements on the same revision. Export private
+  Autopilot history with `tools/alchemi-health`. Optional confirmed defect
+  labels supply escape rate, rule coverage and recurring AI mistakes.
+
 - Rust build reports can identify an out-of-memory kill during compilation.
   Agents receive guidance when two independent builds confirm the same limit.
   The tests stay unverified.
