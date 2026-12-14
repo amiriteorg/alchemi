@@ -81,7 +81,12 @@ outside these guarantees.
 Run `actionlint`, `zizmor --offline .github/workflows/check.yml`,
 `./.agents/bin/eng audit-actions`, `make check`, `make check-package`
 and the full Invincible profile. Confirm the job on the actual PR revision.
-The hosted job does not run ignored Docker suites, MCP integration tests or
+The job also exercises simulated CI and organization review fixtures and
+[Arena](0065-arena-repairs.md). For Arena it pulls digest-pinned Node and
+Python images and uses the disposable runner's Docker daemon for embedded
+projects. Treat proposed job code as having full control of that runner.
+Use no persistent host, shared daemon, secrets or privileged checkout.
+The hosted job does not run the broader ignored Docker suites, MCP integration tests or
 the full Invincible scanner profile. Run the relevant suites separately.
 
 Revert the change through a reviewed PR if it must be withdrawn. Coordinate

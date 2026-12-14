@@ -12,8 +12,8 @@
 * { box-sizing: border-box }
 [hidden] { display: none !important }
 body, h1, h2, h3, p, pre { margin: 0 }
-body { background: linear-gradient(172deg, #1a1e22, transparent 22%), #101215 }
-.wrap { margin-inline: auto; width: min(1160px, 88%) }
+body { background: radial-gradient(ellipse at 50% 0%, #1c2025, transparent 64%) }
+.wrap { margin-inline: auto; width: min(1040px, 88%) }
 a { color: inherit; text-decoration: none }
 button { font: inherit; cursor: pointer; color: inherit; background: none; border: 0 }
 button, a { transition: color .18s, background-color .18s, border-color .18s }
@@ -21,77 +21,43 @@ a:hover, button:hover { color: var(--gold) }
 :focus-visible { outline: 3px solid var(--ice); outline-offset: 4px }
 .skip { position: absolute; z-index: 4; left: 10px; top: -90px; padding: 10px; background: #101215 }
 .skip:focus { top: 10px }
-header, footer, nav, .brand, .actions, .button, .file, .integrations {
+header, footer, nav, .brand, .file {
   display: flex; align-items: center; justify-content: space-between;
 }
-header, footer { min-height: 88px; font-size: .88rem; font-weight: 500 }
-header { position: relative; z-index: 1; border-bottom: 1px solid var(--line) }
-.brand { font-size: 1.48rem; font-weight: 580; letter-spacing: -.028em; gap: 3px }
+header, footer { min-height: 80px; font-size: .88rem; font-weight: 500 }
+header { border-bottom: 1px solid var(--line) }
+.brand { font-size: 1.3rem; font-weight: 550; letter-spacing: -.04em; gap: 3px }
 .brand img { margin-left: -10px }
-nav { gap: clamp(20px, 3vw, 46px); color: #d3d9df }
-nav a, footer a, .integrations a, article a, .shell button { padding-block: 11px }
-nav span { color: var(--muted) }
-.actions { justify-content: flex-start; gap: 14px; flex-wrap: wrap; margin-top: 32px }
-.button {
-  display: inline-flex; gap: 18px; font-size: .91rem; font-weight: 540;
-  min-height: 52px; border: 1px solid #ffffff3b; border-radius: 30px; padding: 0 23px;
-  background: linear-gradient(#ffffff12,#ffffff04), #ffffff05;
-  box-shadow: inset 0 1px 0 #ffffff17, 0 3px 12px #0001;
+nav { justify-content: flex-start; gap: clamp(16px, 2.4vw, 32px); font-size: .9rem; font-weight: 500 }
+nav a, footer a, article a, .shell button { padding-block: 11px }
+.intro {
+  max-width: 540px; margin-inline: auto; text-align: center;
+  padding-block: clamp(24px, 5svh, 80px) 28px;
 }
-.button span { font-size: 1.2em; line-height: 1 }
-.repo { gap: 10px; min-height: 44px; padding: 0 17px; font-size: .85rem }
-.button:hover { background-color: #ffffff18; border-color: #ffffff70; color: white }
-.primary { background: linear-gradient(158deg, white, #dce5eb); color: #11161a; font-weight: 600 }
-.primary:hover { background: var(--gold); color: #11161a }
-.hero {
-  position: relative; isolation: isolate; overflow: hidden;
-  background: radial-gradient(ellipse 42% 72% at 73% 48%, #5b676e55, transparent 90%);
+.intro img {
+  display: block; width: clamp(164px, 29svh, 280px); height: auto;
+  margin: 0 auto -12px;
 }
-.hero::before {
-  content: ""; position: absolute; inset: 0; z-index: -1;
-  background: url(waves.svg) center bottom / 100% 100% no-repeat;
-  mask-image: linear-gradient(110deg, #0003 0%, #0001 32%, #0008 58%, black);
-}
-.split { display: grid; grid-template-columns: 1.1fr 1fr; align-items: center; padding-block: clamp(58px,6vw,102px) }
-.label, .file, code, b { font-family: "SFMono-Regular", Menlo, Consolas, monospace }
-.label { color: var(--gold); font-size: .705rem; letter-spacing: .13em; text-transform: uppercase; font-weight: 500 }
-i { display: inline-block; width: 7px; height: 7px; vertical-align: 1px; border-radius: 50%; background: var(--gold); margin-right: 7px; box-shadow: 0 0 13px #edcf87ac }
-h1, h2 { font-weight: 500; letter-spacing: -.025em; text-wrap: balance }
-h1 { margin: 25px 0; font-size: clamp(4.5rem,7.95vw,7.05rem); line-height: 1.01 }
-em { font-family: "Iowan Old Style", "Times New Roman", serif; font-weight: 400; letter-spacing: -.025em; color: var(--gold) }
-@supports (background-clip: text) {
-  h1 em { background: linear-gradient(160deg,#fff4d8 10%,#ebcf95 45%,#ffedcb 75%,#c9a767); background-clip: text; color: transparent }
-}
+.intro h1 { font-size: clamp(3.2rem, 8svh, 4.5rem); margin-bottom: 16px }
+.intro .lead { margin-inline: auto; text-wrap: balance }
+.intro .shell { text-align: left }
+.intro nav { justify-content: center }
+.file, code, b { font-family: "SFMono-Regular", Menlo, Consolas, monospace }
+h1, h2 { font-weight: 500; letter-spacing: -.045em; text-wrap: balance }
+h1 { margin-bottom: 22px; font-size: clamp(4.5rem, 7.6vw, 6.3rem); line-height: 1 }
 p { color: var(--muted); max-width: 64ch }
-.lead { font-size: clamp(1.05rem,1.42vw,1.21rem); max-width: 43ch; line-height: 1.55; letter-spacing: 0 }
-.art { width: 100%; aspect-ratio: 1; position: relative; display: grid; place-items: center }
-.art img {
-  position: absolute;
-  left: 50%;
-  top: 50%;
-  width: 107%;
-  height: auto;
-  /* Center the visible mark at (599.5, 586.5) in the 1200px square asset. */
-  transform: translate(-49.95833%, -48.875%);
-  filter: drop-shadow(0 22px 18px #0007) drop-shadow(0 0 34px #c5eeff22);
-}
-.dial, .dial::before, .dial::after { position: absolute; border-radius: 50%; content: "" }
-.dial {
-  inset: 5%; border: 1px solid #dceeff36;
-  background: radial-gradient(circle at 54% 60%,#bacbd815 0%,#1012154d 62%,#cae5fe10);
-  box-shadow: inset 0 1px 28px #dceeff09,0 0 65px #fff1;
-}
-.dial::before { inset: -5%; background: repeating-conic-gradient(#e1efff73 0deg .24deg, transparent .24deg 2deg); mask-image: radial-gradient(closest-side, transparent 98%, black 98%) }
-.dial::after { inset: 5%; border: 1px solid var(--line); box-shadow: 0 -1px 0 #fff2 }
-.integrations {
-  gap: 18px; border-block: 1px solid var(--line); padding-block: 26px; flex-wrap: wrap;
-  color: #c9cfd6; font-size: 1.03rem; font-weight: 550; letter-spacing: -.025em;
-}
-.integrations .label { color: #a4afb9 }
+.lead { font-size: clamp(1.02rem,1.3vw,1.14rem); max-width: 43ch; line-height: 1.55 }
+.note { font-size: .8rem; margin-bottom: 12px }
+.intro pre { font-size: clamp(.74rem,1vw,.86rem); padding: 18px; line-height: 1.75 }
+.intro .file { min-height: 44px; padding: 0 18px }
+details { padding-bottom: 36px }
+summary { max-width: 540px; margin-inline: auto; border-top: 1px solid var(--line) }
+summary { text-align: center; cursor: pointer; color: var(--muted); font-size: .9rem; padding-block: 16px }
+summary:hover { color: white }
 .block { padding-block: clamp(60px,8vw,114px) }
 h2 { font-size: clamp(2.2rem,4.1vw,3.8rem); margin: 12px 0 16px; line-height: 1.09 }
 h3 { font-weight: 550; font-size: 1.24rem; letter-spacing: -.03em; line-height: 1.3; margin-bottom: 9px }
-.viewer { display: flex; align-items: flex-start; gap: 5%; margin-top: 42px }
+.viewer { display: flex; align-items: flex-start; gap: 5%; margin-top: 12px }
 .options { width: 27%; display: grid; gap: 6px }
 .options button { display: flex; align-items: center; justify-content: space-between; text-align: left; border: 1px solid transparent; padding: 15px; border-radius: 12px; color: var(--muted) }
 .options button[aria-pressed=true] { border-color: var(--line); background: linear-gradient(120deg,#ffffff12,#ffffff04); color: white }
@@ -99,7 +65,7 @@ h3 { font-weight: 550; font-size: 1.24rem; letter-spacing: -.03em; line-height: 
 .options button:hover { color: white }
 .reports { flex: 1; display: grid; gap: 20px; min-width: 0 }
 article, .shell, .calculator {
-  border-radius: 20px; overflow: hidden; background: linear-gradient(120deg, #20252b, #15191d);
+  border-radius: 12px; overflow: hidden; background: linear-gradient(120deg, #20252b, #15191d);
   border: 1px solid #ffffff26; box-shadow: inset 0 1px #ffffff12, 0 15px 40px #0002;
 }
 article { padding: 0 28px 14px; min-height: 285px }
@@ -108,56 +74,38 @@ b { color: var(--gold); font-size: .75rem; font-weight: normal; letter-spacing: 
 pre { background: #0e1013; font-size: .86rem; padding: 21px 24px; white-space: pre-wrap; overflow-wrap: anywhere; color: #e4e9ef }
 mark { color: #ffe5b1; background: #c9964145; border-bottom: 1px solid var(--gold) }
 article pre { border-radius: 10px; margin: 0 0 25px }
-article a, .shell button, .text-link, .guide-body a { display: inline-block; color: var(--ice); font-size: .91rem }
-#start, footer { border-top: 1px solid var(--line) }
+article a, .shell button, .guide-body a { display: inline-block; color: var(--ice); font-size: .91rem }
+footer { border-top: 1px solid var(--line) }
 .shell { margin: 28px 0 16px }
 .shell .file { padding: 0 23px }
 .shell button { font-size: .8rem; margin-right: -6px }
 li code, p code { color: #f2f5f7; font-size: .9em; overflow-wrap: anywhere }
-.links { display: grid; grid-template-columns: repeat(3,1fr); gap: 5%; margin-top: 58px }
-.links a { padding-block: 25px; border-top: 1px solid var(--line) }
-.links p { font-size: .94rem }
 footer { color: var(--muted) }
 @media (max-width: 930px) {
   .wrap { width: 91% }
-  .split { grid-template-columns: 1.16fr 1fr }
-  .button { padding-inline: 16px; gap: 10px }
-  .integrations { gap: 10px; font-size: .93rem }
-  .links { gap: 3% }
 }
 @media (max-width: 760px) {
-  header { min-height: 74px }
-  nav a:not(:first-child) { display: none }
-  nav { margin-left: auto; margin-right: 18px }
-  .split { display: flex; flex-direction: column; padding-block: 36px 46px; text-align: center }
-  .hero { background: radial-gradient(ellipse 70% 40% at 50% 20%,#65778455,transparent) }
-  .hero::before { background-size: auto 55%; background-position: center top; mask-image: linear-gradient(black,transparent 55%) }
-  .art { order: -1; width: min(66vw,295px); margin-bottom: 29px }
-  .actions { justify-content: center; gap: 10px; margin-top: 22px }
-  h1 { font-size: clamp(3.2rem,15.2vw,5.25rem); margin: 16px 0 }
-  .lead { font-size: 1rem; margin-inline: auto }
-  .integrations { justify-content: center; gap: 0 15px; font-size: .83rem; padding-block: 17px }
-  .integrations .label { flex-basis: 100%; text-align: center; margin-bottom: 6px }
+  header { min-height: 68px }
+  .intro img { width: min(45vw, 190px); margin-bottom: -6px }
+  .lead { font-size: 1rem }
+  .intro .shell { margin: 20px 0 10px }
   .viewer { display: grid; grid-template-columns: 100%; margin-top: 24px; gap: 14px }
   .options { display: flex; flex-wrap: wrap; width: 100% }
   .options button { padding: 10px 8px; font-size: .84rem; min-height: 44px }
   .options button[aria-pressed=true]::after { display: none }
   article { padding-inline: 17px }
   pre { padding: 17px; font-size: .8rem }
-  .links { grid-template-columns: 1fr; margin-top: 35px; gap: 0 }
 }
 @media (max-width: 450px) {
-  .button { padding: 0 13px; font-size: .85rem; min-height: 46px }
-  .repo svg { display: none }
+  nav { font-size: .8rem; gap: 12px }
+  .intro pre { font-size: .74rem; padding: 14px }
   .brand { font-size: 1.26rem }
   .brand img { width: 46px; height: 46px }
-  .label { font-size: .65rem }
   .options button { font-size: .76rem; padding-inline: 6px }
 }
-@media (forced-colors: active) { h1 em { color: CanvasText } }
 @media (prefers-reduced-motion: reduce) { * { transition: none } }
 
-.guide-head { padding-block: 66px; background: radial-gradient(ellipse at 30% 44%, #373c423b, transparent 70%) }
+.guide-head { padding-block: 58px }
 .guide-head h1 { font-size: clamp(3rem,6.6vw,6rem) }
 .guide-head .lead { max-width: 57ch }
 .guide-layout { display: grid; grid-template-columns: 25% minmax(0, 740px); gap: 7%; align-items: start; border-top: 1px solid var(--line) }
@@ -167,10 +115,8 @@ aside a { padding-block: 10px; font-size: .92rem; color: var(--muted) }
 .guide-body section:last-child { border: 0 }
 .guide-body h2 { font-size: clamp(2rem,4vw,3rem) }
 .guide-body p, li { margin-bottom: 17px; color: #c3ccd4; max-width: 100%; line-height: 1.7 }
-.guide-body .label { color: var(--gold); margin-bottom: 10px }
-.guide-body a:not(.button) { font-size: inherit; display: inline; text-decoration: underline; text-underline-offset: 4px }
+.guide-body a { font-size: inherit; display: inline; text-decoration: underline; text-underline-offset: 4px }
 .guide-body a:hover { color: var(--gold) }
-.guide-body .button { display: inline-flex; color: #11161a }
 .guide-body .shell { margin: 20px 0 }
 .guide-body pre { margin-block: 20px; border-radius: 12px }
 .guide-body .shell pre { margin: 0; border-radius: 0 }

@@ -136,7 +136,7 @@ fn run() -> Result<ExitCode> {
         Command::AppStoreCheck(args) => app_store::run(args),
         Command::XcodeTest(args) => xcode_test::run(args),
         Command::Rules(cmd) => rules::run(cmd),
-        Command::Arena(arena::Command::Run { specialists }) => arena::run(specialists),
+        Command::Arena(command) => arena::run(command),
         Command::Inspect(args) => inspect::run(args),
         Command::Index(args) => index::run(args),
         Command::Init { path, dry_run } => {

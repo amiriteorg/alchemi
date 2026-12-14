@@ -8,10 +8,13 @@ const read = file => readFileSync(new URL(file, root), 'utf8');
 const page = file => read('site/public/' + file);
 const home = page('index.html');
 const guide = page('guide.html');
+const firstScan = html => html.match(/<pre><code>([\s\S]+?)<\/code><\/pre>/)[1].replaceAll('<wbr>', '');
+assert.equal(firstScan(home), firstScan(guide));
+assert.equal(firstScan(home).split('\n').at(-1), './target/release/alchemi scan fixtures/checkout');
 const files = readdirSync(new URL('site/public/', root));
 assert.deepEqual(files.sort(), [
   '404.html', '_headers', 'alchemi.webp', 'guide.html', 'index.html',
-  'mark.webp', 'site.js', 'style.css', 'waves.svg',
+  'mark.webp', 'site.js', 'style.css',
 ]);
 
 for (const html of [home, guide, page('404.html')]) {

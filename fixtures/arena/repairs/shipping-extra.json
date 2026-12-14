@@ -1,0 +1,9 @@
+{
+  "id": "EXTRA",
+  "title": "Charge postage below the threshold and waive it above",
+  "cases": [
+    {"module":"src/cart.mjs","export":"total","args":[49],"expect":54},
+    {"module":"src/cart.mjs","export":"total","args":[51],"expect":51},
+    {"module":"src/cart.mjs","export":"total","args":[0],"expect":5}
+  ]
+}

@@ -2371,6 +2371,55 @@ not finish reliably. These scores apply only to the embedded examples.
 The separate [Apple checks](#check-swift-syntax-and-apple-metadata)
 have their own live image tests.
 
+Add `--observations` to include every observed rule, embedded file and
+starting line. Use `arena run --specialists --observations` for the
+eight graph labels. Both modes keep the default output unchanged when
+you omit `--observations`. The [reference run](docs/arena.json) on an
+Apple silicon Mac matched 13 web and 8 graph labels with no extra findings.
+It also verified all three seeded repairs described below.
+
+## Benchmark verified repairs
+
+Can a fix pass a new example it never saw? Arena starts with three
+embedded projects whose tests miss a defect. It generates a fix using
+the original contract, then submits the same patch for a second proof
+with three extra cases. Both proofs require a reproduced failure and
+two passing candidate audits. A deliberately wrong shipping patch must
+pass the original $50 case and fail the additional $49 case.
+
+Use a trusted Alchemi checkout and a local Docker engine. These are the
+multi-platform image pins used in CI. The pulls require network access.
+The benchmark runs the embedded examples in offline containers.
+
+```sh
+make build
+NODE_PIN=node@sha256:0b019592717d952c939500c73f855a8441f7b6d0b9ad4b4cdcaf086c7de477c4
+PYTHON_PIN=python@sha256:b47659d21a60135f52f162f9a9234784dcef99bdbaf6cd57c8486bfd0eddb29d
+docker pull "$NODE_PIN"
+docker pull "$PYTHON_PIN"
+ALCHEMI_SANDBOX_IMAGE=$(docker image inspect --format '{{.Id}}' "$NODE_PIN")
+ALCHEMI_PYTHON_IMAGE=$(docker image inspect --format '{{.Id}}' "$PYTHON_PIN")
+export ALCHEMI_SANDBOX_IMAGE ALCHEMI_PYTHON_IMAGE
+export ALCHEMI_DOCKER_SOCKET=/var/run/docker.sock  # adjust for your local engine
+./target/release/alchemi arena run --repairs \
+  --node-image "$ALCHEMI_SANDBOX_IMAGE" --python-image "$ALCHEMI_PYTHON_IMAGE" \
+  --docker-socket "$ALCHEMI_DOCKER_SOCKET"
+```
+
+Exit **0** means all three generated fixes passed replay. Exit **1** means
+at least one did not. Exit **2** indicates invalid options, incomplete
+evidence or a failed control. Do not score such a run. JSON records image
+IDs, case and patch identities, generation attempts and elapsed milliseconds
+for generation and replay. The separate negative control is excluded from
+case timing. The denominator includes cases without a generated patch.
+
+With Node 22+ and the same environment, run `make check-arena` for the
+[CI thresholds](docs/decisions/0065-arena-repairs.md) and site checks.
+Save all three reports with `node tools/arena.mjs > results.json`. Compare
+corpus IDs before comparing results. These public, synthetic cases measure
+specific behaviors. They make no model calls and do not estimate the cost
+or success rate of reviewing a production pull request.
+
 ## Use with a coding agent
 
 Build the optional stdio MCP server with Node 22 or later, npm, and the Rust prerequisites above.

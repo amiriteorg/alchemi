@@ -1,0 +1,3 @@
+export function postage(subtotal) {
+  return subtotal >= 49 ? 0 : 5;
+}

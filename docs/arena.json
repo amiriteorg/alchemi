@@ -1,0 +1,309 @@
+[
+  {
+    "corpus": "web-seed-v1",
+    "corpusId": "53a753108b66a3f377f97dafc374d50347046dd5c181cfe40468011056081f0b",
+    "differences": [],
+    "falsePositivesPerKloc": 0,
+    "files": 5,
+    "host": {
+      "arch": "aarch64",
+      "os": "macos",
+      "parallelism": 18
+    },
+    "latencyUs": {
+      "p50": 174,
+      "p95": 398,
+      "runs": 21
+    },
+    "lines": 43,
+    "observations": [
+      {
+        "file": "arena/policy.ts",
+        "line": 6,
+        "rule": "alchemi.security.credential-literal"
+      },
+      {
+        "file": "arena/policy.ts",
+        "line": 7,
+        "rule": "alchemi.security.credential-literal"
+      },
+      {
+        "file": "arena/policy.ts",
+        "line": 4,
+        "rule": "alchemi.security.dynamic-code"
+      },
+      {
+        "file": "arena/policy.ts",
+        "line": 5,
+        "rule": "alchemi.security.dynamic-code"
+      },
+      {
+        "file": "arena/policy.ts",
+        "line": 2,
+        "rule": "alchemi.security.dynamic-html"
+      },
+      {
+        "file": "arena/policy.ts",
+        "line": 3,
+        "rule": "alchemi.security.dynamic-html"
+      },
+      {
+        "file": "arena/policy.ts",
+        "line": 8,
+        "rule": "alchemi.security.legacy-digest"
+      },
+      {
+        "file": "arena/policy.ts",
+        "line": 9,
+        "rule": "alchemi.security.legacy-digest"
+      },
+      {
+        "file": "arena/policy.ts",
+        "line": 10,
+        "rule": "alchemi.security.route-guard"
+      },
+      {
+        "file": "arena/policy.ts",
+        "line": 11,
+        "rule": "alchemi.security.route-guard"
+      },
+      {
+        "file": "checkout/checkout.test.js",
+        "line": 1,
+        "rule": "alchemi.quality.focused-test"
+      },
+      {
+        "file": "math/sum.ts",
+        "line": 3,
+        "rule": "alchemi.quality.debugger"
+      },
+      {
+        "file": "profile/avatar.tsx",
+        "line": 3,
+        "rule": "alchemi.accessibility.img-alt"
+      }
+    ],
+    "rules": {
+      "alchemi.accessibility.img-alt": {
+        "falseNegatives": 0,
+        "falsePositives": 0,
+        "matched": 1,
+        "precision": 1,
+        "recall": 1
+      },
+      "alchemi.quality.debugger": {
+        "falseNegatives": 0,
+        "falsePositives": 0,
+        "matched": 1,
+        "precision": 1,
+        "recall": 1
+      },
+      "alchemi.quality.focused-test": {
+        "falseNegatives": 0,
+        "falsePositives": 0,
+        "matched": 1,
+        "precision": 1,
+        "recall": 1
+      },
+      "alchemi.security.credential-literal": {
+        "falseNegatives": 0,
+        "falsePositives": 0,
+        "matched": 2,
+        "precision": 1,
+        "recall": 1
+      },
+      "alchemi.security.dynamic-code": {
+        "falseNegatives": 0,
+        "falsePositives": 0,
+        "matched": 2,
+        "precision": 1,
+        "recall": 1
+      },
+      "alchemi.security.dynamic-html": {
+        "falseNegatives": 0,
+        "falsePositives": 0,
+        "matched": 2,
+        "precision": 1,
+        "recall": 1
+      },
+      "alchemi.security.legacy-digest": {
+        "falseNegatives": 0,
+        "falsePositives": 0,
+        "matched": 2,
+        "precision": 1,
+        "recall": 1
+      },
+      "alchemi.security.route-guard": {
+        "falseNegatives": 0,
+        "falsePositives": 0,
+        "matched": 2,
+        "precision": 1,
+        "recall": 1
+      }
+    },
+    "summary": {
+      "falseNegatives": 0,
+      "falsePositives": 0,
+      "matched": 13,
+      "precision": 1,
+      "recall": 1
+    },
+    "toolVersion": "0.1.0",
+    "version": 1
+  },
+  {
+    "corpus": "specialists-v1",
+    "corpusId": "257118ae58199ebacd2619eba8c5bb481a20e62e544e0cf50e6dd2321019f620",
+    "differences": [],
+    "falsePositivesPerKloc": 0,
+    "files": 6,
+    "host": {
+      "arch": "aarch64",
+      "os": "macos",
+      "parallelism": 18
+    },
+    "latencyUs": {
+      "p50": 256,
+      "p95": 351,
+      "runs": 21
+    },
+    "lines": 88,
+    "observations": [
+      {
+        "file": "View.swift",
+        "line": 3,
+        "rule": "alchemi.graph.main-actor-sleep"
+      },
+      {
+        "file": "Worker.swift",
+        "line": 13,
+        "rule": "alchemi.graph.main-actor-sleep"
+      },
+      {
+        "file": "app.ts",
+        "line": 6,
+        "rule": "alchemi.graph.forwarding-chain"
+      },
+      {
+        "file": "app.ts",
+        "line": 3,
+        "rule": "alchemi.graph.loop-io"
+      },
+      {
+        "file": "app.ts",
+        "line": 9,
+        "rule": "alchemi.graph.route-guard"
+      },
+      {
+        "file": "prices.py",
+        "line": 12,
+        "rule": "alchemi.graph.forwarding-chain"
+      },
+      {
+        "file": "prices.py",
+        "line": 6,
+        "rule": "alchemi.graph.loop-io"
+      },
+      {
+        "file": "routes.js",
+        "line": 2,
+        "rule": "alchemi.graph.route-guard"
+      }
+    ],
+    "rules": {
+      "alchemi.graph.forwarding-chain": {
+        "falseNegatives": 0,
+        "falsePositives": 0,
+        "matched": 2,
+        "precision": 1,
+        "recall": 1
+      },
+      "alchemi.graph.loop-io": {
+        "falseNegatives": 0,
+        "falsePositives": 0,
+        "matched": 2,
+        "precision": 1,
+        "recall": 1
+      },
+      "alchemi.graph.main-actor-sleep": {
+        "falseNegatives": 0,
+        "falsePositives": 0,
+        "matched": 2,
+        "precision": 1,
+        "recall": 1
+      },
+      "alchemi.graph.route-guard": {
+        "falseNegatives": 0,
+        "falsePositives": 0,
+        "matched": 2,
+        "precision": 1,
+        "recall": 1
+      }
+    },
+    "summary": {
+      "falseNegatives": 0,
+      "falsePositives": 0,
+      "matched": 8,
+      "precision": 1,
+      "recall": 1
+    },
+    "toolVersion": "0.1.0",
+    "version": 1
+  },
+  {
+    "cases": [
+      {
+        "attempts": 1,
+        "baselineId": "2514859be1669506a64e2449ba6a31668b4aa932cb09f55dff8575d5efb5ccbf",
+        "case": "shipping",
+        "durationMs": 6086,
+        "failure": "FREE case 1",
+        "generated": true,
+        "holdoutBaselineId": "862524172a823e4bc562908e0a5e3cf5f294eabef5c9331d6db052a5a637752e",
+        "patchId": "fc4086990da9262ee0c1354ee4fac9e07f473801f1e78d8ff31c26dedee026b4",
+        "verified": true
+      },
+      {
+        "attempts": 1,
+        "baselineId": "be352d21cd983b0f3c0336aabfae2fd6d395dec6dadca7450b5f8216b2f387fd",
+        "case": "queue-node",
+        "durationMs": 4671,
+        "failure": "QUEUE case 1 inputs",
+        "generated": true,
+        "holdoutBaselineId": "439893f894cf23a766988ac23815f763a9834221c99bfeedddca42db7e0f78aa",
+        "patchId": "4137c6933778dcb4114c8097e21e861710af165904c9befca924b65c7212b810",
+        "verified": true
+      },
+      {
+        "attempts": 1,
+        "baselineId": "9a3dba3f8f9df975bd2eae2ebf464164fdf6debdd6c80426075b6ea9be311a63",
+        "case": "queue-python",
+        "durationMs": 8559,
+        "failure": "QUEUE case 1 inputs",
+        "generated": true,
+        "holdoutBaselineId": "ba863fa103a0bb3ca491ba992436f09fc714a24c477f9a4b10109cdfa4fe8a90",
+        "patchId": "9856d9c3e1f44d73bff99a64f0707aeed7688b2e686faf21a57f6e621a488592",
+        "verified": true
+      }
+    ],
+    "control": "overfit-rejected",
+    "corpus": "repairs-v1",
+    "corpusId": "dc1e6523ad50c7b5f56378a61977f0b4468de03f24be51803f341ce1694475f7",
+    "host": {
+      "arch": "aarch64",
+      "os": "macos",
+      "parallelism": 18
+    },
+    "images": {
+      "node": "sha256:0b019592717d952c939500c73f855a8441f7b6d0b9ad4b4cdcaf086c7de477c4",
+      "python": "sha256:b47659d21a60135f52f162f9a9234784dcef99bdbaf6cd57c8486bfd0eddb29d"
+    },
+    "summary": {
+      "eligible": 3,
+      "verified": 3,
+      "verifiedFixRate": 1
+    },
+    "toolVersion": "0.1.0",
+    "version": 1
+  }
+]

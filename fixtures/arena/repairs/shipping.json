@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "requirements": [{
+    "id": "FREE",
+    "title": "Shipping is free at the threshold",
+    "cases": [{"module":"src/cart.mjs","export":"total","args":[50],"expect":50}]
+  }]
+}

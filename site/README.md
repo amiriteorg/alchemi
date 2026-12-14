@@ -1,7 +1,7 @@
 # Alchemi website
 
-The root and [guide](https://alchemi.sh/guide) are static HTML with local CSS,
-two WebP sizes of the supplied Alchemi mark and a decorative SVG. JavaScript
+The root and [guide](https://alchemi.sh/guide) are static HTML with local CSS
+and two WebP sizes of the supplied Alchemi mark. JavaScript
 enables switching examples and copying commands. All examples and commands
 remain readable without it. The site has no repository access, upload endpoint,
 analytics or runtime dependencies.

@@ -182,7 +182,7 @@ fn targets(report: &Audit, spec: &spec::Contract, baseline: &Audit) -> BTreeMap<
     files
 }
 
-const MAX_ATTEMPTS: usize = 6;
+pub(super) const MAX_ATTEMPTS: usize = 6;
 fn suggestions(original: &Files, targets: &BTreeMap<String, Signals>) -> Vec<Files> {
     let mut syntax = WebSyntax::default();
     let mut py = alchemi_adapters::python::PythonSyntax::default();
