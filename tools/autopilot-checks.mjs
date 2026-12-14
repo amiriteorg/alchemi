@@ -210,7 +210,8 @@ export async function checkProject(args,home=homedir(),analyze=inspect) {
     if (rendering && bytes) replace(receipt,metadata);
     return result;
   };
-  const incomplete=stage=>publish({behavior:"unverified",stage,head:null,...(pr && {pr})});
+  const incomplete=(stage,workspaceDrift)=>publish({behavior:"unverified",stage,head:null,
+    ...(pr && {pr}),...(workspaceDrift && {workspaceDrift})});
   let work,stage="configuration";
   try {
     incomplete("running");
@@ -282,10 +283,25 @@ export async function checkProject(args,home=homedir(),analyze=inspect) {
       const plan=read(v.workspace,2*1024*1024);
       requireValid(createHash("sha256").update(plan).digest("hex")===v["workspace-sha256"]);
       runtime.workspace=join(work,"workspace.json");
+      runtime.diagnostics=join(work,"diagnostics.json");
       writeFileSync(runtime.workspace,plan,{flag:"wx",mode:0o600});
     }
     stage="review";
     const {code}=await analyze({repository,head:pin.head,output,runtime,env:{PATH:process.env.PATH}});
+    if (workspace && code===2) {
+      // Only a typed rejection from the trusted reviewer can explain a failed run.
+      const result=JSON.parse(read(runtime.diagnostics,256));
+      const {changed,total}=result.workspaceDrift;
+      const plan=read(runtime.workspace,2*1024*1024);
+      requireValid(isDeepStrictEqual(result,{workspaceDrift:{changed,total}}) &&
+        Number.isInteger(changed) && Number.isInteger(total) && changed>0 && changed<=total && total<=1000 &&
+        createHash("sha256").update(plan).digest("hex")===v["workspace-sha256"] &&
+        total>=2 && total===JSON.parse(plan).files.length &&
+        new Date(pin.reviewedAt).toISOString()===pin.reviewedAt &&
+        isDeepStrictEqual(pin,current()));
+      const {head:attemptedHead,...scope}=pin;
+      return incomplete(stage,{changed,total,attemptedHead,...scope,workspaceSha256:v["workspace-sha256"]});
+    }
     requireValid(code===0 || code===1);
     stage="evidence";
     const report=evidence(output,pin.head,code,runtime);

@@ -1106,6 +1106,14 @@ fn nightly_workspace_refuses_untrusted_inputs_before_running() {
         let error = String::from_utf8_lossy(&reply.stderr);
         assert_eq!(reply.status.code(), Some(2), "{error}");
         assert!(error.contains(expected), "{error}");
+        if scope.contains(&"--workspace-diagnostics") && expected == "workspace input changed" {
+            assert_eq!(
+                serde_json::from_slice::<Value>(&reply.stdout).unwrap(),
+                json!({"workspaceDrift":{"changed":2,"total":3}})
+            );
+        } else {
+            assert!(reply.stdout.is_empty());
+        }
         assert!(!output.exists());
     };
     let nightly = &["--nightly"];
@@ -1126,10 +1134,19 @@ fn nightly_workspace_refuses_untrusted_inputs_before_running() {
     reject(invalid, &plan, nightly, "for this image");
     let mut invalid = original.clone();
     invalid["files"][1]["sha256"] = json!(digest("changed"));
-    reject(invalid, &plan, nightly, "workspace input changed");
+    reject(invalid.clone(), &plan, nightly, "workspace input changed");
+    let diagnostics = &["--nightly", "--workspace-diagnostics"];
+    invalid["files"][2]["sha256"] = json!(digest("changed"));
+    reject(invalid, &plan, diagnostics, "workspace input changed");
     let mut invalid = original.clone();
     invalid["files"].as_array_mut().unwrap().pop();
-    reject(invalid, &plan, nightly, "unapproved workspace metadata");
+    reject(
+        invalid.clone(),
+        &plan,
+        nightly,
+        "unapproved workspace metadata",
+    );
+    reject(invalid, &plan, diagnostics, "unapproved workspace metadata");
     for path in [
         "package.json",
         "../file.rs",

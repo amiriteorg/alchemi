@@ -70,7 +70,7 @@ function setup(t, repos=[repo]) {
     return sha ? Response.json([{sha}]) : new Response(null,{status:409});
   }
   const snapshots = [];
-  const analyze = input=>inspect(input,async(command,args,settings,timeout)=>{
+  const analyze = input=>inspect(input,async(command,args,settings,timeout,stdout)=>{
     const {cwd,env:child} = settings;
     assert.equal(child.GIT_DIR,undefined);
     assert.equal(child.ALCHEMI_GITHUB_TOKEN,undefined);
@@ -98,7 +98,7 @@ function setup(t, repos=[repo]) {
         assert.equal(args[args.indexOf("--base")+1],input.base);
       } else assert(args.includes("--nightly"));
     }
-    return run(command,args,settings,timeout);
+    return run(command,args,settings,timeout,stdout);
   });
   const call = (...flags)=>organization([...org,...flags,"--output",output],env,request,analyze);
   const prior = join(parent,"prior");
@@ -640,6 +640,57 @@ test("nightly tool evidence requires matching failed scripts and preserves all f
   assert.equal(f.inbox().status,1);
 });
 
+test("workspace drift is scoped to the attempted scan and never substitutes for results",async t=>{
+  const f=scheduled(t);
+  const plan=join(f.parent,"plan.json"),bytes=JSON.stringify({files:[{},{}]});
+  writeFileSync(plan,bytes);
+  const flags=["--workspace",plan,"--workspace-sha256",createHash("sha256").update(bytes).digest("hex")];
+  const run=(value,code=2,rotate=false)=>async ({runtime})=>{
+    writeFileSync(runtime.diagnostics,JSON.stringify(value));
+    if (rotate) f.pin({head:"b".repeat(40)});
+    return {code};
+  };
+  const expected={workspaceDrift:{changed:1,total:2}};
+  const check=fn=>f.check(fn,[...f.flags,...flags]);
+  const result=await check(run(expected));
+  assert.equal(result.workspaceDrift.attemptedHead,"a".repeat(40));
+  assert.equal(result.head,null);
+  assert.equal(f.inbox().status,2);
+  assert.match(f.inbox().stdout,/1 of 2/);
+  const drift=result.workspaceDrift;
+  for (const change of [{stage:"running"},{behavior:"passed"},{foo:"PRIVATE"},...[
+    {changed:0},{total:1001},{changed:3},{changed:true},{attemptedHead:"PRIVATE"},{workspaceSha256:null},
+    {reviewedAt:"2026-01-01T00:00:00.000ZPRIVATE"},{pull:{}},{advice:"PRIVATE"}
+  ].map(change=>({workspaceDrift:{...drift,...change}}))]) {
+    writeFileSync(f.file,JSON.stringify({...result,...change}));
+    const reply=f.inbox();
+    assert.equal(reply.status,1);
+    assert.equal(reply.stdout,"");
+  }
+  const tamper=async input=>{
+    writeFileSync(input.runtime.workspace,JSON.stringify({files:[{},{}],extra:true}));
+    return run(expected)(input);
+  };
+  for(const fn of [tamper,run({...expected,private:"PRIVATE"}),run({workspaceDrift:{changed:1,total:3}}),
+    run({workspaceDrift:{...expected.workspaceDrift,advice:"PRIVATE"}}),run(expected,1),run(expected,null),
+    async()=>{throw Error("PRIVATE");},run(expected,2,true)]) {
+    const rejected=await check(fn);
+    assert.equal(rejected.behavior,"unverified");
+    assert.equal(rejected.workspaceDrift,undefined);
+    assert.equal(f.inbox().status,2);
+    assert.doesNotMatch(f.inbox().stdout,/PRIVATE/);
+  }
+  const pr=await scheduledPull(t);
+  const failed=await pr.check(run(expected),[...pr.flags(),...flags]);
+  assert.equal(failed.stage,"review");
+  assert.equal(failed.workspaceDrift.pull.number,4);
+  const read=()=>pr.inbox("--pr","4","--json");
+  assert.equal(read().status,2);
+  assert.match(read().stdout,/1 of 2/);
+  writeFileSync(pr.brief,JSON.stringify({...json(pr.brief),generatedAt:"2001-01-01T00:00:00.000Z"}));
+  assert.equal(read().status,1);
+});
+
 test("scheduled workspaces require an independent pin and matching report",async t=>{
   const f=scheduled(t);
   f.commit(1);
@@ -711,8 +762,15 @@ test("nightly workspace stages see pinned Git inputs, cases retain the original 
     assert.doesNotMatch(f.inbox().stdout,/PRIVATE_|data.sql|nested/);
     f.change(1,"bun.lock","changed");
     f.pin();
-    assert.equal((await run()).behavior,"unverified");
-    assert.equal(f.inbox().status,2);
+    const drift=await run();
+    assert.equal(drift.behavior,"unverified");
+    assert.equal(drift.head,null);
+    assert.deepEqual(drift.workspaceDrift,{changed:1,total:4,attemptedHead:f.commits.get(1),
+      reviewedAt:drift.workspaceDrift.reviewedAt,workspaceSha256:digest});
+    const reply=f.inbox();
+    assert.equal(reply.status,2);
+    assert.match(reply.stdout,/1 of 4/);
+    assert.doesNotMatch(reply.stdout,/PRIVATE_|bun.lock|data.sql|nested/);
   });
 
 function pageJob(t) {
@@ -1015,8 +1073,10 @@ async function scheduledPull(t) {
   await f.scan();
   const share=join(f.parent,".local/share"),root=join(share,"alchemi/sample");
   const report="scan-"+Date.now()+"-"+"a".repeat(36),dir=join(root,report);
-  mkdirSync(root,{recursive:true,mode:0o700});
+  // Node 22 can create a new copy destination with the process default mode.
+  mkdirSync(dir,{recursive:true,mode:0o700});
   cpSync(f.output,dir,{recursive:true});
+  assert.equal(statSync(dir).mode&0o777,0o700);
   symlinkSync(report,join(root,"latest"));
   writeFileSync(join(root,"status.json"),JSON.stringify({state:"attention",report,pulls:1,finishedAt:new Date().toISOString()}));
   const summary=join(dir,"summary.json"),saved=json(summary);

@@ -153,6 +153,49 @@ test("reject unsafe paths, wrong owners, missing commits and forged proof withou
   assert.equal((await call(unsafe)).isError,true);
 });
 
+test("workspace drift gives an agent a refresh action only for the matching scan",async t=>{
+  const f=setup(t),file=f.file+".tests",stamp=f.data.generatedAt;
+  const drift={changed:3,total:57,attemptedHead:f.head,workspaceSha256:"a".repeat(64),reviewedAt:stamp};
+  const record={version:1,kind:"contract",repository:"Sample/Shop",generatedAt:stamp,stage:"review",
+    behavior:"unverified",head:null,checkoutChecked:false,warnings:["PRIVATE"]};
+  const save=(d={},fields={})=>writeFileSync(file,JSON.stringify({...record,workspaceDrift:{...drift,...d},...fields}));
+  save();
+  const client=await f.start([...f.flags,"--inbox-tests",file]);
+  const read=async()=> (await call(client)).structuredContent;
+  const first=await read();
+  assert.deepEqual(first.warnings,["tests-unavailable"]);
+  assert.equal(first.scheduled,undefined);
+  assert.equal(first.workspaceDrift.changed,3);
+  assert.equal(first.behavior,"unverified");
+  assert.equal(first.verifiedPatch,false);
+  const next=await client.callTool({name:"alchemi_next",arguments:{}});
+  assert.equal(next.structuredContent.actions[0].reason,"refresh");
+  assert.match(next.structuredContent.actions[0].suggestion,/3 of 57/);
+  assert.equal(next.structuredContent.contract,undefined);
+  assert(!JSON.stringify([first,next]).includes("PRIVATE"));
+  for (const change of [{attemptedHead:"b".repeat(40)},{changed:0},{total:2},{total:1001},
+    {changed:true},{reviewedAt:"2001-01-01T00:00:00Z"},{advice:"PRIVATE"},{workspaceSha256:"PRIVATE"}]) {
+    save(change);
+    const rejected=await read();
+    assert.equal(rejected.workspaceDrift,undefined);
+    assert.equal(rejected.scheduled,undefined);
+    assert(!JSON.stringify(rejected).includes("PRIVATE"));
+  }
+  for(const change of [{head:f.head},{stage:"running"},{repository:"other/shop"},{pr:4},{failed:1}]) {
+    save({},change);
+    assert.equal((await read()).workspaceDrift,undefined);
+  }
+  const pull={number:4,id:91,repositoryId:12,draft:true,target:"f".repeat(40),newBlockers:0};
+  const base="b".repeat(40);
+  f.save({...f.data,pull,base,comparison:"no-new-findings",newFindings:0});
+  save();
+  assert.equal((await read()).workspaceDrift,undefined);
+  save({pull,base,briefAt:stamp},{pr:4});
+  assert.equal((await read()).workspaceDrift.changed,3);
+  save({pull,base,briefAt:"2001-01-01T00:00:00Z"},{pr:4});
+  assert.equal((await read()).workspaceDrift,undefined);
+});
+
 test("scheduled PR evidence belongs to one brief even when commits coincide",async t=>{
   const f=setup(t),file=f.file+".tests";
   const pull={number:14,id:91,repositoryId:12,draft:true,target:"f".repeat(40),newBlockers:0};

@@ -79,6 +79,21 @@ fn approved(plan: Plan, image: &str) -> Result<BTreeMap<String, String>> {
     Ok(pins)
 }
 
+// Only a complete, validated set of pins can produce this diagnostic.
+#[derive(Debug)]
+pub(super) struct Drift {
+    pub changed: usize,
+    pub total: usize,
+}
+
+impl std::fmt::Display for Drift {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("workspace input changed")
+    }
+}
+
+impl std::error::Error for Drift {}
+
 pub(super) fn configure(project: &mut Project, id: &str, path: &Path) -> Result<String> {
     let runner = project
         .runner
@@ -102,10 +117,17 @@ pub(super) fn configure(project: &mut Project, id: &str, path: &Path) -> Result<
         pins.keys().map(String::as_str).collect(),
         false,
     )?;
-    ensure!(
-        files.iter().all(|(name, body)| digest(body) == pins[name]),
-        "workspace input changed"
-    );
+    let changed = files
+        .iter()
+        .filter(|(name, body)| digest(body) != pins[*name])
+        .count();
+    if changed > 0 {
+        return Err(Drift {
+            changed,
+            total: pins.len(),
+        }
+        .into());
+    }
     let manifest: serde_json::Value = serde_json::from_str(&files["package.json"])?;
     ensure!(
         ["build", "typecheck", "test"]

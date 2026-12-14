@@ -161,8 +161,17 @@ def validate_test_scope(a, data, project):
     if type(data["version"]) is not int:
         raise ValueError("Invalid version")
     if data["behavior"] == "unverified":
-        if set(data) != common | {"stage", "pr"} or not positive(data["pr"]) or data["pr"] != a.pr:
+        if not positive(data["pr"]) or data["pr"] != a.pr:
             raise ValueError("Wrong PR job")
+        if "workspaceDrift" in data:
+            brief = fetch(a, *project.split("/"), brief=True)
+            validate_pull(brief, a.pr)
+            drift = data["workspaceDrift"]
+            if (brief["version"] != 1 or brief["repository"].lower() != project
+                    or brief["head"] != drift["attemptedHead"] or brief["base"] != drift["base"]
+                    or brief["generatedAt"] != drift["briefAt"]
+                    or json.dumps(drift["pull"], sort_keys=True) != json.dumps(brief["pull"], sort_keys=True)):
+                raise ValueError("Workspace diagnostic belongs to a different PR scan")
         return
     required = common | {"reviewedAt", "pull", "base", "briefAt", "id", "image", "contractSha256",
                          "total", "failed", "failures", "passed"}
@@ -180,16 +189,39 @@ def validate_test_scope(a, data, project):
         raise ValueError("Invalid PR timestamps")
 
 
+def validate_drift(data):
+    drift = data["workspaceDrift"]
+    fields = {"changed", "total", "attemptedHead", "reviewedAt", "workspaceSha256"}
+    if "pr" in data:
+        fields.update(("pull", "base", "briefAt"))
+    if (data["stage"] != "review" or set(drift) != fields
+            or not positive(drift["changed"]) or not positive(drift["total"])
+            or drift["total"] < 2 or not drift["changed"] <= drift["total"] <= 1000
+            or not re.fullmatch(COMMIT, drift["attemptedHead"])
+            or not re.fullmatch(r"[a-f0-9]{64}", drift["workspaceSha256"])):
+        raise ValueError("Invalid workspace diagnostic")
+    stamps = ([drift["briefAt"]] if "pr" in data else []) + [drift["reviewedAt"], data["generatedAt"]]
+    if not all(re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z", t) for t in stamps):
+        raise ValueError("Invalid workspace timestamps")
+    if stamps != sorted(stamps):
+        raise ValueError("Inconsistent workspace timestamps")
+
+
 def validate_tests(data):
-    if data["kind"] != "contract":
+    if data["kind"] != "contract" or type(data["version"]) is not int:
         raise ValueError("Invalid contract report")
     if data["behavior"] == "unverified":
-        if "missingTools" in data or "workspaceSha256" in data:
-            raise ValueError("Unexpected tool evidence")
+        fields = {"version", "kind", "repository", "generatedAt", "head", "behavior", "stage"}
+        if set(data) - {"pr", "workspaceDrift"} != fields:
+            raise ValueError("Unexpected incomplete evidence")
+        if "workspaceDrift" in data:
+            validate_drift(data)
         if data["head"] is not None or data["stage"] not in (
                 "running", "configuration", "contract", "workspace", "inventory", "review", "evidence"):
             raise ValueError("Invalid incomplete report")
         return
+    if "workspaceDrift" in data:
+        raise ValueError("Unexpected workspace diagnostic")
     total, failed = data["total"], data["failed"]
     if (type(total) is not int or type(failed) is not int or not 0 <= failed <= total or not total
             or type(data["id"]) is not int or data["id"] <= 0 or not data["head"]
@@ -320,13 +352,18 @@ def main():
     if reviewed is not None and not re.fullmatch(COMMIT, reviewed):
         raise ValueError("Invalid head")
     warnings = []
-    if a.target and reviewed and data["pull"]["target"] != a.target:
+    drift = data.get("workspaceDrift") if a.tests else None
+    if a.target and (reviewed or drift) and (drift or data)["pull"]["target"] != a.target:
         warnings.append("The supplied target commit differs from the reviewed target.")
     times = [data["generatedAt"]]
     if (a.tests or a.render) and reviewed:
         times.append(data["reviewedAt"])
         if a.pr:
             times.append(data["briefAt"])
+    if drift:
+        times.append(drift["reviewedAt"])
+        if a.pr:
+            times.append(drift["briefAt"])
     for stamp in times:
         at = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
         if not -60 <= (datetime.now(timezone.utc) - at).total_seconds() <= 7200:
@@ -334,6 +371,9 @@ def main():
             break
     if data.get("verdict") == "incomplete" or data.get("comparison") == "incomplete" or not reviewed:
         warnings.append("Review evidence is incomplete.")
+    if drift:
+        warnings.append(f"At {drift['attemptedHead']}, {drift['changed']} of {drift['total']} pinned workspace inputs changed. "
+                        "Have the operator review the differences before approving a new plan and rerunning the checks.")
     if a.render and reviewed:
         if data.get("staticIncomplete"):
             warnings.append("Static review remains incomplete for the configured template.")
@@ -342,7 +382,7 @@ def main():
             if not data["sameReport"]:
                 warnings.append("Report bytes differ from the supplied digest. Review before changing the MCP pin.")
     if not a.repo:
-        if git("rev-parse", "HEAD") != reviewed:
+        if git("rev-parse", "HEAD") != (drift["attemptedHead"] if drift else reviewed):
             warnings.append("The checked-out commit differs from the reviewed commit.")
         if git("status", "--porcelain", "--untracked-files=normal"):
             warnings.append("Local edits are outside the review.")

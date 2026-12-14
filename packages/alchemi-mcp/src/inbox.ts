@@ -95,6 +95,17 @@ const record=z.strictObject({
   missingTools:missingTools.optional(),
   checkoutChecked:z.boolean().optional(),warnings:z.array(z.string()).optional(),
 });
+const driftCounts=z.strictObject({
+  changed:count.positive().max(1000),total:count.min(2).max(1000),workspaceSha256:digest,
+});
+const interrupted=z.strictObject({
+  ...record.pick({version:true,kind:true,repository:true,generatedAt:true,checkoutChecked:true,warnings:true}).shape,
+  behavior:z.literal("unverified"),stage:z.literal("review"),head:z.null(),pr:count.positive().optional(),
+  workspaceDrift:driftCounts.extend({
+    attemptedHead:sha,reviewedAt:z.iso.datetime(),pull:pull.optional(),base:sha.optional(),briefAt:z.iso.datetime().optional(),
+  }),
+});
+const driftSummary=driftCounts.extend({nextStep:z.string()});
 const scheduled=z.strictObject({
   ...record.pick({head:true,generatedAt:true,reviewedAt:true,contractSha256:true,workspaceSha256:true,image:true,
     behavior:true,total:true,failed:true,missingTools:true}).shape,
@@ -107,7 +118,20 @@ const scheduled=z.strictObject({
 const caseName=/^[a-z0-9_.-]+ (?:case [1-9]\d*(?: inputs)?|journey [1-9]\d*|api [1-9]\d* step [1-9]\d*)$/i;
 const projectCheck=/^project (?:build|test|typecheck)$/;
 function readScheduled(root:string,file:string,b:Brief) {
-  const c=record.parse(readExternal(root,file));
+  const raw=readExternal(root,file);
+  const failure=interrupted.safeParse(raw);
+  if (failure.success) {
+    const {repository,pr,generatedAt,workspaceDrift:d}=failure.data;
+    const {changed,total,workspaceSha256,reviewedAt}=d;
+    if (repository.toLowerCase()!==b.repository.toLowerCase() || d.attemptedHead!==b.head ||
+        changed>total || Date.parse(reviewedAt)>Date.parse(generatedAt) ||
+        pr!==b.pull?.number || !isDeepStrictEqual(d.pull,b.pull) || (b.pull
+          ? d.base!==b.base || d.briefAt!==b.generatedAt || Date.parse(b.generatedAt)>Date.parse(reviewedAt)
+          : d.base!==undefined || d.briefAt!==undefined)) throw Error("Inconsistent workspace diagnostic");
+    const nextStep=`${changed} of ${total} pinned workspace inputs changed. Have the operator review the differences before approving a new plan and rerunning the checks.`;
+    return {generatedAt,reviewedAt,workspaceDrift:{changed,total,workspaceSha256,nextStep}};
+  }
+  const c=record.parse(raw);
   const {head,generatedAt,reviewedAt,contractSha256,image,behavior,total,failed}=c;
   if (c.repository.toLowerCase()!==b.repository.toLowerCase() || head!==b.head ||
       failed>total || (failed>0)!==(behavior==="failed") ||
@@ -152,6 +176,7 @@ export const inboxReport = z.strictObject({
     "tests-unavailable","tests-stale","render-unavailable","selected-unavailable"])),
   rendered:renderSummary.optional(),
   scheduled:scheduled.optional(),
+  workspaceDrift:driftSummary.optional(),
   autopilot:z.strictObject({
     verdict, findings:count, blockers:count, comparison:comparison.optional(),
     newFindings:count.optional(), tasks:z.array(task).max(12),
@@ -173,7 +198,7 @@ export function summarize(b:Brief, r:z.infer<typeof reviewReport>, tests?:{root:
   if (b.verdict==="incomplete" || b.comparison==="incomplete") warnings.push("incomplete-brief");
   if (r.impact.changed.length) warnings.push("working-changes");
   if (r.verdict==="incomplete") warnings.push("incomplete-review");
-  let results;
+  let results, workspaceDrift;
   if (tests) {
     try {
       const c=readScheduled(tests.root,tests.file,b);
@@ -181,7 +206,10 @@ export function summarize(b:Brief, r:z.infer<typeof reviewReport>, tests?:{root:
         const age=Date.now()-Date.parse(t);
         return age>7200000 || age< -60000;
       })) warnings.push("tests-stale");
-      else results=c;
+      else if ("workspaceDrift" in c) {
+        warnings.push("tests-unavailable");
+        if (!warnings.includes("stale") && !warnings.includes("clock-skew")) workspaceDrift=c.workspaceDrift;
+      } else results=c;
     } catch { warnings.push("tests-unavailable"); }
   }
   let rendered;
@@ -191,7 +219,7 @@ export function summarize(b:Brief, r:z.infer<typeof reviewReport>, tests?:{root:
     } catch { warnings.push("render-unavailable"); }
   }
   return inboxReport.parse({
-    pull:b.pull, scheduled:results, rendered,
+    pull:b.pull, scheduled:results, workspaceDrift, rendered,
     repository:b.repository, reviewedCommit:b.head, previousCommit:b.base, generatedAt:b.generatedAt,
     warnings, behavior:"unverified", verifiedPatch:false,
     // Rebuild every suggestion from fixed local text. Never relay input prose.

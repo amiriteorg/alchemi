@@ -26,6 +26,9 @@ pub struct Args {
     /// Trusted JSON file pins for nightly npm checks in a preprovisioned image.
     #[arg(long, requires_all = ["nightly", "spec"])]
     workspace: Option<PathBuf>,
+    /// Emit JSON counts on stdout if committed workspace bytes differ from the pins.
+    #[arg(long, requires = "workspace")]
+    workspace_diagnostics: bool,
     /// Candidate Git revision. Working tree changes are always excluded.
     #[arg(long, default_value = "HEAD")]
     head: String,
@@ -218,7 +221,17 @@ pub fn run(args: Args) -> Result<ExitCode> {
         args.nightly,
         args.workspace.as_deref(),
         gate.as_mut(),
-    )?;
+    )
+    .inspect_err(|err| {
+        if args.workspace_diagnostics
+            && let Some(drift) = err.downcast_ref::<super::workspace::Drift>()
+        {
+            println!(
+                "{}",
+                json!({"workspaceDrift":{"changed":drift.changed,"total":drift.total}})
+            );
+        }
+    })?;
     let review = if args.nightly {
         let mut inventory = serde_json::to_value(&report)?;
         inventory["scope"] = json!("nightly");
