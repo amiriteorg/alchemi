@@ -216,6 +216,12 @@ test("scheduled outcomes stay bound to the reviewed commit and never verify loca
   assert.match(diagnosed.nextSteps[0],/two clean guests/i);
   assert.deepEqual(diagnosed.failedCases,c.failedCases);
   assert.equal(diagnosed.behavior,"failed");
+  const compact=await client.callTool({name:"alchemi_next",arguments:{}});
+  assert.equal(compact.structuredContent.contract,"failed");
+  assert.equal(compact.structuredContent.actions[0].source,"contract");
+  assert.equal(compact.structuredContent.actions[0].cases,2);
+  assert.match(compact.structuredContent.actions[0].suggestion,/toolchain/);
+  assert(!JSON.stringify(compact).includes("PRIVATE"));
   assert.equal((await call(client,{tests:file})).isError,true);
   writeFileSync(f.testFile,"import './price.js'; test.only('example',run);\n");
   save({behavior:"passed",failed:0,failures:[],total:2});
@@ -377,6 +383,15 @@ test("inbox checks the exact render bytes on every call and isolates suggestions
   assert.match(j.findings[1].action,/wrap/);
   assert.equal(j.findings[2].nodes,8);
   assert.equal(j.findings[3].rule,"axe.other");
+  const next=await client.callTool({name:"alchemi_next",arguments:{}});
+  const compact=next.structuredContent;
+  assert.equal(compact.render,"failed");
+  assert.equal(compact.actions.length,5);
+  assert(compact.omittedActions>0);
+  assert.equal(compact.actions[0].reason,"refresh");
+  assert.equal(compact.actions[1].source,"working");
+  assert(compact.actions.some(a=>a.journey===1 && a.reason==="browser.overflow"));
+  assert(!JSON.stringify(next).includes("PRIVATE"));
   const unavailable=async client=>{
     const report=(await call(client)).structuredContent;
     assert.equal(report.rendered,undefined);
@@ -517,4 +532,59 @@ console.log(${JSON.stringify(JSON.stringify(proof))});
   assert.equal(result.isError,true);
   assert.equal(result.structuredContent,undefined);
   assert(!JSON.stringify(result).includes("PRIVATE"));
+});
+
+test("alchemi_next ranks local blockers, keeps revision scope and suppresses stale guidance",async t=>{
+  const f=setup(t);
+  const off=await f.start([]);
+  assert(!(await off.listTools()).tools.some(tool=>tool.name==="alchemi_next"));
+  const client=await f.start();
+  const next=(args={})=>client.callTool({name:"alchemi_next",arguments:args});
+  assert.equal((await next({path:f.file})).isError,true);
+  f.save({...f.data,tasks:[{...f.data.tasks[0],suggestion:"PRIVATE",verify:"PRIVATE"}]});
+  writeFileSync(f.testFile,"import './price.js'; test.only('PRIVATE',run);\n");
+  const reply=await next();
+  assert.ok(!reply.isError);
+  assert(!JSON.stringify(reply).includes("PRIVATE"));
+  const r=reply.structuredContent;
+  assert.equal(r.reviewedCommit,f.head);
+  assert.equal(r.behavior,"unverified");
+  assert.equal(r.verifiedPatch,false);
+  assert.deepEqual(r.warnings,["working-changes"]);
+  assert.equal(r.actions[0].source,"working");
+  assert.equal(r.actions[0].reason,"alchemi.quality.focused-test");
+  assert.equal(r.actions[0].priority,"blocker");
+  assert.equal(r.actions[0].file,"price.test.js");
+  assert.equal(r.actions[1].source,"autopilot");
+  assert.match(r.actions[1].verify,/fai[l]/);
+  assert.equal(r.snapshotId,(await call(client)).structuredContent.working.snapshotId);
+  assert.equal(r.focus,"all");
+  assert.equal((await next({focus:"main"})).isError,true);
+  const reviewed=(await next({focus:"reviewed"})).structuredContent;
+  assert.equal(reviewed.focus,"reviewed");
+  assert.deepEqual(reviewed.actions,[r.actions[1]]);
+  assert.deepEqual(reviewed.warnings,r.warnings);
+  assert.equal(reviewed.workingFindings,r.workingFindings);
+  f.save({...f.data,generatedAt:"2001-01-01T00:00:00Z"});
+  const stale=(await next()).structuredContent;
+  assert.deepEqual(stale.warnings,["stale","working-changes"]);
+  assert.deepEqual(stale.actions.map(a=>a.reason),["refresh"]);
+  f.save({...f.data,verifiedPatch:true});
+  assert.equal((await next()).isError,true);
+});
+
+test("the top five distinguish blockers, security reviews, test hints and repeated tooling issues",async t=>{
+  const f=setup(t);
+  const tasks=[
+    [".agents/lib/eng.py","quality.empty-catch"],["page.js","testing.no-import"],
+    ["page.js","quality.empty-catch"],["login.js","alchemi.security.credential-literal"],
+    ["a.js","quality.empty-catch"],["b.js","quality.empty-catch"],
+    [".agents/check.js","alchemi.quality.focused-test","blocker"],
+  ].map(([file,rule,priority="review"])=>({...f.data.tasks[0],file,rule,priority}));
+  f.save({...f.data,verdict:"blocked",findings:tasks.length,blockers:1,tasks});
+  const client=await f.start();
+  const r=(await client.callTool({name:"alchemi_next",arguments:{}})).structuredContent;
+  assert.equal(r.omittedActions,2);
+  assert.deepEqual(r.actions.map(a=>a.file),[".agents/check.js","login.js","page.js","a.js","b.js"]);
+  assert.equal(r.actions[2].reason,"quality.empty-catch");
 });

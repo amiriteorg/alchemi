@@ -2,6 +2,10 @@
 
 ## 0.1.0 (unreleased)
 
+- Start agent sessions with `alchemi_next` to see up to five actions from
+  the local comparison, Autopilot and scheduled checks. Each action includes
+  a verification step. Stale briefs request a refresh.
+
 - Compare Python tests with and without reviewed data pins using
   `run-tests --probe-fixture`. Show newly passing, newly failing and
   persistent failures in the agent inbox. Preserve both sets of results.

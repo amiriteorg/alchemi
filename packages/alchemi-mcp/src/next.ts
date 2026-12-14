@@ -1,0 +1,149 @@
+import {z} from "zod";
+import {inboxReport} from "./inbox.js";
+import type {scheduledSelection} from "./scheduled.js";
+import {actions as failureActions, inputActions} from "./selected.js";
+import {path} from "./trace.js";
+
+type Inbox=z.infer<typeof inboxReport>;
+type Selection=z.infer<typeof scheduledSelection>;
+const count=z.number().int().nonnegative();
+const status=z.enum(["passed","failed","unverified"]);
+const action=z.strictObject({
+  source:z.enum(["evidence","working","autopilot","contract","render","selected","original","fixtureProbe"]),
+  priority:z.enum(["blocker","investigate","review"]),
+  reason:z.string(),suggestion:z.string(),verify:z.string(),
+  file:z.string().optional(),line:count.positive().optional(),side:z.enum(["base","head"]).optional(),
+  cases:count.positive().optional(),lineCases:count.positive().optional(),
+  inputMatches:z.array(z.strictObject({path,kind:z.string(),count:count.positive(),suggestion:z.string()})).max(3).optional(),
+  omittedInputs:count.optional(),
+  journey:count.positive().optional(),
+});
+type Action=z.infer<typeof action>;
+export const nextInput=z.strictObject({focus:z.enum(["all","reviewed"]).optional()});
+export const nextReport=inboxReport.pick({
+  repository:true,reviewedCommit:true,previousCommit:true,pull:true,generatedAt:true,
+  warnings:true,behavior:true,verifiedPatch:true,
+}).extend({
+  focus:nextInput.shape.focus.unwrap(),
+  snapshotId:inboxReport.shape.working.shape.snapshotId,
+  changedFiles:count,reviewedFindings:count,workingFindings:count,
+  contract:status.optional(),render:status.optional(),selected:status.optional(),
+  originalCommit:inboxReport.shape.reviewedCommit.optional(),
+  actions:z.array(action).max(5),omittedActions:count,
+});
+
+// Within a tier, prioritize the largest number of affected cases.
+// Stable ties preserve input order, including the scanner's rule diversity.
+enum Rank {
+  Refresh, Blocker, Regression, Evidence, Failure, Recovery, Coverage,
+  Change, SecurityReview, Review, TestHint, Tooling,
+}
+
+function staticRank(t:Inbox["working"]["tasks"][number]) {
+  if (t.priority==="blocker") return Rank.Blocker;
+  if (t.scope==="new") return Rank.Change;
+  if (t.rule.startsWith("alchemi.security.")) return Rank.SecurityReview;
+  if (t.file?.startsWith(".agents/")) return Rank.Tooling;
+  return t.rule==="testing.no-import" ? Rank.TestHint : Rank.Review;
+}
+
+const repeat="Recheck the same selection twice in fresh guests and compare the collected tests and failures.";
+function testActions(selection:Selection, add:(rank:Rank,a:Action)=>void) {
+  const {results,changedTests}=selection;
+  if (selection.behavior==="unverified") add(Rank.Coverage,{
+    source:"selected",priority:"investigate",reason:"coverage",
+    suggestion:"Check the collection minimum, skipped tests, changed helpers and incomplete trials in alchemi_inbox.",
+    verify:repeat,
+  });
+  for (const f of results.files) {
+    const file=f.test;
+    const task=(rank:Rank,source:Action["source"],reason:string,suggestion:string,cases?:number)=>
+      add(rank,{source,reason,file,priority:"investigate",suggestion,verify:repeat,cases});
+    if (f.original?.observation?.failed) {
+      const top=f.original.locations?.lines.toSorted((a,b)=>b.count-a.count)[0];
+      add(Rank.Regression,{source:"original",priority:"investigate",reason:"originalFailures",file,
+        cases:f.original.observation.failed,...(top && {line:top.line,lineCases:top.count}),
+        suggestion:"Check the original assertions against the proposed implementation before accepting changed tests.",
+        verify:"Repeat the complete selection with original test replay and unchanged expectations."});
+    }
+    if (changedTests.includes(file) || f.change==="collectionChanged")
+      task(Rank.Evidence,"selected","changedTests","Compare the test with its approved version and restore any lost coverage.");
+    if (!f.observation) {
+      task(Rank.Evidence,"selected",f.state,"Check discovery and guest availability. Reproduce unstable results independently.");
+      continue;
+    }
+    const delta=f.fixtureProbe?.change;
+    if (delta?.nowFailing)
+      task(Rank.Regression,"fixtureProbe","nowFailing","Isolate the additional data that introduced failures before adopting any pin.",delta.nowFailing);
+    if (delta?.nowPassing)
+      task(Rank.Recovery,"fixtureProbe","nowPassing","Check each additional pin independently. Keep the original result until the inputs are reviewed.",delta.nowPassing);
+    if (delta===null)
+      task(Rank.Evidence,"fixtureProbe","incomparable","Review collection, skips and repeatability before interpreting the extra data.");
+    if (f.observation.skipped)
+      task(Rank.Coverage,"selected","skipped","Review the skip conditions and supply the required environment.",f.observation.skipped);
+
+    // Input matches and traceback lines are independent histograms. Do not
+    // attribute a matching path to any particular line or count it twice.
+    for (const kind of Object.keys(f.failures) as (keyof typeof failureActions)[]) {
+      const matches=kind==="missingFile" ? f.missingInputs?.toSorted((a,b)=>b.count-a.count) : undefined;
+      const top=f.locations?.lines.filter(x=>x.kind===kind).sort((a,b)=>b.count-a.count)[0];
+      add(Rank.Failure,{source:"selected",priority:"investigate",reason:kind,file,cases:f.failures[kind],
+        ...(top && {line:top.line,lineCases:top.count}),
+        ...(matches && {
+          inputMatches:matches.slice(0,3).map(m=>({...m,suggestion:inputActions[m.kind]})),
+          omittedInputs:Math.max(0,matches.length-3),
+        }),
+        suggestion:failureActions[kind],
+        verify:matches?.length
+          ? "Confirm each prerequisite independently. Path matches and line counts can overlap. Change one reviewed input at a time."
+          : repeat});
+    }
+  }
+}
+
+// Only consume the validated inbox. No additional repository access or test execution.
+export function prioritize(r:Inbox, selection:Selection|undefined, focus:z.infer<typeof nextInput>["focus"]="all") {
+  const {repository,reviewedCommit,previousCommit,pull,generatedAt,warnings,behavior,verifiedPatch,
+    working,autopilot,scheduled,rendered}=r;
+  const queue:{rank:Rank;action:Action}[]=[];
+  const add=(rank:Rank,action:Action)=>queue.push({rank,action});
+  const stale=warnings.includes("stale") || warnings.includes("clock-skew");
+  if (warnings.some(w=>w!=="working-changes")) add(Rank.Refresh,{
+    source:"evidence",priority:"investigate",reason:"refresh",
+    suggestion:"Check the clock, refresh the affected reports and confirm the reviewed revision.",
+    verify:"Read alchemi_inbox again and resolve the evidence warnings before relying on its results.",
+  });
+  if (!stale) {
+    for (const source of ["working","autopilot"] as const) {
+      if (source==="working" && focus==="reviewed") continue;
+      for (const t of r[source].tasks) {
+        const {suggestion,verify,side,rule,priority}=t;
+        add(staticRank(t),{
+          source,priority,reason:rule,side,suggestion,verify,
+          ...(t.file && {file:t.file,line:t.line??undefined}),
+        });
+      }
+    }
+    if (scheduled?.behavior==="failed") {
+      add(Rank.Regression,{source:"contract",priority:"investigate",reason:"failedChecks",cases:scheduled.failed,
+        suggestion:scheduled.nextSteps.join(" "),
+        verify:"Repeat the pinned contract twice without changing its expected answers."});
+    }
+    for (const [i,j] of (rendered?.journeys??[]).entries()) {
+      for (const finding of j.findings)
+        add(finding.priority==="blocker"?Rank.Regression:Rank.Review,{source:"render",priority:finding.priority,
+          reason:finding.rule,journey:i+1,suggestion:finding.action,
+          verify:"Regenerate the page and repeat the original journeys at every approved viewport."});
+    }
+    if (selection) testActions(selection,add);
+  }
+  queue.sort((a,b)=>a.rank-b.rank || (b.action.cases??0)-(a.action.cases??0));
+  return nextReport.parse({
+    repository,reviewedCommit,previousCommit,pull,generatedAt,warnings,behavior,verifiedPatch,
+    focus,snapshotId:working.snapshotId,changedFiles:working.changedFiles,
+    reviewedFindings:autopilot.findings,workingFindings:working.findings,
+    ...(!stale && {contract:scheduled?.behavior,render:rendered?.status,selected:selection?.behavior,
+      originalCommit:selection?.results.testReplay?.baseCommit}),
+    actions:queue.slice(0,5).map(x=>x.action),omittedActions:Math.max(0,queue.length-5),
+  });
+}

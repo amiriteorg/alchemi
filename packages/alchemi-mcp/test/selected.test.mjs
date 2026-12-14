@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
+import { prioritize } from "../dist/next.js";
 import { compareSelection } from "../dist/scheduled.js";
 import { setup } from "./selected-fixture.mjs";
 import { checkedReplay, parseSelected, summarizeSelected } from "../dist/selected.js";
@@ -129,6 +130,18 @@ test("original replay requires the exact approval, full repeated groups and matc
   const result=summarizeSelected(check(candidate),"0".repeat(64),null,approved);
   assert.equal(result.testReplay.currentStatus,"passed");
   assert.equal(result.testReplay.original.failed,1);
+  const inbox={repository:"sample/shop",reviewedCommit:head,previousCommit:approved.headCommit,
+    generatedAt:new Date().toISOString(),warnings:[],behavior:"unverified",verifiedPatch:false,
+    working:{tasks:[],findings:0,snapshotId:snapshot,changedFiles:0},autopilot:{tasks:[],findings:0}};
+  const compact=prioritize(inbox,{...compareSelection(check(candidate),approved,"0".repeat(64),[a.test]),
+    changedTests:[a.test]});
+  assert.equal(compact.originalCommit,approved.headCommit);
+  assert.equal(compact.reviewedCommit,head);
+  assert.equal(compact.selected,"failed");
+  assert.equal(compact.actions[0].source,"original");
+  assert.equal(compact.actions[0].cases,1);
+  assert.equal(compact.actions[1].reason,"changedTests");
+  assert(!JSON.stringify(compact).includes("PRIVATE_"));
   assert.equal(result.status,"failed");
   assert.ok(!JSON.stringify(result).includes("PRIVATE_"));
   assert.throws(()=>parseSelected(candidate));
