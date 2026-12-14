@@ -2,6 +2,9 @@
 
 ## 0.1.0 (unreleased)
 
+- Add `run-tests --input-manifest` to select Python source paths and
+  pin larger committed data files and SVG assets for isolated tests.
+
 - Add `run-tests --pytest-asyncio` for selected pytest files with
   async fixtures and tests. The default guest keeps plugin autoload disabled.
 
