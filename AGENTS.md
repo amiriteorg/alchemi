@@ -53,6 +53,10 @@ MIT OR Apache-2.0. Reviewers, work tracker, supported platform matrix and privac
   Run `cargo test --locked -p alchemi-cli --test swift_build`, `make check-macos-vm` with
   the trusted test binary and `make check-swift-build` on a provisioned Mac. Keep project
   builds in the disposable VM. Never send compiler prose or declaration names to the host.
+- [ADR 0067](docs/decisions/0067-agent-inbox.md) covers MCP access to one
+  external Autopilot brief. Run `make check-mcp check-github-org-runtime`
+  and the 0064 suites. Keep the comparison static and require the exact
+  reviewed commit. Never relay arbitrary advice from a report.
 - [ADR 0066](docs/decisions/0066-autopilot.md) covers scheduled GitHub reviews
   and agent briefs. Run the 0064 suites and test the installer on Linux.
   Keep scheduled scans static, preserve the last usable comparison and

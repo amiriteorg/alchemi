@@ -2,6 +2,10 @@
 
 ## 0.1.0 (unreleased)
 
+- Connect a private Autopilot brief to the MCP server. Agents can see
+  the last scan alongside new findings and affected tests in a checkout
+  without receiving server credentials.
+
 - Run hourly read-only reviews of a GitHub account or organization on
   Linux. Compare against previous commit pins and give coding agents a
   short list of findings, proposed fixes and checks tied to their checkout.

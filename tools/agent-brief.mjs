@@ -14,12 +14,14 @@ const advice = new Map([
   ["change.unresolved-import",["Check path casing, aliases and generated files before changing the import.","Run the project compiler and affected tests in isolation."]],
   ["change.missing-module",["Restore the missing module or update its callers.","Run the project compiler and the importing tests in isolation."]],
   ["syntax.parse",["Check for template placeholders before editing. For generated code, inspect the rendered file with the project compiler.","Repeat the scan and report any inputs still unverified."]],
+  ["alchemi.security.dynamic-html",["Use a text node for plain text. Review the sanitization boundary if markup is required.","Test that user-provided text renders literally and intended formatting is preserved."]],
+  ["alchemi.security.dynamic-code",["Replace evaluation of strings with explicit data parsing or a fixed set of operations.","Test allowed inputs and confirm unknown operations are rejected."]],
   ["alchemi.security.credential-literal",["Review the value privately. If genuine, notify its owner and replace it with runtime configuration.","Verify the source contains no live credential. Never paste the value into a report."]],
 ]);
 const fallback=["Inspect the cited behavior against the project requirements before proposing an edit.",
   "Add a failing regression case and rerun the affected tests in isolation."];
 
-function item(f,scope) {
+export function item(f,scope) {
   const valid = typeof f.file==="string" && /^[a-zA-Z0-9._+/@ -]{1,300}$/.test(f.file) &&
     !f.file.startsWith("/") && !f.file.split("/").includes("..");
   const rule = typeof f.rule==="string" && /^[a-z0-9._-]{1,128}$/i.test(f.rule) ? f.rule : "other";
@@ -29,7 +31,7 @@ function item(f,scope) {
     side:rule.startsWith("change.removed-")?"base":"head",suggestion,verify};
 }
 
-export function brief(owner,row,full,delta,at) {
+export function selectTasks(full,delta) {
   const tasks=[],seen=new Set();
   for (const priority of ["blocker","review"]) {
     for (const [scope,issues] of [["new",delta?.findings],["inventory",full?.findings]]) {
@@ -47,6 +49,11 @@ export function brief(owner,row,full,delta,at) {
       tasks.push(...more.slice(0,12-tasks.length));
     }
   }
+  return tasks;
+}
+
+export function brief(owner,row,full,delta,at) {
+  const tasks=selectTasks(full,delta);
   return {version:1,repository:owner+"/"+row.name,head:row.head??null,base:row.base??null,generatedAt:at,
     verdict:row.verdict,behavior:row.behavior,findings:row.findings??null,blockers:row.blockers??null,
     comparison:row.changes?.verdict,newFindings:row.changes?.findings,
