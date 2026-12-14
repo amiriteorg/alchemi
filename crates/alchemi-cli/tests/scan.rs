@@ -447,3 +447,72 @@ fn imported_findings_use_their_own_paths_in_a_mixed_project() {
         2,
     );
 }
+
+#[test]
+fn typed_template_tags_keep_findings_and_graph_sites_at_original_positions() {
+    use alchemi_adapters::index::Indexer;
+    let dir = tempdir().unwrap();
+    let src = "const data = await rows<{\r\n  label: 'Æ'\r\n}[]>`pick ${value()}`;\r\ndebugger;\n";
+    fs::write(dir.path().join("store.ts"), src).unwrap();
+    let results = scan(dir.path(), &[], 1);
+    assert_eq!(results[0]["location"]["startLine"], 4);
+    assert_eq!(results[0]["ruleId"], "alchemi.quality.debugger");
+
+    for path in ["store.ts", "store.tsx", "store.cts", "store.mts"] {
+        let facts = Indexer::default().extract(path, src).unwrap();
+        assert!(facts.calls.iter().any(|c| c.name == "rows" && c.line == 1));
+        assert!(facts.calls.iter().any(|c| c.name == "value" && c.line == 3));
+    }
+}
+
+#[test]
+fn typed_template_tags_keep_substitutions_in_member_and_private_calls() {
+    let dir = tempdir().unwrap();
+    let src = r#"import rows from './rows';
+class Store {
+    #read = rows;
+    async load() {
+        const one = await this.#read<Row[]>`a ${test.only('first', run)}`;
+        return this.db.rows<{ id: number }[]>`b ${test.only('second', run)}`;
+    }
+}"#;
+    fs::write(dir.path().join("store.ts"), src).unwrap();
+    let findings = scan(dir.path(), &[], 1);
+    let lines: Vec<_> = findings
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| {
+            assert_eq!(f["ruleId"], "alchemi.quality.focused-test");
+            f["location"]["startLine"].as_u64().unwrap()
+        })
+        .collect();
+    assert_eq!(lines, [5, 6]);
+    let graph = alchemi_adapters::index::Indexer::default()
+        .extract("store.ts", src)
+        .unwrap();
+    assert_eq!(graph.imports[0].name, "./rows");
+    assert!(
+        graph
+            .calls
+            .iter()
+            .any(|c| c.name == "rows" && !c.direct && c.line == 6)
+    );
+}
+
+#[test]
+fn typed_template_tags_never_swallow_unrelated_syntax_errors() {
+    use alchemi_adapters::index::Indexer;
+    let dir = tempdir().unwrap();
+    for src in [
+        "const x = tag<Row[]>`ok`; const = ;",
+        "const x = tag<{id: }[]>`bad type`;",
+        "const x = tag<Row[]>`bad ${x + }`;",
+        "const x = tag<Row[]>`unterminated",
+        "const x = tag<Row[]>`ok`; const y = tag<Row[]>`oops ${}`;",
+    ] {
+        fs::write(dir.path().join("store.ts"), src).unwrap();
+        assert!(run(dir.path(), &[], 2).stdout.is_empty());
+        assert!(Indexer::default().extract("store.ts", src).is_err());
+    }
+}

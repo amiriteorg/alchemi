@@ -147,14 +147,7 @@ impl Indexer {
         }
         self.0
             .set_language(&language(file).context("unsupported graph input")?)?;
-        let tree = self
-            .0
-            .parse(source, None)
-            .context("graph parse cancelled")?;
-        ensure!(
-            !tree.root_node().has_error(),
-            "syntax error or unsupported syntax"
-        );
+        let tree = super::parse_source(&mut self.0, file, source)?;
         let python = file.ends_with(".py");
         let swift = file.ends_with(".swift");
         let mut out = Facts::default();
