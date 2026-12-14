@@ -10,6 +10,10 @@ MIT OR Apache-2.0. Reviewers, work tracker, supported platform matrix and privac
 ## Repository map and invariants
 
 - `crates/alchemi-core` owns the report types, fingerprinting and configuration.
+- [ADR 0118](docs/decisions/0118-repository-health.md) covers the history
+  exporter and MCP trends. Run the 0067 suites and the MCP health tests
+  on Node 22. Count distinct commits, exclude gaps from comparisons and
+  require independent labels for defect rates or AI attribution.
 - [ADR 0117](docs/decisions/0117-rust-build-memory.md) covers Rust build
   memory observations. Run the 0116 suites and `make check-rust-tests`.
   Keep memory readings inside the guest. Require two matching observations

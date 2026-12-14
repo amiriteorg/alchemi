@@ -3805,6 +3805,7 @@ The client starts the process. It communicates over stdin and stdout. There is n
 | `alchemi_bisect` (opt-in) | `{"test":"PRICE case 1"}` | [First reproducible failure](#find-the-first-failing-commit) in an operator-selected range |
 | `alchemi_review` (opt-in) | None | [Local Git review](#review-a-git-change), affected tests and optional regression evidence |
 | `alchemi_next` (opt-in) | Optional `focus` of `all` or `reviewed` | Up to five ranked actions with evidence, recommendations and verification steps |
+| `alchemi_repo_health` (opt-in) | Optional `windowDays` | [Default branch trends](#track-recurring-findings) and optional confirmed defect metrics |
 | `alchemi_inbox` (opt-in) | None | Autopilot suggestions and a fresh static comparison of the working tree against the reviewed commit |
 | `alchemi_test_results` (opt-in) | None | [Read a pinned report](#give-agents-a-test-report) with repeated counts and guidance |
 | `alchemi_recheck_tests` (opt-in) | `reportSha256`, `candidate`, optional listed `test` | Rerun selected files in isolated Docker guests and compare observations |
@@ -3836,6 +3837,52 @@ previews stay static even when the optional npm runner is configured.
 Enable `alchemi_triage_ci` with `--triage-run <sha256> --triage-report /absolute/path/to/review.json --triage-spec /absolute/path/to/acceptance.json` and the same sandbox settings as CI. Pass that digest as `runId` and a key such as `PRICE case 1` as `test`. The client cannot change the run, files or runner.
 
 Enable `alchemi_bisect` with `--bisect-good <full-commit-id> --bisect-bad <full-commit-id> --bisect-spec /absolute/path/to/acceptance.json` and the sandbox image and socket. Use two distinct local commit IDs. Only the test key comes from the client. Allow time for up to 66 isolated attempts.
+
+#### Track recurring findings
+
+Ask your agent which checks found new issues across several commits.
+Use the [default branch inbox](#bring-autopilot-into-an-agent-session)
+and a history export from the same completed Autopilot scan. Existing
+workers already retain the summaries. No worker upgrade is needed.
+
+Find the repository's numeric ID in the owner's `latest/summary.json`.
+From a trusted Alchemi checkout, replace the example values below. Use
+an operator account with read access to the private reports.
+
+```sh
+set -eu
+umask 077
+dir=$(mktemp -d)
+./tools/alchemi-inbox --host YOUR_SERVER --repo example/shop --json > "$dir/brief.json"
+ssh -a -oBatchMode=yes -oStrictHostKeyChecking=yes YOUR_SERVER \
+  python3 -I - --repo example/shop --id 123456 < tools/alchemi-health > "$dir/history.json"
+echo "$dir"
+```
+
+On the worker itself, run `./tools/alchemi-health --repo example/shop --id 123456`
+and save stdout privately outside the project. Give the agent just the
+two exports. Add these MCP startup arguments using absolute paths.
+
+```json
+["--inbox", "/private/shop/brief.json", "--inbox-repo", "example/shop",
+ "--inbox-health", "/private/shop/history.json", "--health-id", "123456"]
+```
+
+Call `alchemi_repo_health` with `{"windowDays":1}`. The default is one day.
+Choose 1–30 days. The worker keeps up to 24 recent scans, so check
+`firstScanAt` and `gaps` before drawing conclusions. Refresh both files
+after each scan. A stale or mismatched pair cannot supply trends.
+
+- Start with `rules[].introducedOn` for repeated new matches across
+  distinct commits. `current` is the latest inventory count. Use
+  `alchemi_inbox` for locations and verify the behavior independently.
+- Read `rescans` before treating a drop in findings as progress. It shows
+  changes measured on identical commits. `unlinkedComparisons` counts
+  comparisons excluded from introduction totals.
+- `outcomes` stays null without a separate operator review. To measure
+  confirmed defect escape rate, rule coverage and recurring AI mistakes,
+  add `--health-outcomes /private/shop/defects.json`. See the
+  [label format and denominators](docs/decisions/0118-repository-health.md#confirmed-defects).
 
 #### Bring Autopilot into an agent session
 
