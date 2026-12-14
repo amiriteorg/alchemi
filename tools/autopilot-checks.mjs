@@ -21,8 +21,43 @@ function directory(path) {
   requireValid(stat.isDirectory() && stat.uid===process.getuid() && !(stat.mode & 0o077));
 }
 
+// Resolve the requested PR from one completed scan. Derive every path from
+// operator input and check the private export against both static reports.
+function pullRevision(dir,summary,owner,name,id,number,reviewedAt) {
+  const projects=summary.pulls.projects.filter(p=>p.id===id || p.name.toLowerCase()===name);
+  const project=projects[0];
+  requireValid(projects.length===1 && project.id===id && project.name.toLowerCase()===name && !project.error);
+  const requests=project.requests.filter(r=>r.number===number);
+  const row=requests[0];
+  requireValid(requests.length===1 && !row.error && Number.isSafeInteger(row.id) && row.id>0 &&
+    project.requests.filter(r=>r.id===row.id).length===1 && typeof row.draft==="boolean" &&
+    [row.head,row.base,row.target].every(v=>typeof v==="string" && /^(?!0{40}$)[a-f0-9]{40}$/.test(v)) &&
+    row.head!==row.target && row.head!==row.base && row.inbox==="pulls/inbox/"+name+"/pr-"+number+".json");
+  const folder=join(dir,"pulls","repo-"+id,"pr-"+number,"repo-"+id);
+  function checked(path,record,base) {
+    requireValid(record.behavior==="unverified" && ["review","blocked","no-new-findings"].includes(record.verdict));
+    const r=evidence(path,row.head,record.verdict==="no-new-findings"?0:1,undefined,base);
+    requireValid(r.verdict===record.verdict && r.findings.length===record.findings &&
+      r.verdict===(record.blockers?"blocked":record.findings?"review":"no-new-findings") &&
+      r.findings.filter(f=>f.priority==="blocker").length===record.blockers &&
+      typeof r.snapshotId==="string" && /^[a-f0-9]{64}$/.test(r.snapshotId));
+    return r.snapshotId;
+  }
+  requireValid(checked(folder,row)===checked(join(folder,"changes"),row.changes,row.base));
+  const brief=JSON.parse(read(join(dir,row.inbox),65536));
+  const pull={number,id:row.id,repositoryId:id,draft:row.draft,target:row.target,newBlockers:row.changes.blockers};
+  const briefAt=brief.generatedAt;
+  requireValid(brief.version===1 && brief.repository.toLowerCase()===owner+"/"+name &&
+    brief.head===row.head && brief.base===row.base && brief.behavior==="unverified" && brief.verifiedPatch===false &&
+    brief.verdict===row.verdict && brief.findings===row.findings && brief.blockers===row.blockers &&
+    brief.comparison===row.changes.verdict && brief.newFindings===row.changes.findings &&
+    isDeepStrictEqual(brief.pull,pull) && new Date(briefAt).toISOString()===briefAt &&
+    Date.parse(briefAt)<=Date.parse(reviewedAt) && Date.now()-Date.parse(briefAt)<=7200000);
+  return {head:row.head,base:row.base,pull,briefAt,reviewedAt};
+}
+
 // Report metadata can select only a commit within the operator's pinned project.
-function revision(root,owner,name,id,template) {
+function revision(root,owner,name,id,{template,pr}={}) {
   directory(root);
   const status=JSON.parse(read(join(root,"status.json"),4096));
   const age=Date.now()-Date.parse(status.finishedAt);
@@ -46,6 +81,11 @@ function revision(root,owner,name,id,template) {
     return {head:row.head,reviewedAt:status.finishedAt,staticIncomplete:true};
   }
   requireValid(["review","blocked","no-new-findings"].includes(row.verdict));
+  if (pr) {
+    requireValid([0,1,2].includes(status.pulls) && status.pulls===summary.pulls.exitCode &&
+      new Date(status.finishedAt).toISOString()===status.finishedAt);
+    return pullRevision(dir,summary,owner,name,id,pr,status.finishedAt);
+  }
   return {head:row.head,reviewedAt:status.finishedAt};
 }
 
@@ -107,7 +147,7 @@ function renderResult(bytes,code,head,render,plan,digest) {
 export async function checkProject(args,home=homedir(),analyze=inspect) {
   const s={type:"string"};
   const parsed=parseArgs({args,tokens:true,options:{
-    repo:s,id:s,contract:s,sha256:s,workspace:s,"workspace-sha256":s,"sandbox-image":s,"docker-socket":s,
+    repo:s,id:s,pr:s,contract:s,sha256:s,workspace:s,"workspace-sha256":s,"sandbox-image":s,"docker-socket":s,
     plan:s,template:s,"python-image":s,"browser-image":s,
   }});
   const v=parsed.values;
@@ -117,6 +157,9 @@ export async function checkProject(args,home=homedir(),analyze=inspect) {
   const share=join(home,".local/share");
   const root=join(share,"alchemi",owner);
   const rendering=v.plan!==undefined;
+  const pr=v.pr===undefined?undefined:Number(v.pr);
+  if (pr!==undefined) requireValid(!rendering && Number.isSafeInteger(pr) && pr>0 && String(pr)===v.pr &&
+    parsed.tokens.filter(t=>t.name==="pr").length===1);
   const store=join(share,rendering?"alchemi-render":"alchemi-tests");
   const out=join(store,owner);
   for (const dir of [store,out]) {
@@ -128,7 +171,16 @@ export async function checkProject(args,home=homedir(),analyze=inspect) {
     mkdirSync(join(out,"status"),{recursive:true,mode:0o700});
     directory(join(out,"status"));
   }
-  const file=join(out,name+".json");
+  let file=join(out,name+".json");
+  if (pr) {
+    let dir=out;
+    for (const part of ["pulls","tests",name]) {
+      dir=join(dir,part);
+      mkdirSync(dir,{recursive:true,mode:0o700});
+      directory(dir);
+    }
+    file=join(dir,"pr-"+pr+".json");
+  }
   const lock=file+".lock";
   mkdirSync(lock,{mode:0o700});
   const replace=(target,data)=>{
@@ -146,9 +198,10 @@ export async function checkProject(args,home=homedir(),analyze=inspect) {
     if (rendering && bytes) replace(receipt,metadata);
     return result;
   };
+  const incomplete=stage=>publish({behavior:"unverified",stage,head:null,...(pr && {pr})});
   let work,stage="configuration";
   try {
-    publish({behavior:"unverified",stage:"running",head:null});
+    incomplete("running");
     const id=Number(v.id),image=v["sandbox-image"],socket=v["docker-socket"];
     const pinned=value=>/^sha256:[a-f0-9]{64}$/.test(value);
     const count=Object.keys(v).length;
@@ -164,7 +217,7 @@ export async function checkProject(args,home=homedir(),analyze=inspect) {
       requireValid(plan.version===1 && typeof plan.commit==="string" && /^(?!0{40}$)[a-f0-9]{40}$/.test(plan.commit) &&
         Array.isArray(plan.files) && (v.template===undefined || (/\.(m?js|html)$/.test(v.template) && plan.files.includes(v.template))));
       stage="inventory";
-      const current=()=>revision(root,owner,name,id,v.template);
+      const current=()=>revision(root,owner,name,id,{template:v.template});
       const pin=current();
       requireValid(pin.head===plan.commit || (Array.isArray(plan.followFiles) && plan.followFiles.length>0));
       work=mkdtempSync(join(tmpdir(),"alchemi-render-"));
@@ -181,13 +234,14 @@ export async function checkProject(args,home=homedir(),analyze=inspect) {
       return publish({...pin,id,planSha256:v.sha256,...summary},report);
     }
     const workspace=v.workspace!==undefined;
-    requireValid(count===(workspace?8:6) && workspace===(v["workspace-sha256"]!==undefined) &&
+    requireValid(count===(workspace?8:6)+(pr?1:0) && workspace===(v["workspace-sha256"]!==undefined) &&
       pinned(image) && isAbsolute(v.contract));
     stage="contract";
     const bytes=read(v.contract,1024*1024);
     requireValid(createHash("sha256").update(bytes).digest("hex")===v.sha256);
     stage="inventory";
-    const pin=revision(root,owner,name,id);
+    const current=()=>revision(root,owner,name,id,{pr});
+    const pin=current();
     work=mkdtempSync(join(tmpdir(),"alchemi-checks-"));
     const spec=join(work,"contract.json"),output=join(work,"review");
     writeFileSync(spec,bytes,{flag:"wx",mode:0o600});
@@ -208,10 +262,10 @@ export async function checkProject(args,home=homedir(),analyze=inspect) {
     requireValid(report.workspaceSha256===v["workspace-sha256"]);
     if (workspace) requireValid(["build","typecheck","test"].some(key=>Object.hasOwn(report.comparison.current.checks,key)));
     const summary=outcomes(report);
-    requireValid(isDeepStrictEqual(pin,revision(root,owner,name,id)));
+    requireValid(isDeepStrictEqual(pin,current()));
     return publish({...pin,id,image,contractSha256:v.sha256,...(workspace && {workspaceSha256:report.workspaceSha256}),...summary});
   } catch {
-    return publish({behavior:"unverified",stage,head:null});
+    return incomplete(stage);
   } finally {
     try { if (work) rmSync(work,{force:true,recursive:true}); }
     finally { rmdirSync(lock); }

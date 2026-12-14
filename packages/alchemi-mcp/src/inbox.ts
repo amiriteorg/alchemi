@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { createHash } from "node:crypto";
 import { approvePage, renderSummary, summarizeRender } from "./render.js";
 import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, realpathSync } from "node:fs";
@@ -83,6 +84,7 @@ const labels=z.array(z.string().regex(/^[a-zA-Z0-9_. -]{1,128}$/)).max(12);
 const tool=z.enum(["bun","eslint","jest","pnpm","tsc","tsx","vite","vitest"]);
 const missingTools=z.strictObject({build:tool.optional(),test:tool.optional(),typecheck:tool.optional()});
 const record=z.strictObject({
+  pull:pull.optional(),base:sha.optional(),briefAt:z.iso.datetime().optional(),
   version:z.literal(1),kind:z.literal("contract"),repository:projectName,id:count.positive(),head:sha,
   generatedAt:z.iso.datetime(),reviewedAt:z.iso.datetime(),contractSha256:digest,workspaceSha256:digest.optional(),
   image:z.string().regex(/^sha256:[a-f0-9]{64}$/),behavior:z.enum(["passed","failed"]),
@@ -108,6 +110,11 @@ function readScheduled(root:string,file:string,b:Brief) {
       failed>total || (failed>0)!==(behavior==="failed") ||
       c.failures.length!==Math.min(12,failed) || c.passed.length!==Math.min(12,total-failed) ||
       Date.parse(reviewedAt)>Date.parse(generatedAt)) throw Error("Inconsistent test record");
+  // A branch and several PRs can share a head. Require the exact PR scan.
+  if (!isDeepStrictEqual(b.pull,c.pull) || (b.pull
+    ? c.id!==b.pull.repositoryId || c.base!==b.base || c.briefAt!==b.generatedAt ||
+      Date.parse(b.generatedAt)>Date.parse(reviewedAt) || c.warnings?.length
+    : c.base!==undefined || c.briefAt!==undefined)) throw Error("Inconsistent test scope");
   const named=[...c.failures,...c.passed].filter(k=>caseName.test(k)||projectCheck.test(k));
   if (new Set(named).size!==named.length) throw Error("Duplicate outcome");
   const failedCases=c.failures.filter(k=>caseName.test(k));
@@ -167,7 +174,7 @@ export function summarize(b:Brief, r:z.infer<typeof reviewReport>, tests?:{root:
   if (tests) {
     try {
       const c=readScheduled(tests.root,tests.file,b);
-      if ([c.generatedAt,c.reviewedAt].some(t=>{
+      if ([c.generatedAt,c.reviewedAt,...(b.pull?[b.generatedAt]:[])].some(t=>{
         const age=Date.now()-Date.parse(t);
         return age>7200000 || age< -60000;
       })) warnings.push("tests-stale");

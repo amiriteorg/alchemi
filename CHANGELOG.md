@@ -2,6 +2,10 @@
 
 ## 0.1.0 (unreleased)
 
+- Test one reviewed PR with `autopilot-checks.mjs --pr NUMBER`.
+  Read its isolated results with `alchemi-inbox --pr NUMBER --tests`
+  or a matching pair of MCP exports.
+
 - Follow Python tests that load a module from a literal file path with
   `importlib.util`. Match the loader to the module and refresh older
   Python index entries automatically.

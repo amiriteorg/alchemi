@@ -939,7 +939,7 @@ function pullFixture(t) {
   const f=setup(t);
   f.commit(1);
   const base=f.commits.get(1);
-  f.change(1,"index.js","export const price = 3; debugger;");
+  f.change(1,"index.js","export const price = 3; debugger; export function total(count) { return count * price; }");
   const head=f.commits.get(1);
   f.change(1,"another.js","export const later = true;");
   const target=f.commits.get(1);
@@ -1010,6 +1010,120 @@ test("standalone pull advice agrees with the MCP task builder",()=>{
   }
 });
 
+async function scheduledPull(t) {
+  const f=pullFixture(t);
+  await f.scan();
+  const share=join(f.parent,".local/share"),root=join(share,"alchemi/sample");
+  const report="scan-"+Date.now()+"-"+"a".repeat(36),dir=join(root,report);
+  mkdirSync(root,{recursive:true,mode:0o700});
+  cpSync(f.output,dir,{recursive:true});
+  symlinkSync(report,join(root,"latest"));
+  writeFileSync(join(root,"status.json"),JSON.stringify({state:"attention",report,pulls:1,finishedAt:new Date().toISOString()}));
+  const summary=join(dir,"summary.json"),saved=json(summary);
+  const edit=change=>{
+    const data=structuredClone(saved);
+    const p=data.pulls.projects[0];
+    change(p.requests[0],p,data);
+    writeFileSync(summary,JSON.stringify(data));
+  };
+  const branch=join(share,"alchemi-tests/sample");
+  mkdirSync(branch,{recursive:true,mode:0o700});
+  const file=join(branch,"pulls/tests/store/pr-4.json"),brief=join(dir,"pulls/inbox/store/pr-4.json");
+  const contract=join(f.parent,"total.json");
+  const flags=(expect=6)=>{
+    const bytes=JSON.stringify({version:1,runtime:"node",requirements:[{id:"PRICE",title:"Two items",
+      cases:[{module:"index.js",export:"total",args:[2],expect}]}]});
+    writeFileSync(contract,bytes);
+    return ["--repo","sample/store","--id","1","--pr","4","--contract",contract,
+      "--sha256",createHash("sha256").update(bytes).digest("hex"),
+      "--sandbox-image",process.env.ALCHEMI_SANDBOX_IMAGE??"sha256:"+"c".repeat(64),
+      "--docker-socket",process.env.ALCHEMI_DOCKER_SOCKET??"/tmp/unused"];
+  };
+  const inbox=(...args)=>spawnSync("tools/alchemi-inbox",["--repo","sample/store","--tests",...args],
+    {env:{PATH:f.parent+":"+env.PATH,HOME:f.parent},encoding:"utf8"});
+  return {...f,edit,branch,file,brief,dir,flags,inbox,check:(run,args=flags())=>checkProject(args,f.parent,run)};
+}
+
+test("a PR contract needs a unique reviewed request, matching tips and complete static evidence",async t=>{
+  const f=await scheduledPull(t);
+  const branch=join(f.branch,"store.json");
+  writeFileSync(branch,"unchanged");
+  let calls=0;
+  const unexpected=()=>{calls++; throw Error("unexpected execution");};
+  for (const n of ["0","04","../1","9007199254740992"]) {
+    const flags=f.flags();
+    flags[5]=n;
+    await assert.rejects(f.check(unexpected,flags));
+  }
+  for(const extra of [["--pr","4"],["--plan","/tmp/absent"]])
+    await assert.rejects(f.check(unexpected,[...f.flags(),...extra]));
+  for (const change of [
+    (r,p)=>{p.requests=[];}, (r,p)=>p.requests.push(r), (r,p)=>{p.error="tips-changed";},
+    (r,p)=>{p.id=2;}, r=>{r.target=r.head;}, r=>{r.id++;}, r=>{r.base=r.target;},
+    r=>{r.inbox="../other";},r=>{r.verdict="incomplete";},r=>{r.changes.blockers++;},
+    (r,p,data)=>{data.repositories[0].head=r.head; p.requests=[];},
+  ]) {
+    f.edit(change);
+    assert.equal((await f.check(unexpected)).stage,"inventory");
+  }
+  f.edit(()=>{});
+  const fresh=json(f.brief);
+  writeFileSync(f.brief,JSON.stringify({...fresh,generatedAt:"2001-01-01T00:00:00.000Z"}));
+  assert.equal((await f.check(unexpected)).stage,"inventory");
+  writeFileSync(f.brief,JSON.stringify(fresh));
+  const delta=join(f.dir,"pulls/repo-1/pr-4/repo-1/changes/review.json");
+  writeFileSync(delta,JSON.stringify({...json(delta),snapshotId:"a".repeat(64)}));
+  assert.equal((await f.check(unexpected)).stage,"inventory");
+  assert.equal(calls,0);
+  assert.equal(f.inbox("--pr","4","--target",f.target).status,2);
+  assert.equal(readFileSync(branch,"utf8"),"unchanged");
+});
+
+test("PR contracts execute the reviewed head, reach only that inbox and fail closed on rotation",
+  {skip:process.env.ALCHEMI_ORG_RUNTIME!=="1"},async t=>{
+    const f=await scheduledPull(t);
+    const read=(...args)=>f.inbox("--pr","4",...args);
+    const run=async input=>{
+      assert.equal(input.head,f.head);
+      assert.deepEqual(input.env,{PATH:env.PATH});
+      assert.equal(read().status,2);
+      await assert.rejects(f.check(assert.fail),{code:"EEXIST"});
+      return f.analyze({...input,env});
+    };
+    const failed=await f.check(run,f.flags(5));
+    assert.deepEqual(failed.failures,["PRICE case 1"],JSON.stringify(failed));
+    assert.equal(read().status,3);
+    const result=await f.check(run);
+    assert.equal(result.behavior,"passed",JSON.stringify(result));
+    assert.deepEqual(result.pull,json(f.brief).pull);
+    assert.equal(result.head,f.head);
+    assert.equal(result.base,f.base);
+    assert.equal(statSync(f.file).mode&0o777,0o600);
+    assert.equal(read("--target",f.base).status,2);
+    assert.equal(read("--target",f.target).status,0);
+    assert.match(read().stdout,/PR #4.*draft/);
+    writeFileSync(join(f.parent,"ssh"),'#!/bin/sh\nfor path do :; done\nhead -c 65537 "$HOME/$path"\n',{mode:0o700});
+    assert.deepEqual(JSON.parse(read("--host","trusted","--json").stdout).pull,result.pull);
+    cpSync(f.file,join(f.branch,"store.json"));
+    assert.equal(f.inbox().status,1);
+    for(const change of [{pull:undefined},{pull:{...result.pull,number:5}},{id:2},{base:f.target},
+      {pull:{...result.pull,draft:1}},{briefAt:"2001-01-01T00:00:00Z"},{extra:"PRIVATE"}]) {
+      writeFileSync(f.file,JSON.stringify({...result,...change}));
+      const reply=read("--json");
+      assert.equal(reply.status,1);
+      assert.equal(reply.stdout,"");
+    }
+    const moved=await f.check(async input=>{
+      const response=await run(input);
+      f.edit(r=>{r.target=r.base;});
+      writeFileSync(f.brief,JSON.stringify({...json(f.brief),pull:{...result.pull,target:f.base}}));
+      return response;
+    });
+    assert.equal(moved.stage,"evidence");
+    assert.equal(read().status,2);
+    assert.equal(json(f.file).head,null);
+  });
+
 test("PR inbox reads just the selected PR and checks the checkout, target and task evidence",async t=>{
   const f=pullFixture(t);
   await f.scan();
@@ -1040,7 +1154,7 @@ test("PR inbox reads just the selected PR and checks the checkout, target and ta
   const moved=local("--target",f.base);
   assert.equal(moved.status,2);
   assert.match(moved.stdout,/target commit/);
-  assert.equal(local("--tests").status,2);
+  assert.equal(local("--tests").status,1);
   assert.equal(local("--render").status,2);
   assert.equal(local("--repo","sample/other").status,1);
   assert.equal(JSON.parse(local("--repo","sample/store").stdout).checkoutChecked,false);

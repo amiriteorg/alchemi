@@ -26,13 +26,13 @@ def origin():
     return found[1]
 
 
-def fetch(a, owner, name, *, report=False):
+def fetch(a, owner, name, *, report=False, brief=False):
     suffix = f"agents/{name}.json"
     if a.pr:
         suffix = f"pulls/inbox/{name}/pr-{a.pr}.json"
     path = f".local/share/alchemi/{owner}/latest/{suffix}"
-    if a.tests:
-        suffix = f"{name}.json"
+    if a.tests and not brief:
+        suffix = f"pulls/tests/{name}/pr-{a.pr}.json" if a.pr else f"{name}.json"
         path = f".local/share/alchemi-tests/{owner}/{suffix}"
     if a.render:
         suffix = f"{name}.json" if report else f"status/{name}.json"
@@ -152,6 +152,34 @@ def validate_pull(data, number):
             "Add a failing regression case and rerun the affected tests in isolation."))
 
 
+def validate_test_scope(a, data, project):
+    if not a.pr:
+        if set(data).intersection(("pr", "pull", "base", "briefAt")):
+            raise ValueError("Unexpected PR evidence")
+        return
+    common = {"version", "kind", "repository", "generatedAt", "head", "behavior"}
+    if type(data["version"]) is not int:
+        raise ValueError("Invalid version")
+    if data["behavior"] == "unverified":
+        if set(data) != common | {"stage", "pr"} or not positive(data["pr"]) or data["pr"] != a.pr:
+            raise ValueError("Wrong PR job")
+        return
+    required = common | {"reviewedAt", "pull", "base", "briefAt", "id", "image", "contractSha256",
+                         "total", "failed", "failures", "passed"}
+    brief = fetch(a, *project.split("/"), brief=True)
+    validate_pull(brief, a.pr)
+    if (set(data) - {"missingTools", "workspaceSha256"} != required or brief["version"] != 1
+            or brief["repository"].lower() != project or brief["generatedAt"] != data["briefAt"]
+            or data["id"] != brief["pull"]["repositoryId"] or data["base"] != brief["base"]
+            or data["head"] != brief["head"]
+            or json.dumps(data["pull"], sort_keys=True) != json.dumps(brief["pull"], sort_keys=True)):
+        raise ValueError("PR evidence does not match the scan")
+    stamps = [datetime.fromisoformat(data[k].replace("Z", "+00:00"))
+              for k in ("briefAt", "reviewedAt", "generatedAt")]
+    if stamps != sorted(stamps):
+        raise ValueError("Invalid PR timestamps")
+
+
 def validate_tests(data):
     if data["kind"] != "contract":
         raise ValueError("Invalid contract report")
@@ -257,7 +285,7 @@ def main():
     parser.add_argument("--repo", help="Explicit OWNER/NAME for inspection outside a checkout")
     parser.add_argument("--json", action="store_true")
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--pr", type=pr_number, help="Read one open pull request by number")
+    parser.add_argument("--pr", type=pr_number, help="Read one open pull request by number")
     parser.add_argument("--target", help="Compare the --pr target branch with this expected full commit ID")
     mode.add_argument("--tests", action="store_true", help="Read the separate isolated contract results")
     mode.add_argument("--render", action="store_true", help="Read the scheduled generated-page summary")
@@ -266,6 +294,8 @@ def main():
     group.add_argument("--host", help="Trusted SSH alias for the operator account")
     group.add_argument("--directory", type=Path, help="Owner report directory or exported copy")
     a = parser.parse_args()
+    if a.pr and a.render:
+        parser.error("--pr cannot select a generated page")
     if a.target is not None and (not a.pr or not re.fullmatch(COMMIT, a.target)):
         parser.error("--target requires --pr and a full lowercase commit ID")
     if a.compare_sha256 is not None and (not a.render or not re.fullmatch(r"[a-f0-9]{64}", a.compare_sha256)):
@@ -279,21 +309,24 @@ def main():
     if a.render:
         raw = None if data["behavior"] == "unverified" else fetch(a, *project.split("/"), report=True)
         validate_render(data, raw)
-    elif a.pr:
-        validate_pull(data, a.pr)
     elif a.tests:
         validate_tests(data)
+        validate_test_scope(a, data, project)
+    elif a.pr:
+        validate_pull(data, a.pr)
     elif data["verifiedPatch"] is not False or len(data["tasks"]) > 12:
         raise ValueError("Invalid brief")
     reviewed = data["head"]
     if reviewed is not None and not re.fullmatch(COMMIT, reviewed):
         raise ValueError("Invalid head")
     warnings = []
-    if a.target and data["pull"]["target"] != a.target:
+    if a.target and reviewed and data["pull"]["target"] != a.target:
         warnings.append("The supplied target commit differs from the reviewed target.")
     times = [data["generatedAt"]]
     if (a.tests or a.render) and reviewed:
         times.append(data["reviewedAt"])
+        if a.pr:
+            times.append(data["briefAt"])
     for stamp in times:
         at = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
         if not -60 <= (datetime.now(timezone.utc) - at).total_seconds() <= 7200:
@@ -319,7 +352,7 @@ def main():
         print(json.dumps(data, ensure_ascii=True, indent=2))
     else:
         print(f"{project} @ {reviewed or 'unavailable'} · {data['generatedAt']}")
-        if a.pr:
+        if a.pr and reviewed:
             p = data["pull"]
             print(f"PR #{a.pr}" + (" (draft)" if p["draft"] else "") + f" · {p['newBlockers']} new blockers")
             print(f"Target {p['target']} · merge base {data['base']}")
