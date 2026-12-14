@@ -28,6 +28,9 @@ def origin():
 def fetch(a, owner, name):
     suffix = f"agents/{name}.json"
     path = f".local/share/alchemi/{owner}/latest/{suffix}"
+    if a.tests:
+        suffix = f"{name}.json"
+        path = f".local/share/alchemi-tests/{owner}/{suffix}"
     if a.host:
         if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,252}", a.host):
             raise ValueError("Expected an SSH alias")
@@ -44,30 +47,60 @@ def fetch(a, owner, name):
     return json.loads(result)
 
 
+def validate_tests(data):
+    if data["kind"] != "contract":
+        raise ValueError("Invalid contract report")
+    if data["behavior"] == "unverified":
+        if data["head"] is not None or data["stage"] not in (
+                "running", "configuration", "contract", "inventory", "review", "evidence"):
+            raise ValueError("Invalid incomplete report")
+        return
+    total, failed = data["total"], data["failed"]
+    if (type(total) is not int or type(failed) is not int or not 0 <= failed <= total or not total
+            or type(data["id"]) is not int or data["id"] <= 0 or not data["head"]
+            or data["behavior"] != ("failed" if failed else "passed")
+            or not re.fullmatch(r"sha256:[a-f0-9]{64}", data["image"])
+            or not re.fullmatch(r"[a-f0-9]{64}", data["contractSha256"])):
+        raise ValueError("Invalid evidence")
+    for key, count in (("failures", failed), ("passed", total - failed)):
+        labels = data[key]
+        if (not isinstance(labels, list) or len(labels) != min(12, count)
+                or not all(re.fullmatch(r"[A-Za-z0-9_. -]{1,128}", label) for label in labels)):
+            raise ValueError("Invalid outcome labels")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo", help="Explicit OWNER/NAME for inspection outside a checkout")
     parser.add_argument("--json", action="store_true")
+    parser.add_argument("--tests", action="store_true", help="Read the separate isolated contract results")
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--host", help="Trusted SSH alias for the operator account")
-    group.add_argument("--directory", type=Path, help="Local output directory from github-org.mjs")
+    group.add_argument("--directory", type=Path, help="Owner report directory or exported copy")
     a = parser.parse_args()
     project = (a.repo if a.repo is not None else origin()).lower()
     if not re.fullmatch(rf"{OWNER}/{REPO}", project) or not project.split("/")[1].strip("."):
         raise ValueError("Invalid repository")
     data = fetch(a, *project.split("/"))
-    if (data["version"] != 1 or data["repository"].lower() != project or data["verifiedPatch"] is not False
-            or len(data["tasks"]) > 12):
+    if data["version"] != 1 or data["repository"].lower() != project:
+        raise ValueError("Invalid repository report")
+    if a.tests:
+        validate_tests(data)
+    elif data["verifiedPatch"] is not False or len(data["tasks"]) > 12:
         raise ValueError("Invalid brief")
     reviewed = data["head"]
-    if reviewed is not None and not re.fullmatch(r"[0-9a-f]{40}", reviewed):
+    if reviewed is not None and not re.fullmatch(r"(?!0{40}$)[0-9a-f]{40}", reviewed):
         raise ValueError("Invalid head")
-    at = datetime.fromisoformat(data["generatedAt"].replace("Z", "+00:00"))
-    age = (datetime.now(timezone.utc) - at).total_seconds()
     warnings = []
-    if not -60 <= age <= 7200:
-        warnings.append("Report is stale or clocks disagree.")
-    if data["verdict"] == "incomplete" or data.get("comparison") == "incomplete" or not reviewed:
+    times = [data["generatedAt"]]
+    if a.tests and reviewed:
+        times.append(data["reviewedAt"])
+    for stamp in times:
+        at = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+        if not -60 <= (datetime.now(timezone.utc) - at).total_seconds() <= 7200:
+            warnings.append("Report is stale or clocks disagree.")
+            break
+    if data.get("verdict") == "incomplete" or data.get("comparison") == "incomplete" or not reviewed:
         warnings.append("Review evidence is incomplete.")
     if not a.repo:
         if git("rev-parse", "HEAD") != reviewed:
@@ -84,6 +117,20 @@ def main():
             print("Remote report only. The checkout was not checked.")
         for warning in warnings:
             print("Warning —", warning)
+    if a.tests:
+        if not a.json:
+            if not reviewed:
+                print("Contract unverified ·", data["stage"])
+            else:
+                print(f"Contract {data['behavior']} · {data['total']} checks · {data['failed']} failed · two matching runs")
+                for label in data["failures"]:
+                    print("Failed ·", label)
+                for label in data["passed"]:
+                    print("Passed ·", label)
+                if data["failed"]:
+                    print("Reproduce the failed contract cases in isolation before editing. Rerun both attempts after the fix.")
+        return 2 if warnings else 3 if data["behavior"] == "failed" else 0
+    if not a.json:
         print(f"Inventory {data['verdict']} · {data['findings']} findings · {data['blockers']} blockers · behavior {data['behavior']}")
         if "comparison" in data:
             print(f"Comparison {data['comparison']} · new findings {data.get('newFindings', '—')}")
@@ -98,5 +145,5 @@ def main():
 if __name__ == "__main__":
     try:
         sys.exit(main())
-    except (OSError, KeyError, TypeError, ValueError, subprocess.SubprocessError):
+    except (OSError, KeyError, AttributeError, TypeError, ValueError, subprocess.SubprocessError):
         sys.exit("Review unavailable. Check GitHub origin, report access and worker status.")

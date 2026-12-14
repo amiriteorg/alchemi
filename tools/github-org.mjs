@@ -105,7 +105,7 @@ async function inventory(v, get, authenticated) {
   throw new Stop("Incomplete GitHub inventory.");
 }
 
-function evidence(dir, head, code, runtime, base) {
+export function evidence(dir, head, code, runtime, base) {
   for (const file of ["review.json","review.sarif","digest.md"]) {
     const stat = lstatSync(join(dir,file));
     check(stat.isFile() && stat.size>0 && stat.size<=16*1024*1024, "Invalid CI bundle.");
