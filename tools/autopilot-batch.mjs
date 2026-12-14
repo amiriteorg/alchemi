@@ -9,7 +9,8 @@ import {fileURLToPath} from "node:url";
 import {parseArgs} from "node:util";
 import {cycle,settings} from "./autopilot.mjs";
 import {checkProject} from "./autopilot-checks.mjs";
-import {organization} from "./github-org.mjs";
+import {evidence,organization} from "./github-org.mjs";
+import {item} from "./agent-brief.mjs";
 
 const digest=value=>typeof value==="string" && /^[a-f0-9]{64}$/.test(value);
 const privateFile=path=>{
@@ -25,8 +26,10 @@ function fields(value,names) {
 
 function configuration(args) {
   const s={type:"string"};
-  const {tokens,values:v}=parseArgs({args,tokens:true,options:{plan:s,sha256:s,directory:s,"docker-socket":s}});
-  requirePlan(tokens.length===4 && Object.keys(v).length===4 && isAbsolute(v.plan) &&
+  const {tokens,values:v}=parseArgs({args,tokens:true,options:{plan:s,sha256:s,directory:s,
+    "docker-socket":s,"file-review":{type:"boolean"}}});
+  const count=v["file-review"]?5:4;
+  requirePlan(tokens.length===count && Object.keys(v).length===count && isAbsolute(v.plan) &&
     isAbsolute(v.directory) && isAbsolute(v["docker-socket"]) && digest(v.sha256));
   const file=privateFile(v.plan);
   requirePlan(file && file.isFile() && file.size>0 && file.size<=65536);
@@ -54,7 +57,7 @@ function configuration(args) {
     seen.add(p.id);
   }
   const scope=settings([...ownerArgs,...plan.projects.flatMap(p=>["--repo",p.name])]);
-  return {owner,ownerArgs,scope,ids,projects:plan.projects,dir:v.directory,socket:v["docker-socket"],planSha256:v.sha256};
+  return {owner,ownerArgs,scope,ids,projects:plan.projects,dir:v.directory,socket:v["docker-socket"],planSha256:v.sha256,files:v["file-review"]};
 }
 
 function job(p,owner,socket) {
@@ -107,6 +110,46 @@ async function publicTips(config,request,head) {
   return tips;
 }
 
+// Correlate only explicit function examples whose labels survived the
+// bounded receipt. Never infer executed lines or count an input check twice.
+const hash=bytes=>createHash("sha256").update(bytes).digest("hex");
+export function fileReview(brief,tests,report,contract) {
+  requirePlan(brief.head && brief.head===report.headCommit && report.scope==="nightly" &&
+    report.behavior==="unverified" && brief.behavior==="unverified" &&
+    brief.head===tests.head && brief.repository.toLowerCase()===tests.repository &&
+    ["passed","failed"].includes(tests.behavior) && hash(contract)===tests.contractSha256 &&
+    report.findings.length===brief.findings && report.findings.length<=10000);
+  const findings=report.findings.map(f=>{
+    const {file,line,rule,priority}=item(f,"inventory");
+    return {file,line,rule,priority};
+  });
+  requirePlan(findings.filter(f=>f.priority==="blocker").length===brief.blockers);
+  const examples=[];
+  const observed=new Set([...tests.passed,...tests.failures]);
+  const spec=JSON.parse(contract);
+  requirePlan(spec.version===1);
+  for (const requirement of spec.requirements) {
+    for (const [i,c] of (requirement.cases??[]).entries()) {
+      const label=requirement.id+" case "+(i+1);
+      if (!observed.has(label)) continue;
+      const {file}=item({file:c.module},"inventory");
+      if (file) examples.push({file,label});
+    }
+  }
+  const record={version:1,repository:tests.repository,id:tests.id,head:tests.head,
+    briefSha256:hash(JSON.stringify(brief)),testsSha256:hash(JSON.stringify(tests)),findings,examples};
+  requirePlan(Buffer.byteLength(JSON.stringify(record))<2*1024*1024);
+  return record;
+}
+
+function details(report,p,brief,tests) {
+  const stat=lstatSync(p.contract);
+  requirePlan(stat.isFile() && stat.size<=1024*1024 && tests.id===p.id && tests.contractSha256===p.sha256);
+  const dir=join(report,"repo-"+p.id);
+  const full=evidence(dir,brief.head,brief.verdict==="no-new-findings"?0:1);
+  return fileReview(brief,tests,full,readFileSync(p.contract));
+}
+
 async function collect(config,home,request,analyze,head) {
   const {owner,scope,ids,projects,socket}=config;
   const root=join(home,".local/share/alchemi",owner);
@@ -121,7 +164,9 @@ async function collect(config,home,request,analyze,head) {
       // checkProject independently rechecks the ID, scan pointer, input
       // digests and evidence. Do not select any job arguments from a report.
       const tests=await checkProject(job(p,owner,socket),home,analyze);
-      results.set(p.name,{brief,tests});
+      const result={brief,tests};
+      results.set(p.name,result);
+      if (config.files && tests.behavior!=="unverified") result.files=details(report,p,brief,tests);
     } catch { /* Leave this project unavailable and continue the other jobs. */ }
   }
   let tips;
@@ -135,6 +180,7 @@ function publish(config,{results,tips}) {
   const name="batch-"+randomUUID(),output=join(dir,name);
   mkdirSync(output,{mode:0o700});
   mkdirSync(join(output,"agents"),{mode:0o700});
+  if (config.files) mkdirSync(join(output,"files"),{mode:0o700});
   const metadata=join(output,"metadata");
   mkdirSync(metadata,{mode:0o700});
   const heads={};
@@ -159,7 +205,13 @@ function publish(config,{results,tips}) {
     if (tests.behavior!=="unverified" && (tests.head!==tip.head || tests.id!==p.id)) return incomplete("evidence");
     save(join(output,p.name+".json"),tests);
     if (tests.behavior==="unverified") return incomplete(tests.workspaceDrift?"workspace-drift":tests.stage);
-    return {...row,behavior:tests.behavior,total:tests.total,failed:tests.failed};
+    const completed={...row,behavior:tests.behavior,total:tests.total,failed:tests.failed};
+    if (config.files) {
+      if (!result.files) return {...completed,reason:"file-review-unavailable"};
+      save(join(output,"files",p.name+".json"),result.files);
+      completed.filesSha256=hash(JSON.stringify(result.files)+"\n");
+    }
+    return completed;
   });
   // Pin files must represent the entire operator selection.
   save(join(metadata,"heads.json"),heads);

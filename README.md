@@ -460,6 +460,34 @@ checkout against its brief. Give individual agents access only to their
 own brief and receipt. See [ADR 0125](docs/decisions/0125-contract-batch.md)
 for retention, interrupted runs and rollback.
 
+##### Rank findings by file
+
+A short brief can miss repeated problems in one module. Add
+`--file-review` to the **batch command** above to export finding locations
+and direct example results. This shares more paths with the operator.
+Keep the export private. Then run the matching reader.
+
+```sh
+reports=$(cd -P /private/batch/latest && pwd -P) || exit 2
+tools/alchemi-inbox --queue --directory "$reports" \
+  --heads "$reports/metadata/heads.json" --tests --file-review
+```
+
+Add `--all-files --json` for every located finding. The default shows
+five files per project. Each rule lists affected lines, a suggested
+change or investigation and a way to check it. Start with failed
+examples, then blockers and security reviews. Look next at empty
+exception handlers in files without a recognized test import. Check
+the intended fallback and search external test harnesses before editing.
+
+In JSON, `fileReview.directExamples` counts explicit function cases by
+their named module. A passing example can coexist with a missing import
+path. Neither proves which lines ran. Only cases visible in the bounded
+test receipt can be matched. `unlocated` counts findings whose paths
+were withheld. `omittedFiles` counts groups beyond the display limit.
+A missing or inconsistent file export leaves independent results
+visible and makes the queue incomplete. See [ADR 0126](docs/decisions/0126-file-review.md).
+
 #### Schedule Node command tests
 
 For [Python generators](#verify-generated-files), substitute a v2 contract and a pinned Python image in the steps below.

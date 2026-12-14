@@ -2,6 +2,10 @@
 
 ## 0.1.0 (unreleased)
 
+- `--file-review` on the batch job and agent queue groups findings by
+  file, highlights repeated empty handlers and shows matching direct
+  examples. Static findings and test results keep their original counts.
+
 - `tools/autopilot-batch.mjs` scans and tests up to 20 public projects
   with one operator plan. The queue retains unavailable projects as
   warnings and withholds results when a branch moves during testing.

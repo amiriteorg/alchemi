@@ -163,6 +163,11 @@ def check_branch(data):
     sanitize_tasks(data)
 
 
+def valid_file(file):
+    return (re.fullmatch(r"[a-zA-Z0-9._+/@ -]{1,300}", file)
+            and not file.startswith("/") and ".." not in file.split("/"))
+
+
 def sanitize_tasks(data):
     for t in data["tasks"]:
         file = t["file"]
@@ -171,8 +176,7 @@ def sanitize_tasks(data):
                 or not re.fullmatch(r"[a-zA-Z0-9._-]{1,128}", t["rule"])
                 or t["side"] != ("base" if t["rule"].startswith("change.removed-") else "head")
                 or (t["line"] is not None and not positive(t["line"]))
-                or (file is not None and (not re.fullmatch(r"[a-zA-Z0-9._+/@ -]{1,300}", file)
-                    or file.startswith("/") or ".." in file.split("/")))):
+                or (file is not None and not valid_file(file))):
             raise ValueError("Invalid task")
         # Never pass free-form advice from a report to the agent.
         t["suggestion"], t["verify"] = PR_GUIDANCE.get(t["rule"], (
@@ -406,11 +410,16 @@ def queue_targets(a):
 
 def collect(a, project, pin):
     if not a.github and pin is None:
-        return project, None, None, None
+        return project, None, None, None, {}
+
+    hashes = {}
 
     def read(brief):
         try:
-            return fetch(a, *project.split("/"), brief=brief)
+            raw = fetch(a, *project.split("/"), brief=brief, report=True)
+            if a.file_review:
+                hashes[brief] = sha256(raw.removesuffix(b"\n")).hexdigest()
+            return json.loads(raw, object_pairs_hook=unique_fields)
         except READ_ERRORS:
             return None
 
@@ -421,7 +430,7 @@ def collect(a, project, pin):
             pin = github_head(project)
         except READ_ERRORS:
             pin = None
-    return project, pin, brief, receipt
+    return project, pin, brief, receipt, hashes
 
 
 def timestamp(text, now):
@@ -493,6 +502,124 @@ def queue_tests(data, project, pin, scanned, now):
             "missingTools": data.get("missingTools", {})}
 
 
+def read_export(path, limit):
+    if path.is_symlink() or not path.is_file() or path.stat().st_size > limit:
+        raise ValueError("Invalid export")
+    with path.open("rb") as stream:
+        raw = stream.read(limit + 1)
+    if len(raw) > limit:
+        raise ValueError("Oversized export")
+    return raw
+
+
+def file_review(options, hashes, row, brief, receipt):
+    raw = read_export(options.directory / "metadata/summary.json", 65536)
+    summary = json.loads(raw, object_pairs_hook=unique_fields)
+    if (type(summary["version"]) is not int or summary["version"] != 1
+            or not isinstance(summary["repositories"], list) or not 1 <= len(summary["repositories"]) <= 20):
+        raise ValueError("Invalid batch summary")
+    project, = [p for p in summary["repositories"]
+                if p["id"] == row["id"] or p["repository"] == row["repository"]]
+    name = row["repository"].split("/")[1]
+    raw = read_export(options.directory / "files" / (name + ".json"), 2 * 1024 * 1024)
+    if ("reason" in project or project["filesSha256"] != sha256(raw).hexdigest()
+            or any(type(project[k]) is not type(receipt[k]) or project[k] != receipt[k]
+                   for k in ("repository", "id", "head", "behavior", "total", "failed"))):
+        raise ValueError("Mismatched batch receipt")
+    record = json.loads(raw, object_pairs_hook=unique_fields)
+    fields = {"version", "repository", "id", "head", "briefSha256", "testsSha256", "findings", "examples"}
+    if (set(record) != fields or type(record["version"]) is not int or record["version"] != 1
+            or not positive(record["id"]) or any(record[k] != row[k] for k in ("repository", "id", "head"))
+            or record["briefSha256"] != hashes[True] or record["testsSha256"] != hashes[False]
+            or "comparison" in brief or not isinstance(record["findings"], list)
+            or len(record["findings"]) != brief["findings"] or brief["findings"] > 10000
+            or not isinstance(record["examples"], list) or len(record["examples"]) > 24):
+        raise ValueError("Invalid file review")
+
+    # Rebuild advice locally just as for one brief. Paths stay inert.
+    tasks = []
+    for finding in record["findings"]:
+        if set(finding) != {"file", "line", "rule", "priority"}:
+            raise ValueError("Invalid finding")
+        tasks.append(dict(finding, side="head", scope="inventory", suggestion="", verify=""))
+    sanitize_tasks({"tasks": tasks})
+    if sum(t["priority"] == "blocker" for t in tasks) != brief["blockers"]:
+        raise ValueError("Invalid blocker count")
+    keys = ("file", "line", "rule", "priority")
+    locations = {tuple(t[k] for k in keys) for t in tasks}
+    if any(tuple(t[k] for k in keys) not in locations for t in brief["tasks"]):
+        raise ValueError("Unrelated task")
+
+    # Group by exact file. A missing path cannot connect two findings.
+    groups, examples, seen = {}, {}, set()
+    for task in tasks:
+        if task["file"] is not None:
+            groups.setdefault(task["file"], []).append(task)
+    for example in record["examples"]:
+        file, label = example["file"], example["label"]
+        if (set(example) != {"file", "label"} or not valid_file(file) or label in seen
+                or not re.fullmatch(r"[a-zA-Z0-9._-]{1,64} case [1-9][0-9]*", label)
+                or label not in receipt["passed"] + receipt["failures"]):
+            raise ValueError("Invalid example")
+        seen.add(label)
+        result = examples.setdefault(file, {"passed": 0, "failed": 0})
+        failed = label in receipt["failures"]
+        result["failed" if failed else "passed"] += 1
+        if failed:
+            groups.setdefault(file, [])
+
+    def priority(t):
+        rule = t["rule"]
+        return (t["priority"] != "blocker", not rule.startswith("alchemi.security."),
+                rule == "testing.no-import", rule, t["line"] or MAX_INTEGER)
+
+    ranked = []
+    hints = handlers = matched = 0
+    for file, items in groups.items():
+        by_rule = {}
+        counts = examples.get(file, {"passed": 0, "failed": 0})
+        gap = any(t["rule"] == "testing.no-import" for t in items)
+        catches = sum(t["rule"] == "quality.empty-catch" for t in items)
+        for task in sorted(items, key=priority):
+            if task["rule"] == "testing.no-import" and counts["passed"]:
+                task["suggestion"] = "Direct examples passed. Check for external test harnesses and remaining gaps."
+                task["verify"] = "Exercise a distinct boundary or failure. Passing examples do not establish branch coverage."
+            if task["rule"] == "quality.empty-catch" and gap:
+                task["suggestion"] = "Check for an intended fallback and tests in external harnesses before editing."
+                task["verify"] = "Trigger the failure. Assert the fallback and confirm unexpected errors remain visible."
+            key = task["rule"], task["priority"]
+            group = by_rule.setdefault(key, {"rule": task["rule"], "priority": task["priority"],
+                                            "suggestion": task["suggestion"], "verify": task["verify"], "lines": []})
+            group["lines"].append(task["line"])
+        hints += gap
+        handlers += catches if gap else 0
+        matched += gap and counts["passed"] > 0
+        top = min(items, key=priority, default=None)
+        if counts["failed"]:
+            tier = 0
+        elif top["priority"] == "blocker":
+            tier = 1
+        elif top["rule"].startswith("alchemi.security."):
+            tier = 2
+        elif gap and catches:
+            tier = 3
+        elif top["rule"] != "testing.no-import":
+            tier = 4
+        else:
+            tier = 6 if counts["passed"] else 5
+        detail = {"file": file, "findings": len(items), "examples": counts, "rules": list(by_rule.values())}
+        ranked.append(((tier, -counts["failed"], -catches, -len(items), file), detail, top))
+    ranked.sort(key=lambda entry: entry[0])
+    selected = ranked if options.all_files else ranked[:5]
+    summary = {"withoutImportPath": hints, "emptyHandlersWithoutImportPath": handlers,
+               "hintsWithPassingExamples": matched, "examplesMatched": len(seen),
+               "directExamples": examples,
+               "unlocated": sum(t["file"] is None for t in tasks),
+               "omittedFiles": len(ranked) - len(selected),
+               "files": [detail for _, detail, _ in selected]}
+    return summary, next((t for _, _, t in ranked if t), None)
+
+
 def queue_action(row):
     tests, review = row.get("tests", {}), row.get("review", {})
     task = review.get("task")
@@ -507,6 +634,8 @@ def queue_action(row):
     if not review:
         return 2, "refresh-review", "Confirm the current branch tip and run a fresh static review."
     if row["warnings"]:
+        if "file-review-unavailable" in row["warnings"]:
+            return 2, "refresh-file-review", "Export file review data from the same batch as the brief and tests."
         if "workspaceDrift" in row:
             return 2, "workspace-drift", "Review the changed workspace inputs privately before approving new pins."
         return 2, "refresh-tests", "Collect a fresh test receipt for this scan and exact commit."
@@ -516,7 +645,7 @@ def queue_action(row):
     return 5, None, None
 
 
-def queue_row(project, pin, brief, receipt, tests, now):
+def queue_row(project, pin, brief, receipt, hashes, options, now):
     warnings = []
     row = {"repository": project, "head": pin["head"] if pin else None, "warnings": warnings}
     if not pin:
@@ -534,7 +663,7 @@ def queue_row(project, pin, brief, receipt, tests, now):
                 scanned, row["review"] = queue_review(brief, now)
         except READ_ERRORS:
             warnings.append("review-unavailable")
-        if tests and "review" in row:
+        if options.tests and "review" in row:
             try:
                 result = queue_tests(receipt, project, pin, scanned, now)
                 if result and "drift" in result:
@@ -545,6 +674,14 @@ def queue_row(project, pin, brief, receipt, tests, now):
                 pass
             if "tests" not in row:
                 warnings.append("tests-unavailable")
+    if options.file_review and "tests" in row:
+        try:
+            details, task = file_review(options, hashes, row, brief, receipt)
+            row["fileReview"] = details
+            if task and (task["priority"] == "blocker" or not brief["blockers"]):
+                row["review"]["task"] = task
+        except READ_ERRORS:
+            warnings.append("file-review-unavailable")
     rank, reason, suggestion = queue_action(row)
     row["action"] = {"reason": reason, "suggestion": suggestion} if reason else None
     return rank, project, row
@@ -559,7 +696,7 @@ def queue(a):
         jobs = [pool.submit(collect, a, name, pin) for name, pin in pins]
         batches = [job.result() for job in jobs]
     now = datetime.now(timezone.utc)
-    rows = [r for _, _, r in sorted(queue_row(*batch, a.tests, now) for batch in batches)]
+    rows = [r for _, _, r in sorted(queue_row(*batch, a, now) for batch in batches)]
     incomplete = any(r["warnings"] for r in rows)
     failed = any(r.get("tests", {}).get("failed") for r in rows)
     code = 2 if incomplete else 3 if failed else 0
@@ -587,7 +724,20 @@ def queue(a):
                 print("  " + ", ".join(results["failures"]))
                 for stage, tool in results["missingTools"].items():
                     print(f"  Missing {tool} during {stage}")
-            if review and review["task"]:
+            if "fileReview" in row:
+                details = row["fileReview"]
+                print(f"  {details['withoutImportPath']} files without a recognized test import · "
+                      f"{details['emptyHandlersWithoutImportPath']} empty handlers in those files")
+                for file in details["files"]:
+                    cases = file["examples"]
+                    print(f"  {json.dumps(file['file'])} · {file['findings']} findings · "
+                          f"{cases['passed']} passed / {cases['failed']} failed direct examples")
+                    for group in file["rules"]:
+                        lines = ", ".join(str(n) if n else "?" for n in group["lines"])
+                        print(f"    {group['priority']} · {group['rule']} · lines {lines}")
+                        print(f"    {group['suggestion']} {group['verify']}")
+                print(f"  {details['omittedFiles']} files omitted · {details['unlocated']} findings without a path")
+            elif review and review["task"]:
                 task = review["task"]
                 location = json.dumps(task["file"]) if task["file"] else "see full report"
                 if task["line"] and task["file"]:
@@ -603,6 +753,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo", action="append", help="Explicit OWNER/NAME. Repeat with --queue --github.")
     parser.add_argument("--queue", action="store_true", help="Rank default-branch reports for one owner")
+    parser.add_argument("--file-review", action="store_true", help="Rank files from the local contract batch")
+    parser.add_argument("--all-files", action="store_true", help="Show every ranked file instead of the first five")
     source = parser.add_mutually_exclusive_group()
     source.add_argument("--github", action="store_true", help="Look up public GitHub default branches")
     source.add_argument("--heads", type=Path, help="Local JSON map of OWNER/NAME to id and head")
@@ -617,6 +769,10 @@ def main():
     group.add_argument("--host", help="Trusted SSH alias for the operator account")
     group.add_argument("--directory", type=Path, help="Owner report directory or exported copy")
     a = parser.parse_args()
+    if a.file_review and not (a.queue and a.tests and a.directory):
+        parser.error("--file-review requires --queue --tests --directory")
+    if a.all_files and not a.file_review:
+        parser.error("--all-files requires --file-review")
     if a.queue:
         if a.pr or a.render or a.target is not None or a.compare_sha256 is not None:
             parser.error("--queue only supports default-branch briefs and optional --tests")

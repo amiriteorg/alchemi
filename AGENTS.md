@@ -10,6 +10,10 @@ MIT OR Apache-2.0. Reviewers, work tracker, supported platform matrix and privac
 ## Repository map and invariants
 
 - `crates/alchemi-core` owns the report types, fingerprinting and configuration.
+- [ADR 0126](docs/decisions/0126-file-review.md) covers the opt-in
+  file review export. Run the 0125 suites. Keep guidance local, check
+  the summary and both report digests and preserve static test hints
+  independently of direct example outcomes.
 - [ADR 0125](docs/decisions/0125-contract-batch.md) covers the host
   batch job. Run the 0067 suites. Preserve anonymous public discovery,
   pin the approved plan, keep the static worker separate and withhold

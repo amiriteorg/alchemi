@@ -1629,8 +1629,8 @@ function batchFixture(t,names=["store"]){
     });
   }
   const latest=join(dir,"latest");
-  const inbox=()=>spawnSync("tools/alchemi-inbox",["--queue","--heads",join(latest,"metadata/heads.json"),
-    "--directory",latest,"--tests","--json"],{encoding:"utf8"});
+  const inbox=(...flags)=>spawnSync("tools/alchemi-inbox",["--queue","--heads",join(latest,"metadata/heads.json"),
+    "--directory",latest,"--tests","--json",...flags],{encoding:"utf8"});
   return {...f,spec,projects,plan,dir,flags,run,latest,inbox};
 }
 
@@ -1705,7 +1705,7 @@ test("contract batch delivers a repeated failure then a fresh pass to a real que
   {skip:process.env.ALCHEMI_ORG_RUNTIME!=="1"},async t=>{
     const f=batchFixture(t);
     f.commit(1,"audit-store");
-    const result=await f.run();
+    const result=await f.run(undefined,undefined,[...f.flags(),"--file-review"]);
     assert.equal(result.exitCode,1,JSON.stringify(result));
     assert.equal(result.repositories[0].failed,1);
     assert.doesNotMatch(JSON.stringify(result),/price|contract.json|fixture-only/);
@@ -1715,6 +1715,14 @@ test("contract batch delivers a repeated failure then a fresh pass to a real que
     assert.equal(row.action.reason,"test-failure");
     assert.deepEqual(row.tests.failures,["POST-2 case 1"]);
     assert.equal(row.head,f.commits.get(1));
+    const detailed=f.inbox("--file-review");
+    assert.equal(detailed.status,3,detailed.stderr);
+    const [review]=JSON.parse(detailed.stdout).repositories;
+    assert.equal(review.action.reason,"test-failure");
+    assert.equal(review.fileReview.files[0].file,"src/cart.mjs");
+    assert.deepEqual(review.fileReview.files[0].examples,{passed:2,failed:1});
+    assert.equal(statSync(join(f.latest,"files/store.json")).mode&0o077,0);
+    assert.doesNotMatch(readFileSync(join(f.latest,"files/store.json"),"utf8"),/Orders below|subtotal|fixture-only/);
     const file=join(f.parent,"1","src/postage.mjs");
     const source=readFileSync(file,"utf8");
     f.change(1,"src/postage.mjs",source.replace("> 50",">= 50"));
@@ -1722,6 +1730,8 @@ test("contract batch delivers a repeated failure then a fresh pass to a real que
     assert.equal(next.repositories[0].behavior,"passed",JSON.stringify(next));
     const passed=f.inbox();
     assert.equal(passed.status,0,passed.stderr);
+    assert(!existsSync(join(f.latest,"files/store.json")));
+    assert.equal(f.inbox("--file-review").status,2);
     assert.equal(JSON.parse(passed.stdout).repositories[0].head,f.commits.get(1));
   });
 
@@ -1803,4 +1813,97 @@ test("agent queue preserves all selected projects when a batch cannot confirm on
     writeFileSync(q.heads,JSON.stringify({...q.pins,"sample/old":entry}));
     assert.equal(q.run("--json").status,1);
   }
+});
+
+function fileReviewFixture(t){
+  const q=queueFixture(t);
+  const findings=[
+    {file:"covered.py",rule:"testing.no-import",line:1},
+    {file:"helper.py",rule:"quality.empty-catch",line:8},
+    ...Array.from({length:14},(_,i)=>({file:"part"+i+".py",rule:"testing.no-import",line:1})),
+    {file:"errors.py",rule:"quality.empty-catch",line:31},
+    {file:"errors.py",rule:"quality.empty-catch",line:9},
+    {file:"errors.py",rule:"testing.no-import",line:1},
+    {file:"../PRIVATE",rule:"testing.no-import",line:1},
+  ].map(f=>({...f,priority:"review",action:"PRIVATE"}));
+  const spec={version:1,requirements:[{id:"TOTAL",cases:[{module:"covered.py",export:"PRIVATE",args:["PRIVATE"]}]}]};
+  const bytes=Buffer.from(JSON.stringify(spec));
+  const sha256=createHash("sha256").update(bytes).digest("hex");
+  q.add("one",{tasks:[item(findings[0],"inventory")],findings:findings.length},{contractSha256:sha256});
+  const brief=json(join(q.dir,"agents/one.json")),tests=json(join(q.dir,"one.json"));
+  mkdirSync(join(q.dir,"files"));
+  const file=join(q.dir,"files/one.json");
+  const report={headCommit:q.head,scope:"nightly",behavior:"unverified",findings};
+  mkdirSync(join(q.dir,"metadata"));
+  function write(data){
+    const raw=JSON.stringify(data);
+    writeFileSync(file,raw);
+    const filesSha256=createHash("sha256").update(raw).digest("hex");
+    writeFileSync(join(q.dir,"metadata/summary.json"),JSON.stringify({version:1,repositories:[
+      {repository:brief.repository,id:tests.id,head:tests.head,behavior:tests.behavior,total:tests.total,
+        failed:tests.failed,filesSha256}]}));
+  }
+  return {...q,brief,tests,file,report,bytes,write};
+}
+
+test("file review ranks repeated silent failures beyond the brief and separates contract evidence",async t=>{
+  const q=fileReviewFixture(t);
+  const {fileReview}=await import("./autopilot-batch.mjs");
+  const data=fileReview(q.brief,q.tests,q.report,q.bytes);
+  assert.doesNotMatch(JSON.stringify(data),/PRIVATE|suggestion|verify/);
+  q.write(data);
+  const flags=["--tests","--file-review"];
+  const [row]=q.read(0,...flags);
+  assert.equal(row.review.findings,20);
+  assert.equal(row.review.task.file,"errors.py");
+  assert.equal(row.review.task.line,9);
+  assert.match(row.action.suggestion,/fallback/);
+  assert.equal(row.fileReview.files.length,5);
+  assert.equal(row.fileReview.omittedFiles,12);
+  assert.equal(row.fileReview.unlocated,1);
+  assert.equal(row.fileReview.withoutImportPath,16);
+  assert.equal(row.fileReview.emptyHandlersWithoutImportPath,2);
+  assert.deepEqual(row.fileReview.files[0].rules.find(r=>r.rule==="quality.empty-catch").lines,[9,31]);
+  const all=q.read(0,...flags,"--all-files")[0].fileReview;
+  assert.equal(all.files.length,17);
+  assert.equal(all.files.at(-1).file,"covered.py");
+  assert.match(all.files.at(-1).rules[0].verify,/branch coverage/);
+  assert.deepEqual(all.files.at(-1).examples,{passed:1,failed:0});
+  assert.equal(all.files.reduce((n,f)=>n+f.findings,0)+all.unlocated,20);
+  assert.doesNotMatch(q.run(...flags).stdout,/PRIVATE/);
+  assert.match(q.run(...flags).stdout,/errors.py/);
+  assert.equal(q.read(0,"--tests")[0].fileReview,undefined);
+});
+
+test("file review checks report bytes, case identities, counts, flags and project scope",async t=>{
+  const q=fileReviewFixture(t);
+  const {fileReview}=await import("./autopilot-batch.mjs");
+  const data=fileReview(q.brief,q.tests,q.report,q.bytes);
+  assert.throws(()=>fileReview(q.brief,q.tests,q.report,Buffer.from("PRIVATE")));
+  assert.throws(()=>fileReview(q.brief,q.tests,{...q.report,headCommit:"c".repeat(40)},q.bytes));
+  const read=()=>q.read(2,"--tests","--file-review")[0];
+  const check=()=>{
+    const row=read();
+    assert(row.warnings.includes("file-review-unavailable"));
+    assert.equal(row.fileReview,undefined);
+    assert.equal(row.tests.behavior,"passed");
+    assert.equal(row.action.reason,"refresh-file-review");
+  };
+  check();
+  for(const bad of [{version:true},{id:2},{head:"b".repeat(40)},{repository:"sample/other"},
+    {briefSha256:"f".repeat(64)},{testsSha256:"e".repeat(64)},{prose:"PRIVATE"},
+    {findings:data.findings.slice(1)},{examples:[...data.examples,...data.examples]},
+    {examples:[{file:"other.py",label:"PRIVATE case 1"}]},
+    {findings:[{...data.findings[0],file:"../PRIVATE"},...data.findings.slice(1)]}]){
+    q.write({...data,...bad});
+    check();
+  }
+  q.write(data);
+  writeFileSync(q.file,JSON.stringify({...data,examples:[{...data.examples[0],file:"errors.py"}]}));
+  check();
+  q.write(data);
+  writeFileSync(join(q.dir,"one.json"),JSON.stringify({...q.tests,contractSha256:"d".repeat(64)}));
+  check();
+  assert.equal(q.run("--file-review").status,2);
+  assert.equal(q.run("--all-files").status,2);
 });
