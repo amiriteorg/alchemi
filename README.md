@@ -1112,6 +1112,25 @@ runner issue, repeat with the same image and omit only `--pytest-asyncio`.
 Compare the snapshot, test paths and per-file `suiteId` before attributing
 any changes to the setting. See [async test evidence](docs/decisions/0094-pytest-asyncio.md).
 
+#### Diagnose a selected test run
+
+Add `--diagnose` to the same `run-tests` command to get a per-file
+`diagnostics` object for agents. The selection ID changes. Compare the
+snapshot, image, inputs and per-file test identities across runs.
+Use this filter to review a saved report.
+
+```sh
+jq '.tests[] | select(.status != "passed") | {test, status, diagnostics}' report.json
+```
+
+A `repeated` observation includes failure counts grouped by category
+and suggested next steps. A missing file can mean a missing fixture or
+a missing executable. Check each separately before changing the project.
+The guest withholds test names, exception text and file contents.
+An `incomplete` or `changed` result has no trusted category counts and
+remains unverified. Skipped tests also prevent a pass. See
+[diagnostic limits](docs/decisions/0096-selected-test-diagnostics.md).
+
 #### Pin a larger set of inputs
 
 When the tests need a model file or an icon directory, prepare a JSON
@@ -1146,7 +1165,7 @@ helpers and setup files. Each path must match, and each requested test
 must be included. Compare collection IDs and outcomes with a control
 before drawing conclusions about a smaller source selection.
 
-The manifest supports up to 512 pinned UTF-8 files, including SVG, up
+The manifest supports up to 512 pinned UTF-8 files, including SVG and YAML, up
 to 2 MiB each. The combined 1,000-file and 8 MiB limits still apply.
 Use either this option or `--fixture`. Both require `--head`.
 Never accept a candidate's own manifest as approval or supply secrets.

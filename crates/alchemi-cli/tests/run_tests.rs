@@ -290,3 +290,106 @@ class Prices(unittest.TestCase):
         .is_null()
     );
 }
+
+#[test]
+#[ignore = "uses the pinned Python and pytest images"]
+fn diagnose_reports_only_repeated_failure_categories() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path();
+    fs::write(
+        p.join("test_price.py"),
+        r#"import unittest
+from pathlib import Path
+class Case(unittest.TestCase):
+    def test_PRIVATE_assertion(self):
+        self.fail("PRIVATE_text")
+    def test_missing(self):
+        Path("PRIVATE_path").read_text()
+    def test_import(self):
+        import PRIVATE_unavailable_dependency
+    def test_other(self):
+        raise ValueError("PRIVATE_prose")
+    @unittest.skip("PRIVATE_reason")
+    def test_skip(self): pass
+"#,
+    )
+    .unwrap();
+    let id = plan(p);
+    for fw in ["unittest", "pytest"] {
+        let run_case = |flags: &[&str]| run(p, &id, fw, &["test_price.py"], flags, 2);
+        let plain = run_case(&[]);
+        assert!(plain["tests"][0].get("diagnostics").is_none());
+        let report = run_case(&["--diagnose"]);
+        assert_eq!(report["diagnose"], true);
+        assert_ne!(plain["selectionId"], report["selectionId"]);
+        let row = &report["tests"][0];
+        assert_eq!(row["first"], plain["tests"][0]["first"]);
+        assert_eq!(row["first"], row["second"]);
+        assert_eq!(row["status"], "unverified");
+        let diag = &row["diagnostics"];
+        assert_eq!(diag["state"], "repeated");
+        assert_eq!(diag["failures"]["assertion"], 1);
+        assert_eq!(diag["failures"]["missingFile"], 1);
+        assert_eq!(diag["failures"]["import"], 1);
+        assert_eq!(diag["failures"]["other"], 1);
+        assert!(diag["next"].as_array().unwrap().len() >= 5);
+    }
+    fs::write(
+        p.join("test_price.py"),
+        r#"import unittest
+class Case(unittest.TestCase):
+    def test_multiple(self):
+        with self.subTest(i=1): self.fail("PRIVATE_text")
+        with self.subTest(i=2): raise PermissionError("PRIVATE_path")
+"#,
+    )
+    .unwrap();
+    let subtests = run(
+        p,
+        &plan(p),
+        "unittest",
+        &["test_price.py"],
+        &["--diagnose"],
+        1,
+    );
+    assert_eq!(subtests["tests"][0]["first"]["failed"], 1);
+    assert_eq!(
+        subtests["tests"][0]["diagnostics"]["failures"]["multiple"],
+        1
+    );
+    fs::write(
+        p.join("test_price.py"),
+        r#"import pytest
+import subprocess
+
+@pytest.fixture
+def broken():
+    raise FileNotFoundError("PRIVATE_fixture")
+
+def test_setup(broken): pass
+def test_command(): raise subprocess.CalledProcessError(1, "PRIVATE_command")
+def test_deadline(): raise subprocess.TimeoutExpired("PRIVATE_command", 3)
+def test_permissions(): raise PermissionError("PRIVATE_permission")
+"#,
+    )
+    .unwrap();
+    let native = run(
+        p,
+        &plan(p),
+        "pytest",
+        &["test_price.py"],
+        &["--diagnose"],
+        1,
+    );
+    assert_eq!(
+        native["tests"][0]["diagnostics"]["failures"],
+        serde_json::json!({"missingFile":1,"process":1,"timeout":1,"permission":1})
+    );
+    fs::write(p.join("test_price.py"), "import PRIVATE_missing\n").unwrap();
+    for fw in ["pytest", "unittest"] {
+        let broken = run(p, &plan(p), fw, &["test_price.py"], &["--diagnose"], 2);
+        let diag = &broken["tests"][0]["diagnostics"];
+        assert_eq!(diag["state"], "incomplete");
+        assert!(diag["failures"].as_object().unwrap().is_empty());
+    }
+}
