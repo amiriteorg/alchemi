@@ -28,6 +28,7 @@ check-sandbox: build-mcp
 
 .PHONY: check-rust-tests
 check-rust-tests:
+	python3 -IB crates/alchemi-sandbox/tests/rust_guest.py
 	@test -n "$$ALCHEMI_RUST_IMAGE" && test -n "$$ALCHEMI_DOCKER_SOCKET" || { echo "Set the Rust image ID and local Docker socket"; exit 2; }
 	"$(CARGO)" test --locked -p alchemi-cli --test rust_test -- --include-ignored --test-threads=1
 

@@ -6,7 +6,6 @@ import re
 import stat
 import subprocess
 import sys
-import tomllib
 
 ROOT = Path("/work")
 BUILD = Path("/build")
@@ -28,6 +27,42 @@ def capture(args, cwd=ROOT, limit=2 * 1024 * 1024):
         return child.wait(), data.decode("utf8").strip().splitlines()
 
 
+def memory_sample():
+    # Ignore shared ancestors, unbounded guests and systems without cgroup v2.
+    try:
+        if Path("/proc/self/cgroup").read_bytes() != b"0::/\n":
+            return None
+        root = Path("/sys/fs/cgroup")
+        limit = int((root / "memory.max").read_bytes())
+        if limit not in (2 << 30, 6 << 30):
+            return None
+        events = {}
+        for line in (root / "memory.events.local").read_bytes().splitlines():
+            key, value = line.split()
+            if key in events or not value.isdigit():
+                return None
+            events[key] = int(value)
+        return limit >> 20, events[b"oom"], events[b"oom_kill"]
+    except (OSError, KeyError, ValueError):
+        return None
+
+
+class BuildOOM(Exception):
+    pass
+
+
+def compile_tests(args):
+    before = memory_sample()
+    code, lines = capture(args)
+    if code != 0:
+        after = memory_sample()
+        if (before and after and before[0] == after[0]
+                and after[1] > before[1] and after[2] > before[2]):
+            raise BuildOOM(before[0])
+        raise ValueError()
+    return lines
+
+
 def build(request):
     files = request["files"]
     for name, body in files.items():
@@ -40,14 +75,14 @@ def build(request):
         source = request["standalone"]
         require(source in files)
         exe = BUILD / "unit"
-        code, _ = capture(["rustc", "--edition=2024", "--test", "--crate-name",
-                           "alchemi_unit", "-o", exe, ROOT / source])
-        require(code == 0)
+        compile_tests(["rustc", "--edition=2024", "--test", "--crate-name",
+                       "alchemi_unit", "-o", exe, ROOT / source])
         return {(source,): (exe, ROOT)}
 
-    code, lines = capture(["cargo", "test", "--frozen", "--tests", "--no-run",
+    import tomllib
+    lines = compile_tests(["cargo", "test", "--frozen", "--tests", "--no-run",
                            "--message-format=json", "--package", request["package"]])
-    require(code == 0 and lines)
+    require(lines)
     artifacts = {}
     for line in lines:
         msg = json.loads(line)
@@ -146,8 +181,11 @@ def main():
         if "returnProbe" in request:
             result["returns"] = return_markers(request["returnProbe"])
         return result
+    except BuildOOM as error:
+        return dict(stage="buildUnavailable", oomLimitMiB=error.args[0])
     except Exception:
         return dict(stage=stage)
 
 
-print(json.dumps(main()))
+if __name__ == "__main__":
+    print(json.dumps(main()))

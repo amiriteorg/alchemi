@@ -232,6 +232,7 @@ pub fn run(args: Args) -> Result<ExitCode> {
                         .ok()
                         .and_then(|bytes| serde_json::from_slice::<Attempt>(&bytes).ok())
                         .filter(Attempt::valid)
+                        .filter(|a| a.matches_budget(args.large_build))
                         .filter(|a| {
                             probing
                                 || !matches!(

@@ -225,7 +225,7 @@ export async function checkProject(args,home=homedir(),analyze=inspect) {
     if (rust) {
       requireValid(count===6+(pr?1:0) && pinned(image) && isAbsolute(v["rust-report"]));
       stage="approval";
-      const {approveRust,runRust,validateRust}=await import("./scheduled-rust.mjs");
+      const {approveRust,runRust,validateRust,rustJobSummary}=await import("./scheduled-rust.mjs");
       const approved=approveRust(read(v["rust-report"],1024*1024),v.sha256,image);
       stage="inventory";
       const current=()=>revision(root,owner,name,id,{selection:true,pr});
@@ -239,7 +239,7 @@ export async function checkProject(args,home=homedir(),analyze=inspect) {
       const record=validateRust(trial,approved);
       requireValid(isDeepStrictEqual(pin,current()));
       const {report,code,...summary}=publish({...pin,id,approvalSha256:v.sha256,...record});
-      return {...summary,reason:report.reason,earlyReturns:report.returnProbe?.returnedEarly.length};
+      return {...summary,...rustJobSummary(report)};
     }
     if (selection) {
       requireValid(count===6+(pr?1:0)+(v["replay-original"]?1:0)+(v["compare-cases"]?1:0) && pinned(image) && isAbsolute(v.selection));

@@ -10,8 +10,11 @@ const lines=z.array(z.number().int().positive()).max(128);
 const complete=z.strictObject({
   stage:z.literal("complete"),harnesses:count.min(1).max(64),passed:count,failed:count,ignored:count,
 }).refine(a=>a.passed+a.failed+a.ignored<=10000);
-const unavailable=z.enum(["buildUnavailable","collectionUnavailable","executionUnavailable","runnerUnavailable"]);
-const attempts=z.array(z.union([complete,z.strictObject({stage:unavailable})])).max(2);
+const limitMiB=z.union([z.literal(2048),z.literal(6144)]);
+const build=z.strictObject({stage:z.literal("buildUnavailable"),oomLimitMiB:limitMiB.optional()});
+const unavailable=z.enum(["collectionUnavailable","executionUnavailable","runnerUnavailable"]);
+const attempts=z.array(z.union([complete,build,z.strictObject({stage:unavailable})])).max(2);
+const buildOom=z.strictObject({phase:z.enum(["original","returnProbe"]),limitMiB});
 const guidance={
   notRun:"This is a plan. Review the inputs and run the pinned snapshot in isolation.",
   repeatedPass:"Only the selected tests passed on this commit. Check coverage before relying on them.",
@@ -44,7 +47,7 @@ export const rustSummary=z.strictObject({
   reviewedAt:z.iso.datetime().optional(),generatedAt:z.iso.datetime().optional(),
   inputs:count,fixtures:count,observed:complete.optional(),
   probe:z.strictObject({file:path,guards:count,returnedEarly:lines}).optional(),
-  nextStep:z.string(),verifiedPatch:z.literal(false),
+  buildOom:buildOom.optional(),nextStep:z.string(),verifiedPatch:z.literal(false),
 });
 
 function check(ok:boolean) {
@@ -55,6 +58,7 @@ function outcome(pair:RustReport["attempts"],minimum:number) {
   const [a,b]=pair;
   if (!a) return "notRun";
   check(!!b);
+  if (a.stage==="buildUnavailable" && b?.stage===a.stage) return a.stage;
   if (!isDeepStrictEqual(a,b)) return "inconsistentRuns";
   if (a.stage!=="complete") return a.stage;
   if (a.failed) return "testFailure";
@@ -65,6 +69,10 @@ function outcome(pair:RustReport["attempts"],minimum:number) {
 export function parseRust(raw:unknown) {
   const r=report.parse(raw), p=r.returnProbe;
   check((r.package===null)!==(r.standalone===null) && Object.keys(r.fixtures??{}).length<=32);
+  for (const a of [...r.attempts,...(p?.attempts??[])]) {
+    if (a.stage==="buildUnavailable" && a.oomLimitMiB!==undefined)
+      check(a.oomLimitMiB===(r.buildProfile==="large"?6144:2048));
+  }
   let reason:RustReport["reason"]=outcome(r.attempts,r.minTests);
   // Matching public counts may conceal divergent names or outcomes.
   if (r.reason==="inconsistentRuns" && r.attempts[0]?.stage==="complete") reason=r.reason;
@@ -111,13 +119,29 @@ export function rustInvocation(root:string,r:RustReport,socket?:string) {
   return {args,timeout:socket?seconds*1000:60_000,allowReport:!!socket};
 }
 
+// A failed original pair and a failed instrumented pair are separate observations.
+export function repeatedBuildOom(r:RustReport):z.infer<typeof buildOom>|undefined {
+  const phase=r.reason==="returnProbeIncomplete"?"returnProbe":"original";
+  const [a,b]=phase==="returnProbe"?r.returnProbe?.attempts??[]:r.attempts;
+  if (a?.stage==="buildUnavailable" && a.oomLimitMiB && b?.stage===a.stage && a.oomLimitMiB===b.oomLimitMiB)
+    return {phase,limitMiB:a.oomLimitMiB};
+}
+
+function memoryGuidance(r:RustReport,oom:z.infer<typeof buildOom>) {
+  const phase=oom.phase==="returnProbe"?"instrumented builds":"builds";
+  const action=r.package && !r.buildProfile
+    ? "Review a separate --large-build plan before retrying."
+    : "Profile peak build memory in isolation and review the build inputs before retrying.";
+  return `Both ${phase} recorded an out-of-memory kill at the ${oom.limitMiB/1024} GiB guest limit. ${action}`;
+}
+
 export function summarizeRust(r:RustReport,approvalSha256:string,canRecheck:boolean,recheck=false) {
   const {headCommit,snapshotId,image,buildProfile,minTests,standalone,behavior,reason,returnProbe:p}=r;
-  const first=r.attempts[0];
+  const first=r.attempts[0],oom=repeatedBuildOom(r);
   return rustSummary.parse({headCommit,snapshotId,image,buildProfile,minTests,standalone,package:r.package,
     behavior,reason,approvalSha256,source:recheck?"recheck":"approved",canRecheck,
     observed:first?.stage==="complete" && reason!=="inconsistentRuns"?first:undefined,
     inputs:r.inputs.length,fixtures:Object.keys(r.fixtures??{}).length,
     probe:p?{file:p.file,guards:p.lines.length,returnedEarly:p.returnedEarly}:undefined,
-    nextStep:guidance[reason],verifiedPatch:false});
+    ...(oom && {buildOom:oom}),nextStep:oom?memoryGuidance(r,oom):guidance[reason],verifiedPatch:false});
 }

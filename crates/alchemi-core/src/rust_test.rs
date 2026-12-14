@@ -5,7 +5,10 @@ use serde::{Deserialize, Serialize};
 #[derive(Serialize, Deserialize, PartialEq, Eq, Debug)]
 #[serde(tag = "stage", rename_all = "camelCase", deny_unknown_fields)]
 pub enum Attempt {
-    BuildUnavailable,
+    BuildUnavailable {
+        #[serde(rename = "oomLimitMiB", skip_serializing_if = "Option::is_none")]
+        oom_limit_mib: Option<u32>,
+    },
     CollectionUnavailable,
     ExecutionUnavailable,
     #[serde(skip_deserializing)]
@@ -24,6 +27,15 @@ pub enum Attempt {
 }
 
 impl Attempt {
+    pub fn matches_budget(&self, large: bool) -> bool {
+        match self {
+            Self::BuildUnavailable {
+                oom_limit_mib: Some(limit),
+            } => *limit == if large { 6144 } else { 2048 },
+            _ => true,
+        }
+    }
+
     pub fn valid(&self) -> bool {
         match self {
             Self::Complete {
@@ -141,11 +153,20 @@ pub fn verdict(attempts: &[Attempt], minimum: u32) -> (Status, &'static str) {
     if !a.valid() || !b.valid() {
         return (Unverified, "invalidResult");
     }
-    if a != b {
+    // A resource observation is advisory. It cannot change a build verdict.
+    if a != b
+        && !matches!(
+            (a, b),
+            (
+                Attempt::BuildUnavailable { .. },
+                Attempt::BuildUnavailable { .. }
+            )
+        )
+    {
         return (Unverified, "inconsistentRuns");
     }
     match a {
-        Attempt::BuildUnavailable => (Unverified, "buildUnavailable"),
+        Attempt::BuildUnavailable { .. } => (Unverified, "buildUnavailable"),
         Attempt::CollectionUnavailable => (Unverified, "collectionUnavailable"),
         Attempt::ExecutionUnavailable => (Unverified, "executionUnavailable"),
         Attempt::RunnerUnavailable => (Unverified, "runnerUnavailable"),
@@ -171,6 +192,38 @@ pub fn verdict(attempts: &[Attempt], minimum: u32) -> (Status, &'static str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn memory_evidence_is_scoped_to_the_build_and_guest_limit() {
+        let read = |s: &str| serde_json::from_str::<Attempt>(s).unwrap();
+        let legacy = r#"{"stage":"buildUnavailable"}"#;
+        let standard = r#"{"stage":"buildUnavailable","oomLimitMiB":2048}"#;
+        let large = r#"{"stage":"buildUnavailable","oomLimitMiB":6144}"#;
+        for data in [legacy, standard, large] {
+            let a = read(data);
+            assert_eq!(serde_json::to_string(&a).unwrap(), data);
+            assert_eq!(a.matches_budget(false), data != large);
+            assert_eq!(a.matches_budget(true), data != standard);
+            for other in [legacy, data] {
+                assert_eq!(
+                    verdict(&[read(data), read(other)], 1),
+                    (Status::Unverified, "buildUnavailable")
+                );
+            }
+        }
+        let wrong = read(r#"{"stage":"buildUnavailable","oomLimitMiB":1024}"#);
+        assert!(!wrong.matches_budget(false) && !wrong.matches_budget(true));
+        assert!(
+            serde_json::from_str::<Attempt>(
+                r#"{"stage":"buildUnavailable","oomLimitMiB":6144,"detail":"PRIVATE"}"#
+            )
+            .is_err()
+        );
+        assert_eq!(
+            verdict(&[read(large), Attempt::RunnerUnavailable], 1).1,
+            "inconsistentRuns"
+        );
+    }
+
     #[test]
     fn return_probe_needs_two_complete_matching_observations_of_the_original_suite() {
         let run = |id: &str, returns: Option<Vec<bool>>| Attempt::Complete {

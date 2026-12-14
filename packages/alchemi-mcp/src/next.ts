@@ -142,7 +142,9 @@ export function prioritize(r:Inbox, selection:Selection|undefined, focus:z.infer
         source:"rust",priority:"investigate",reason,suggestion:nextStep,
         ...(line && probe?{file:probe.file,line,side:"head",cases:probe.returnedEarly.length}:
           reason==="testFailure"?{cases:observed?.failed}:{}),
-        verify:"Repeat the approved Rust snapshot in fresh guests and check the verdict and any early returns.",
+        verify:r.rust.buildOom
+          ? "Confirm both builds finish and the approved tests run twice in fresh guests. Review any change to the pinned plan."
+          : "Repeat the approved Rust snapshot in fresh guests and check the verdict and any early returns.",
       });
     }
     if (scheduled?.behavior==="failed") {
