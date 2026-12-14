@@ -53,6 +53,10 @@ MIT OR Apache-2.0. Reviewers, work tracker, supported platform matrix and privac
   Run `cargo test --locked -p alchemi-cli --test swift_build`, `make check-macos-vm` with
   the trusted test binary and `make check-swift-build` on a provisioned Mac. Keep project
   builds in the disposable VM. Never send compiler prose or declaration names to the host.
+- [ADR 0103](docs/decisions/0103-fixture-comparisons.md) covers paired
+  fixture comparisons. Run the 0102 suites and `make check-python` with
+  both images. Keep case positions private and inputs operator-pinned.
+  Check changed skips, exchanged failures and stale or overlapping pins.
 - [ADR 0102](docs/decisions/0102-test-failure-lines.md) covers opt-in
   failure locations. Run the 0101 suites and `make check-python` with
   both images. Keep the line relative to the committed test file.

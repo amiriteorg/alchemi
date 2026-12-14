@@ -2,6 +2,12 @@
 
 ## 0.1.0 (unreleased)
 
+- Compare Python tests with and without reviewed data pins using
+  `run-tests --probe-fixture`. Show newly passing, newly failing and
+  persistent failures in the agent inbox. Preserve both sets of results.
+- Handle unittest methods named `test_case` when counting failures
+  and skips under their parent test.
+
 - Find repeated failures in a committed Python test with
   `run-tests --diagnose --failure-lines`. Agents can open the matching
   revision for both current and replayed tests.

@@ -232,3 +232,39 @@ test("Autopilot compares a fixed candidate and withholds a pass if its test chan
   assert.deepEqual(retry.structuredContent.files[0].original,detail.original);
   assert.equal(retry.structuredContent.verifiedPatch,false);
 });
+
+test("pinned pytest fixture comparison reaches the agent without changing the baseline gate",async t=>{
+  const {root,connect,commit}=setup(t);
+  const image=process.env.ALCHEMI_PYTEST_IMAGE;
+  const socket=process.env.ALCHEMI_DOCKER_SOCKET;
+  writeFileSync(join(root,file),`from pathlib import Path
+import pytest
+@pytest.mark.parametrize("i", [1,2])
+def test_PRIVATE_missing(i):
+    assert Path("sample.yaml").read_text().startswith("count")
+`);
+  const head=commit(4);
+  const {snapshotId}=JSON.parse(execFileSync(binary,["test-plan",root,"--head",head,"--focus",file]));
+  const pin=sha(readFileSync(join(root,"sample.yaml")));
+  const result=spawnSync(binary,["run-tests",root,"--framework","pytest","--diagnose","--diagnose-inputs","--failure-lines",
+    "--head",head,"--snapshot-id",snapshotId,"--test",file,"--sandbox-image",image,"--docker-socket",socket,
+    "--input-manifest","--probe-fixture=sample.yaml="+pin],
+    {input:JSON.stringify({version:1,pythonPaths:["tests"],fixtures:{}}),encoding:"utf8"});
+  assert.equal(result.status,1,result.stderr);
+  const candidate=commit(5);
+  const {call,digest}=await connect(result.stdout,["--test-image",image,"--test-docker-socket",socket,"--test-candidate",candidate]);
+  const a=await call("alchemi_test_results");
+  const b=await call("alchemi_recheck_tests",{candidate,reportSha256:digest});
+  for (const response of [a,b]) {
+    assert.ok(!response.isError,JSON.stringify(response.content));
+    const r=response.structuredContent;
+    assert.equal(r.status,"failed");
+    assert.equal(r.failed,2);
+    assert.deepEqual(r.fixtureProbe.fixtures,{"sample.yaml":pin});
+    assert.equal(r.fixtureProbe.expanded.passed,2);
+    assert.deepEqual(r.files[0].fixtureProbe.change,{nowPassing:2,nowFailing:0,stillFailing:0});
+    assert.equal(r.files[0].fixtureProbe.locations.commit,r.headCommit);
+    assert.equal(r.verifiedPatch,false);
+  }
+  assert.equal(b.structuredContent.headCommit,candidate);
+});

@@ -112,7 +112,9 @@ def unittest_results(paths, target):
 
     def test_id(item):
         # Multiple subtest failures count once against the collected parent.
-        return getattr(item, "test_case", item).id()
+        # A normal unittest may itself define a method named test_case.
+        parent = getattr(item, "test_case", None)
+        return (parent if isinstance(parent, unittest.TestCase) else item).id()
 
     names = list(ids(tests))
     result = Outcomes()
@@ -122,7 +124,7 @@ def unittest_results(paths, target):
     skipped = {test_id(t) for t, _ in result.skipped + result.expectedFailures}
     if result.testsRun != len(names) or loader.errors or set(names) != result.passed | failed | skipped:
         raise ValueError("incomplete discovery")
-    return names, failed, len(skipped - failed)
+    return names, failed, skipped - failed
 
 
 def pytest_results(pytest, target, async_plugin):
@@ -186,7 +188,7 @@ def pytest_results(pytest, target, async_plugin):
         raise ValueError("collection or infrastructure failure")
     if stats.incomplete or set(stats.names) != stats.finished | stats.failed | stats.skipped:
         raise ValueError("incomplete test run")
-    return stats.names, stats.failed, len(stats.skipped - stats.failed)
+    return stats.names, stats.failed, stats.skipped - stats.failed
 
 
 request = json.load(sys.stdin)
@@ -281,6 +283,10 @@ if "target" in request:
         material.extend(["missing-inputs/v1", request["inputCommit"], table])
     if locate:
         material.append("failure-lines/v1")
+    if request.get("probe"):
+        if not diagnose or "pythonPaths" not in request or request.get("original"):
+            sys.exit(125)
+        material.append("fixture-probe/v1")
     if request.get("original"):
         if not diagnose:
             sys.exit(125)
@@ -303,7 +309,7 @@ def digest(ids):
     return hashlib.sha256(json.dumps([request["framework"], sorted(ids)]).encode()).hexdigest()
 
 
-reply = dict(id=digest(names), collected=len(names), failed=len(failed), skipped=skipped)
+reply = dict(id=digest(names), collected=len(names), failed=len(failed), skipped=len(skipped))
 if target:
     reply["selection"] = selection
 if diagnose:
@@ -329,6 +335,15 @@ if diagnose:
             dict(line=line, kind=kind, count=sites[line, kind])
             for line, kind in sorted(sites)[:16]
         ]
+    if request.get("probe"):
+        # Positions refer only to this sorted suite. Never return names.
+        if len(failed) + len(skipped) > 4096:
+            sys.exit(125)
+        ordered = sorted(names)
+        reply["profile"]["cases"] = {
+            "failed": [i for i, name in enumerate(ordered) if name in failed],
+            "skipped": [i for i, name in enumerate(ordered) if name in skipped],
+        }
     if input_slots is not None:
         reply["profile"]["matches"] = sorted(matches.items())
 if request.get("replay") and failed:

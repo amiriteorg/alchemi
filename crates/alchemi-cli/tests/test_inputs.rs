@@ -89,6 +89,17 @@ fn plan(root: &Path) -> String {
 }
 
 fn run(root: &Path, snapshot: &str, manifest: &str, live: bool, code: i32) -> (Value, String) {
+    run_with(root, snapshot, manifest, live, code, &[])
+}
+
+fn run_with(
+    root: &Path,
+    snapshot: &str,
+    manifest: &str,
+    live: bool,
+    code: i32,
+    extra: &[&str],
+) -> (Value, String) {
     let (image, socket) = if live {
         (
             std::env::var("ALCHEMI_PYTHON_IMAGE").unwrap(),
@@ -120,6 +131,7 @@ fn run(root: &Path, snapshot: &str, manifest: &str, live: bool, code: i32) -> (V
             &socket,
             "--input-manifest",
         ])
+        .args(extra)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -342,4 +354,105 @@ fn helper_sources_reject_unsafe_paths_and_ambiguous_pins() {
         m["shellSources"][format!("more{n}.sh")] = json!(pin);
     }
     reject(&m, "limits");
+}
+
+#[test]
+#[ignore = "uses the pinned Python image"]
+fn fixture_probe_compares_identities_and_cannot_turn_a_failure_green() {
+    let dir = project();
+    let root = dir.path();
+    let manifest =
+        json!({"version":1,"pythonPaths":["src","test_price.py"],"fixtures":{}}).to_string();
+    let pin = format!("settings.yaml={}", digest("mode: test"));
+    let check = |cases: &str, code| {
+        fs::write(root.join("test_price.py"),format!("import unittest\nfrom pathlib import Path\nflag=Path('settings.yaml').is_file()\nclass Case(unittest.TestCase):\n{cases}\n")).unwrap();
+        commit(root);
+        let id = plan(root);
+        let report = run_with(
+            root,
+            &id,
+            &manifest,
+            true,
+            code,
+            &[
+                "--diagnose",
+                "--failure-lines",
+                "--diagnose-inputs",
+                "--probe-fixture",
+                &pin,
+            ],
+        )
+        .0;
+        assert!(report["fixtures"].as_object().unwrap().is_empty());
+        assert_eq!(
+            report["fixtureProbe"]["fixtures"]["settings.yaml"],
+            digest("mode: test")
+        );
+        let text = report.to_string();
+        assert!(!text.contains("slots") && !text.contains("skippedId"));
+        report
+    };
+    let recovered = check("    def test_PRIVATE_price(self): self.assertTrue(flag)", 1);
+    assert_eq!(recovered["status"], "failed");
+    assert_eq!(recovered["fixtureProbe"]["tests"][0]["status"], "passed");
+    assert_eq!(
+        recovered["fixtureProbe"]["changes"][0],
+        json!({"nowPassing":1,"nowFailing":0,"stillFailing":0})
+    );
+    let swapped = check(
+        "    def test_left(self): self.assertTrue(flag)\n    def test_right(self): self.assertFalse(flag)\n    def test_both(self): self.fail('PRIVATE_reason')",
+        1,
+    );
+    assert_eq!(
+        swapped["fixtureProbe"]["changes"][0],
+        json!({"nowPassing":1,"nowFailing":1,"stillFailing":1})
+    );
+    let introduced = check("    def test_new(self): self.assertFalse(flag)", 1);
+    assert_eq!(introduced["tests"][0]["status"], "passed");
+    assert_eq!(introduced["fixtureProbe"]["changes"][0]["nowFailing"], 1);
+    let stable = check(
+        "    @unittest.skip('PRIVATE_skip')\n    def test_skip(self): pass\n    def test_case(self): self.assertTrue(flag)",
+        2,
+    );
+    assert_eq!(stable["fixtureProbe"]["changes"][0]["nowPassing"], 1);
+    for changed in [
+        "    if flag:\n        def test_new(self): pass\n    def test_old(self): pass",
+        "    @unittest.skipIf(flag,'PRIVATE_skip')\n    def test_a(self): pass\n    @unittest.skipUnless(flag,'PRIVATE_skip')\n    def test_b(self): pass",
+    ] {
+        let report = check(changed, 2);
+        assert_eq!(report["status"], "unverified");
+        assert_eq!(report["fixtureProbe"]["changes"], json!([null]));
+    }
+}
+
+#[test]
+fn fixture_probe_rejects_unapproved_overlapping_or_stale_inputs() {
+    let dir = project();
+    let root = dir.path();
+    let id = plan(root);
+    let hash = digest("mode: test");
+    let manifest=json!({"version":1,"pythonPaths":["src","test_price.py"],"fixtures":{"settings.yaml":hash}}).to_string();
+    for path in [
+        "settings.yaml",
+        "test_price.py",
+        "new.sh",
+        "config.env",
+        "../settings.yaml",
+        "large.json",
+    ] {
+        let pin = format!("{path}={hash}");
+        let (r, err) = run_with(
+            root,
+            &id,
+            &manifest,
+            false,
+            2,
+            &["--diagnose", "--probe-fixture", &pin],
+        );
+        assert!(
+            r.is_null() && (err.contains("probe") || err.contains("digest mismatch")),
+            "{err}"
+        );
+        assert!(!err.contains("unexpected argument"));
+    }
 }

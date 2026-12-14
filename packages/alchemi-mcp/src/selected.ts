@@ -54,7 +54,11 @@ const replayScope=z.strictObject({
   baseCommit:commitId,baseSnapshotId:hash,
   files:z.array(visiblePath.refine(p=>testInput(p,false))).max(256),
 });
+const probePins=z.record(visiblePath.refine(p=>Buffer.byteLength(p)<=512 &&
+  /\.(txt|json|csv|order|svg|yaml|yml|md|toml|conf)$/.test(p)),hash);
+const transition=z.strictObject({nowPassing:count,nowFailing:count,stillFailing:count}).nullable();
 const selected = z.strictObject({
+  fixtureProbe:groupSchema.extend({fixtures:probePins,changes:z.array(transition).min(1).max(64)}).optional(),
   testReplay:replayScope.extend({control:groupSchema.optional(),original:groupSchema.optional()}).optional(),
   version:z.literal(1), headCommit:commitId, snapshotId:hash, selectionId:hash, diagnose:z.literal(true),
   diagnoseInputs:z.literal(true).optional(),failureLines:z.literal(true).optional(),
@@ -68,14 +72,15 @@ const selected = z.strictObject({
 export type Selected = z.infer<typeof selected>;
 type File = z.infer<typeof file>;
 
-function validFile(f:File, min:number) {
+function validFile(f:File, min:number, probing=false) {
   const {first:a,second:b,diagnostics:d} = f;
+  if (probing && [a,b].some(t=>t && t.failed+t.skipped>4096)) return false;
   if ((a && !consistentTrial(a,false)) || (b && !consistentTrial(b,false))) return false;
   const total = Object.values(d.failures).reduce((sum,n)=>sum+n,0);
   if (!a || !b) return d.state==="incomplete" && !total && f.status==="unverified";
   // A changed category assignment can be hidden behind equal public trial counts.
   if (d.state==="changed") return !total && f.status==="unverified" &&
-    (!isDeepStrictEqual(a,b) || a.failed>0);
+    (!isDeepStrictEqual(a,b) || a.failed>0 || (probing && a.skipped>0));
   if (d.state!=="repeated" || !isDeepStrictEqual(a,b) || total!==a.failed) return false;
   return f.status===(a.skipped || a.collected<min ? "unverified" : a.failed ? "failed" : "passed");
 }
@@ -114,6 +119,32 @@ function consistentInputs(r:Selected) {
 function aggregate(files:File[]) {
   return files.some(f=>f.status==="unverified") ? "unverified" :
     files.some(f=>f.status==="failed") ? "failed" : "passed";
+}
+
+function probeVerdict(r:Selected) {
+  const probe=r.fixtureProbe!;
+  const pins=Object.keys(probe.fixtures);
+  if (!r.pythonPaths || r.testReplay || !pins.length || pins.length>32 ||
+      pins.length+Object.keys(r.fixtures).length+Object.keys(r.shellSources??{}).length>512 ||
+      pins.some(p=>Object.hasOwn(r.fixtures,p)) || probe.selectionId===r.selectionId ||
+      probe.tests.length!==r.tests.length || probe.changes.length!==r.tests.length ||
+      !consistentInputs({...r,fixtures:{...r.fixtures,...probe.fixtures},tests:probe.tests}))
+    throw Error("Invalid fixture comparison scope");
+  for (const [i,file] of probe.tests.entries()) {
+    const base=r.tests[i]!, delta=probe.changes[i];
+    if (file.test!==base.test || !validFile(file,r.minTests,true))
+      throw Error("Inconsistent fixture comparison file");
+    if (!delta) continue;
+    const a=base.first, b=file.first;
+    if (!a || !b || base.diagnostics.state!=="repeated" || file.diagnostics.state!=="repeated" ||
+        a.suiteId!==b.suiteId || a.collected!==b.collected || a.collected<r.minTests ||
+        a.skipped!==b.skipped || delta.nowPassing+delta.stillFailing!==a.failed ||
+        delta.nowFailing+delta.stillFailing!==b.failed ||
+        a.failed+delta.nowFailing+a.skipped>a.collected ||
+        (a.failureId===b.failureId)!==(delta.nowPassing===0 && delta.nowFailing===0))
+      throw Error("Inconsistent fixture comparison counts");
+  }
+  return probe.changes.includes(null) ? "unverified" : aggregate([...r.tests,...probe.tests]);
 }
 
 // The approved report supplies the original selection, never an agent argument.
@@ -156,8 +187,9 @@ export function parseSelected(data:unknown,approved?:Selected) {
   const r = selected.parse(data);
   planInput.parse({paths:r.tests.map(f=>f.test)});
   const scripts=Object.keys(r.shellSources??{});
-  const overall=replayVerdict(r,approved);
-  if (overall!==r.status || !consistentInputs(r) || !r.tests.every(f=>validFile(f,r.minTests)) ||
+  if (approved && r.fixtureProbe) throw Error("Cannot combine fixture and original test comparisons");
+  const overall=r.fixtureProbe ? probeVerdict(r) : replayVerdict(r,approved);
+  if (overall!==r.status || !consistentInputs(r) || !r.tests.every(f=>validFile(f,r.minTests,!!r.fixtureProbe)) ||
       (r.pytestAsyncio && r.framework!=="pytest") ||
       (r.shellSources && (!r.pythonPaths || !scripts.length || scripts.length>32)) ||
       Object.keys(r.fixtures).some(p=>p.endsWith(".sh")) ||
@@ -174,6 +206,10 @@ export function replaySelected(root:string, r:Selected, head:string, snapshot:st
   const args = ["run-tests",root,"--head",head,"--snapshot-id",snapshot,"--diagnose",
     "--framework",r.framework,"--min-tests",String(r.minTests),"--sandbox-image",r.image,
     "--docker-socket",socket,...r.tests.map(f=>"--test="+f.test)];
+  if (r.fixtureProbe) {
+    if (originals) throw Error("Cannot combine fixture and original test comparisons");
+    for (const [file,pin] of Object.entries(r.fixtureProbe.fixtures)) args.push("--probe-fixture="+file+"="+pin);
+  }
   if (originals) args.push("--replay-from",r.headCommit,"--replay-snapshot-id",r.snapshotId);
   if (r.diagnoseInputs) args.push("--diagnose-inputs");
   if (r.failureLines) args.push("--failure-lines");
@@ -186,20 +222,21 @@ export function replaySelected(root:string, r:Selected, head:string, snapshot:st
   } else {
     for (const [file,pin] of Object.entries(r.fixtures)) args.push("--fixture="+file+"="+pin);
   }
-  return {args,stdin,timeout:60_000+(originals?90_000:30_000)*r.tests.length,allowReport:true};
+  return {args,stdin,timeout:60_000+(originals?90_000:r.fixtureProbe?60_000:30_000)*r.tests.length,allowReport:true};
 }
 
 export function checkedReplay(data:unknown,code:number,base:Selected,head:string,snapshot:string,test?:string,originals=false) {
   if (test!==undefined && originals) throw Error("Original tests require the full selection");
   const r=parseSelected(data,originals?base:undefined);
-  const scope=({testReplay,selectionId,headCommit,snapshotId,status,tests,...rest}:Selected)=>
-    ({...rest,tests:tests.map(f=>f.test)});
+  const scope=({testReplay,fixtureProbe,selectionId,headCommit,snapshotId,status,tests,...rest}:Selected)=>
+    ({...rest,probePins:fixtureProbe?.fixtures,tests:tests.map(f=>f.test)});
   const expected=scope(base);
   if (test!==undefined) expected.tests=expected.tests.filter(path=>path===test);
   const sameSelection=!originals && base.snapshotId===snapshot && expected.tests.length===base.tests.length &&
     (!base.diagnoseInputs || base.headCommit===head);
   if (r.headCommit!==head || r.snapshotId!==snapshot || !isDeepStrictEqual(expected,scope(r)) ||
       sameSelection!==(r.selectionId===base.selectionId) ||
+      (r.fixtureProbe && sameSelection!==(r.fixtureProbe.selectionId===base.fixtureProbe?.selectionId)) ||
       code!==({passed:0,failed:1,unverified:2})[r.status]) throw Error("Inconsistent rerun");
   return r;
 }
@@ -215,6 +252,7 @@ function repeatedCounts(group?:z.infer<typeof groupSchema>) {
     passed:collected-failed-skipped};
 }
 export const selectedSummary=z.strictObject({
+  fixtureProbe:z.strictObject({fixtures:probePins,baselineStatus:status,expanded:totals}).optional(),
   testReplay:replayScope.extend({
     currentStatus:status,control:totals.optional(),original:totals.optional(),
   }).optional(),
@@ -224,6 +262,7 @@ export const selectedSummary=z.strictObject({
   files:z.array(z.strictObject({
     test:path,status,state,change,failures,missingInputs,locations,next:z.array(z.string()),
     observation:trial.nullable(),
+    fixtureProbe:z.strictObject({status,change:transition,observation:trial.nullable(),failures,locations,missingInputs}).optional(),
     original:z.strictObject({control:trial.nullable(),observation:trial.nullable(),status,failures,change,
       locations,controlLocations:locations}).optional(),
   })),
@@ -261,6 +300,19 @@ export function summarizeSelected(r:Selected, digest:string, candidate:string|nu
       for (const kind of new Set(missingInputs?.map(m=>m.kind))) next.push(inputActions[kind]);
     }
     const current=f.diagnostics.lines ? {locations:{commit:r.headCommit,lines:f.diagnostics.lines}} : {};
+    if (r.fixtureProbe) {
+      const probe=r.fixtureProbe.tests[i]!, delta=r.fixtureProbe.changes[i]!;
+      const extra=probe.diagnostics;
+      const fixtureProbe={status:probe.status,change:delta,failures:extra.failures,missingInputs:extra.missingInputs,
+        observation:extra.state==="repeated" ? probe.first : null,
+        ...(extra.lines && {locations:{commit:r.headCommit,lines:extra.lines}})};
+      if (!delta) next.unshift("Check discovery, skipped identities and repeated results before comparing fixtures.");
+      else {
+        if (delta.nowPassing) next.unshift("Review the extra data pins individually and confirm they belong in the required inputs.");
+        if (delta.nowFailing) next.unshift("Investigate new failures with the extra data before adopting any fixture.");
+      }
+      return {test,status,state,change,failures,next,observation,missingInputs,fixtureProbe,...current};
+    }
     const control=r.testReplay?.control?.tests[i], replay=r.testReplay?.original?.tests[i];
     if (control && replay && r.testReplay) {
       // Both runs use the approved test file, even when the code comes from the candidate.
@@ -288,6 +340,8 @@ export function summarizeSelected(r:Selected, digest:string, candidate:string|nu
     baseCommit:r.testReplay.baseCommit,baseSnapshotId:r.testReplay.baseSnapshotId,files:r.testReplay.files,
   });
   return selectedSummary.parse({
+    ...(r.fixtureProbe && {fixtureProbe:{fixtures:r.fixtureProbe.fixtures,baselineStatus:aggregate(r.tests),
+      expanded:repeatedCounts(r.fixtureProbe)}}),
     ...(scope && {testReplay:{...scope,currentStatus:aggregate(r.tests),
       control:repeatedCounts(r.testReplay?.control),original:repeatedCounts(r.testReplay?.original)}}),
     reportSha256:digest,baselineCommit:base?.headCommit??r.headCommit,headCommit:r.headCommit,

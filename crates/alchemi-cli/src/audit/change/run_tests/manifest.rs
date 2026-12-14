@@ -6,7 +6,7 @@ use std::{
     ops::Bound::{Included, Unbounded},
 };
 
-#[derive(serde::Deserialize)]
+#[derive(Clone, serde::Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub(super) struct Manifest {
     version: u8,

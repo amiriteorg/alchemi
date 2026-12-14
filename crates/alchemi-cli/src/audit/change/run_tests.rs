@@ -3,6 +3,7 @@ mod diagnostics;
 mod inventory;
 mod manifest;
 mod originals;
+mod probe;
 use super::super::{execute, suite};
 use super::{base, trace};
 use crate::{
@@ -53,6 +54,9 @@ pub struct Args {
     /// Read a v1 JSON manifest of Python paths and fixture hashes from stdin.
     #[arg(long, requires = "head", conflicts_with = "fixture")]
     input_manifest: bool,
+    /// Compare the manifest against an additional pinned data file (PATH=SHA256). Repeat up to 32 times.
+    #[arg(long, requires_all = ["input_manifest","head","diagnose"], conflicts_with = "replay_from")]
+    probe_fixture: Vec<String>,
     /// Report repeated failure categories with local guidance, without raw test output.
     #[arg(long)]
     diagnose: bool,
@@ -164,6 +168,7 @@ fn observed(
     diagnose: bool,
     inventory_size: Option<usize>,
     line_count: Option<usize>,
+    probe: bool,
 ) -> Option<Observation> {
     let mut json = alchemi_adapters::openapi::unique_json(std::str::from_utf8(bytes).ok()?).ok()?;
     if json.as_object_mut()?.remove("selection")? != selection {
@@ -184,6 +189,11 @@ fn observed(
         .is_some_and(|p| !p.valid(trial.failed, inventory_size, line_count))
     {
         return None;
+    }
+    match (probe, profile.as_ref().and_then(|p| p.cases.as_ref())) {
+        (false, None) => {}
+        (true, Some(cases)) if cases.valid(&trial) => {}
+        _ => return None,
     }
     Some(Observation { trial, profile })
 }
@@ -235,7 +245,22 @@ pub fn run(args: Args) -> Result<ExitCode> {
             )
         })
         .transpose()?;
-    let mut report = evaluate(
+    // Validate the entire expanded manifest before running either selection.
+    let expanded = if args.probe_fixture.is_empty() {
+        None
+    } else {
+        let baseline = manifest.as_ref().context("missing probe manifest")?;
+        let extra = probe::expand(baseline, &args.probe_fixture)?;
+        Some(evaluate(
+            &args,
+            Some(&extra),
+            &root,
+            head_commit.clone(),
+            &input,
+            false,
+        )?)
+    };
+    let baseline = evaluate(
         &args,
         manifest.as_ref(),
         &root,
@@ -243,6 +268,10 @@ pub fn run(args: Args) -> Result<ExitCode> {
         &input,
         false,
     )?;
+    let mut report = match expanded {
+        Some(extra) => probe::compare(baseline, extra),
+        None => baseline.report,
+    };
     if let Some((commit, before)) = original {
         originals::compare(
             &args,
@@ -287,7 +316,7 @@ fn evaluate(
     head_commit: Option<String>,
     input: &super::Files,
     original: bool,
-) -> Result<SelectedRuns> {
+) -> Result<probe::Evaluation> {
     let data_files = fixtures(root, head_commit.as_deref(), &args.fixture, manifest)?;
     let mut files = python(input, manifest)?;
     let selected: BTreeSet<_> = args.test.iter().map(String::as_str).collect();
@@ -363,6 +392,10 @@ fn evaluate(
     if args.failure_lines {
         binding.push_str("\0failure-lines/v1");
     }
+    let probing = !args.probe_fixture.is_empty();
+    if probing {
+        binding.push_str("\0fixture-probe/v1");
+    }
     if original {
         binding.push_str("\0original-python/v1\0");
         binding.push_str(&originals::binding(&files));
@@ -388,6 +421,7 @@ fn evaluate(
         .chain(selected.iter().copied()),
     );
     let mut tests = Vec::new();
+    let mut cases = Vec::new();
     #[derive(serde::Serialize)]
     #[serde(rename_all = "camelCase")]
     struct Request<'a> {
@@ -411,6 +445,8 @@ fn evaluate(
         failure_lines: bool,
         #[serde(skip_serializing_if = "std::ops::Not::not")]
         original: bool,
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        probe: bool,
         replay: bool,
     }
     for target in selected {
@@ -427,6 +463,7 @@ fn evaluate(
             input_commit: head_commit.as_deref().filter(|_| args.diagnose_inputs),
             failure_lines: args.failure_lines,
             original,
+            probe: probing,
             replay: true,
         })?;
         let selection = digest(&format!(
@@ -449,9 +486,10 @@ fn evaluate(
                 args.diagnose,
                 inventory.as_ref().map(|i| i.hashes.len()),
                 line_count,
+                probing,
             )
         };
-        let first = attempt();
+        let mut first = attempt();
         let second = attempt();
         let diagnostics = args.diagnose.then(|| {
             diagnostics::explain(
@@ -462,6 +500,16 @@ fn evaluate(
             )
         });
         let status = verdict(first.as_ref(), second.as_ref(), args.min_tests);
+        if probing {
+            let repeated = first == second;
+            cases.push(if repeated {
+                first
+                    .as_mut()
+                    .and_then(|a| a.profile.as_mut()?.cases.take())
+            } else {
+                None
+            });
+        }
         tests.push(FileRun {
             test: target.to_owned(),
             status,
@@ -475,31 +523,35 @@ fn evaluate(
     } else {
         Status::combine(tests.iter().map(|t| t.status))
     };
-    Ok(SelectedRuns {
-        test_replay: None,
-        version: 1,
-        snapshot_id,
-        selection_id,
-        fixtures: pins,
-        shell_sources: shell_sources.cloned().unwrap_or_default(),
-        python_paths: manifest.map(|m| m.python_paths.clone()),
-        backend: match args.sandbox_backend {
-            Backend::Docker => "docker",
-            Backend::Rootless => "rootless",
-            Backend::Microvm => "microvm",
-            Backend::MacosVm => "macos-vm",
+    Ok(probe::Evaluation {
+        cases,
+        report: SelectedRuns {
+            fixture_probe: None,
+            test_replay: None,
+            version: 1,
+            snapshot_id,
+            selection_id,
+            fixtures: pins,
+            shell_sources: shell_sources.cloned().unwrap_or_default(),
+            python_paths: manifest.map(|m| m.python_paths.clone()),
+            backend: match args.sandbox_backend {
+                Backend::Docker => "docker",
+                Backend::Rootless => "rootless",
+                Backend::Microvm => "microvm",
+                Backend::MacosVm => "macos-vm",
+            },
+            head_commit,
+            framework,
+            pytest_asyncio: args.pytest_asyncio,
+            diagnose: args.diagnose,
+            diagnose_inputs: args.diagnose_inputs,
+            failure_lines: args.failure_lines,
+            python_root: args.python_root.clone(),
+            min_tests: args.min_tests,
+            image: runner.image,
+            tests,
+            status,
         },
-        head_commit,
-        framework,
-        pytest_asyncio: args.pytest_asyncio,
-        diagnose: args.diagnose,
-        diagnose_inputs: args.diagnose_inputs,
-        failure_lines: args.failure_lines,
-        python_root: args.python_root.clone(),
-        min_tests: args.min_tests,
-        image: runner.image,
-        tests,
-        status,
     })
 }
 
@@ -519,6 +571,7 @@ mod tests {
                 true,
                 None,
                 None,
+                false,
             )
         };
         let mut reply = json!({"id":digest("cases"),"collected":3,"skipped":0,"failed":2,"failureId":digest("failures"),"selection":selection});
@@ -562,6 +615,7 @@ mod tests {
                 true,
                 size,
                 None,
+                false,
             )
         };
         let mut reply = json!({"id":digest("cases"),"failed":3,"skipped":0,"collected":4,
@@ -609,6 +663,7 @@ mod tests {
                 true,
                 None,
                 limit,
+                false,
             )
         };
         let entry = |line: u32, n: u32| json!({"line":line,"kind":"assertion","count":n});
@@ -650,6 +705,7 @@ mod tests {
                 false,
                 None,
                 None,
+                false,
             )
         };
         let first = read(&reply).unwrap();
