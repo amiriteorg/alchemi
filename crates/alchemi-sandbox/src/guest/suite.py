@@ -9,6 +9,25 @@ import sys
 import unittest
 
 
+def missing_slot(error):
+    # Compare literal names only. Do not query the filesystem or interpret
+    # parent traversals, subprocess search paths, or exception messages.
+    name = error.filename
+    if type(name) is not str or len(name) > 1024:
+        return None
+    if name.startswith("/work/"):
+        name = name[6:]
+    else:
+        try:
+            if name.startswith("/") or os.getcwd() != "/work":
+                return None
+        except OSError:
+            return None
+        if name.startswith("./"):
+            name = name[2:]
+    return input_slots.get(hashlib.sha256(name.encode("utf-8", "surrogatepass")).hexdigest())
+
+
 # Fixed categories only. Never copy exception names, messages or paths.
 def record_failure(name, error):
     if not diagnose:
@@ -17,6 +36,11 @@ def record_failure(name, error):
         kind = "assertion"
     elif isinstance(error, FileNotFoundError):
         kind = "missingFile"
+        if input_slots is not None:
+            slot = missing_slot(error)
+            # Attribute a failing parent at most once and only on agreement.
+            if missing_slots.setdefault(name, slot) != slot:
+                missing_slots[name] = None
     elif isinstance(error, ImportError):
         kind = "import"
     elif isinstance(error, PermissionError):
@@ -194,6 +218,12 @@ if request["framework"] == "pytest":
     import pytest
 diagnose = request.get("diagnose", False)
 failure_kinds = {}
+missing_slots = {}
+input_slots = None
+if "inputHashes" in request:
+    if not diagnose or "target" not in request or "inputCommit" not in request:
+        sys.exit(125)
+    input_slots = {h: i for i, h in enumerate(request["inputHashes"])}
 if diagnose:
     if "target" not in request:
         sys.exit(125)
@@ -230,6 +260,9 @@ if "target" in request:
         material.append("pytest-asyncio/auto/function/v1")
     if diagnose:
         material.append("failure-kinds/v1")
+    if input_slots is not None:
+        table = hashlib.sha256("\0".join(request["inputHashes"]).encode()).hexdigest()
+        material.extend(["missing-inputs/v1", request["inputCommit"], table])
     selection = hashlib.sha256("\0".join(material).encode()).hexdigest()
 if request["framework"] == "unittest":
     names, failed, skipped = unittest_results(paths, target)
@@ -252,11 +285,17 @@ if target:
 if diagnose:
     groups = {}
     mapping = []
+    matches = {}
     for name in sorted(failed):
         kind = failure_kinds.get(name, "other")
         groups[kind] = groups.get(kind, 0) + 1
-        mapping.append([name, kind])
+        slot = missing_slots.get(name) if kind == "missingFile" else None
+        if slot is not None:
+            matches[slot] = matches.get(slot, 0) + 1
+        mapping.append([name, kind, slot] if input_slots is not None else [name, kind])
     reply["profile"] = dict(id=digest(mapping), counts=groups)
+    if input_slots is not None:
+        reply["profile"]["matches"] = sorted(matches.items())
 if request.get("replay") and failed:
     reply["failureId"] = digest(failed)
 if "added" in request:

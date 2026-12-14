@@ -10,10 +10,32 @@ pub(super) struct Profile {
     // classifications cannot look stable just because the totals match.
     id: String,
     counts: BTreeMap<FailureKind, u32>,
+    // Sorted host inventory slots. No guest-provided filename crosses the boundary.
+    matches: Option<Vec<(usize, u32)>>,
 }
 
 impl Profile {
-    pub fn valid(&self, failed: u32) -> bool {
+    pub fn valid(&self, failed: u32, inventory_size: Option<usize>) -> bool {
+        match (&self.matches, inventory_size) {
+            (None, None) => {}
+            (Some(matches), Some(size)) => {
+                let mut remaining = self
+                    .counts
+                    .get(&FailureKind::MissingFile)
+                    .copied()
+                    .unwrap_or(0);
+                if matches.len() > 16 || !matches.windows(2).all(|pair| pair[0].0 < pair[1].0) {
+                    return false;
+                }
+                for &(slot, count) in matches {
+                    if slot >= size || count == 0 || count > remaining {
+                        return false;
+                    }
+                    remaining -= count;
+                }
+            }
+            _ => return false,
+        }
         self.id.len() == 64
             && self
                 .id
@@ -38,10 +60,12 @@ pub(super) fn explain(
     first: Option<&Observation>,
     second: Option<&Observation>,
     min: u32,
+    inventory: Option<&super::inventory::Inventory>,
 ) -> FileDiagnostics {
     let unavailable = |state, action| FileDiagnostics {
         state,
         failures: BTreeMap::new(),
+        missing_inputs: None,
         next: vec![action],
     };
     let (Some(a), Some(b)) = (first, second) else {
@@ -72,6 +96,8 @@ pub(super) fn explain(
     for kind in profile.counts.keys() {
         next.push(match kind {
             FailureKind::Assertion => "Check the expected behavior against the contract and reproduce with a minimal input.",
+            FailureKind::MissingFile if profile.matches.as_ref().is_some_and(|m|!m.is_empty()) =>
+                "Review matching Git paths in missingInputs. Verify prerequisites independently before changing test inputs.",
             FailureKind::MissingFile => "Check committed fixture pins and required executables in the guest image.",
             FailureKind::Import => "Check the Python import root, selected helpers and pinned project dependencies.",
             FailureKind::Permission => "Check guest file modes and writable temporary paths while preserving isolation.",
@@ -84,6 +110,9 @@ pub(super) fn explain(
     FileDiagnostics {
         state: "repeated",
         failures: profile.counts.clone(),
+        missing_inputs: inventory
+            .zip(profile.matches.as_deref())
+            .map(|(i, m)| i.describe(m)),
         next,
     }
 }

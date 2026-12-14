@@ -393,3 +393,119 @@ def test_permissions(): raise PermissionError("PRIVATE_permission")
         assert!(diag["failures"].as_object().unwrap().is_empty());
     }
 }
+
+#[test]
+#[ignore = "uses the pinned Python and pytest images"]
+fn missing_inputs_are_correlated_to_committed_names_only() {
+    use alchemi_core::strengthen::digest;
+    let tmp = tempfile::tempdir().unwrap();
+    let p = tmp.path();
+    let git = |args: &[&str]| {
+        let mut cmd = Command::new("git");
+        for (k, _) in std::env::vars_os() {
+            if k.to_string_lossy().starts_with("GIT_") {
+                cmd.env_remove(k);
+            }
+        }
+        assert!(cmd.current_dir(p).args(args).status().unwrap().success());
+    };
+    fs::write(
+        p.join("test_price.py"),
+        r#"from pathlib import Path
+import unittest
+class Prices(unittest.TestCase):
+    def test_asset(self):
+        Path("price.txt").read_text()
+    def test_absolute(self):
+        Path("/work/price.txt").read_text()
+    def test_private(self):
+        Path("PRIVATE_untracked.txt").read_text()
+    def test_hidden(self):
+        Path(".PRIVATE_hidden.txt").read_text()
+    def test_other_root(self):
+        Path("/tmp/price.txt").read_text()
+    def test_symlink(self):
+        Path("PRIVATE_link.txt").read_text()
+    def test_helper(self):
+        Path("helper.sh").read_text()
+    def test_unsupported(self):
+        Path("setup.env").read_text()
+"#,
+    )
+    .unwrap();
+    for file in [
+        "price.txt",
+        ".PRIVATE_hidden.txt",
+        "setup.env",
+        "helper.sh",
+        "PRIVATE_unused.json",
+    ] {
+        fs::write(p.join(file), "PRIVATE_bytes").unwrap();
+    }
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("price.txt", p.join("PRIVATE_link.txt")).unwrap();
+    git(&["init", "-q"]);
+    git(&["add", "."]);
+    git(&[
+        "-c",
+        "user.name=Tests",
+        "-c",
+        "user.email=test@example.invalid",
+        "-c",
+        "commit.gpgSign=false",
+        "commit",
+        "-qm",
+        "fixture",
+    ]);
+    fs::write(p.join("PRIVATE_untracked.txt"), "PRIVATE_dirty").unwrap();
+    fs::remove_file(p.join("price.txt")).unwrap();
+    let id = invoke(
+        p,
+        "test-plan",
+        &["--head", "HEAD", "--focus=test_price.py"],
+        0,
+    )["snapshotId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    for fw in ["unittest", "pytest"] {
+        let flags = ["--head", "HEAD", "--diagnose", "--diagnose-inputs"];
+        let check = |args: &[&str]| run(p, &id, fw, &["test_price.py"], args, 1);
+        let before = check(&flags[..3]);
+        assert!(before.get("diagnoseInputs").is_none());
+        assert!(
+            before["tests"][0]["diagnostics"]
+                .get("missingInputs")
+                .is_none()
+        );
+        let report = check(&flags);
+        assert_eq!(report["diagnoseInputs"], true);
+        assert_ne!(before["selectionId"], report["selectionId"]);
+        let row = &report["tests"][0];
+        assert_eq!(row["first"], before["tests"][0]["first"]);
+        assert_eq!(row["first"], row["second"]);
+        assert_eq!(row["first"]["failed"], 8);
+        assert_eq!(
+            row["diagnostics"]["missingInputs"],
+            serde_json::json!([
+                {"path":"helper.sh","kind":"shellSource","count":1},
+                {"path":"price.txt","kind":"fixture","count":2},
+                {"path":"setup.env","kind":"unsupported","count":1}
+            ])
+        );
+        let pin = format!("price.txt={}", digest("PRIVATE_bytes"));
+        let mut args = flags.to_vec();
+        args.extend(["--fixture", &pin]);
+        let supplied = check(&args);
+        let recheck = &supplied["tests"][0];
+        assert_eq!(row["first"]["suiteId"], recheck["first"]["suiteId"]);
+        assert_eq!(recheck["first"]["failed"], 6);
+        assert_eq!(
+            recheck["diagnostics"]["missingInputs"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+    }
+}

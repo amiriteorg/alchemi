@@ -91,3 +91,24 @@ test("incomplete or changing observations never contribute to totals",t=>{
   const r=parseSelected({...report,status:"passed",tests:[pass]});
   assert.equal(summarizeSelected(r,"0".repeat(64),null,report).files[0].change,"collectionChanged");
 });
+
+test("missing inputs require approval, plausible counts, eligible paths and commit binding",t=>{
+  const {report}=setup(t);
+  const a=report.tests[0];
+  const match={path:"data/foo.yaml",kind:"fixture",count:1};
+  const data=(missingInputs)=>({...report,diagnoseInputs:true,tests:[{...a,
+    diagnostics:{...a.diagnostics,failures:{missingFile:1},missingInputs}}]});
+  const base=parseSelected(data([match]));
+  assert.throws(()=>parseSelected({...base,diagnoseInputs:undefined}));
+  assert.throws(()=>parseSelected(data(undefined)));
+  assert.throws(()=>parseSelected({...base,fixtures:{[match.path]:"b".repeat(64)}}));
+  for (const patch of [{count:2},{count:0},{kind:"python"},{kind:"other"},{path:"../data.json"},
+    {path:"tests/.secret/foo.yaml"},{path:"target/foo.json"},{path:"a".repeat(510)+".json"},
+    {path:a.test,kind:"python"},{path:"input.env"},{text:"PRIVATE_MESSAGE"}]) {
+    assert.throws(()=>parseSelected(data([{...match,...patch}])));
+  }
+  const head="a".repeat(40);
+  assert.throws(()=>checkedReplay({...base,headCommit:head},1,base,head,base.snapshotId));
+  const rerun=checkedReplay({...data([]),headCommit:head,selectionId:"8".repeat(64)},1,base,head,base.snapshotId);
+  assert.equal(summarizeSelected(rerun,"9".repeat(64),head,base).files[0].change,"differentFailures");
+});

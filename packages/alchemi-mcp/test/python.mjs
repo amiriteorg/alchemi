@@ -119,3 +119,33 @@ test("recheck the exact selected files on a committed candidate with pinned YAML
   const stale=await connect(result.stdout,[...runtime,"--test-candidate",changed]);
   assert.equal((await stale.call(name,{...args,candidate:changed})).isError,true);
 });
+
+test("a missing fixture stays diagnostic across isolated agent rechecks",async t=>{
+  const {root,commit,connect}=setup(t);
+  const image=process.env.ALCHEMI_PYTHON_IMAGE;
+  const socket=process.env.ALCHEMI_DOCKER_SOCKET;
+  writeFileSync(join(root,file),`import unittest
+class TestInput(unittest.TestCase):
+    def test_PRIVATE_NAME(self):
+        open("sample.yaml").close()
+`);
+  const head=commit(4);
+  const {snapshotId}=JSON.parse(execFileSync(binary,["test-plan",root,"--head",head,"--focus",file]));
+  const result=spawnSync(binary,["run-tests",root,"--framework","unittest","--diagnose","--diagnose-inputs",
+    "--head",head,"--snapshot-id",snapshotId,"--test",file,"--sandbox-image",image,"--docker-socket",socket],{encoding:"utf8"});
+  assert.equal(result.status,1,result.stderr);
+  const candidate=commit(5);
+  const {call,digest}=await connect(result.stdout,["--test-image",image,"--test-docker-socket",socket,
+    "--test-candidate",candidate]);
+  const before=await call("alchemi_test_results");
+  const after=await call("alchemi_recheck_tests",{reportSha256:digest,candidate});
+  for (const response of [before,after]) {
+    assert.ok(!response.isError,JSON.stringify(response.content));
+    const [f]=response.structuredContent.files;
+    assert.equal(f.status,"failed");
+    assert.deepEqual(f.missingInputs,[{path:"sample.yaml",kind:"fixture",count:1}]);
+    assert.match(f.next.join(" "),/SHA-256/);
+    assert.equal(response.structuredContent.verifiedPatch,false);
+  }
+  assert.equal(after.structuredContent.files[0].change,"unchanged");
+});
