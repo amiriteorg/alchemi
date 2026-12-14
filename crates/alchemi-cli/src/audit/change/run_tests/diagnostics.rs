@@ -13,6 +13,7 @@ pub(super) struct Profile {
     // Sorted host inventory slots. No guest-provided filename crosses the boundary.
     matches: Option<Vec<(usize, u32)>>,
     lines: Option<Vec<FailureLine>>,
+    pub cases: Option<super::probe::Cases>,
 }
 
 impl Profile {

@@ -189,3 +189,35 @@ test("selected failure locations require opt-in and stay scoped to the tested co
   assert.throws(()=>checkedReplay(replay,1,approved,rerun.headCommit,rerun.snapshotId,undefined,true),
     /control did not reproduce/);
 });
+
+test("fixture comparisons reject invented recoveries, scope changes and unapproved inputs",t=>{
+  const {report}=setup(t);
+  const a=report.tests[0];
+  const clean={suiteId:a.first.suiteId,collected:1,failed:0,skipped:0};
+  const pass={...a,status:"passed",first:clean,second:clean,diagnostics:{state:"repeated",failures:{},next:[]}};
+  const fixtures={"sample.yaml":"a".repeat(64)};
+  const delta={nowPassing:1,nowFailing:0,stillFailing:0};
+  const proof={selectionId:"8".repeat(64),fixtures,tests:[pass],changes:[delta]};
+  const raw={...report,pythonPaths:["tests"],fixtureProbe:proof};
+  const approved=parseSelected(raw);
+  assert.throws(()=>parseSelected({...raw,status:"passed"}));
+  assert.throws(()=>parseSelected({...raw,fixtures}));
+  assert.throws(()=>parseSelected({...raw,pythonPaths:undefined}));
+  for (const patch of [
+    {fixtures:{}},{fixtures:{"a.sh":"1".repeat(64)}},{fixtures:{"a.env":"1".repeat(64)}},
+    {fixtures:{"../sample.yaml":"1".repeat(64)}},{selectionId:report.selectionId},
+    {changes:[]},{changes:[null]},{changes:[{...delta,nowPassing:2}]},{changes:[{...delta,nowFailing:1}]},
+    {tests:[{...pass,test:"tests/fake.py"}]},{tests:[{...pass,first:{...clean,suiteId:"3".repeat(64)}}]},
+    {tests:[a],changes:[{...delta,nowFailing:1}]},
+  ]) assert.throws(()=>parseSelected({...raw,fixtureProbe:{...proof,...patch}}));
+  const rerun=data=>checkedReplay(data,1,approved,approved.headCommit,approved.snapshotId);
+  assert.deepEqual(rerun(raw),approved);
+  assert.throws(()=>rerun({...raw,fixtureProbe:undefined}));
+  assert.throws(()=>rerun({...raw,fixtureProbe:{...proof,fixtures:{"other.yaml":"a".repeat(64)}}}));
+  const r=summarizeSelected(approved,"a".repeat(64),null);
+  assert.equal(r.status,"failed");
+  assert.equal(r.fixtureProbe.expanded.status,"passed");
+  assert.deepEqual(r.files[0].fixtureProbe.change,delta);
+  assert.equal(r.verifiedPatch,false);
+  assert.ok(!JSON.stringify(r).includes("PRIVATE_"));
+});

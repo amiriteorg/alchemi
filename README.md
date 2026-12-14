@@ -1358,6 +1358,43 @@ test identities, skips or incomplete trials leave the comparison unverified.
 This check covers recognized tests and helpers in the selected Python
 paths. It cannot prove a repair. See [the replay rules](docs/decisions/0101-selected-original-tests.md).
 
+### Check whether missing data explains a failure
+
+First review the proposed fixture in Git. Keep credentials, private
+data and expected answers out of the guest. Use a committed selection
+and a manifest that excludes that file. Add its reviewed SHA-256 to
+the command below. Alchemi runs the same code and tests twice with
+the additional data and twice without it.
+
+```sh
+./target/release/alchemi run-tests "$repo" --head "$head" \
+  --snapshot-id "$snapshot" --framework unittest --test tests/test_price.py \
+  --diagnose --diagnose-inputs --failure-lines --input-manifest \
+  --probe-fixture "data/prices.csv=$fixture_sha256" \
+  --sandbox-image "$image" --docker-socket "$socket" \
+  < approved-inputs.json > comparison.json
+```
+
+The main `tests` array still describes the original manifest. Compare it
+with `fixtureProbe.tests` in the same order. For each file,
+`fixtureProbe.changes` gives counts for `nowPassing`, `nowFailing` and
+`stillFailing`. A null entry means the outcomes could not be compared.
+A changed collection or different skipped cases prevents comparison.
+Stable skips still leave the overall verdict unverified.
+
+An extra file cannot turn a failing gate green. Exit 0 requires both
+runs to pass, exit 1 indicates a comparable failure, and exit 2 means
+unverified or rejected. Repeat `--probe-fixture` for up to 32 data files
+checked as a group. Test individual pins separately to isolate an effect.
+Use a separate run for original test replay.
+
+Pin the comparison report like any [agent test report](#give-agents-a-test-report).
+The local recheck and scheduled worker reuse the same fixture hashes.
+Inspect `files[].fixtureProbe.change` and `files[].next` in MCP, or
+`selected.results.files` in the inbox. Only add the fixture to your
+required inputs after confirming that it belongs there. See the
+[comparison contract](docs/decisions/0103-fixture-comparisons.md).
+
 ## Trace a test path
 
 Find which tests depend on an implementation before editing it. The CLI

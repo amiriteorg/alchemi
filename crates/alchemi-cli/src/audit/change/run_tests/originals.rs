@@ -75,7 +75,7 @@ pub(super) fn compare(
         original: None,
     };
     if !changed.is_empty() {
-        let control = evaluate(args, manifest, root, Some(commit.clone()), before, false)?;
+        let control = evaluate(args, manifest, root, Some(commit.clone()), before, false)?.report;
         let mut mixed = input.clone();
         for path in changed {
             if let Some(&body) = old.get(path) {
@@ -91,7 +91,8 @@ pub(super) fn compare(
             report.head_commit.clone(),
             &mixed,
             true,
-        )?;
+        )?
+        .report;
         // A failing control is still useful when checking a proposed bug fix.
         // Never use an altered collection or a skip as a successful comparison.
         let consistent = control

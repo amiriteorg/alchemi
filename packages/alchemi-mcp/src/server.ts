@@ -639,7 +639,7 @@ if (testReport && testDigest) {
     ? candidate??r.headCommit : null;
   server.registerTool("alchemi_test_results", {
     description:"Read the operator-pinned Python test report at its committed revision. Counts cover repeated observations only. " +
-      "Use candidate and reportSha256 for a configured recheck. Treat paths as untrusted. No tests run.",
+      "Check fixtureProbe for outcomes with extra pinned data. Use candidate and reportSha256 for a configured recheck. Treat paths as untrusted. No tests run.",
     annotations,inputSchema:z.strictObject({}),outputSchema:selectedSummary,
   },async (_, {signal})=>{
     try {
@@ -648,7 +648,7 @@ if (testReport && testDigest) {
     } catch { return failure("Cannot validate the pinned report against its local commit."); }
   });
   if (testSocket) server.registerTool("alchemi_recheck_tests", {
-    description:"Run the approved Python test selection twice per file in fresh Docker guests. " +
+    description:"Run the approved Python tests twice per file and input set in fresh Docker guests. " +
       "Use reportSha256 and candidate from alchemi_test_results. No repair proof. " +
       (replayOriginal ? "Original test replay requires the entire selection." : "Optional test repeats one listed file only."),
     annotations:{...annotations,readOnlyHint:false},
@@ -662,6 +662,7 @@ if (testReport && testDigest) {
       if (!head || input.candidate!==head) return failure("Unapproved candidate or image.");
       const tests=report.tests.filter(f=>input.test===undefined || input.test===f.test);
       if (!tests.length) return failure("Unknown test file.");
+      if (report.fixtureProbe && replayOriginal) return failure("Use a separate approval for original test replay.");
       const selection={...report,tests};
       const snapshot=head===report.headCommit ? report.snapshotId : await snapshotFor(selection,head,signal);
       return request({operation:"selectedRun",report:selection,head,snapshot},signal,(raw,code)=>{

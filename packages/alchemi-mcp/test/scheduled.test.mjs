@@ -118,3 +118,29 @@ test("PR selection follows both static reports and cannot be reused for a differ
   assert.equal((await f.check(simulate,flags)).stage,"inventory");
   assert.equal(calls,1);
 });
+
+test("a passing fixture experiment never clears the scheduled failure or authorizes another pin",async t=>{
+  const fixture=setup(t);
+  const a=fixture.report.tests[0];
+  const clean={suiteId:a.first.suiteId,collected:1,failed:0,skipped:0};
+  const pass={...a,status:"passed",first:clean,second:clean,diagnostics:{state:"repeated",failures:{},next:[]}};
+  const probe={selectionId:"8".repeat(64),fixtures:{"sample.yaml":sha("count: 2\n")},
+    tests:[pass],changes:[{nowPassing:1,nowFailing:0,stillFailing:0}]};
+  const report={...fixture.report,pythonPaths:["tests"],fixtureProbe:probe};
+  const f=schedule(fixture,report);
+  const result=await f.check(async()=>({code:1,report,changedTests:[]}));
+  assert.equal(result.behavior,"failed");
+  const {call}=await f.open();
+  const read=async()=> (await call("alchemi_inbox")).structuredContent;
+  const accepted=await read();
+  assert.equal(accepted.selected.behavior,"failed");
+  assert.equal(accepted.selected.results.fixtureProbe.expanded.passed,1);
+  assert.deepEqual(accepted.selected.results.files[0].fixtureProbe.change,probe.changes[0]);
+  const saved=JSON.parse(readFileSync(f.file));
+  for (const patch of [{fixtures:{"sample.yaml":sha("different")}},{changes:[null]}]){
+    f.write(f.file,{...saved,report:{...report,fixtureProbe:{...probe,...patch}}});
+    const rejected=await read();
+    assert.equal(rejected.selected,undefined);
+    assert.ok(rejected.warnings.includes("selected-unavailable"));
+  }
+});

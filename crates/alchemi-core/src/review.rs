@@ -338,7 +338,26 @@ pub struct SelectedReplay {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct FixtureChange {
+    pub now_passing: u32,
+    pub now_failing: u32,
+    pub still_failing: u32,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FixtureProbe {
+    pub fixtures: std::collections::BTreeMap<String, String>,
+    pub selection_id: String,
+    pub tests: Vec<FileRun>,
+    pub changes: Vec<Option<FixtureChange>>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SelectedRuns {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fixture_probe: Option<FixtureProbe>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub test_replay: Option<SelectedReplay>,
     pub version: u8,
