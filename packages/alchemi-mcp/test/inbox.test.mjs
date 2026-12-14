@@ -967,3 +967,121 @@ test("scheduled command evidence reaches the agent only for an exact, current ap
   assert(refresh.warnings.includes("command-approval-required"));
   assert.match(refresh.actions[0].suggestion,/new command plan/);
 });
+
+test("the command comparison uses the current scheduled result and keeps candidate advice separate",
+  {skip:process.env.ALCHEMI_COMMAND_MCP!=="1"},async t=>{
+    const f=setup(t),binary=fileURLToPath(new URL("../../../target/release/alchemi",import.meta.url));
+    const spec=f.file+".spec",approval=f.file+".plan",receipt=f.file+".receipt",file=f.file+".comparison";
+    const image=process.env.ALCHEMI_SANDBOX_IMAGE,socket=process.env.ALCHEMI_DOCKER_SOCKET;
+    const hash=bytes=>createHash("sha256").update(bytes).digest("hex");
+    const save=(path,value)=>writeFileSync(path,JSON.stringify(value)+"\n");
+    save(spec,{version:1,entry:"price.js",cases:[{id:"total",exitCode:0,stdout:"PRIVATE_TOTAL\n"}]});
+    const args=["command-test",f.root,"--head",f.head,"--spec",spec,"--sandbox-image",image];
+    const plan=execFileSync(binary,[...args,"--plan"]);
+    writeFileSync(approval,plan);
+    writeFileSync(join(f.root,"price.js"),"console.log('PRIVATE_TOTAL');");
+    f.git("add","price.js");
+    f.git("-c","user.name=Tests","-c","user.email=test@example.invalid","-c","commit.gpgSign=false","commit","-qm","fix");
+    const commit=f.git("rev-parse","HEAD");
+    args.push("--candidate",commit);
+    const pair=JSON.parse(execFileSync(binary,[...args,"--plan"]));
+    const raw=execFileSync(binary,[...args,"--snapshot",pair.snapshotId,"--docker-socket",socket]);
+    const result=JSON.parse(raw);
+    assert.deepEqual(pair.original,JSON.parse(plan));
+    assert.equal(result.outcome,"resolved");
+    assert(!raw.includes("PRIVATE"));
+    rmSync(spec);
+    const time=new Date().toISOString();
+    const saved={version:1,kind:"command",repository:"sample/shop",id:9,head:f.head,briefAt:f.data.generatedAt,
+      reviewedAt:time,generatedAt:time,approvalSha256:hash(plan),behavior:"failed",code:1,report:result.original};
+    save(receipt,saved);
+    const flags=[...f.flags,"--command-id","9","--inbox-command",receipt,"--command-plan",approval,
+      "--command-plan-sha256",hash(plan),"--command-comparison",file];
+    assert.equal(spawnSync(process.execPath,[server,"--root",f.root,...flags]).status,2);
+    const load=async bytes=>{
+      writeFileSync(file,bytes);
+      return f.start([...flags,"--command-comparison-sha256",hash(bytes)]);
+    };
+    const client=await load(raw);
+    const next=async c=>(await c.callTool({name:"alchemi_next",arguments:{focus:"reviewed"}})).structuredContent;
+    const inbox=async c=>(await call(c)).structuredContent;
+    const checked=await inbox(client);
+    assert.equal(checked.command.behavior,"failed");
+    assert.equal(checked.command.comparison.outcome,"resolved");
+    assert.equal(checked.command.comparison.candidateCommit,commit);
+    assert.equal(checked.verifiedPatch,false);
+    assert.equal(checked.behavior,"unverified");
+    const queue=await next(client);
+    assert.equal(queue.command,"failed");
+    assert.equal(queue.commandComparison.outcome,"resolved");
+    assert.equal(queue.actions.find(a=>a.source==="command").candidateCommit,commit);
+    assert(!JSON.stringify(checked).includes("PRIVATE"));
+    const rejected=async c=>{
+      const r=await inbox(c);
+      assert(r.warnings.includes("command-comparison-unavailable"));
+      assert.equal(r.command.comparison,undefined);
+      assert.equal(r.command.behavior,"failed");
+      assert(!JSON.stringify(r).includes("PRIVATE"));
+    };
+    writeFileSync(file,Buffer.concat([raw,Buffer.from(" ")]));
+    await rejected(client);
+    writeFileSync(file,raw);
+    const changed=structuredClone(saved);
+    changed.report.cases[0].mismatches=["stderr"];
+    save(receipt,changed);
+    await rejected(client);
+    save(receipt,saved);
+    for(const override of [{resolved:[]},{regressed:["total"]},{outcome:"baselinePassed"},
+        {verifiedPatch:true},{snapshotId:"a".repeat(64)},{candidate:{...result.candidate,headCommit:f.head}},
+        {candidate:{...result.candidate,inputs:["PRIVATE.js"]}},
+        {candidate:{...result.candidate,cases:[{...result.candidate.cases[0],completed:1}]}}]) {
+      const bad=await load(Buffer.from(JSON.stringify({...result,...override},null,2)+"\n"));
+      await rejected(bad);
+    }
+    writeFileSync(file,raw);
+    const stale=new Date(Date.now()-3*3600000).toISOString();
+    f.save({...f.data,generatedAt:stale});
+    assert.equal((await inbox(client)).command,undefined);
+  });
+
+test("comparison advice prioritizes a new failure even when a different example recovered",async()=>{
+  const {summarizeComparison}=await import("../dist/command.js");
+  const {prioritize}=await import("../dist/next.js");
+  const ids=["first","second"];
+  const plan={version:1,headCommit:"a".repeat(40),snapshotId:"1".repeat(64),image:"sha256:"+"b".repeat(64),
+    inputs:["cli.js"],cases:ids.map(id=>({id,behavior:"unverified",reason:"plan",completed:0,mismatches:[]})),behavior:"unverified"};
+  const match=id=>({id,behavior:"passed",reason:"match",completed:2,mismatches:[]});
+  const mismatch=id=>({id,behavior:"failed",reason:"mismatch",completed:2,mismatches:["exitCode"]});
+  const original={...plan,cases:[mismatch("first"),match("second")],behavior:"failed"};
+  const candidate={...plan,headCommit:"c".repeat(40),snapshotId:"2".repeat(64),
+    cases:[match("first"),mismatch("second")],behavior:"failed"};
+  const hash=createHash("sha256");
+  for (const piece of ["node-command-comparison/v1",original.snapshotId,candidate.snapshotId]) {
+    const length=Buffer.alloc(8);
+    length.writeBigUInt64BE(BigInt(piece.length));
+    hash.update(length).update(piece);
+  }
+  const pair={version:1,snapshotId:hash.digest("hex"),changedFiles:1,original,candidate,
+    outcome:"regressed",resolved:["first"],regressed:["second"],stillFailing:[],unverified:[],verifiedPatch:false};
+  const command={headCommit:original.headCommit,snapshotId:original.snapshotId,behavior:"failed",cases:original.cases};
+  const queue=()=>prioritize({repository:"sample/shop",reviewedCommit:plan.headCommit,previousCommit:null,
+    generatedAt:new Date().toISOString(),warnings:[],behavior:"unverified",verifiedPatch:false,
+    working:{tasks:[],findings:0,snapshotId:"9".repeat(64),changedFiles:0},autopilot:{tasks:[],findings:0},
+    command:{...command,comparison:summarizeComparison(pair,plan,command)}},undefined);
+  assert.deepEqual(queue().actions.map(a=>[a.reason,a.caseId,a.candidateCommit]),[["regressed","second",candidate.headCommit]]);
+  pair.outcome="resolved";
+  assert.throws(queue,/Inconsistent/);
+  pair.outcome="incomplete";
+  pair.unverified=["second"];
+  pair.regressed=[];
+  candidate.cases[1]={...plan.cases[1],completed:2,reason:"inconsistent"};
+  candidate.behavior="unverified";
+  assert.equal(queue().actions[0].reason,"inconsistent");
+  assert.equal(queue().commandComparison.outcome,"incomplete");
+  candidate.cases[1]=match("second");
+  candidate.behavior="passed";
+  original.cases[1]={...plan.cases[1],completed:1,reason:"incomplete"};
+  command.behavior=original.behavior="unverified";
+  assert.equal(queue().actions[0].reason,"incomplete");
+  assert.equal(queue().actions[0].candidateCommit,undefined);
+});

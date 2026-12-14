@@ -10,6 +10,10 @@ MIT OR Apache-2.0. Reviewers, work tracker, supported platform matrix and privac
 ## Repository map and invariants
 
 - `crates/alchemi-core` owns the report types, fingerprinting and configuration.
+- [ADR 0121](docs/decisions/0121-command-comparison.md) covers command
+  comparisons. Run the 0119 and 0120 suites with `ALCHEMI_COMMAND_MCP=1`
+  and `make check-render check-render-mcp`. Compare the entire Git tree.
+  Preserve the original scheduled verdict and report regressions separately.
 - [ADR 0120](docs/decisions/0120-scheduled-commands.md) covers Autopilot
   command tests. Run the 0067 suites plus `make check-command-tests`.
   Only the worker gets the example file and socket. Bind every agent

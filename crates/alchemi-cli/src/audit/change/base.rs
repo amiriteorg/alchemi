@@ -227,3 +227,43 @@ pub(super) fn first_parent(root: &Path, good: &str, bad: &str) -> Result<Vec<Str
     history.reverse();
     Ok(history)
 }
+
+// Compare every path, including directories (even empty ones), modes and
+// gitlinks. Do not rely on diff drivers, rename heuristics or submodule config.
+pub(super) fn fix_scope(
+    root: &Path,
+    original: &str,
+    head: &str,
+    allowed: std::collections::BTreeSet<&str>,
+) -> Result<usize> {
+    let before = listing(root, &["ls-tree", "-rtz", original])?;
+    let after = listing(root, &["ls-tree", "-rtz", head])?;
+    let mut remaining = after.split_terminator('\0');
+    let mut changed = 0;
+    for entry in before.split_terminator('\0') {
+        let next = remaining.next().context("deletion outside fix scope")?;
+        if entry == next {
+            continue;
+        }
+        let (old, name) = entry.split_once('\t').context("invalid Git listing")?;
+        let (new, path) = next.split_once('\t').context("invalid Git listing")?;
+        let old_kind = old.rsplit_once(' ').context("invalid tree entry")?.0;
+        let new_kind = new.rsplit_once(' ').context("invalid tree entry")?.0;
+        ensure!(
+            name == path && old_kind == new_kind,
+            "path or mode change outside fix scope"
+        );
+        if old_kind != "040000 tree" {
+            ensure!(
+                matches!(old_kind, "100644 blob" | "100755 blob") && allowed.contains(name),
+                "file change outside fix scope"
+            );
+            changed += 1;
+        }
+    }
+    ensure!(
+        remaining.next().is_none() && changed > 0,
+        "invalid or empty fix scope"
+    );
+    Ok(changed)
+}

@@ -33,6 +33,7 @@ fn git(root: &Path, args: &[&str]) -> String {
 struct Project {
     dir: TempDir,
     head: String,
+    candidate: Option<String>,
     spec: Value,
 }
 
@@ -75,7 +76,12 @@ impl Project {
         let spec = json!({"version":1,"entry":"main.ts","modules":[{"path":"module.ts"},{"path":"module.ts","target":"old.ts","commit":base}],
             "cases":[{"id":"one","args":["--PRIVATE_ARG"],"stdin":"PRIVATE_IN","files":[{"path":"nested/PRIVATE_FILE.txt","text":"PRIVATE_TEXT"}],
             "exitCode":3,"stdout":"old:new:--PRIVATE_ARG:PRIVATE_IN:PRIVATE_TEXT\n","stderr":"PRIVATE_ERR\n"}]});
-        Self { dir, head, spec }
+        Self {
+            dir,
+            head,
+            spec,
+            candidate: None,
+        }
     }
 
     fn call(&self, image: &str, pin: Option<&str>, code: i32) -> Value {
@@ -86,6 +92,9 @@ impl Project {
             .arg(self.dir.path().join("repo"))
             .args(["--head", &self.head, "--sandbox-image", image, "--spec"])
             .arg(spec);
+        if let Some(candidate) = &self.candidate {
+            cmd.args(["--candidate", candidate]);
+        }
         if let Some(pin) = pin {
             cmd.args(["--snapshot", pin, "--docker-socket"])
                 .arg(std::env::var("ALCHEMI_DOCKER_SOCKET").unwrap_or("/missing".into()));
@@ -221,4 +230,98 @@ fn live_command() {
         assert_eq!(result["cases"][0]["reason"], "incomplete");
         assert_eq!(result["cases"][1]["behavior"], "failed");
     }
+}
+
+impl Project {
+    // Keep the original module pinned under its guest alias.
+    fn change(&mut self, file: &str, text: &str) {
+        let root = self.dir.path().join("repo");
+        fs::write(root.join(file), text).unwrap();
+        git(&root, &["add", file]);
+        git(&root, &["commit", "-qm", "change"]);
+        self.candidate = Some(git(&root, &["rev-parse", "HEAD"]));
+    }
+}
+
+#[test]
+fn paired_plans_require_the_whole_change_to_be_in_scope() {
+    let image = format!("sha256:{}", "1".repeat(64));
+    let mut p = Project::new();
+    let original = p.call(&image, None, 0);
+    p.candidate = Some(p.head.clone());
+    assert!(p.call(&image, None, 2).is_null());
+    p.change("module.ts", "export const value = 'revised';");
+    let pair = p.call(&image, None, 0);
+    assert_eq!(pair["original"], original);
+    assert_eq!(pair["outcome"], "plan");
+    assert_eq!(pair["changedFiles"], 1);
+    assert_eq!(
+        pair["candidate"]["headCommit"],
+        p.candidate.as_deref().unwrap()
+    );
+    assert_ne!(pair["snapshotId"], original["snapshotId"]);
+    assert!(p.call(&image, original["snapshotId"].as_str(), 2).is_null());
+    let pin = pair["snapshotId"].as_str().unwrap();
+    p.change("module.ts", "export const value = 'different';");
+    assert!(p.call(&image, Some(pin), 2).is_null());
+    p.spec["modules"][0]["commit"] = json!(p.head);
+    assert!(p.call(&image, None, 2).is_null());
+    p.spec["modules"][0] = json!({"path":"module.ts","target":"alias.ts"});
+    assert_eq!(p.call(&image, None, 0)["changedFiles"], 1);
+    p.change("PRIVATE_DATA", "unrelated");
+    assert!(p.call(&image, None, 2).is_null());
+}
+
+#[test]
+fn paired_plans_reject_mode_changes_and_added_files() {
+    let image = format!("sha256:{}", "b".repeat(64));
+    let mut p = Project::new();
+    p.change("module.ts", "export const value = 'fixed';");
+    let root = p.dir.path().join("repo");
+    git(&root, &["update-index", "--chmod=+x", "module.ts"]);
+    git(&root, &["commit", "-qm", "mode"]);
+    p.candidate = Some(git(&root, &["rev-parse", "HEAD"]));
+    assert!(p.call(&image, None, 2).is_null());
+    let mut added = Project::new();
+    added.change("extra.js", "// unrelated");
+    assert!(added.call(&image, None, 2).is_null());
+}
+
+#[test]
+#[ignore = "requires a pinned Node 24 image and Docker"]
+fn live_comparison_reproduces_failures_and_tracks_regressions() {
+    let mut p = Project::new();
+    let original = p.spec["cases"][0].clone();
+    let mut fixed = original.clone();
+    fixed["id"] = json!("two");
+    fixed["stdout"] = json!("old:fixed:--PRIVATE_ARG:PRIVATE_IN:PRIVATE_TEXT\n");
+    p.change("module.ts", "export const value: string = 'fixed';");
+    p.spec["cases"] = json!([original, fixed]);
+    let mixed = p.live(1);
+    assert_eq!(mixed["outcome"], "regressed");
+    assert_eq!(mixed["resolved"], json!(["two"]));
+    assert_eq!(mixed["regressed"], json!(["one"]));
+    assert_eq!(mixed["verifiedPatch"], false);
+    p.spec["cases"] = json!([fixed]);
+    let result = p.live(0);
+    assert_eq!(result["outcome"], "resolved");
+    assert_eq!(
+        result["original"]["cases"][0]["mismatches"],
+        json!(["stdout"])
+    );
+    assert_eq!(result["candidate"]["cases"][0]["completed"], 2);
+    p.change(
+        "module.ts",
+        "export const value: string = 'new'; // same behavior",
+    );
+    assert_eq!(p.live(1)["outcome"], "stillFailing");
+    p.spec["cases"] = json!([original]);
+    assert_eq!(p.live(2)["outcome"], "baselinePassed");
+    p.change(
+        "module.ts",
+        "process.kill(process.pid,'SIGKILL'); export const value = 'new';",
+    );
+    let missing = p.live(2);
+    assert_eq!(missing["outcome"], "incomplete");
+    assert_eq!(missing["unverified"], json!(["one"]));
 }

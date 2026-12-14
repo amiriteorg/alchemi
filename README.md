@@ -1285,6 +1285,55 @@ or inconsistent case. Inspect `cases[].mismatches` for the affected streams
 or exit code. Reports include case IDs and module destinations, so keep
 those labels free of sensitive data. See [limits and trust assumptions](docs/decisions/0119-command-tests.md).
 
+#### Check a proposed command fix
+
+Choose a candidate commit that edits only the selected entry point or
+modules that follow the head. Keep the original examples, image and
+historical modules fixed. Review the diff and the new plan together.
+
+```sh
+set -- command-test . --head "$head" --candidate "$CANDIDATE" \
+  --spec "$HOME/count.json" --sandbox-image "$image"
+alchemi "$@" --plan
+```
+
+Set `PAIR_SNAPSHOT` to the **top-level** `snapshotId` from that plan.
+The two inner IDs identify individual revisions. Neither authorizes the pair.
+
+```sh
+alchemi "$@" --snapshot "$PAIR_SNAPSHOT" --docker-socket "$ALCHEMI_DOCKER_SOCKET" \
+  > "$HOME/count-comparison.json"
+```
+
+Each example runs twice on each commit in fresh guests. A successful plan
+exits 0. For an executed comparison, check `outcome` and the case lists.
+
+| Exit | Outcome | Meaning |
+| --- | --- | --- |
+| 0 | `resolved` | At least one failure reproduced and every candidate example passed twice. |
+| 1 | `regressed` | A previously passing example now fails, even if another recovered. |
+| 1 | `stillFailing` | Some examples still fail and none regressed. |
+| 2 | `baselinePassed` | Both versions passed. No failure reproduced. |
+| 2 | `incomplete` | At least one example lacks consistent evidence. |
+
+Invalid inputs also exit 2. A resolved example covers only its specified
+outputs and exit code. The comparison never emits or approves a patch.
+
+To attach a result to the [scheduled command inbox](#schedule-node-command-tests),
+review the original comparison JSON and record its SHA-256. Add these
+arguments to the trusted MCP server, keeping the examples on the worker.
+
+```json
+["--command-comparison", "/private/count-comparison.json",
+ "--command-comparison-sha256", "REVIEWED_COMPARISON_SHA256"]
+```
+
+`alchemi_inbox` retains the scanned verdict in `command.behavior` and shows
+the candidate separately in `command.comparison`. Check the candidate
+commit before acting on `alchemi_next`. A changed or mismatched comparison
+produces a warning and leaves the original advice available. See
+[comparison scope and validation](docs/decisions/0121-command-comparison.md).
+
 ### Run committed Rust tests
 
 Use `rust-test` to check a locked Cargo package or a self-contained Rust

@@ -2,6 +2,10 @@
 
 ## 0.1.0 (unreleased)
 
+- `command-test --candidate` replays a private contract against two commits.
+  It reports which examples recovered, still fail or regressed. Agents can
+  read a pinned comparison alongside the original Autopilot result.
+
 - Autopilot can run an approved command plan after a branch or PR scan.
   Agents see repeatable mismatches and incomplete attempts in `alchemi_inbox`
   and `alchemi_next` without receiving the private examples or Docker access.

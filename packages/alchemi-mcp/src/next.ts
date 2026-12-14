@@ -1,5 +1,5 @@
 import {z} from "zod";
-import {commandAdvice} from "./command.js";
+import {commandAdvice,commandComparison} from "./command.js";
 import {inboxReport} from "./inbox.js";
 import type {scheduledSelection} from "./scheduled.js";
 import {actions as failureActions, inputActions} from "./selected.js";
@@ -18,6 +18,7 @@ const action=z.strictObject({
   inputMatches:z.array(z.strictObject({path,kind:z.string(),count:count.positive(),suggestion:z.string()})).max(3).optional(),
   omittedInputs:count.optional(),
   journey:count.positive().optional(),caseId:z.string().optional(),
+  candidateCommit:commandComparison.shape.candidateCommit.optional(),
 });
 type Action=z.infer<typeof action>;
 export const nextInput=z.strictObject({focus:z.enum(["all","reviewed"]).optional()});
@@ -28,6 +29,7 @@ export const nextReport=inboxReport.pick({
   focus:nextInput.shape.focus.unwrap(),
   snapshotId:inboxReport.shape.working.shape.snapshotId,
   changedFiles:count,reviewedFindings:count,workingFindings:count,
+  commandComparison:commandComparison.pick({candidateCommit:true,outcome:true}).optional(),
   command:status.optional(),rust:status.optional(),contract:status.optional(),render:status.optional(),selected:status.optional(),
   originalCommit:inboxReport.shape.reviewedCommit.optional(),
   actions:z.array(action).max(5),omittedActions:count,
@@ -138,10 +140,22 @@ export function prioritize(r:Inbox, selection:Selection|undefined, focus:z.infer
         });
       }
     }
-    for (const c of r.command?.cases??[]) {
+    const comparison=r.command?.comparison;
+    if (comparison?.outcome==="resolved") {
+      add(Rank.Recovery,{source:"command",priority:"review",reason:"resolved",cases:comparison.resolved.length,
+        candidateCommit:comparison.candidateCommit,
+        suggestion:"The candidate passed every example after the original failure reproduced. Review the changed code and coverage.",
+        verify:"Check the candidate commit against the intended behavior. Run broader project tests before merging."});
+    }
+    for (const [index,observation] of (comparison?.cases??r.command?.cases??[]).entries()) {
+      // A passing candidate cannot fill a gap in the original evidence.
+      const prior=r.command?.cases[index];
+      const c=observation.behavior==="passed" && prior?.behavior==="unverified"?prior:observation;
       if (c.behavior==="passed") continue;
       add(c.behavior==="failed"?Rank.Regression:Rank.Evidence,{
-        source:"command",priority:"investigate",reason:c.reason,caseId:c.id,suggestion:commandAdvice(c),
+        source:"command",priority:"investigate",caseId:c.id,suggestion:commandAdvice(c),
+        ...(comparison && c===observation && {candidateCommit:comparison.candidateCommit}),
+        reason:comparison?.regressed.includes(c.id)?"regressed":comparison?.stillFailing.includes(c.id)?"stillFailing":c.reason,
         verify:"Keep the private examples fixed. Review the candidate plan and repeat each case in two fresh guests.",
       });
     }
@@ -171,10 +185,12 @@ export function prioritize(r:Inbox, selection:Selection|undefined, focus:z.infer
     if (selection) testActions(selection,add);
   }
   queue.sort((a,b)=>a.rank-b.rank || (b.action.cases??0)-(a.action.cases??0));
+  const pair=r.command?.comparison;
   return nextReport.parse({
     repository,reviewedCommit,previousCommit,pull,generatedAt,warnings,behavior,verifiedPatch,
     focus,snapshotId:working.snapshotId,changedFiles:working.changedFiles,
     reviewedFindings:autopilot.findings,workingFindings:working.findings,
+    ...(!stale && pair && {commandComparison:{candidateCommit:pair.candidateCommit,outcome:pair.outcome}}),
     ...(!stale && {command:r.command?.behavior,rust:r.rust?.behavior,contract:scheduled?.behavior,render:rendered?.status,selected:selection?.behavior,
       originalCommit:selection?.results.testReplay?.baseCommit}),
     actions:queue.slice(0,5).map(x=>x.action),omittedActions:Math.max(0,queue.length-5),
