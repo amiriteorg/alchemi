@@ -160,6 +160,12 @@ check-suggestions: build-mcp
 	"$(CARGO)" test --locked -p alchemi-cli --test suggestions -- --ignored --test-threads=1
 	node --test packages/alchemi-mcp/test/suggestions.mjs
 
+.PHONY: check-triage
+check-triage: build-mcp
+	"$(CARGO)" test --locked -p alchemi-core triage
+	"$(CARGO)" test --locked -p alchemi-cli --test triage -- --include-ignored --test-threads=1
+	node --test packages/alchemi-mcp/test/triage.mjs
+
 .PHONY: check-bisect
 check-bisect: build-mcp
 	"$(CARGO)" test --locked -p alchemi-core bisect

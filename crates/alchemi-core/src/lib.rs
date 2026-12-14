@@ -15,6 +15,7 @@ pub mod review;
 pub mod scaling;
 pub mod strengthen;
 pub mod table;
+pub mod triage;
 pub mod xcode;
 
 use serde::Serialize;

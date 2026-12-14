@@ -223,6 +223,45 @@ It checks up to 32 first-parent steps and retests earlier gaps to catch
 reverted failures. A matching failure category does not establish a common
 cause. See [ADR 0057](docs/decisions/0057-regression-bisect.md) for limits.
 
+### Triage a failed CI check
+
+Use the run ID from a trusted CI summary to replay a failed or unverified
+check. This example removes a module from the [price fixture](fixtures/triage)
+and creates a failed local CI run.
+
+```sh
+demo=$(mktemp -d)
+cp -R fixtures/triage "$demo/project"
+git -C "$demo/project" init -q
+git -C "$demo/project" add price.mjs rate.mjs
+git -C "$demo/project" -c user.name=Example -c user.email=demo@example.invalid \
+  -c commit.gpgSign=false commit -qm Original
+git -C "$demo/project" rm -q rate.mjs
+git -C "$demo/project" -c user.name=Example -c user.email=demo@example.invalid \
+  -c commit.gpgSign=false commit -qm "Remove the rate module"
+./target/release/alchemi ci "$demo/project" --base HEAD^ --output "$demo/ci" \
+  --spec fixtures/triage/contract.json --sandbox-image "$ALCHEMI_SANDBOX_IMAGE" \
+  --docker-socket "$ALCHEMI_DOCKER_SOCKET" || test $? = 1
+run=$(awk -F'`' '/^CI run ID / {print $2}' "$demo/ci/digest.md")
+./target/release/alchemi triage "$demo/project" --run "$run" \
+  --report "$demo/ci/review.json" --test 'PRICE case 1' \
+  --spec fixtures/triage/contract.json --sandbox-image "$ALCHEMI_SANDBOX_IMAGE" \
+  --docker-socket "$ALCHEMI_DOCKER_SOCKET"
+```
+
+Expect `dependency`. Alchemi restores the deleted import in memory and
+checks the result twice. The file stays deleted in Git. For other outcomes,
+look for `regression`, `existing-failure`, `flaky`, `infrastructure` or
+`inconclusive`. A diagnosis exits **0** and leaves CI unchanged.
+Inconclusive evidence and invalid requests exit **2**.
+
+Use the same [check keys as bisect](#find-the-first-failing-commit).
+Keep the original report and contract outside the target checkout. The run
+ID is the lowercase SHA-256 of the exact report bytes. Verify its origin
+before running against an artifact from another system. Both Git commits
+must be available locally. [ADR 0058](docs/decisions/0058-ci-triage.md)
+describes the controls and their limits.
+
 ## Try it
 
 With Rust installed through rustup, a C compiler, and Git available, run from a clone of this repository.
@@ -2139,6 +2178,7 @@ The client starts the process. It communicates over stdin and stdout. There is n
 | Tool | Arguments | Result |
 | --- | --- | --- |
 | `alchemi_app_store_check` (opt-in) | None | [Packaged iOS app review](#review-an-ios-app-before-submission) with static findings and coverage |
+| `alchemi_triage_ci` (opt-in) | `runId`, `test` | [Reproduce a failed CI outcome](#triage-a-failed-ci-check) with isolated controls |
 | `alchemi_bisect` (opt-in) | `{"test":"PRICE case 1"}` | [First reproducible failure](#find-the-first-failing-commit) in an operator-selected range |
 | `alchemi_review` (opt-in) | None | [Local Git review](#review-a-git-change), affected tests and optional regression evidence |
 | `alchemi_audit` | None | Requirement IDs and evidence, project checks, findings and affected tests against HEAD |
@@ -2163,6 +2203,8 @@ The agent cannot supply paths or change these requirements.
 Append `--enable-rule-compiler` for the two rule authoring tools. Both are
 read-only. Use the CLI to install an approved rule. Python and Swift patch
 previews stay static even when the optional npm runner is configured.
+
+Enable `alchemi_triage_ci` with `--triage-run <sha256> --triage-report /absolute/path/to/review.json --triage-spec /absolute/path/to/acceptance.json` and the same sandbox settings as CI. Pass that digest as `runId` and a key such as `PRICE case 1` as `test`. The client cannot change the run, files or runner.
 
 Enable `alchemi_bisect` with `--bisect-good <full-commit-id> --bisect-bad <full-commit-id> --bisect-spec /absolute/path/to/acceptance.json` and the sandbox image and socket. Use two distinct local commit IDs. Only the test key comes from the client. Allow time for up to 66 isolated attempts.
 
@@ -2960,6 +3002,7 @@ make check-challenge    # requires Node and browser images, the socket and locke
 make check-strengthen   # requires Node, Python and pytest images, the socket and locked MCP dependencies
 make check-http-compare # requires Node, Python and browser images, the socket and locked MCP dependencies
 make check-compare      # requires Node and Python images, the socket and locked MCP dependencies
+make check-triage       # requires Node and Python images, socket and locked MCP dependencies
 make check-bisect       # requires Node, Python, pytest and browser images, socket and locked MCP dependencies
 make check-review       # requires Node, Python, pytest and browser images, socket and locked MCP dependencies
 make check-ci            # Node 22+, three local Git projects and simulated GitHub

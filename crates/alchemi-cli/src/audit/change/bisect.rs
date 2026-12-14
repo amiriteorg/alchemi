@@ -39,7 +39,7 @@ pub struct Args {
     sandbox_backend: Backend,
 }
 
-enum Target<'a> {
+pub(super) enum Target<'a> {
     Case(&'a Case<Value>, bool),
     Step(&'a alchemi_core::api::Scenario<Value>, usize),
     Journey(&'a alchemi_core::journey::Journey, &'a str, usize),
@@ -47,7 +47,7 @@ enum Target<'a> {
 }
 
 impl<'a> Target<'a> {
-    fn select(contract: &'a spec::Contract, key: &str) -> Result<Self> {
+    pub(super) fn select(contract: &'a spec::Contract, key: &str) -> Result<Self> {
         if (key == "node:test" && contract.node_tests.is_some())
             || contract.python_tests.is_some_and(|p| p.label() == key)
         {
@@ -77,6 +77,30 @@ impl<'a> Target<'a> {
             }
         }
         anyhow::bail!("select an exact case, API step, journey or native suite from the contract")
+    }
+
+    pub(super) fn probe(
+        &self,
+        contract: &spec::Contract,
+        serialized: &str,
+        files: &execute::Files,
+        runner: &Runner,
+    ) -> Result<(String, [Attempt; 2])> {
+        let selected = if matches!(self, Self::Journey(..)) {
+            execute::select(contract, files, true)?
+                .into_iter()
+                .filter(|(k, _)| browser::available(k))
+                .collect()
+        } else {
+            execute::runtime_files(contract, files)?
+        };
+        let snapshot_id = fingerprint(
+            ["bisect/v1", &runner.identity, serialized]
+                .into_iter()
+                .chain(selected.iter().flat_map(|(&k, &v)| [k, v])),
+        );
+        let attempt = || self.observe(contract, &selected, runner);
+        Ok((snapshot_id, [attempt(), attempt()]))
     }
 
     fn observe(
@@ -191,21 +215,7 @@ pub fn run(args: Args) -> Result<ExitCode> {
         history,
         |commit| -> Result<_> {
             let files = base::load(&root, commit, selection)?;
-            let selected = if selection.browser {
-                execute::select(&contract, &files, true)?
-                    .into_iter()
-                    .filter(|(k, _)| browser::available(k))
-                    .collect()
-            } else {
-                execute::runtime_files(&contract, &files)?
-            };
-            let snapshot_id = fingerprint(
-                ["bisect/v1", &runner.identity, &serialized]
-                    .into_iter()
-                    .chain(selected.iter().flat_map(|(&k, &v)| [k, v])),
-            );
-            let attempt = || target.observe(&contract, &selected, &runner);
-            Ok((snapshot_id, [attempt(), attempt()]))
+            target.probe(&contract, &serialized, &files, &runner)
         },
     )?;
     ensure!(

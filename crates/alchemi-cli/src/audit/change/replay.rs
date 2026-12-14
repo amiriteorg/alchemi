@@ -6,7 +6,7 @@ use alchemi_core::{
 };
 use anyhow::{Context, Result};
 
-fn test(path: &str) -> bool {
+pub(super) fn test(path: &str) -> bool {
     if graph::test_path(path) {
         return true;
     }

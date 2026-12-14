@@ -3,6 +3,7 @@ mod base;
 pub mod bisect;
 pub mod ci;
 mod replay;
+pub mod triage;
 
 use super::{Files, Format, Project, Selection, graph, render, review, spec, validate_spec_path};
 use crate::{sandbox::Runner, sources};
@@ -425,6 +426,49 @@ pub fn run(args: Args) -> Result<ExitCode> {
     Ok(ExitCode::from(code))
 }
 
+fn load_project(
+    root: &std::path::Path,
+    runtime: Runtime,
+    committed: bool,
+) -> Result<Option<Project>> {
+    let mut project = None;
+    if let Some(path) = runtime.spec {
+        if committed {
+            ensure!(
+                !path.canonicalize()?.starts_with(root),
+                "committed review requires a contract outside the checkout"
+            );
+        }
+        validate_spec_path(root, Some(&path))?;
+        let documents = spec::Documents::default();
+        let loaded = spec::load(root, Some(&path), None, None, &documents, false)?;
+        let runner = Runner::new(
+            runtime.sandbox_image.context("missing image")?,
+            runtime.docker_socket.context("missing socket")?,
+            runtime.sandbox_backend.unwrap_or_default(),
+        )?;
+        project = Some(Project {
+            root: root.to_owned(),
+            spec: loaded.spec,
+            contract: loaded.contract,
+            config: if committed {
+                Config::default()
+            } else {
+                sources::config(root)?
+            },
+            runner: Some(runner),
+            spec_path: Some(path),
+            brief_path: None,
+            documents,
+            examples: None,
+            openapi: None,
+            checklist_path: None,
+            checklist: None,
+        });
+    }
+    Ok(project)
+}
+
 fn evaluate(args: Args, nightly: bool) -> Result<(Report, u8)> {
     let root = args
         .path
@@ -448,41 +492,7 @@ fn evaluate(args: Args, nightly: bool) -> Result<(Report, u8)> {
         target.clone()
     };
     let defaults = Budgets::default();
-    let mut project = None;
-    if let Some(path) = args.runtime.spec {
-        if head.is_some() {
-            ensure!(
-                !path.canonicalize()?.starts_with(&root),
-                "committed review requires a contract outside the checkout"
-            );
-        }
-        validate_spec_path(&root, Some(&path))?;
-        let documents = spec::Documents::default();
-        let loaded = spec::load(&root, Some(&path), None, None, &documents, false)?;
-        let runner = Runner::new(
-            args.runtime.sandbox_image.context("missing image")?,
-            args.runtime.docker_socket.context("missing socket")?,
-            args.runtime.sandbox_backend.unwrap_or_default(),
-        )?;
-        project = Some(Project {
-            root: root.clone(),
-            spec: loaded.spec,
-            contract: loaded.contract,
-            config: if head.is_some() {
-                Config::default()
-            } else {
-                sources::config(&root)?
-            },
-            runner: Some(runner),
-            spec_path: Some(path),
-            brief_path: None,
-            documents,
-            examples: None,
-            openapi: None,
-            checklist_path: None,
-            checklist: None,
-        });
-    }
+    let project = load_project(&root, args.runtime, head.is_some())?;
     let mut rules = base::policy(&root, &id)?;
     // Build metadata and Rust sources inform static review only. Never stage
     // these extra inputs in runtime, challenge or repair snapshots.
