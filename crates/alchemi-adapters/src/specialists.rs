@@ -140,6 +140,7 @@ impl Indexer {
                     name: handler.clone(),
                     line: route.line,
                     direct: true,
+                    swift_receiver: None,
                     caller: None,
                     target: None,
                 });
@@ -157,7 +158,10 @@ impl Indexer {
             let name = callee.map(|n| &src[n.byte_range()]).unwrap_or("");
             let kind = if swift && name == "Thread.sleep" {
                 Kind::Sleep
-            } else if swift && facts.calls[index].direct && on_main_actor(function, src) {
+            } else if swift
+                && (facts.calls[index].direct || facts.calls[index].swift_receiver.is_some())
+                && on_main_actor(function, src)
+            {
                 Kind::MainActor
             } else if !swift
                 && matches!(

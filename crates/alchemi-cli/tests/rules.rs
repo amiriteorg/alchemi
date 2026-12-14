@@ -231,7 +231,7 @@ fn incident_rules_generalize_to_new_owners_and_keep_counterexamples_clean() {
             "apple",
             "slowWork",
             "@MainActor\nfunc later() { slowWork() }\n",
-            "func later() { slowWork() }\n",
+            "func later() { slowWork() }\n@MainActor\nfunc other() { Service.slowWork() }\n",
         ),
         (
             "routes.js",
@@ -355,4 +355,47 @@ fn installation_and_scan_reject_symlinked_directories() {
     );
     run(root, &["scan"], 2);
     assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn swift_static_rules_preserve_the_owner_and_leave_existing_direct_rules_narrow() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let file = root.join("View.swift");
+    let source = "enum Slow { static func work() { Thread.sleep(forTimeInterval: 1) } }\n@MainActor\nfunc reload() { Slow.work() }";
+    fs::write(&file, source).unwrap();
+    let report = run(root, &["inspect"], 1);
+    let issue = &report["findings"][0];
+    assert_eq!(issue["promotableToRule"], true);
+    let rule = run(
+        root,
+        &[
+            "rules",
+            "compile",
+            "--snapshot",
+            report["snapshotId"].as_str().unwrap(),
+            "--accept",
+            issue["id"].as_str().unwrap(),
+            "--postmortem",
+            "INC-56",
+            "--install",
+        ],
+        0,
+    );
+    assert_eq!(
+        rule["pattern"],
+        json!({"language":"swift","shape":"main-actor-static-call","symbol":"Slow.work"})
+    );
+    assert_eq!(run(root, &["rules", "test"], 0)["testsPassed"], 2);
+    for code in [
+        "@MainActor\nfunc view() { Quick.work() }",
+        "@MainActor\nfunc view() { work() }",
+        "func view() { Slow.work() }",
+        "@MainActor\nfunc view(_ Slow: Other) { Slow.work() }",
+    ] {
+        fs::write(&file, code).unwrap();
+        assert_eq!(run(root, &["scan"], 0), json!([]));
+    }
+    fs::write(&file, "@MainActor\nfunc view() { Slow.work() }").unwrap();
+    assert_eq!(run(root, &["scan"], 1)[0]["ruleId"], rule["id"]);
 }

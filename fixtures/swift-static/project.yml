@@ -1,0 +1,6 @@
+name: Geometry
+targets:
+  GeometryTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources: [Specs, Math]

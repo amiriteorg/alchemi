@@ -845,8 +845,12 @@ if(values["enable-rule-compiler"]){
   }));
   const compiled=z.object({
     version:z.literal(1), id:z.string().regex(/^alchemi\.local\.[a-f0-9]{64}$/),snapshotId:id,
-    pattern:z.strictObject({language:z.enum(["web","python","swift"]),symbol:guard.unwrap(),guard,
-      shape:z.enum(["loop-call","forward-argument","main-actor-call","missing-guard"])}),
+    pattern:z.union([
+      z.strictObject({language:z.enum(["web","python","swift"]),symbol:guard.unwrap(),guard,
+        shape:z.enum(["loop-call","forward-argument","main-actor-call","missing-guard"])}),
+      z.strictObject({language:z.literal("swift"),shape:z.literal("main-actor-static-call"),
+        symbol:z.string().regex(/^[A-Z][A-Za-z0-9_$]{0,127}\.[A-Za-z_$][A-Za-z0-9_$]{0,127}$/)}),
+    ]),
     accepted:z.array(id).min(1).max(32),
   });
   server.registerTool("alchemi_promote_rule",{
@@ -858,7 +862,7 @@ if(values["enable-rule-compiler"]){
     request({operation:"promote",snapshotId,findingIds,guard,postmortem},signal,raw=>{
       const {tests,...rule}=compiled.extend({tests:z.strictObject({positive:z.string().min(1),negative:z.string().min(1)})}).parse(raw);
       const sorted=[...new Set(findingIds)].sort();
-      if(rule.snapshotId!==snapshotId || rule.pattern.guard!==guard ||
+      if(rule.snapshotId!==snapshotId || ("guard" in rule.pattern ? rule.pattern.guard : undefined)!==guard ||
           rule.accepted.length!==findingIds.length || rule.accepted.some((v,i)=>v!==sorted[i]) ||
           (findingIds.length<2 && !postmortem))return failure("Rule does not match the requested sites.");
       return success({...rule,installed:false,testsPassed:Object.keys(tests).length});

@@ -393,3 +393,47 @@ test("Swift test traces use the current XcodeGen target and original line", asyn
   assert.deepEqual(changed.structuredContent.tests, []);
   assert.notEqual(changed.structuredContent.snapshotId, result.structuredContent.snapshotId);
 });
+
+test("Swift static calls stay with the named type and disappear on overload", async t => {
+  const { root, call } = await project(t);
+  cpSync(fileURLToPath(new URL("../../../fixtures/swift-static", import.meta.url)), root, {recursive:true});
+  const focus = "Math/Size.swift", file = "Specs/GeometryTests.swift";
+  const trace = async path => {
+    const result = await call("trace_tests", {focus:path, test:file});
+    assert.equal(result.isError, undefined, JSON.stringify(result.content));
+    assert.equal(result.structuredContent.behavior, "unverified");
+    return result.structuredContent.tests;
+  };
+  assert.deepEqual(await trace(focus), [{test:file,steps:[
+    {file, line:5, kind:"swiftCall", target:focus},
+  ]}]);
+  assert.deepEqual(await trace("Math/Radius.swift"), []);
+  writeFileSync(join(root, "Math/More.swift"), "extension Size { static func area(_ n: Double) {} }");
+  assert.equal((await trace(focus))[0].steps[0].line, 6);
+  writeFileSync(join(root, "Math/More.swift"), "struct Size {}");
+  assert.deepEqual(await trace(focus), []);
+});
+
+test("promoted Swift static calls keep the type in the rule preview", async t => {
+  const { root, git, call } = await project(t, ["--enable-rule-compiler"]);
+  writeFileSync(join(root, "View.swift"), [
+    "enum Worker { static func wait() { Thread.sleep(forTimeInterval: 1) } }",
+    "@MainActor func first() { Worker.wait() }",
+    "@MainActor func second() { Worker.wait() }",
+  ].join("\n"));
+  const before = git("status","--porcelain").toString();
+  const result = await call("rule_candidates");
+  assert.ok(!result.isError, JSON.stringify(result.content));
+  const { snapshotId, findings } = result.structuredContent;
+  assert.equal(findings.length, 2);
+  assert(findings.every(f => f.citations[1].symbol === "Worker.wait" && f.promotableToRule));
+  const input = {snapshotId, findingIds:findings.map(f => f.id), target:"treesitter"};
+  const preview = await call("promote_rule", input);
+  assert.ok(!preview.isError, JSON.stringify(preview.content));
+  assert.deepEqual(preview.structuredContent.pattern, {
+    language:"swift", shape:"main-actor-static-call", symbol:"Worker.wait",
+  });
+  assert.equal(preview.structuredContent.installed, false);
+  assert.equal(preview.structuredContent.testsPassed, 2);
+  assert.equal(git("status","--porcelain").toString(), before);
+});

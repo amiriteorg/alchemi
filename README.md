@@ -1016,7 +1016,12 @@ No incident service is contacted. For a route finding, supply the same
 | --- | --- |
 | Repeated I/O | Direct call to the named helper in a web or Python loop |
 | Forwarding chain | Web or Python wrapper returning the call with its only argument unchanged |
-| Main actor sleep | Direct Swift call to the named helper inside an explicit `@MainActor` function |
+| Main actor sleep | A bare Swift call or a specific `Type.method` call inside an explicit `@MainActor` function |
+
+Swift local rules preserve the accepted call form. A rule for `Worker.wait()`
+does not match `wait()` or `Other.wait()`. Upgrade all readers before
+installing a [qualified rule](docs/decisions/0090-swift-static-methods.md).
+Older versions reject its new pattern shape.
 | Missing guard | Literal web route registering the handler without the selected middleware |
 
 Review the generated JSON under `.alchemi/rules/` before committing it.
@@ -1119,6 +1124,19 @@ root and add `--head HEAD` to ignore local edits. Agents can use
 `alchemi_trace_tests` on the working tree with the same `focus` path.
 Check the returned lines before choosing tests to run. These paths leave
 compilation, discovery and behavior unverified.
+
+To find tests that call a specific type's static methods, try this example.
+
+```sh
+alchemi trace-tests fixtures/swift-static --focus Math/Size.swift
+```
+
+The first match is `Size.area(4)` on line 5 of `Specs/GeometryTests.swift`.
+The index also records `Size.twice(4)` on line 6, defined in an extension.
+Changing the focus to `Math/Radius.swift` returns zero paths even though
+that file also defines `area`. Alchemi skips ambiguous overloads and
+does not infer instance types. A missing path does not prove a gap in
+test coverage.
 
 ### Workspace imports
 
