@@ -1175,6 +1175,33 @@ snapshot. Review a repeated failure against those same inputs. A build
 or runner problem requires investigation before drawing a conclusion
 about project behavior. See [ADR 0110](docs/decisions/0110-rust-tests.md).
 
+#### Include data in a Cargo test
+
+If a test reads a JSON fixture or uses `include_str!` to check a
+TypeScript contract, review those files at the intended commit. Pin
+their Git blob contents once outside the scheduled job.
+
+```sh
+git -C "$repo" show "${head}:tests/cases.json" | shasum -a 256
+git -C "$repo" show "${head}:client/src/contract.ts" | shasum -a 256
+```
+
+Append both arguments to the plan and execution commands, replacing the
+placeholders with the approved lowercase SHA-256 values.
+
+```sh
+--fixture tests/cases.json=APPROVED_CASE_DIGEST \
+--fixture client/src/contract.ts=APPROVED_CLIENT_DIGEST
+```
+
+Review the new snapshot ID. Only Cargo mode accepts these pins. The
+files are regular, non-executable UTF-8 text from the same commit.
+Up to 32 JSON, CSV, TXT or TS files of at most 256 KiB each count
+toward the existing snapshot limits. Omitted files stay out of the
+guest. A changed pin or missing file stops the command before execution.
+The report includes the approved paths and hashes. See
+[ADR 0111](docs/decisions/0111-rust-fixtures.md).
+
 ### Run selected Python tests
 
 After inspecting the plan, run individual files in the [Python sandbox](#check-python-projects).

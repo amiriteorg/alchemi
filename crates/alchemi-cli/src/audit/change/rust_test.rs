@@ -8,10 +8,11 @@ use alchemi_core::{
     audit::Status,
     fingerprint,
     rust_test::{Attempt, Report, verdict},
+    strengthen::digest,
 };
 use anyhow::{Context, Result, ensure};
 use serde_json::json;
-use std::{io, path::PathBuf, process::ExitCode};
+use std::{collections::BTreeMap, io, path::PathBuf, process::ExitCode};
 
 #[derive(clap::Args)]
 pub struct Args {
@@ -26,6 +27,9 @@ pub struct Args {
     /// Build this exact Cargo package's native tests from the root lockfile.
     #[arg(long)]
     package: Option<String>,
+    /// Stage a reviewed text fixture from the same commit (Cargo only, repeatable).
+    #[arg(long, requires = "package", value_name = "PATH=SHA256")]
+    fixture: Vec<String>,
     /// Minimum number of passing tests required in each guest.
     #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u32).range(1..=10000))]
     min_tests: u32,
@@ -50,7 +54,32 @@ fn visible(path: &str) -> bool {
         })
 }
 
-fn sources_at(args: &Args) -> Result<Files> {
+fn fixture_pins(values: &[String]) -> Result<BTreeMap<String, String>> {
+    ensure!(values.len() <= 32, "expected at most 32 Cargo fixtures");
+    let mut pins = BTreeMap::new();
+    for value in values {
+        let (path, hash) = value
+            .rsplit_once('=')
+            .context("expected fixture PATH=SHA256")?;
+        ensure!(
+            visible(path)
+                && !alchemi_graph::build::metadata(path)
+                && matches!(
+                    path.rsplit_once('.').map(|(_, ext)| ext),
+                    Some("json" | "txt" | "csv" | "ts")
+                )
+                && hash.len() == 64
+                && hash
+                    .bytes()
+                    .all(|c| c.is_ascii_digit() || matches!(c, b'a'..=b'f'))
+                && pins.insert(path.to_owned(), hash.to_owned()).is_none(),
+            "invalid or repeated Cargo fixture pin"
+        );
+    }
+    Ok(pins)
+}
+
+fn sources_at(args: &Args, pins: &BTreeMap<String, String>) -> Result<Files> {
     let root = args.path.canonicalize()?;
     ensure!(
         matches!(args.head.len(), 40 | 64)
@@ -75,7 +104,8 @@ fn sources_at(args: &Args) -> Result<Files> {
         let include = match &args.standalone {
             Some(target) => path == target && path.ends_with(".rs"),
             None => {
-                path == "Cargo.lock"
+                pins.contains_key(path)
+                    || path == "Cargo.lock"
                     || path.rsplit('/').next() == Some("Cargo.toml")
                     || path.ends_with(".rs")
                     || path.ends_with(".wgsl")
@@ -85,6 +115,9 @@ fn sources_at(args: &Args) -> Result<Files> {
             continue;
         }
         let (mode, oid) = header.split_once(" blob ").context("invalid Rust entry")?;
+        if pins.contains_key(path) {
+            ensure!(mode == "100644", "expected a non-executable Cargo fixture");
+        }
         ensure!(
             matches!(mode, "100644" | "100755") && blobs.len() < 1000,
             "expected at most 1000 regular Rust inputs"
@@ -97,6 +130,13 @@ fn sources_at(args: &Args) -> Result<Files> {
         files.iter().map(|(p, s)| p.len() + s.len()).sum::<usize>() <= 8 * 1024 * 1024,
         "Rust input exceeds 8 MiB"
     );
+    for (path, hash) in pins {
+        let text = files.get(path).context("missing Cargo fixture")?;
+        ensure!(
+            text.len() <= 256 * 1024 && !text.contains('\0') && digest(text) == *hash,
+            "invalid Cargo fixture size, content or digest"
+        );
+    }
     if args.package.is_some() {
         ensure!(
             files.contains_key("Cargo.lock") && files.contains_key("Cargo.toml"),
@@ -108,7 +148,8 @@ fn sources_at(args: &Args) -> Result<Files> {
 
 pub fn run(args: Args) -> Result<ExitCode> {
     alchemi_sandbox::validate_image(&args.sandbox_image)?;
-    let files = sources_at(&args)?;
+    let fixtures = fixture_pins(&args.fixture)?;
+    let files = sources_at(&args, &fixtures)?;
     let data =
         json!({"files":files,"package":args.package,"standalone":args.standalone}).to_string();
     let snapshot_id = fingerprint([
@@ -145,6 +186,7 @@ pub fn run(args: Args) -> Result<ExitCode> {
         standalone: args.standalone,
         min_tests: args.min_tests,
         inputs: files.into_keys().collect(),
+        fixtures,
         attempts,
         behavior,
         reason,
