@@ -2,6 +2,10 @@
 
 ## 0.1.0 (unreleased)
 
+- Generate a reviewed list of committed workspace inputs with
+  `alchemi workspace-plan`. Run pinned nightly npm checks in a
+  preprovisioned Docker image and expose the plan digest to agents.
+
 - Diagnose missing tools in failed nightly npm checks using two clean
   guests. Surface the evidence in the digest and agent inbox while
   preserving the original failure and exit code.

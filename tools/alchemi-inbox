@@ -51,10 +51,10 @@ def validate_tests(data):
     if data["kind"] != "contract":
         raise ValueError("Invalid contract report")
     if data["behavior"] == "unverified":
-        if "missingTools" in data:
+        if "missingTools" in data or "workspaceSha256" in data:
             raise ValueError("Unexpected tool evidence")
         if data["head"] is not None or data["stage"] not in (
-                "running", "configuration", "contract", "inventory", "review", "evidence"):
+                "running", "configuration", "contract", "workspace", "inventory", "review", "evidence"):
             raise ValueError("Invalid incomplete report")
         return
     total, failed = data["total"], data["failed"]
@@ -62,6 +62,7 @@ def validate_tests(data):
             or type(data["id"]) is not int or data["id"] <= 0 or not data["head"]
             or data["behavior"] != ("failed" if failed else "passed")
             or not re.fullmatch(r"sha256:[a-f0-9]{64}", data["image"])
+            or ("workspaceSha256" in data and not re.fullmatch(r"[a-f0-9]{64}", data["workspaceSha256"]))
             or not re.fullmatch(r"[a-f0-9]{64}", data["contractSha256"])):
         raise ValueError("Invalid evidence")
     for key, count in (("failures", failed), ("passed", total - failed)):

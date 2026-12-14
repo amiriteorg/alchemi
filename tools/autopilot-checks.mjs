@@ -68,7 +68,7 @@ export function outcomes(report) {
 export async function checkProject(args,home=homedir(),analyze=inspect) {
   const s={type:"string"};
   const parsed=parseArgs({args,tokens:true,options:{
-    repo:s,id:s,contract:s,sha256:s,"sandbox-image":s,"docker-socket":s,
+    repo:s,id:s,contract:s,sha256:s,workspace:s,"workspace-sha256":s,"sandbox-image":s,"docker-socket":s,
   }});
   const v=parsed.values;
   const repository=v.repo.toLowerCase();
@@ -95,7 +95,10 @@ export async function checkProject(args,home=homedir(),analyze=inspect) {
   try {
     publish({behavior:"unverified",stage:"running",head:null});
     const id=Number(v.id),image=v["sandbox-image"],socket=v["docker-socket"];
-    requireValid(parsed.tokens.length===6 && Object.keys(v).length===6 &&
+    const workspace=v.workspace!==undefined;
+    const count=workspace?8:6;
+    requireValid(parsed.tokens.length===count && Object.keys(v).length===count &&
+      workspace===(v["workspace-sha256"]!==undefined) &&
       (process.env.ALCHEMI_PAUSED??"false")==="false" && Number.isSafeInteger(id) && id>0 && String(id)===v.id &&
       /^sha256:[a-f0-9]{64}$/.test(image) && isAbsolute(socket) && isAbsolute(v.contract));
     stage="contract";
@@ -107,13 +110,24 @@ export async function checkProject(args,home=homedir(),analyze=inspect) {
     const spec=join(work,"contract.json"),output=join(work,"review");
     writeFileSync(spec,bytes,{flag:"wx",mode:0o600});
     const runtime={spec,image,socket};
+    if (workspace) {
+      stage="workspace";
+      requireValid(isAbsolute(v.workspace));
+      const plan=read(v.workspace,2*1024*1024);
+      requireValid(createHash("sha256").update(plan).digest("hex")===v["workspace-sha256"]);
+      runtime.workspace=join(work,"workspace.json");
+      writeFileSync(runtime.workspace,plan,{flag:"wx",mode:0o600});
+    }
     stage="review";
     const {code}=await analyze({repository,head:pin.head,output,runtime,env:{PATH:process.env.PATH}});
     requireValid(code===0 || code===1);
     stage="evidence";
-    const summary=outcomes(evidence(output,pin.head,code,runtime));
+    const report=evidence(output,pin.head,code,runtime);
+    requireValid(report.workspaceSha256===v["workspace-sha256"]);
+    if (workspace) requireValid(["build","typecheck","test"].some(key=>Object.hasOwn(report.comparison.current.checks,key)));
+    const summary=outcomes(report);
     requireValid(isDeepStrictEqual(pin,revision(root,owner,name,id)));
-    return publish({...pin,id,image,contractSha256:v.sha256,...summary});
+    return publish({...pin,id,image,contractSha256:v.sha256,...(workspace && {workspaceSha256:report.workspaceSha256}),...summary});
   } catch {
     return publish({behavior:"unverified",stage,head:null});
   } finally {

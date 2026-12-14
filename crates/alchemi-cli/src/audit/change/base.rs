@@ -167,7 +167,7 @@ pub(super) fn policy(root: &Path, id: &str) -> Result<alchemi_compiler::Scanner>
     alchemi_compiler::Scanner::new(&installed)
 }
 
-fn read_blobs(root: &Path, blobs: Vec<(&str, &str)>, limit: usize) -> Result<Files> {
+pub(super) fn read_blobs(root: &Path, blobs: Vec<(&str, &str)>, limit: usize) -> Result<Files> {
     let mut child = git(root)
         .args(["cat-file", "--batch"])
         .stdin(Stdio::piped())

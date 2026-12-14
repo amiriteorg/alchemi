@@ -1066,3 +1066,169 @@ fn nightly_checks_tool_availability_without_excusing_failed_scripts() {
     assert!(digest.contains("vitest") && digest.contains("tsc"));
     assert!(!digest.contains("PRIVATE_") && !bytes.contains("PRIVATE_"));
 }
+
+#[test]
+fn nightly_workspace_refuses_untrusted_inputs_before_running() {
+    use alchemi_core::strengthen::digest;
+    use serde_json::json;
+    let manifest = r#"{"scripts":{"test":"node test.js"}}"#;
+    let dir = project(&[
+        ("package.json", manifest),
+        ("nested/package.json", "{}"),
+        ("bun.lock", "{}"),
+        ("price.mjs", "export const total = n => n + 1;"),
+    ]);
+    let tmp = tempfile::tempdir().unwrap();
+    let spec = tmp.path().join("contract.json");
+    fs::write(&spec, r#"{"version":1,"requirements":[{"id":"PRICE","title":"Simple price","cases":[{"module":"price.mjs","export":"total","args":[1],"expect":2}]}]}"#).unwrap();
+    let output = tmp.path().join("result");
+    let plan = tmp.path().join("plan.json");
+    let image = format!("sha256:{}", "a".repeat(64));
+    let pin = |path: &str, data: &str| json!({"path":path,"sha256":digest(data)});
+    let original = json!({"version":1,"image":image,"files":[pin("package.json",manifest),pin("bun.lock","{}"),pin("nested/package.json","{}")]});
+    let reject = |settings: Value, path: &Path, scope: &[&str], expected: &str| {
+        fs::write(path, settings.to_string()).unwrap();
+        let reply = command(dir.path(), env!("CARGO_BIN_EXE_alchemi"))
+            .arg("ci")
+            .args(scope)
+            .arg("--spec")
+            .arg(&spec)
+            .arg("--output")
+            .arg(&output)
+            .arg("--sandbox-image")
+            .arg(&image)
+            .arg("--docker-socket")
+            .arg(tmp.path().join("absent.sock"))
+            .arg("--workspace")
+            .arg(path)
+            .output()
+            .unwrap();
+        let error = String::from_utf8_lossy(&reply.stderr);
+        assert_eq!(reply.status.code(), Some(2), "{error}");
+        assert!(error.contains(expected), "{error}");
+        assert!(!output.exists());
+    };
+    let nightly = &["--nightly"];
+    reject(
+        original.clone(),
+        &plan,
+        &["--base", "HEAD"],
+        "workspace requires nightly review",
+    );
+    reject(
+        original.clone(),
+        &dir.path().join("plan.json"),
+        nightly,
+        "outside the checkout",
+    );
+    let mut invalid = original.clone();
+    invalid["image"] = json!("latest");
+    reject(invalid, &plan, nightly, "for this image");
+    let mut invalid = original.clone();
+    invalid["files"][1]["sha256"] = json!(digest("changed"));
+    reject(invalid, &plan, nightly, "workspace input changed");
+    let mut invalid = original.clone();
+    invalid["files"].as_array_mut().unwrap().pop();
+    reject(invalid, &plan, nightly, "unapproved workspace metadata");
+    for path in [
+        "package.json",
+        "../file.rs",
+        ".secret.json",
+        "node_modules/app/package.json",
+        "extra.js",
+        "/etc/data.json",
+        "target/a.sql",
+    ] {
+        let mut invalid = original.clone();
+        invalid["files"]
+            .as_array_mut()
+            .unwrap()
+            .push(pin(path, "{}"));
+        reject(invalid, &plan, nightly, "invalid or duplicate");
+    }
+    let mut missing = original;
+    missing["files"]
+        .as_array_mut()
+        .unwrap()
+        .push(pin("extra.sql", "{}"));
+    reject(missing.clone(), &plan, nightly, "missing workspace input");
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink("bun.lock", dir.path().join("extra.sql")).unwrap();
+        git(dir.path(), &["add", "extra.sql"]);
+        git(
+            dir.path(),
+            &[
+                "-c",
+                "user.name=Tests",
+                "-c",
+                "user.email=test@example.invalid",
+                "-c",
+                "commit.gpgSign=false",
+                "commit",
+                "-qm",
+                "link",
+            ],
+        );
+        reject(missing, &plan, nightly, "regular workspace file");
+    }
+}
+
+#[test]
+fn workspace_plan_is_deterministic_and_reads_only_committed_inputs() {
+    let dir = project(&[
+        ("package.json", "{}"),
+        ("package-lock.json", "{}"),
+        ("sub/package.json", "{}"),
+        ("sub/tsconfig.app.json", "{}"),
+        ("schema.sql", "PRIVATE_fixture"),
+        ("other.sql", "ignored"),
+        ("test.js", "ignored"),
+    ]);
+    fs::write(dir.path().join("schema.sql"), "edited").unwrap();
+    let image = format!("sha256:{}", "b".repeat(64));
+    let run = |include: &str| {
+        command(dir.path(), env!("CARGO_BIN_EXE_alchemi"))
+            .args([
+                "workspace-plan",
+                "--sandbox-image",
+                &image,
+                "--include",
+                include,
+            ])
+            .output()
+            .unwrap()
+    };
+    let reply = run("schema.sql");
+    assert!(reply.status.success());
+    assert_eq!(reply.stdout, run("schema.sql").stdout);
+    assert!(!String::from_utf8_lossy(&reply.stdout).contains("PRIVATE"));
+    let plan: Value = serde_json::from_slice(&reply.stdout).unwrap();
+    assert_eq!(plan["image"], image);
+    assert_eq!(plan["version"], 1);
+    let paths: Vec<_> = plan["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        paths,
+        [
+            "package-lock.json",
+            "package.json",
+            "schema.sql",
+            "sub/package.json",
+            "sub/tsconfig.app.json"
+        ]
+    );
+    assert_eq!(
+        plan["files"][2]["sha256"],
+        alchemi_core::strengthen::digest("PRIVATE_fixture")
+    );
+    for file in ["test.js", "../outside.sql", "absent.json"] {
+        let rejected = run(file);
+        assert_eq!(rejected.status.code(), Some(2));
+        assert!(rejected.stdout.is_empty());
+    }
+}

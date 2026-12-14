@@ -51,6 +51,7 @@ pub enum Backend {
 
 pub struct Runner {
     pub capture_failure_ids: bool,
+    pub workspace: Option<BTreeMap<String, String>>,
     pub scope: &'static str,
     pub identity: String,
     pub image: String,
@@ -180,6 +181,7 @@ impl Runner {
         };
         Ok(Self {
             capture_failure_ids: false,
+            workspace: None,
             image,
             scope,
             identity,
@@ -204,7 +206,11 @@ impl Runner {
             return Err(Failure::Runtime);
         }
         let temp = tempdir().map_err(|_| Failure::Runtime)?;
-        self.stage(&temp, data, stage)
+        if self.workspace.is_some() {
+            self.stage(&temp, data, &format!("workspace-{stage}"))
+        } else {
+            self.stage(&temp, data, stage)
+        }
     }
 
     pub fn node_suite(&self, data: &str) -> Result<Vec<u8>> {

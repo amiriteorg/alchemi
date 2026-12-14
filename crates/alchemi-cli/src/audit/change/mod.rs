@@ -7,6 +7,7 @@ pub mod quarantine;
 mod replay;
 mod tools;
 pub mod triage;
+pub mod workspace;
 
 use super::{Files, Format, Project, Selection, graph, render, review, spec, validate_spec_path};
 use crate::{sandbox::Runner, sources};
@@ -325,6 +326,7 @@ fn compare(
         existing,
         resolved,
         missing_tools: BTreeMap::new(),
+        workspace_sha256: None,
         comparison: None,
     })
 }
@@ -425,7 +427,7 @@ fn print(r: &Report, format: Format) -> Result<()> {
 
 pub fn run(args: Args) -> Result<ExitCode> {
     let format = args.format;
-    let (report, code) = evaluate(args, false, None)?;
+    let (report, code) = evaluate(args, false, None, None)?;
     print(&report, format)?;
     Ok(ExitCode::from(code))
 }
@@ -476,6 +478,7 @@ fn load_project(
 fn evaluate(
     args: Args,
     nightly: bool,
+    workspace: Option<&std::path::Path>,
     gate: Option<&mut quarantine::Gate>,
 ) -> Result<(Report, u8)> {
     let root = args
@@ -501,6 +504,16 @@ fn evaluate(
     };
     let defaults = Budgets::default();
     let mut project = load_project(&root, args.runtime, head.is_some())?;
+    let workspace_sha256 = if let Some(path) = workspace {
+        ensure!(nightly, "workspace requires nightly review");
+        Some(workspace::configure(
+            project.as_mut().context("workspace requires a contract")?,
+            &id,
+            path,
+        )?)
+    } else {
+        None
+    };
     if gate.is_some() {
         let p = project.as_mut().context("quarantine requires a contract")?;
         p.runner
@@ -556,6 +569,13 @@ fn evaluate(
                     &p.documents,
                     false,
                 )?;
+                if let Some(path) = workspace {
+                    ensure!(
+                        Some(alchemi_core::strengthen::digest(&sources::read(path)?))
+                            == workspace_sha256,
+                        "workspace plan changed during review"
+                    );
+                }
                 ensure!(
                     serde_json::to_string(&loaded.spec)? == serde_json::to_string(&p.spec)?,
                     "contract changed during review"
@@ -597,6 +617,7 @@ fn evaluate(
             check_inputs()?;
         }
     }
+    report.workspace_sha256 = workspace_sha256;
     ensure!(
         base::resolve(&root, &args.base)? == target
             && resolve_head()? == report.head_commit

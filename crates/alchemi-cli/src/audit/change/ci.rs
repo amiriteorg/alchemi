@@ -23,6 +23,9 @@ pub struct Args {
     /// Full inventory of the head commit, including existing findings.
     #[arg(long)]
     nightly: bool,
+    /// Trusted JSON file pins for nightly npm checks in a preprovisioned image.
+    #[arg(long, requires_all = ["nightly", "spec"])]
+    workspace: Option<PathBuf>,
     /// Candidate Git revision. Working tree changes are always excluded.
     #[arg(long, default_value = "HEAD")]
     head: String,
@@ -135,6 +138,9 @@ fn digest(report: &Report, scope: &str) -> String {
         }
         if scope == "Nightly" {
             text.push_str("\nBoth runs used the same commit.\n");
+            if let Some(sha) = &report.workspace_sha256 {
+                writeln!(text, "\nNightly npm workspace · SHA-256 `{sha}`").unwrap();
+            }
             for (stage, tool) in &report.missing_tools {
                 writeln!(text, "\nFailed npm `{stage}` · `{tool}` was absent from PATH in two clean guests. Check the pinned image and dependencies before retrying.").unwrap();
             }
@@ -210,6 +216,7 @@ pub fn run(args: Args) -> Result<ExitCode> {
             format: Format::Json,
         },
         args.nightly,
+        args.workspace.as_deref(),
         gate.as_mut(),
     )?;
     let review = if args.nightly {

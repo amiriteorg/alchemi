@@ -53,6 +53,10 @@ MIT OR Apache-2.0. Reviewers, work tracker, supported platform matrix and privac
   Run `cargo test --locked -p alchemi-cli --test swift_build`, `make check-macos-vm` with
   the trusted test binary and `make check-swift-build` on a provisioned Mac. Keep project
   builds in the disposable VM. Never send compiler prose or declaration names to the host.
+- [ADR 0072](docs/decisions/0072-nightly-workspaces.md) covers offline
+  workspace plans. Run the 0071 and 0048 suites. Restrict additional
+  files and resource limits to opted-in nightly npm stages. Reject drift
+  before running project code and preserve independent contract inputs.
 - [ADR 0071](docs/decisions/0071-nightly-tools.md) covers missing tool
   evidence. Run the 0064 suites and `make check-sandbox`. Keep controls
   synthetic and independent. Preserve the failed gate.

@@ -141,8 +141,9 @@ test("scheduled outcomes stay bound to the reviewed commit and never verify loca
   assert.deepEqual(c.failedProjectChecks,["project typecheck"]);
   assert.match(c.nextSteps[0],/toolchain/);
   assert.equal(c.nextSteps.length,2);
-  save({missingTools:{typecheck:"tsc"}});
+  save({workspaceSha256:"d".repeat(64),missingTools:{typecheck:"tsc"}});
   const diagnosed=(await call(client)).structuredContent.scheduled;
+  assert.equal(diagnosed.workspaceSha256,"d".repeat(64));
   assert.deepEqual(diagnosed.missingTools,{typecheck:"tsc"});
   assert.match(diagnosed.nextSteps[0],/two clean guests/i);
   assert.deepEqual(diagnosed.failedCases,c.failedCases);
@@ -167,7 +168,7 @@ test("scheduled outcomes stay bound to the reviewed commit and never verify loca
   for (const change of [{repository:"other/shop"},{head:"b".repeat(40)},{failed:3},
     {missingTools:{typecheck:"PRIVATE"}},{missingTools:{test:"vitest"}},{missingTools:{}},
     {behavior:"passed"},{failures:["PRICE case 1","PRICE case 1"]},{head:null,behavior:"unverified"},
-    {image:"latest"},{source:"PRIVATE"},{contractSha256:"invalid"},{reviewedAt:"2099-01-01T00:00:00Z"}]) {
+    {image:"latest"},{source:"PRIVATE"},{contractSha256:"invalid"},{workspaceSha256:"invalid"},{reviewedAt:"2099-01-01T00:00:00Z"}]) {
     save(change);
     const result=(await call(client)).structuredContent;
     assert.equal(result.scheduled,undefined);

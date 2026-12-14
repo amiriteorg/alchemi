@@ -63,14 +63,14 @@ const tool=z.enum(["bun","eslint","jest","pnpm","tsc","tsx","vite","vitest"]);
 const missingTools=z.strictObject({build:tool.optional(),test:tool.optional(),typecheck:tool.optional()});
 const record=z.strictObject({
   version:z.literal(1),kind:z.literal("contract"),repository:projectName,id:count.positive(),head:sha,
-  generatedAt:z.iso.datetime(),reviewedAt:z.iso.datetime(),contractSha256:digest,
+  generatedAt:z.iso.datetime(),reviewedAt:z.iso.datetime(),contractSha256:digest,workspaceSha256:digest.optional(),
   image:z.string().regex(/^sha256:[a-f0-9]{64}$/),behavior:z.enum(["passed","failed"]),
   total:count.positive(),failed:count,failures:labels,passed:labels,
   missingTools:missingTools.optional(),
   checkoutChecked:z.boolean().optional(),warnings:z.array(z.string()).optional(),
 });
 const scheduled=z.strictObject({
-  ...record.pick({head:true,generatedAt:true,reviewedAt:true,contractSha256:true,image:true,
+  ...record.pick({head:true,generatedAt:true,reviewedAt:true,contractSha256:true,workspaceSha256:true,image:true,
     behavior:true,total:true,failed:true,missingTools:true}).shape,
   failedCases:labels,failedProjectChecks:labels,passed:labels,
   unlistedFailures:count,unlistedPasses:count,nextSteps:z.array(z.string()).max(3),
@@ -101,7 +101,7 @@ function readScheduled(root:string,file:string,b:Brief) {
   else if (failedProjectChecks.length) nextSteps.push("Check the sandbox toolchain and dependencies. Reproduce the project check in isolation before attributing the failure to source code.");
   if (failedCases.length) nextSteps.push("Reproduce the failed cases with the pinned contract and image. Keep the expected answers fixed and rerun both attempts after the change.");
   if (unlistedFailures) nextSteps.push("Repeat the pinned nightly review to inspect unlisted failures.");
-  return scheduled.parse({head,generatedAt,reviewedAt,contractSha256,image,behavior,total,failed,missingTools:c.missingTools,
+  return scheduled.parse({head,generatedAt,reviewedAt,contractSha256,image,behavior,total,failed,workspaceSha256:c.workspaceSha256,missingTools:c.missingTools,
     failedCases,failedProjectChecks,passed,unlistedFailures,unlistedPasses:total-failed-passed.length,nextSteps});
 }
 
