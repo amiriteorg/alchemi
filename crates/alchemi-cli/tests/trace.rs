@@ -1,0 +1,240 @@
+use serde_json::{Value, json};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+};
+use tempfile::tempdir;
+
+fn fixture(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures")
+        .join(name)
+}
+
+fn trace(root: &Path, focus: &str, args: &[&str], ok: bool) -> Value {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_alchemi"));
+    for (key, _) in std::env::vars_os() {
+        if key.to_string_lossy().starts_with("GIT_") {
+            command.env_remove(key);
+        }
+    }
+    let output = command
+        .arg("trace-tests")
+        .arg(root)
+        .arg("--focus")
+        .arg(focus)
+        .args(args)
+        .output()
+        .unwrap();
+    assert_eq!(
+        output.status.code(),
+        Some(if ok { 0 } else { 2 }),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(!String::from_utf8_lossy(&output.stdout).contains("PRIVATE_"));
+    if !ok {
+        assert!(output.stdout.is_empty());
+        return Value::Null;
+    }
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["version"], 1);
+    assert_eq!(report["focus"], focus);
+    assert_eq!(report["behavior"], "unverified");
+    assert_eq!(report["snapshotId"].as_str().unwrap().len(), 64);
+    report
+}
+
+#[test]
+fn shortest_paths_are_deterministic_and_do_not_use_type_only_edges() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    for (name, body) in [
+        ("price.ts", "export const price = 3;"),
+        (
+            "api.ts",
+            "import './cycle';\nexport {price} from './price';",
+        ),
+        ("cycle.ts", "import './api';"),
+        ("index.ts", "export * from './api';"),
+        (
+            "cart.test.ts",
+            "import './index';\nimport type {Price} from './price';\nimport './api';",
+        ),
+        (
+            "types.test.ts",
+            "type T = typeof import('./price'); export {type Price} from './price';",
+        ),
+        ("only.d.ts", "export {price} from './price';"),
+        ("decl.test.ts", "import './only.d.ts';"),
+        ("direct.test.ts", "import './price'; import './price';"),
+        ("external.test.ts", "import 'PRIVATE_external';"),
+    ] {
+        fs::write(root.join(name), body).unwrap();
+    }
+    let result = trace(root, "price.ts", &[], true);
+    assert_eq!(result, trace(root, "price.ts", &[], true));
+    assert_eq!(result["total"], 2);
+    assert_eq!(result["truncated"], false);
+    assert_eq!(result["tests"][0]["test"], "direct.test.ts");
+    assert_eq!(result["tests"][0]["steps"][0]["line"], 1);
+    assert_eq!(
+        result["tests"][1],
+        json!({"test":"cart.test.ts","steps":[
+            {"file":"cart.test.ts","line":3,"kind":"import","target":"api.ts"},
+            {"file":"api.ts","line":2,"kind":"import","target":"price.ts"}
+        ]})
+    );
+    let none = trace(root, "price.ts", &["--test", "types.test.ts"], true);
+    assert_eq!(none["tests"], json!([]));
+    assert_eq!(none["total"], 0);
+    assert_eq!(none["snapshotId"], result["snapshotId"]);
+    fs::write(root.join("api.ts"), "export const price=1;").unwrap();
+    let changed = trace(root, "price.ts", &[], true);
+    assert_ne!(changed["snapshotId"], result["snapshotId"]);
+    assert_eq!(changed["total"], 1);
+}
+
+#[test]
+fn build_and_python_sites_are_relative_and_line_numbered() {
+    for (name, focus, test, kind, line) in [
+        (
+            "build-links",
+            "src/price.ts",
+            "tests/price.test.mjs",
+            "import",
+            3,
+        ),
+        (
+            "python-file-links",
+            "lib/price.py",
+            "tests/test_price.py",
+            "fileLoad",
+            5,
+        ),
+    ] {
+        let report = trace(&fixture(name), focus, &[], true);
+        assert_eq!(
+            report["tests"],
+            json!([{"test":test,"steps":[{"file":test,"kind":kind,"line":line,"target":focus}]}])
+        );
+    }
+}
+
+#[test]
+fn limits_and_invalid_inputs_never_yield_partial_success() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    fs::write(root.join("src.js"), "export const x=1").unwrap();
+    for i in 0..52 {
+        fs::write(root.join(format!("{i:02}.test.js")), "import './src';").unwrap();
+    }
+    let report = trace(root, "src.js", &[], true);
+    assert_eq!(report["total"], 52);
+    assert_eq!(report["truncated"], true);
+    assert_eq!(report["tests"].as_array().unwrap().len(), 50);
+    let last = trace(root, "src.js", &["--test", "51.test.js"], true);
+    assert_eq!(last["tests"][0]["test"], "51.test.js");
+    assert_eq!(last["total"], 1);
+    for focus in ["../src.js", "src.js/..", "missing.js", "/src.js"] {
+        trace(root, focus, &[], false);
+    }
+    trace(root, "src.js", &["--test", "src.js"], false);
+    trace(root, "src.js", &["--test", "missing.test.js"], false);
+    fs::write(root.join("bad.ts"), "const = ;").unwrap();
+    trace(root, "src.js", &[], false);
+}
+
+#[test]
+fn pinned_workspace_ignores_dirty_sources_and_rejects_bad_revisions() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    fs::create_dir(root.join("lib")).unwrap();
+    for (name, body) in [
+        (
+            "package.json",
+            r#"{"workspaces":["lib"],"devDependencies":{"@shop/price":"workspace:*"}}"#,
+        ),
+        (
+            "lib/package.json",
+            r#"{"name":"@shop/price","exports":"./price.ts"}"#,
+        ),
+        ("lib/price.ts", "export const x=1;"),
+        (
+            "test-cart.mjs",
+            "import '@shop/price'; throw Error('PRIVATE_BODY');",
+        ),
+    ] {
+        fs::write(root.join(name), body).unwrap();
+    }
+    let git = |args: &[&str]| {
+        let mut cmd = Command::new("git");
+        for (key, _) in std::env::vars_os() {
+            if key.to_string_lossy().starts_with("GIT_") {
+                cmd.env_remove(key);
+            }
+        }
+        let out = cmd.current_dir(root).args(args).output().unwrap();
+        assert!(out.status.success());
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    };
+    git(&["init", "-q"]);
+    git(&["add", "."]);
+    git(&[
+        "-c",
+        "user.name=Tests",
+        "-c",
+        "user.email=test@example.invalid",
+        "-c",
+        "commit.gpgSign=false",
+        "commit",
+        "-qm",
+        "fixture",
+    ]);
+    let head = git(&["rev-parse", "HEAD"]);
+    let focus = "lib/price.ts";
+    let clean = trace(root, focus, &[], true);
+    fs::write(root.join("lib/package.json"), "{}").unwrap();
+    let dirty = trace(root, focus, &[], true);
+    assert_eq!(dirty["total"], 0);
+    assert!(dirty.get("headCommit").is_none());
+    fs::write(root.join("test-cart.mjs"), "const = ;").unwrap();
+    let before = git(&["status", "--porcelain"]);
+    let pinned = trace(root, focus, &["--head", "HEAD"], true);
+    assert_eq!(pinned["headCommit"], head);
+    assert_eq!(pinned["snapshotId"], clean["snapshotId"]);
+    assert_eq!(pinned["tests"], clean["tests"]);
+    assert_eq!(pinned["tests"][0]["steps"][0]["kind"], "workspaceImport");
+    assert_eq!(pinned, trace(root, focus, &["--head", &head], true));
+    assert_eq!(before, git(&["status", "--porcelain"]));
+    trace(root, focus, &["--head", "missing"], false);
+    trace(root, focus, &["--head=--help"], false);
+    trace(root, "lib/package.json", &["--head", "HEAD"], false);
+}
+
+#[test]
+fn swift_and_rust_use_only_resolved_sites() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    fs::create_dir(root.join("tests")).unwrap();
+    fs::write(root.join("Price.swift"), "func price() -> Int { return 1 }").unwrap();
+    fs::write(
+        root.join("PriceTests.swift"),
+        "func testPrice() {\n let _ = price()\n}",
+    )
+    .unwrap();
+    fs::write(root.join("tests/test.rs"), "include!(\"../price.rs\");").unwrap();
+    fs::write(root.join("price.rs"), "pub fn price() {}").unwrap();
+    for (file, kind, line) in [
+        ("Price.swift", "swiftCall", 2),
+        ("price.rs", "rustDependency", 1),
+    ] {
+        let result = trace(root, file, &[], true);
+        assert_eq!(result["total"], 1, "{result}");
+        assert_eq!(result["tests"][0]["steps"][0]["kind"], kind);
+        assert_eq!(result["tests"][0]["steps"][0]["line"], line);
+    }
+    fs::write(root.join("Other.swift"), "func price() -> Int { return 2 }").unwrap();
+    assert_eq!(trace(root, "Price.swift", &[], true)["total"], 0);
+}

@@ -16,6 +16,7 @@ pub mod review;
 pub mod scaling;
 pub mod strengthen;
 pub mod table;
+pub mod trace;
 pub mod triage;
 pub mod xcode;
 

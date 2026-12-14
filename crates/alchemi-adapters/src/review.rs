@@ -62,7 +62,7 @@ fn stub(node: Node, source: &str) -> Option<bool> {
 
 // Explicitly type-only package references can inform the syntax index,
 // but cannot establish a test path to an implementation.
-fn type_only(node: Node) -> bool {
+pub(super) fn type_only(node: Node) -> bool {
     if node.kind() == "call_expression" {
         let mut parent = node.parent();
         while let Some(p) = parent.filter(|p| p.kind() == "member_expression") {

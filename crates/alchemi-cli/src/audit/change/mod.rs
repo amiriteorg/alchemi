@@ -7,6 +7,7 @@ pub mod page;
 pub mod quarantine;
 mod replay;
 mod tools;
+pub mod trace;
 pub mod triage;
 pub(super) mod trial;
 pub mod workspace;

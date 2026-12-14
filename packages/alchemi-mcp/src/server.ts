@@ -2,6 +2,7 @@
 import { api, usage, appStoreReport, consistentAppStore } from "./app-store.js";
 import { consistentTriage, runId, triageReport } from "./triage.js";
 import { bisectReport, commitId, consistentBisect, testKey } from "./bisect.js";
+import { traceInput, traceReport, consistentTrace } from "./trace.js";
 import { consistentReview, reviewReport } from "./review.js";
 import { pageFixSummary, summarizePageFix } from "./render.js";
 import { inboxReport, projectName, readBrief, readPageApproval, summarize } from "./inbox.js";
@@ -333,6 +334,7 @@ type Request =
   | { operation: "triage"; test: string }
   | { operation: "bisect"; test: string }
   | { operation: "review" }
+  | { operation: "trace"; focus: string; test?: string | undefined }
   | { operation: "inbox"; commit: string }
   | { operation: "pageFix"; commit:string; planSha256:string }
   | { operation: "explore"; page: string | undefined }
@@ -346,6 +348,9 @@ type Request =
 
 function invocation(input: Request) {
   switch (input.operation) {
+    case "trace":
+      return { args: ["trace-tests", root, "--focus=" + input.focus,
+        ...(input.test ? ["--test=" + input.test] : [])], timeout: 60_000, allowReport: false };
     case "appStore": {
       if (!artifact) throw new ToolError("App review disabled.");
       return { args: ["app-store-check", artifact,
@@ -466,6 +471,7 @@ async function request(
     });
     const data: unknown = JSON.parse(output);
     const error = z.strictObject({ error: z.string() }).safeParse(data);
+    if (error.success && input.operation === "trace") return failure("Test trace failed.");
     if (error.success) return failure(input.operation==="pageFix" ? "Page comparison failed." : error.data.error);
     return handle(data, code);
   } catch (error) {
@@ -563,6 +569,16 @@ if (good && bad && bisectSpec && sandboxImage) server.registerTool("alchemi_bise
   if (!consistentBisect(report, code, test, good, bad, sandboxImage)) {
     return failure("Inconsistent bisect evidence. Check the Alchemi binary.");
   }
+  return success(report);
+}));
+
+server.registerTool("alchemi_trace_tests", {
+  description: "Find static paths from candidate tests to a relative focus file in the working tree. " +
+    "Optional test selects one relative test file. No tests run. Empty results cannot prove a coverage gap.",
+  annotations, inputSchema: traceInput, outputSchema: traceReport,
+}, async (input, {signal}) => request({operation: "trace", ...input}, signal, raw => {
+  const report = traceReport.parse(raw);
+  if (!consistentTrace(report, input)) return failure("Inconsistent test trace.");
   return success(report);
 }));
 
