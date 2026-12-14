@@ -121,3 +121,61 @@ test("reject unsafe paths, wrong owners, missing commits and forged proof withou
   const unsafe=await f.start(["--inbox",inside,...f.flags.slice(2)]);
   assert.equal((await call(unsafe)).isError,true);
 });
+
+test("scheduled outcomes stay bound to the reviewed commit and never verify local edits",async t=>{
+  const f=setup(t);
+  const file=f.file+".tests";
+  const record={version:1,kind:"contract",repository:"Sample/Shop",id:12,head:f.head,
+    generatedAt:f.data.generatedAt,reviewedAt:f.data.generatedAt,
+    image:"sha256:"+"a".repeat(64),contractSha256:"b".repeat(64),behavior:"failed",
+    total:4,failed:2,failures:["PRICE case 1","project typecheck"],passed:["PRICE case 2","PRICE case 2 inputs"],
+    warnings:["PRIVATE"],checkoutChecked:true};
+  const save=(change={})=>writeFileSync(file,JSON.stringify({...record,...change}));
+  save();
+  const client=await f.start([...f.flags,"--inbox-tests",file]);
+  const first=await call(client);
+  assert(!JSON.stringify(first).includes("PRIVATE"));
+  const c=first.structuredContent.scheduled;
+  assert.equal(c.head,f.head);
+  assert.deepEqual(c.failedCases,["PRICE case 1"]);
+  assert.deepEqual(c.failedProjectChecks,["project typecheck"]);
+  assert.match(c.nextSteps[0],/toolchain/);
+  assert.equal(c.nextSteps.length,2);
+  assert.equal((await call(client,{tests:file})).isError,true);
+  writeFileSync(f.testFile,"import './price.js'; test.only('example',run);\n");
+  save({behavior:"passed",failed:0,failures:[],total:2});
+  const edited=(await call(client)).structuredContent;
+  assert.equal(edited.scheduled.behavior,"passed");
+  assert.deepEqual(edited.warnings,["working-changes"]);
+  assert.equal(edited.behavior,"unverified");
+  assert.equal(edited.verifiedPatch,false);
+  save({failures:["PRIVATE command","other"],passed:["other","other"]});
+  const sanitized=await call(client);
+  assert(!JSON.stringify(sanitized).includes("PRIVATE"));
+  assert.equal(sanitized.structuredContent.scheduled.unlistedFailures,2);
+  assert.equal(sanitized.structuredContent.scheduled.unlistedPasses,2);
+  save({reviewedAt:"2020-01-01T00:00:00Z"});
+  const stale=(await call(client)).structuredContent;
+  assert(stale.warnings.includes("tests-stale"));
+  assert.equal(stale.scheduled,undefined);
+  for (const change of [{repository:"other/shop"},{head:"b".repeat(40)},{failed:3},
+    {behavior:"passed"},{failures:["PRICE case 1","PRICE case 1"]},{head:null,behavior:"unverified"},
+    {image:"latest"},{source:"PRIVATE"},{contractSha256:"invalid"},{reviewedAt:"2099-01-01T00:00:00Z"}]) {
+    save(change);
+    const result=(await call(client)).structuredContent;
+    assert.equal(result.scheduled,undefined);
+    assert(result.warnings.includes("tests-unavailable"));
+    assert.equal(result.working.changedFiles,1);
+  }
+  rmSync(file);
+  assert((await call(client)).structuredContent.warnings.includes("tests-unavailable"));
+  const inside=join(f.root,"tests.json");
+  writeFileSync(inside,JSON.stringify(record));
+  symlinkSync(inside,file);
+  assert((await call(client)).structuredContent.warnings.includes("tests-unavailable"));
+  const unsafe=await f.start([...f.flags,"--inbox-tests",inside]);
+  assert((await call(unsafe)).structuredContent.warnings.includes("tests-unavailable"));
+  for (const args of [["--inbox-tests",file],[...f.flags,"--inbox-tests","relative"]]) {
+    assert.equal(spawnSync(process.execPath,[server,"--root",f.root,...args]).status,2);
+  }
+});

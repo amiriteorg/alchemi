@@ -2658,6 +2658,30 @@ committed branch changes. It lists up to 12 new issues and 20 affected
 test paths. A missing local commit stops the comparison. Update the trusted
 clone before retrying. Reproduce the issue and verify any fix independently.
 
+For a project with [scheduled contract tests](#schedule-contract-tests),
+append `--inbox-tests /private/reports/shop.tests.json` to the same
+server arguments. Use the private worker file
+`~/.local/share/alchemi-tests/OWNER/PROJECT.json` or export it alongside
+the static brief. Use the same repository in both exports.
+
+```sh
+umask 077
+alchemi-inbox --host YOUR_SERVER --repo example/shop --tests --json > "$dir/shop.tests.json"
+```
+
+Exit 3 means the export contains repeated failures. Read it even when
+the shell reports a nonzero exit. Refresh both files after each scan.
+The agent needs read access only to this project's exports.
+
+Ask the agent to read `scheduled` for the reviewed commit. Start with
+`failedCases` for repeated behavior failures. For `failedProjectChecks`,
+check the guest's toolchain and dependencies before editing the project.
+The counts include any unlisted results. A missing, invalid or mismatched
+record produces `tests-unavailable`. Expired results produce `tests-stale`.
+In both cases the tool withholds the scheduled section and still returns
+the static comparison. A passing historical run leaves local edits
+unverified.
+
 #### Review local changes with MCP
 
 Append `--review-base HEAD` to enable `alchemi_review` for working changes, or supply a full local commit ID for a fixed base. Ask the agent to **review the change, list new findings and explain which tests to run**. Add `--review-spec /absolute/path/to/acceptance.json` with `--sandbox-image` and `--docker-socket` to execute both snapshots and [replay changed native tests](#catch-a-changed-test-that-hides-a-regression). The operator chooses these settings at startup. The audit tool's `--audit-spec` and optional review imports do not enable execution for Git review.

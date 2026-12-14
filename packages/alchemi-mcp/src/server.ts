@@ -27,7 +27,7 @@ const { values } = parseArgs({
     "triage-run": { type: "string" }, "triage-report": { type: "string" }, "triage-spec": { type: "string" },
     "bisect-good": { type: "string" }, "bisect-bad": { type: "string" }, "bisect-spec": { type: "string" },
     "review-base": { type: "string" }, "review-spec": { type: "string" },
-    "inbox": { type: "string" }, "inbox-repo": { type: "string" },
+    "inbox": { type: "string" }, "inbox-repo": { type: "string" }, "inbox-tests": { type:"string" },
     "app-store-artifact": { type: "string" },
     "app-store-usage": { type: "string", multiple: true },
     "app-store-api": { type: "string", multiple: true },
@@ -109,7 +109,11 @@ if ([good, bad, bisectSpec].some(v => v !== undefined) &&
 }
 
 const base = values["review-base"];
-const inbox = values.inbox, inboxRepo = values["inbox-repo"];
+const inbox = values.inbox, inboxRepo = values["inbox-repo"], inboxTests=values["inbox-tests"];
+if (inboxTests!==undefined && (!inbox || !isAbsolute(inboxTests))) {
+  console.error("Supply --inbox-tests as an absolute path alongside --inbox and --inbox-repo.");
+  process.exit(2);
+}
 if ((inbox!==undefined || inboxRepo!==undefined) &&
     (!inbox || !isAbsolute(inbox) || !projectName.safeParse(inboxRepo).success)) {
   console.error("Supply an absolute --inbox path and --inbox-repo OWNER/NAME together.");
@@ -450,7 +454,7 @@ const unknownFinding = "Unknown or expired finding. Run alchemi_check_diff first
 
 if (inbox && inboxRepo) server.registerTool("alchemi_inbox", {
   description:"Read the configured Autopilot brief and compare the current working tree with its local commit. " +
-    "Check warnings first. Historical suggestions and fresh static findings are separate. No runtime proof.",
+    "Check warnings first. Optional scheduled tests cover the reviewed commit only. Local changes remain unverified.",
   annotations, inputSchema:z.strictObject({}), outputSchema:inboxReport,
 }, async (_, {signal})=>{
   let brief;
@@ -459,7 +463,7 @@ if (inbox && inboxRepo) server.registerTool("alchemi_inbox", {
   return request({operation:"inbox",commit:brief.head},signal,(raw,code)=>{
     const report=reviewReport.parse(raw);
     if (!consistentReview(report,code,brief.head)) return failure("Inconsistent working review.");
-    return success(summarize(brief,report));
+    return success(summarize(brief,report,inboxTests?{root,file:inboxTests}:undefined));
   });
 });
 
