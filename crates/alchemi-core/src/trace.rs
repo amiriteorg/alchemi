@@ -39,3 +39,28 @@ pub struct Report<'a> {
     pub truncated: bool,
     pub tests: Vec<TestPath<'a>>,
 }
+
+#[derive(Serialize)]
+pub struct Assignment<'a> {
+    pub focus: &'a str,
+    pub steps: Vec<Step<'a>>,
+}
+
+#[derive(Serialize)]
+pub struct PlannedTest<'a> {
+    pub test: &'a str,
+    pub requested: bool,
+    pub paths: Vec<Assignment<'a>>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Plan<'a> {
+    pub version: u8,
+    pub snapshot_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub head_commit: Option<String>,
+    pub behavior: Status,
+    pub tests: Vec<PlannedTest<'a>>,
+    pub unlinked: Vec<&'a str>,
+}

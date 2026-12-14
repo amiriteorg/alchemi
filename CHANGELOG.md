@@ -2,6 +2,9 @@
 
 ## 0.1.0 (unreleased)
 
+- Add `test-plan` and the read-only MCP tool `alchemi_test_plan`.
+  Group up to 256 files by nearest test and show unresolved paths.
+
 - Resolve Python test imports through Hatch package roots in contract
   reviews and nightly CI. Keep manifests out of execution and replay.
 

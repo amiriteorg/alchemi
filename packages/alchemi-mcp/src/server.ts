@@ -2,7 +2,7 @@
 import { api, usage, appStoreReport, consistentAppStore } from "./app-store.js";
 import { consistentTriage, runId, triageReport } from "./triage.js";
 import { bisectReport, commitId, consistentBisect, testKey } from "./bisect.js";
-import { traceInput, traceReport, consistentTrace } from "./trace.js";
+import { traceInput, traceReport, consistentTrace, planInput, planReport, consistentPlan } from "./trace.js";
 import { consistentReview, reviewReport } from "./review.js";
 import { pageFixSummary, summarizePageFix } from "./render.js";
 import { inboxReport, projectName, readBrief, readPageApproval, summarize } from "./inbox.js";
@@ -335,6 +335,7 @@ type Request =
   | { operation: "bisect"; test: string }
   | { operation: "review" }
   | { operation: "trace"; focus: string; test?: string | undefined }
+  | { operation: "testPlan"; paths: string[] }
   | { operation: "inbox"; commit: string }
   | { operation: "pageFix"; commit:string; planSha256:string }
   | { operation: "explore"; page: string | undefined }
@@ -348,6 +349,9 @@ type Request =
 
 function invocation(input: Request) {
   switch (input.operation) {
+    case "testPlan":
+      return { args: ["test-plan", root, ...input.paths.map(file => "--focus=" + file)],
+        timeout: 60_000, allowReport: false };
     case "trace":
       return { args: ["trace-tests", root, "--focus=" + input.focus,
         ...(input.test ? ["--test=" + input.test] : [])], timeout: 60_000, allowReport: false };
@@ -471,7 +475,7 @@ async function request(
     });
     const data: unknown = JSON.parse(output);
     const error = z.strictObject({ error: z.string() }).safeParse(data);
-    if (error.success && input.operation === "trace") return failure("Test trace failed.");
+    if (error.success && (input.operation === "trace" || input.operation === "testPlan")) return failure("Test trace failed.");
     if (error.success) return failure(input.operation==="pageFix" ? "Page comparison failed." : error.data.error);
     return handle(data, code);
   } catch (error) {
@@ -569,6 +573,16 @@ if (good && bad && bisectSpec && sandboxImage) server.registerTool("alchemi_bise
   if (!consistentBisect(report, code, test, good, bad, sandboxImage)) {
     return failure("Inconsistent bisect evidence. Check the Alchemi binary.");
   }
+  return success(report);
+}));
+
+server.registerTool("alchemi_test_plan", {
+  description: "Group up to 256 source and test paths from the working tree by nearest candidate test. " +
+    "Returns one static path per linked source and lists unlinked files. No tests run. Use alchemi_trace_tests for alternatives.",
+  annotations, inputSchema: planInput, outputSchema: planReport,
+}, async (input, {signal}) => request({operation: "testPlan", ...input}, signal, raw => {
+  const report = planReport.parse(raw);
+  if (!consistentPlan(report, input)) return failure("Inconsistent test plan.");
   return success(report);
 }));
 

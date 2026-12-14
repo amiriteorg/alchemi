@@ -1038,6 +1038,35 @@ review and CI use committed rules from the base. Running `rules test` or
 `rules compile` exits **0** on success and **2** on invalid or incomplete
 input, including an empty test directory. See [limits and trust model](docs/decisions/0052-rule-compiler.md).
 
+## Choose tests for a change
+
+Give Alchemi the files you are editing. It reads the project once and
+groups the files under nearby tests.
+
+```sh
+./target/release/alchemi test-plan fixtures/graph \
+  --focus web/api.ts --focus web/price.ts
+```
+
+In this example, `web/tests/api.test.ts` appears once. It imports the API
+directly and reaches the pricing module through the API. Read the
+`steps` for line numbers. Inspect the assertions before deciding whether
+that test exercises your change. Use [trace-tests](#trace-a-test-path)
+for alternatives.
+
+An agent can call `alchemi_test_plan` from the configured project with
+`{"paths":["web/api.ts","web/price.ts"]}`. Check `unlinked` for sources
+that need investigation. Include edited tests in the request to keep
+them in the plan even if they have no links to the selected sources.
+Run the relevant checks in isolation. A static plan leaves behavior
+`unverified`.
+
+The CLI accepts `--head REV` to ignore local edits. Select 1–256 distinct
+existing source or test files. Use Git review for deletions and manifest
+changes. Success exits 0 even if every source is unlinked. Invalid input,
+unsupported syntax, changed inputs or exceeded limits exit 2 with no
+partial plan. See [limits and selection rules](docs/decisions/0092-test-plan.md).
+
 ## Trace a test path
 
 Find which tests depend on an implementation before editing it. The CLI
@@ -3053,6 +3082,7 @@ The client starts the process. It communicates over stdin and stdout. There is n
 | `alchemi_bisect` (opt-in) | `{"test":"PRICE case 1"}` | [First reproducible failure](#find-the-first-failing-commit) in an operator-selected range |
 | `alchemi_review` (opt-in) | None | [Local Git review](#review-a-git-change), affected tests and optional regression evidence |
 | `alchemi_inbox` (opt-in) | None | Autopilot suggestions and a fresh static comparison of the working tree against the reviewed commit |
+| `alchemi_test_plan` | Relative source and test `paths` | [Group files by nearest candidate test](#choose-tests-for-a-change) and identify unlinked sources |
 | `alchemi_trace_tests` | Relative `focus` file and optional relative `test` | [Static paths from candidate tests](#trace-a-test-path) in the current working tree |
 | `alchemi_audit` | None | Requirement IDs and evidence, project checks, findings and affected tests against HEAD |
 | `alchemi_explore_site` (opt-in) | Optional relative HTML `page` | [Rendered controls and page health](#explore-a-site-without-a-contract) on mobile and desktop |

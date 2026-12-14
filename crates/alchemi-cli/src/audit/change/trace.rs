@@ -2,10 +2,14 @@
 use super::{Selection, base};
 use crate::{index, inspect, sources};
 use alchemi_adapters::index::Indexer;
-use alchemi_core::{audit::Status, trace::Report};
+use alchemi_core::{
+    audit::Status,
+    trace::{Plan, Report},
+};
 use alchemi_graph::{Files, build, imports, link_with_build, trace};
 use anyhow::{Context, Result, ensure};
 use std::{
+    collections::BTreeSet,
     io::{self, Write},
     path::PathBuf,
     process::ExitCode,
@@ -26,12 +30,53 @@ pub struct Args {
     head: Option<String>,
 }
 
+#[derive(clap::Args)]
+pub struct PlanArgs {
+    #[arg(default_value = ".")]
+    path: PathBuf,
+    /// Relative implementation or test path. Repeat for up to 256 distinct files.
+    #[arg(long, required = true)]
+    focus: Vec<String>,
+    /// Read a local Git revision, excluding working tree edits.
+    #[arg(long)]
+    head: Option<String>,
+}
+
+enum Query<'a> {
+    Trace {
+        focus: &'a str,
+        test: Option<&'a str>,
+    },
+    Plan(BTreeSet<&'a str>),
+}
+
 pub fn run(args: Args) -> Result<ExitCode> {
-    let root = args.path.canonicalize()?;
+    execute(
+        args.path,
+        args.head,
+        Query::Trace {
+            focus: &args.focus,
+            test: args.test.as_deref(),
+        },
+    )
+}
+
+pub fn plan(args: PlanArgs) -> Result<ExitCode> {
+    let paths: BTreeSet<_> = args.focus.iter().map(String::as_str).collect();
+    ensure!(
+        (1..=256).contains(&paths.len())
+            && paths.len() == args.focus.len()
+            && paths.iter().map(|p| p.len()).sum::<usize>() <= 65536,
+        "expected 1 to 256 unique paths totaling at most 64 KiB"
+    );
+    execute(args.path, args.head, Query::Plan(paths))
+}
+
+fn execute(path: PathBuf, head: Option<String>, query: Query<'_>) -> Result<ExitCode> {
+    let root = path.canonicalize()?;
     ensure!(root.is_dir(), "expected a project directory");
     let resolve = || {
-        args.head
-            .as_deref()
+        head.as_deref()
             .map(|rev| base::resolve(&root, rev))
             .transpose()
     };
@@ -48,22 +93,29 @@ pub fn run(args: Args) -> Result<ExitCode> {
         )?,
         None => index::snapshot(&root)?,
     };
-    let focus = &args.focus;
-    ensure!(
-        sources::valid_relative_path(focus)
-            && input.contains_key(focus)
-            && !build::metadata(focus)
-            && !imports::declaration(focus),
-        "focus must name an implementation file"
-    );
-    if let Some(test) = &args.test {
-        ensure!(
-            test != focus
-                && sources::valid_relative_path(test)
-                && input.contains_key(test)
-                && trace::candidate(test),
-            "expected another indexed test file"
-        );
+    let supported = |path: &str| {
+        sources::valid_relative_path(path)
+            && input.contains_key(path)
+            && !build::metadata(path)
+            && !imports::declaration(path)
+    };
+    match &query {
+        Query::Trace { focus, test } => {
+            ensure!(supported(focus), "focus must name an implementation file");
+            if let Some(test) = test {
+                ensure!(
+                    test != focus
+                        && sources::valid_relative_path(test)
+                        && input.contains_key(*test)
+                        && trace::candidate(test),
+                    "expected another indexed test file"
+                );
+            }
+        }
+        Query::Plan(paths) => ensure!(
+            paths.iter().all(|p| supported(p)),
+            "expected indexed source or test files"
+        ),
     }
     let mut files = Files::new();
     let mut parser = Indexer::default();
@@ -78,8 +130,42 @@ pub fn run(args: Args) -> Result<ExitCode> {
     }
     let build = build::Build::from_sources(&input).map_err(anyhow::Error::msg)?;
     link_with_build(&mut files, &build).map_err(anyhow::Error::msg)?;
-    let (total, tests) =
-        trace::paths(&files, focus, args.test.as_deref()).map_err(anyhow::Error::msg)?;
+    let snapshot_id = inspect::identity(&input);
+    // Bound serialization before emitting anything, even for long shared paths.
+    let mut json = io::Cursor::new(vec![0u8; 1024 * 1024 - 1].into_boxed_slice());
+    match query {
+        Query::Trace { focus, test } => {
+            let (total, tests) = trace::paths(&files, focus, test).map_err(anyhow::Error::msg)?;
+            serde_json::to_writer(
+                &mut json,
+                &Report {
+                    version: 1,
+                    snapshot_id,
+                    head_commit: head_commit.clone(),
+                    focus,
+                    behavior: Status::Unverified,
+                    total,
+                    truncated: tests.len() < total,
+                    tests,
+                },
+            )
+        }
+        Query::Plan(paths) => {
+            let selection = trace::plan(&files, &paths).map_err(anyhow::Error::msg)?;
+            serde_json::to_writer(
+                &mut json,
+                &Plan {
+                    version: 1,
+                    snapshot_id,
+                    head_commit: head_commit.clone(),
+                    behavior: Status::Unverified,
+                    tests: selection.tests,
+                    unlinked: selection.unlinked,
+                },
+            )
+        }
+    }
+    .context("trace exceeds 1 MiB, narrow the selection")?;
     if head_commit.is_some() {
         ensure!(head_commit == resolve()?, "revision changed during trace");
     } else {
@@ -88,23 +174,8 @@ pub fn run(args: Args) -> Result<ExitCode> {
             "inputs changed during trace"
         );
     }
-    let report = Report {
-        version: 1,
-        snapshot_id: inspect::identity(&input),
-        head_commit,
-        focus,
-        behavior: Status::Unverified,
-        total,
-        truncated: tests.len() < total,
-        tests,
-    };
-    let json = serde_json::to_vec(&report)?;
-    ensure!(
-        json.len() < 1024 * 1024,
-        "trace exceeds 1 MiB, select one test"
-    );
     let mut output = io::stdout().lock();
-    output.write_all(&json)?;
+    output.write_all(&json.get_ref()[..json.position() as usize])?;
     writeln!(output)?;
     Ok(ExitCode::SUCCESS)
 }

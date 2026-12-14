@@ -1,13 +1,16 @@
 //! One deterministic shortest path per candidate, independent of stored indexes.
 use crate::{Files, imports};
-use alchemi_core::trace::{Kind, Step, TestPath};
-use std::collections::{BTreeMap, VecDeque};
+use alchemi_core::trace::{Assignment, Kind, PlannedTest, Step, TestPath};
+use std::{
+    cmp::Reverse,
+    collections::{BTreeMap, BTreeSet, VecDeque},
+};
 
 pub fn candidate(file: &str) -> bool {
     imports::test_candidate(file) || file.ends_with("Tests.swift")
 }
 
-fn incoming(files: &Files) -> BTreeMap<&str, Vec<Step<'_>>> {
+fn edges(files: &Files, by_target: bool) -> BTreeMap<&str, Vec<Step<'_>>> {
     let mut edges = BTreeMap::<&str, Vec<Step<'_>>>::new();
     for (file, facts) in files {
         if imports::declaration(file) {
@@ -30,23 +33,29 @@ fn incoming(files: &Files) -> BTreeMap<&str, Vec<Step<'_>>> {
             } else {
                 Kind::WorkspaceImport
             };
-            edges.entry(target).or_default().push(Step {
-                file,
-                line: site.line,
-                kind,
-                target,
-            });
+            edges
+                .entry(if by_target { target } else { file })
+                .or_default()
+                .push(Step {
+                    file,
+                    line: site.line,
+                    kind,
+                    target,
+                });
         }
         // Swift sources in one compilation unit can call each other without imports.
         if file.ends_with(".swift") {
             for call in &facts.calls {
                 if let Some(target) = &call.target {
-                    edges.entry(&target.file).or_default().push(Step {
-                        file,
-                        line: call.line,
-                        kind: Kind::SwiftCall,
-                        target: &target.file,
-                    });
+                    edges
+                        .entry(if by_target { &target.file } else { file })
+                        .or_default()
+                        .push(Step {
+                            file,
+                            line: call.line,
+                            kind: Kind::SwiftCall,
+                            target: &target.file,
+                        });
                 }
             }
         }
@@ -61,7 +70,7 @@ pub fn paths<'a>(
     focus: &'a str,
     test: Option<&str>,
 ) -> Result<(usize, Vec<TestPath<'a>>), &'static str> {
-    let edges = incoming(files);
+    let edges = edges(files, true);
     // Keep only the next step toward the focus. Shared suffixes and cycles
     // cost at most one entry per file, even when many tests reach the file.
     let mut queue = VecDeque::from([focus]);
@@ -98,4 +107,83 @@ pub fn paths<'a>(
         }
     }
     Ok((total, found))
+}
+
+pub struct Selection<'a> {
+    pub tests: Vec<PlannedTest<'a>>,
+    pub unlinked: Vec<&'a str>,
+}
+
+/// One forward breadth-first walk from all tests. The first predecessor
+/// fixes a shortest path even when multiple tests share a cyclic subgraph.
+pub fn plan<'a>(
+    files: &'a Files,
+    focus: &BTreeSet<&'a str>,
+) -> Result<Selection<'a>, &'static str> {
+    let outgoing = edges(files, false);
+    let mut seeds: Vec<_> = files
+        .keys()
+        .map(String::as_str)
+        .filter(|f| candidate(f))
+        .collect();
+    // Break equal-distance ties in favor of a requested test, then a test
+    // importing more of the requested sources. Count duplicate sites once.
+    seeds.sort_by_cached_key(|&file| {
+        let hits = outgoing
+            .get(file)
+            .into_iter()
+            .flatten()
+            .map(|s| s.target)
+            .filter(|f| focus.contains(f) && !candidate(f))
+            .collect::<BTreeSet<_>>()
+            .len();
+        (!focus.contains(file), Reverse(hits), file)
+    });
+    let mut queue = VecDeque::from(seeds);
+    let mut previous = BTreeMap::new();
+    while let Some(file) = queue.pop_front() {
+        for &step in outgoing.get(file).into_iter().flatten() {
+            if candidate(step.target) || previous.contains_key(step.target) {
+                continue;
+            }
+            previous.insert(step.target, step);
+            queue.push_back(step.target);
+        }
+    }
+    let mut groups = BTreeMap::<&str, Vec<Assignment>>::new();
+    let mut unlinked = Vec::new();
+    for &source in focus {
+        if candidate(source) {
+            groups.entry(source).or_default();
+            continue;
+        }
+        let mut steps = Vec::new();
+        let mut file = source;
+        while let Some(&step) = previous.get(file) {
+            if steps.len() >= 256 {
+                return Err("test path exceeds 256 steps");
+            }
+            steps.push(step);
+            file = step.file;
+        }
+        if steps.is_empty() {
+            unlinked.push(source);
+            continue;
+        }
+        steps.reverse();
+        groups.entry(file).or_default().push(Assignment {
+            focus: source,
+            steps,
+        });
+    }
+    let mut tests: Vec<_> = groups
+        .into_iter()
+        .map(|(test, paths)| PlannedTest {
+            test,
+            requested: focus.contains(test),
+            paths,
+        })
+        .collect();
+    tests.sort_by_key(|t| Reverse(t.paths.len()));
+    Ok(Selection { tests, unlinked })
 }
