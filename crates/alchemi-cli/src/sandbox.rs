@@ -287,6 +287,12 @@ impl Runner {
         Ok(bytes)
     }
 
+    pub fn rust_tests(&self, data: &str) -> Result<Vec<u8>> {
+        let (status, bytes) = self.engine.execute(&tempdir()?, data, "rust-tests")?;
+        ensure!(status.success(), "Rust guest unavailable");
+        Ok(bytes)
+    }
+
     pub fn example(
         &self,
         runtime: alchemi_core::audit::Runtime,

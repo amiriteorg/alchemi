@@ -1,0 +1,160 @@
+//! Select immutable Git inputs before starting either offline Rust guest.
+use super::{Files, base};
+use crate::{
+    sandbox::{Backend, Runner},
+    sources,
+};
+use alchemi_core::{
+    audit::Status,
+    fingerprint,
+    rust_test::{Attempt, Report, verdict},
+};
+use anyhow::{Context, Result, ensure};
+use serde_json::json;
+use std::{io, path::PathBuf, process::ExitCode};
+
+#[derive(clap::Args)]
+pub struct Args {
+    #[arg(default_value = ".")]
+    path: PathBuf,
+    /// Full local commit ID. The working tree and index are ignored.
+    #[arg(long)]
+    head: String,
+    /// Compile exactly one self-contained file with rustc --test (edition 2024).
+    #[arg(long, required_unless_present = "package", conflicts_with = "package")]
+    standalone: Option<String>,
+    /// Build this exact Cargo package's native tests from the root lockfile.
+    #[arg(long)]
+    package: Option<String>,
+    /// Minimum number of passing tests required in each guest.
+    #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u32).range(1..=10000))]
+    min_tests: u32,
+    /// Inspect input paths and snapshot identity without executing any code.
+    #[arg(long, conflicts_with = "docker_socket")]
+    plan: bool,
+    /// Require the snapshot ID from a reviewed plan.
+    #[arg(long)]
+    snapshot: Option<String>,
+    /// Full local image ID with Python 3.11+, Rust and any offline dependencies.
+    #[arg(long)]
+    sandbox_image: String,
+    /// Absolute path to a trusted local Docker socket. Enables isolated execution.
+    #[arg(long, required_unless_present = "plan")]
+    docker_socket: Option<PathBuf>,
+}
+
+fn visible(path: &str) -> bool {
+    sources::valid_relative_path(path)
+        && !path.split('/').any(|p| {
+            p.starts_with('.') || matches!(p, "node_modules" | "target" | "dist" | "coverage")
+        })
+}
+
+fn sources_at(args: &Args) -> Result<Files> {
+    let root = args.path.canonicalize()?;
+    ensure!(
+        matches!(args.head.len(), 40 | 64)
+            && args.head.bytes().all(|c| c.is_ascii_hexdigit())
+            && base::resolve(&root, &args.head)? == args.head,
+        "expected a full local commit ID"
+    );
+    if let Some(name) = &args.package {
+        ensure!(
+            (1..=64).contains(&name.len())
+                && !name.starts_with('-')
+                && name
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_')),
+            "expected an exact Cargo package name"
+        );
+    }
+    let tree = base::listing(&root, &["ls-tree", "-rz", &args.head])?;
+    let mut blobs = Vec::new();
+    for row in tree.split_terminator('\0') {
+        let (header, path) = row.split_once('\t').context("invalid Rust tree")?;
+        let include = match &args.standalone {
+            Some(target) => path == target && path.ends_with(".rs"),
+            None => {
+                path == "Cargo.lock"
+                    || path.rsplit('/').next() == Some("Cargo.toml")
+                    || path.ends_with(".rs")
+                    || path.ends_with(".wgsl")
+            }
+        };
+        if !include || !visible(path) {
+            continue;
+        }
+        let (mode, oid) = header.split_once(" blob ").context("invalid Rust entry")?;
+        ensure!(
+            matches!(mode, "100644" | "100755") && blobs.len() < 1000,
+            "expected at most 1000 regular Rust inputs"
+        );
+        blobs.push((path, oid));
+    }
+    ensure!(!blobs.is_empty(), "missing Rust inputs");
+    let files = base::read_blobs(&root, blobs, 2 * 1024 * 1024)?;
+    ensure!(
+        files.iter().map(|(p, s)| p.len() + s.len()).sum::<usize>() <= 8 * 1024 * 1024,
+        "Rust input exceeds 8 MiB"
+    );
+    if args.package.is_some() {
+        ensure!(
+            files.contains_key("Cargo.lock") && files.contains_key("Cargo.toml"),
+            "expected root Cargo.toml and Cargo.lock"
+        );
+    }
+    Ok(files)
+}
+
+pub fn run(args: Args) -> Result<ExitCode> {
+    alchemi_sandbox::validate_image(&args.sandbox_image)?;
+    let files = sources_at(&args)?;
+    let data =
+        json!({"files":files,"package":args.package,"standalone":args.standalone}).to_string();
+    let snapshot_id = fingerprint([
+        "rust-tests/v1",
+        &args.head,
+        &args.sandbox_image,
+        &args.min_tests.to_string(),
+        &data,
+    ]);
+    ensure!(
+        args.snapshot.as_ref().is_none_or(|pin| pin == &snapshot_id),
+        "unexpected Rust snapshot"
+    );
+    let mut attempts = Vec::new();
+    if let Some(socket) = args.docker_socket {
+        let runner = Runner::new(args.sandbox_image.clone(), socket, Backend::Docker)?;
+        for _ in 0..2 {
+            let attempt = runner
+                .rust_tests(&data)
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<Attempt>(&bytes).ok())
+                .filter(Attempt::valid)
+                .unwrap_or(Attempt::RunnerUnavailable);
+            attempts.push(attempt);
+        }
+    }
+    let (behavior, reason) = verdict(&attempts, args.min_tests);
+    let report = Report {
+        version: 1,
+        head_commit: args.head,
+        snapshot_id,
+        image: args.sandbox_image,
+        package: args.package,
+        standalone: args.standalone,
+        min_tests: args.min_tests,
+        inputs: files.into_keys().collect(),
+        attempts,
+        behavior,
+        reason,
+    };
+    serde_json::to_writer_pretty(io::stdout().lock(), &report)?;
+    println!();
+    Ok(ExitCode::from(match behavior {
+        Status::Passed => 0,
+        Status::Failed => 1,
+        Status::Unverified if args.plan => 0,
+        Status::Unverified => 2,
+    }))
+}

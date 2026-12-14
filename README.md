@@ -1119,6 +1119,62 @@ changes. Success exits 0 even if every source is unlinked. Invalid input,
 unsupported syntax, changed inputs or exceeded limits exit 2 with no
 partial plan. See [limits and selection rules](docs/decisions/0092-test-plan.md).
 
+### Run committed Rust tests
+
+Use `rust-test` to check a locked Cargo package or a self-contained Rust
+file. Supply an immutable Docker image with Python 3.11+, Rust, a linker
+and any approved offline dependencies. Build the [fixture image](tools/rust.Dockerfile)
+from an empty context for standalone files and dependency-free packages.
+
+```sh
+docker build -t alchemi-rust:local - < tools/rust.Dockerfile
+export ALCHEMI_RUST_IMAGE="$(docker image inspect --format '{{.Id}}' alchemi-rust:local)"
+export ALCHEMI_DOCKER_SOCKET="$HOME/.docker/run/docker.sock"
+make check-rust-tests
+```
+
+On Linux select your own Docker socket. For a project with external
+dependencies prepare a separate image with its reviewed cache and use
+that image ID. Keep project source, tokens and credentials out of the
+image. Inspect the files and commit before enabling execution.
+
+```sh
+repo=/path/to/project
+head=$(git -C "$repo" rev-parse HEAD)
+alchemi rust-test "$repo" --head "$head" --package shop --min-tests 8 \
+  --sandbox-image "$ALCHEMI_RUST_IMAGE" --plan > rust-plan.json
+cat rust-plan.json
+```
+
+If the plan matches the intended scope, use its snapshot ID.
+
+```sh
+alchemi rust-test "$repo" --head "$head" --package shop --min-tests 8 \
+  --snapshot "$(jq -er .snapshotId rust-plan.json)" \
+  --sandbox-image "$ALCHEMI_RUST_IMAGE" --docker-socket "$ALCHEMI_DOCKER_SOCKET"
+```
+
+* `--package shop` builds native unit and integration test harnesses with
+  Cargo in frozen mode. Requires root `Cargo.toml` and `Cargo.lock`.
+  The snapshot includes visible Rust sources, WGSL shaders and manifests.
+  Doctests, nondefault features, project Cargo configuration and other
+  assets are outside this scope. Build scripts can run inside the guest.
+* To test a single dependency-free module, replace `--package shop` with
+  `--standalone src/math.rs` in both commands. Set an appropriate minimum
+  in both commands. Only this file goes to `rustc --edition=2024 --test`.
+  This mode cannot establish whether the whole crate builds.
+* A plan exits 0 with behavior unverified. Execution exits **0** for two
+  matching complete passes, **1** for repeated matching test failures,
+  and **2** for invalid or incomplete checks. Empty suites, ignored tests,
+  build errors, inconsistent results and missing prerequisites cannot
+  pass. The minimum defaults to one. Use the reviewed count to catch
+  removed tests. Counts alone cannot prove that assertions stayed intact.
+
+For agent handoff, keep the JSON with its commit, image, scope and
+snapshot. Review a repeated failure against those same inputs. A build
+or runner problem requires investigation before drawing a conclusion
+about project behavior. See [ADR 0110](docs/decisions/0110-rust-tests.md).
+
 ### Run selected Python tests
 
 After inspecting the plan, run individual files in the [Python sandbox](#check-python-projects).

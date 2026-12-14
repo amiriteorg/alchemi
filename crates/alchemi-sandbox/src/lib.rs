@@ -69,13 +69,18 @@ fn uses_xcode(stage: &str) -> bool {
     matches!(stage, "swift-build" | "xcode-test")
 }
 
-fn validate(image: &str, socket: &std::path::Path) -> Result<()> {
+pub fn validate_image(image: &str) -> Result<()> {
     ensure!(
         image.strip_prefix("sha256:").is_some_and(|s| s.len() == 64
             && s.bytes()
                 .all(|c| c.is_ascii_digit() || matches!(c, b'a'..=b'f'))),
         "expected a full image ID"
     );
+    Ok(())
+}
+
+fn validate(image: &str, socket: &std::path::Path) -> Result<()> {
+    validate_image(image)?;
     ensure!(
         socket.is_absolute() && socket.to_str().is_some(),
         "expected an absolute sandbox endpoint"
@@ -131,7 +136,20 @@ impl Docker {
         if self.isolation == Isolation::Microvm {
             command.arg("--runtime=io.containerd.kata.v2");
         }
-        if workspace(stage) {
+        if stage == "rust-tests" {
+            command.args([
+                "--pids-limit=128",
+                "--memory=2g",
+                "--memory-swap=2g",
+                "--cpus=2",
+                "--tmpfs=/build:rw,exec,nosuid,nodev,size=1g,mode=0700,uid=1000,gid=1000",
+                "--env=CARGO_TARGET_DIR=/build",
+                "--env=CARGO_NET_OFFLINE=true",
+                "--env=CARGO_BUILD_JOBS=2",
+                "--env=CARGO_INCREMENTAL=0",
+                "--env=CARGO_PROFILE_TEST_DEBUG=0",
+            ]);
+        } else if workspace(stage) {
             command.args([
                 "--pids-limit=256",
                 "--memory=3g",
@@ -182,7 +200,8 @@ impl Docker {
                 if analyzer(stage)
                     || matches!(
                         stage,
-                        "python"
+                        "rust-tests"
+                            | "python"
                             | "python-tests"
                             | "python-tool-tests"
                             | "python-api"
@@ -201,6 +220,7 @@ impl Docker {
             name if analyzer(name) => {
                 command.args(["-I", "-B", "-c", include_str!("guest/local.py"), name])
             }
+            "rust-tests" => command.args(["-I", "-B", "-c", include_str!("guest/rust.py")]),
             "render-html" => command.args(["-I", "-B", "-c", include_str!("guest/render.py")]),
             "render-browser" => command.args(["-e", include_str!("guest/browser.cjs"), "render"]),
             "node-api" => command.args(["-e", include_str!("guest/api.cjs")]),
@@ -289,8 +309,8 @@ fn input(data: &str, stage: &str) -> Result<(std::fs::File, u64)> {
     let limit = match stage {
         "build" | "typecheck" | "test" => 0,
         name if workspace(name) => 0,
-        "node" | "node-tests" | "python" | "python-tests" | "python-tool-tests" | "browser"
-        | "node-api" | "python-api" | "render-browser" => 65536,
+        "rust-tests" | "node" | "node-tests" | "python" | "python-tests" | "python-tool-tests"
+        | "browser" | "node-api" | "python-api" | "render-browser" => 65536,
         "render-html" => 8 * 1024 * 1024,
         name if analyzer(name) || uses_xcode(name) => 2 * 1024 * 1024,
         _ => bail!("unsupported stage"),
@@ -332,7 +352,7 @@ impl Runner for Docker {
             Duration::from_secs(
                 if analyzer(stage)
                     || workspace(stage)
-                    || matches!(stage, "render-browser" | "render-html")
+                    || matches!(stage, "render-browser" | "render-html" | "rust-tests")
                 {
                     60
                 } else if stage == "python-tool-tests" {
@@ -362,7 +382,10 @@ impl Runner for MacVm {
         ensure!(
             !analyzer(stage)
                 && !workspace(stage)
-                && !matches!(stage, "browser" | "render-html" | "render-browser"),
+                && !matches!(
+                    stage,
+                    "browser" | "render-html" | "render-browser" | "rust-tests"
+                ),
             "stage requires a Linux guest"
         );
         let (stdin, limit) = input(data, stage)?;
@@ -450,6 +473,7 @@ mod tests {
             "workspace-typecheck",
             "node",
             "node-tests",
+            "rust-tests",
             "python",
             "python-tests",
             "python-tool-tests",
@@ -475,6 +499,8 @@ mod tests {
                 "--rm",
                 if stage.starts_with("workspace-") {
                     "--pids-limit=256"
+                } else if stage == "rust-tests" {
+                    "--pids-limit=128"
                 } else if matches!(stage, "browser" | "render-browser") {
                     "--pids-limit=160"
                 } else {
@@ -482,6 +508,8 @@ mod tests {
                 },
                 if stage.starts_with("workspace-") {
                     "--memory=3g"
+                } else if stage == "rust-tests" {
+                    "--memory=2g"
                 } else if stage == "render-browser" {
                     "--memory=1g"
                 } else {
@@ -489,7 +517,7 @@ mod tests {
                 },
                 if stage.starts_with("workspace-") {
                     "--cpus=3"
-                } else if stage == "render-browser" {
+                } else if matches!(stage, "render-browser" | "rust-tests") {
                     "--cpus=2"
                 } else {
                     "--cpus=1"
@@ -511,6 +539,13 @@ mod tests {
                 assert_eq!(script.matches("def load_project(target):").count(), 1);
                 assert!(!script.contains("# insert trusted imports.py"));
                 assert!(args.windows(3).any(|a| a == ["-I", "-B", "-c"]));
+            }
+            if stage == "rust-tests" {
+                assert!(args.contains(&"--env=CARGO_NET_OFFLINE=true"));
+                assert!(args.contains(&"--entrypoint=python3"));
+                assert!(args.contains(
+                    &"--tmpfs=/build:rw,exec,nosuid,nodev,size=1g,mode=0700,uid=1000,gid=1000"
+                ));
             }
             assert!(input("{}", stage).is_ok());
             assert!(!args.iter().any(|a| {
