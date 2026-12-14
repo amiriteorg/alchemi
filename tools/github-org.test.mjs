@@ -30,13 +30,25 @@ function setup(t, repos=[repo]) {
       writeFileSync(join(dir,"index.js"),"export const price = 3;\n");
       writeFileSync(join(dir,"index.test.js"),'import {price} from "./index.js"; test("price",()=>expect(price).toBe(3));');
     }
-    const git = (...args) => execFileSync("git",args,{cwd:dir,encoding:"utf8",
-      env:{PATH:env.PATH,GIT_CONFIG_GLOBAL:"/dev/null",GIT_CONFIG_NOSYSTEM:"1"}}).trim();
-    git("init","--quiet","--template=","--object-format=sha1");
-    git("add",".");
-    git("-c","user.name=Example","-c","user.email=demo@example.invalid","commit","-qm","fixture");
-    commits.set(id,git("rev-parse","HEAD"));
+    git(id,"init","--quiet","--template=","--object-format=sha1");
+    git(id,"add",".");
+    save(id);
     writeFileSync(join(dir,"uncommitted.js"),"test.only('ignored');");
+  }
+  function git(id,...args) {
+    return execFileSync("git",args,{cwd:join(parent,String(id)),encoding:"utf8",
+      env:{PATH:env.PATH,GIT_CONFIG_GLOBAL:"/dev/null",GIT_CONFIG_NOSYSTEM:"1"}}).trim();
+  }
+  function save(id) {
+    git(id,"-c","user.name=Example","-c","user.email=demo@example.invalid","commit","-qm","fixture");
+    commits.set(id,git(id,"rev-parse","HEAD"));
+  }
+  function change(id,file,source) {
+    const path = join(parent,String(id),file);
+    if (source===null) rmSync(path);
+    else writeFileSync(path,source);
+    git(id,"add","--",file);
+    save(id);
   }
   async function request(url,options) {
     const u = new URL(url);
@@ -66,6 +78,7 @@ function setup(t, repos=[repo]) {
         Buffer.from("x-access-token:fixture-only").toString("base64"));
       assert(args.includes("--depth=1") && args.includes("--no-recurse-submodules"));
       assert.equal(args.at(-2),"https://github.com/"+input.repository+".git");
+      assert([input.head,input.base].includes(args.at(-1)));
       const source = repos.find(r=>r.full_name===input.repository);
       const local = [...args];
       local[local.length-2] = join(parent,String(source.id));
@@ -76,12 +89,19 @@ function setup(t, repos=[repo]) {
       snapshots.push(cwd);
       assert(!existsSync(join(cwd,"index.js")) && !existsSync(join(cwd,"src")));
       assert.equal(args[0],"ci");
-      assert(args.includes("--nightly") && args.includes(input.head));
+      assert.equal(args[args.indexOf("--head")+1],input.head);
+      if (args.includes("--base")) {
+        assert(input.base && !args.includes("--nightly"));
+        assert.equal(args[args.indexOf("--base")+1],input.base);
+      } else assert(args.includes("--nightly"));
     }
     return run(command,args,settings,timeout);
   });
   const call = (...flags)=>organization([...org,...flags,"--output",output],env,request,analyze);
-  return {parent,output,requests,commits,commit,request,analyze,call,snapshots};
+  const prior = join(parent,"prior");
+  const since = ["--since",join(prior,"summary.json")];
+  const first = (...flags)=>organization([...org,...flags,"--output",prior],env,request,analyze);
+  return {parent,output,requests,commits,commit,change,request,analyze,call,snapshots,first,since};
 }
 
 test("list paginates without fetching a repository and never follows supplied links",async t=>{
@@ -242,3 +262,219 @@ test("nightly contract reproduces the $50 failure in two independent guests",
     assert.equal(pair.current.outcomes["POST-2 case 1"],"failed");
     assert.deepEqual(pair.current.outcomes,pair.baseline.outcomes);
   });
+
+test("compare pinned commits even when the number of findings stays flat",async t=>{
+  const f = setup(t);
+  f.commit(1);
+  f.change(1,"index.test.js","debugger;\nimport './index.js';\n");
+  const base = f.commits.get(1);
+  await f.first("--all");
+  const prior = json(f.since[1]);
+  assert.equal(prior.repositories[0].findings,1);
+  // Saved totals are neither evidence nor instructions for the next run.
+  prior.repositories[0].findings=500;
+  prior.repositories[0].digest="/unused";
+  writeFileSync(f.since[1],JSON.stringify(prior));
+  f.change(1,"index.test.js","test.only('sample',run);\nimport './index.js';\n");
+  const {code,text} = await f.call("--all",...f.since);
+  const summary = json(join(f.output,"summary.json"));
+  const [row] = summary.repositories;
+  assert.equal(code,1,text);
+  assert.equal(row.base,base);
+  assert.equal(row.head,f.commits.get(1));
+  assert.equal(row.findings,1);
+  assert.equal(row.changes.verdict,"blocked");
+  assert.equal(row.changes.findings,1);
+  assert.equal(row.changes.blockers,1);
+  assert.equal(row.changes.resolved,1);
+  assert.equal(row.changes.behavior,"unverified");
+  assert.equal(row.changes.digest,"repo-1/changes/digest.md");
+  assert(text.includes(row.changes.digest));
+  assert.doesNotMatch(text,/index.test|fixture-only|unused/);
+  const detail = json(join(f.output,"repo-1/changes/review.json"));
+  assert.equal(detail.baseCommit,base);
+  assert.equal(detail.headCommit,row.head);
+  assert.equal(detail.findings[0].rule,"alchemi.quality.focused-test");
+  assert.equal(f.snapshots.length,3);
+  assert(f.snapshots.every(p=>!existsSync(p)));
+});
+
+test("unchanged commits retain existing blockers and docs-only commits retain their inventory",async t=>{
+  const f = setup(t,[repo,metadata(2,"docs")]);
+  f.commit(1,"checkout"); f.commit(2,"checkout");
+  await f.first("--all");
+  f.change(2,"README.md","New documentation");
+  const {code,text} = await f.call("--all",...f.since);
+  const summary = json(join(f.output,"summary.json"));
+  const [same,docs] = summary.repositories;
+  assert.equal(code,1,text);
+  assert.equal(summary.changes.exitCode,0);
+  assert.equal(same.verdict,"blocked");
+  assert.deepEqual(same.changes,{verdict:"unchanged"});
+  assert.equal(docs.changes.inputs,0);
+  assert.equal(docs.changes.existing,1);
+  assert.equal(docs.changes.findings,0);
+  assert.equal(docs.verdict,"blocked");
+  assert.match(text,/1 unchanged/);
+  assert.equal(f.snapshots.length,5);
+});
+
+test("deleted tests are reported even when the current snapshot has no blockers",async t=>{
+  const f = setup(t);
+  f.commit(1);
+  await f.first("--repo","store");
+  f.change(1,"index.test.js",null);
+  const {code,text} = await f.call("--repo","STORE",...f.since);
+  const [row] = json(join(f.output,"summary.json")).repositories;
+  assert.equal(code,1,text);
+  assert.equal(row.blockers,0);
+  assert(row.changes.rules.some(r=>r.rule==="change.removed-test"));
+  assert.equal(row.changes.inputs,1);
+});
+
+test("replaced, missing and newly visible projects cannot silently pass",async t=>{
+  const repos=[repo,metadata(2,"gone")];
+  const f = setup(t,repos);
+  f.commit(1); f.commit(2);
+  await f.first("--all");
+  repos.splice(0,2,metadata(3,"store"),metadata(4,"new"));
+  f.commit(3); f.commit(4);
+  const {code} = await f.call("--all",...f.since);
+  const summary = json(join(f.output,"summary.json"));
+  assert.equal(code,2);
+  assert.equal(summary.changes.missing,2);
+  assert(summary.repositories.every(r=>!r.base && r.verdict==="no-new-findings" &&
+    r.changes.error==="no-matching-pin"));
+  assert.equal(f.snapshots.length,4);
+});
+
+test("invalid baseline metadata fails before transport",async t=>{
+  const f = setup(t);
+  const path = join(f.parent,"bad.json");
+  const good = {version:1,org:"sample",selection:"named",repositories:[{name:"store",id:1,head:"a".repeat(40)}]};
+  const row = good.repositories[0];
+  for (const change of [{org:"other"},{version:2},{repositories:[]},
+    {repositories:[{...row,head:"--upload-pack"}]}, {repositories:[{...row,head:"0".repeat(40)}]},
+    {repositories:[row,{...row,id:2,name:"STORE"}]}, {repositories:[row,{...row,name:"second"}]}]) {
+    writeFileSync(path,JSON.stringify({...good,...change}));
+    await assert.rejects(f.call("--all","--since",path));
+  }
+  await assert.rejects(organization([...org,"--list","--since",path],env,assert.fail));
+  assert.equal(f.requests.length,0);
+  assert(!existsSync(f.output));
+  await assert.rejects(inspect({repository:"sample/store",head:row.head,base:"--bad"},assert.fail),/Invalid snapshot/);
+});
+
+test("an unavailable base keeps the current findings and a failed comparison",async t=>{
+  const f = setup(t);
+  f.commit(1,"checkout");
+  await f.first("--all");
+  const summary=json(f.since[1]);
+  summary.repositories[0].head="b".repeat(40);
+  writeFileSync(f.since[1],JSON.stringify(summary));
+  const {code} = await f.call("--all",...f.since);
+  assert.equal(code,2);
+  const [row] = json(join(f.output,"summary.json")).repositories;
+  assert.equal(row.changes.error,"base-download");
+  assert.equal(row.blockers,1);
+  assert(existsSync(join(f.output,row.digest)));
+});
+
+test("reject mismatched comparison commits, scope and snapshot without losing the full review",async t=>{
+  const f = setup(t);
+  f.commit(1);
+  await f.first("--all");
+  f.change(1,"index.js","export const price = 6;\n");
+  for (const [i,change] of [
+    (r,s)=>s.runs[0].properties.baseCommit=r.headCommit,
+    (r,s)=>s.runs[0].properties.scope="Nightly",
+    r=>r.snapshotId="d".repeat(64),
+    r=>r.headCommit=r.baseCommit,
+  ].entries()) {
+    const output = f.output+i;
+    const result = await organization([...org,"--all",...f.since,"--output",output],env,f.request,async input=>{
+      const outcome = await f.analyze(input);
+      const path=join(input.output,"changes","review.");
+      const r=json(path+"json"),s=json(path+"sarif");
+      change(r,s);
+      writeFileSync(path+"json",JSON.stringify(r));
+      writeFileSync(path+"sarif",JSON.stringify(s));
+      return outcome;
+    });
+    const [row] = json(join(output,"summary.json")).repositories;
+    assert.equal(result.code,2);
+    assert.equal(row.verdict,"no-new-findings");
+    assert.equal(row.changes.error,"comparison-bundle");
+  }
+});
+
+test("distinguish a fixed acceptance case in independent pinned guests",
+  {skip:process.env.ALCHEMI_ORG_RUNTIME!=="1"},async t=>{
+    const f = setup(t);
+    f.commit(1,"audit-store");
+    await f.first("--repo","store");
+    f.change(1,"src/postage.mjs","export function postage(subtotal) { return subtotal >= 50 ? 0 : 5; }\n");
+    cpSync("fixtures/audit-store/alchemi.audit.json",join(f.parent,"store.json"));
+    const {text} = await f.call("--repo","store",...f.since,"--contracts",f.parent,
+      "--sandbox-image",process.env.ALCHEMI_SANDBOX_IMAGE,"--docker-socket",process.env.ALCHEMI_DOCKER_SOCKET);
+    const [row] = json(join(f.output,"summary.json")).repositories;
+    assert.equal(row.behavior,"passed",text);
+    assert.equal(row.changes.behavior,"passed",text);
+    assert.equal(row.changes.regressions,0);
+    assert.equal(row.changes.fixed,1);
+    const pair = json(join(f.output,"repo-1/changes/review.json")).comparison;
+    assert.deepEqual(pair.fixed,["POST-2 case 1"]);
+  });
+
+test("user accounts select owned repositories and verify the owner on every response",async t=>{
+  const f=setup(t);
+  f.commit(1);
+  const flags=["--user","sample","--list"];
+  for (const [token,path] of [[undefined,"/users/sample/repos"],["operator","/user/repos"]]) {
+    const {text}=await organization(flags,{ALCHEMI_GITHUB_TOKEN:token},async (url,options)=>{
+      const u=new URL(url);
+      assert.equal(u.pathname,path);
+      assert.equal(u.searchParams.get(token?"affiliation":"type"),"owner");
+      assert.equal(options.headers.Authorization,token?"Bearer operator":undefined);
+      return Response.json([repo]);
+    },assert.fail);
+    assert.equal(JSON.parse(text).user,"sample");
+  }
+  await assert.rejects(organization([...flags,...org],env,assert.fail));
+  await assert.rejects(organization(flags,env,async()=>Response.json([{...repo,full_name:"other/store"}])),/Unexpected/);
+  const run=await organization(["--user","sample","--all","--output",f.output],env,
+    (url,options)=>new URL(url).pathname==="/user/repos"?Response.json([repo]):f.request(url,options),f.analyze);
+  assert.equal(run.code,0);
+  assert.equal(json(join(f.output,"summary.json")).user,"sample");
+  await assert.rejects(organization([...org,"--all","--since",join(f.output,"summary.json"),
+    "--output",f.parent],env,assert.fail),/previous summary/);
+});
+
+test("inbox briefs are pinned to commits and stale or dirty checkouts are flagged",async t=>{
+  const f=setup(t);
+  f.commit(1,"checkout");
+  await f.first("--all");
+  f.change(1,"extra.js","debugger;\n");
+  await f.call("--all",...f.since);
+  const path=join(f.output,"agents/store.json");
+  const b=json(path);
+  assert.equal(b.head,f.commits.get(1));
+  assert.equal(b.tasks[0].priority,"blocker");
+  assert(b.tasks.some(f=>f.scope==="new" && f.file==="extra.js"));
+  assert(b.tasks.some(f=>f.rule==="alchemi.quality.focused-test"));
+  assert.equal(b.verifiedPatch,false);
+  assert(!readFileSync(join(f.output,"agents/store.md"),"utf8").includes("fixture-only"));
+  assert.equal(statSync(path).mode & 0o077,0);
+  const cwd=join(f.parent,"1");
+  execFileSync("git",["remote","add","origin","git@github.com:sample/store.git"],{cwd});
+  const inbox=()=>execFileSync(resolve("tools/alchemi-inbox"),["--directory",f.output,"--json"],{cwd,encoding:"utf8"});
+  assert.throws(inbox,e=>e.status===2 && /Local edits/.test(e.stdout));
+  rmSync(join(cwd,"uncommitted.js"));
+  assert.deepEqual(JSON.parse(inbox()).warnings,[]);
+  for (const [field,value] of [["head","a".repeat(40)],["generatedAt","2020-01-01T10:00:00Z"]]) {
+    writeFileSync(path,JSON.stringify({...b,[field]:value}));
+    assert.throws(inbox,e=>e.status===2 && JSON.parse(e.stdout).warnings.length>0);
+  }
+  writeFileSync(path,JSON.stringify({...b,repository:"other/store"}));
+  assert.throws(inbox,e=>e.status===1 && !e.stdout);
+});
