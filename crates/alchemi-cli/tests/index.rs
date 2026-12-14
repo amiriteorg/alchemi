@@ -556,3 +556,63 @@ fn workspace_exports_relink_on_a_manifest_only_edit() {
     assert!(gone["files"][test]["imports"][0]["target"].is_null());
     assert_eq!(gone["impact"]["tests"], json!([test]));
 }
+
+#[test]
+fn python_roots_reparse_legacy_rows_and_relink_after_manifest_edits() {
+    let tmp = tempdir().unwrap();
+    let cache = tempdir().unwrap();
+    let root = tmp.path();
+    let test = "test_shop.py";
+    let target = "src/shop/rates.py";
+    fs::create_dir_all(root.join("src/shop")).unwrap();
+    fs::write(root.join(target), "def tax(): return 4\n").unwrap();
+    let original = "import sys\nfrom pathlib import Path\nsys.path.insert(0,str(Path(__file__).parent / 'src'))\nfrom shop import rates\ntax()\n";
+    fs::write(root.join(test), original).unwrap();
+    let index = || run(root, cache.path(), &["--focus", target], true);
+    let cold = index();
+    assert_eq!(cold["impact"]["tests"], json!([test]));
+    let sites = &cold["files"][test];
+    assert!(
+        sites["calls"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["name"] == "tax" && c["target"].is_null())
+    );
+    let conn = Connection::open(db(cache.path())).unwrap();
+    let digest = format!(
+        "py-load-v1:{}",
+        alchemi_core::source_sha256(original.as_bytes())
+    );
+    let mut stale = sites.clone();
+    stale["imports"] = json!([]);
+    let facts = stale.to_string();
+    let checksum = alchemi_core::fingerprint([test, &digest, &facts]);
+    conn.execute(
+        "UPDATE files SET digest=?1,facts=?2,checksum=?3 WHERE path=?4",
+        rusqlite::params![digest, facts, checksum, test],
+    )
+    .unwrap();
+    drop(conn);
+    let upgraded = index();
+    assert_eq!(upgraded["parsed"], 1);
+    assert_eq!(upgraded["files"], cold["files"]);
+    assert_eq!(upgraded["snapshotId"], cold["snapshotId"]);
+    assert_eq!(index()["parsed"], 0);
+    fs::write(root.join(test), "from shop import rates\n").unwrap();
+    assert_eq!(index()["impact"]["tests"], json!([]));
+    let manifest = root.join("pyproject.toml");
+    fs::write(
+        &manifest,
+        include_str!("../../../fixtures/python-roots/pyproject.toml"),
+    )
+    .unwrap();
+    let added = run(root, cache.path(), &[], true);
+    assert_eq!(added["parsed"], 1);
+    assert_eq!(added["impact"]["tests"], json!([test]));
+    fs::write(manifest, "").unwrap();
+    let removed = run(root, cache.path(), &[], true);
+    assert_eq!(removed["parsed"], 1);
+    assert_eq!(removed["impact"]["tests"], json!([test]));
+    assert_eq!(index()["impact"]["tests"], json!([]));
+}

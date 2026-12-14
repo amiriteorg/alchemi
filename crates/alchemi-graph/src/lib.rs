@@ -1,6 +1,7 @@
 //! Shared graph algorithms over local, in-memory snapshots.
 pub mod build;
 pub mod imports;
+mod python;
 pub mod trace;
 mod workspace;
 
@@ -128,8 +129,8 @@ pub fn link_with_build(files: &mut Files, build: &build::Build) -> Result<(), &'
         let modules: BTreeSet<_> = facts
             .imports
             .iter()
-            // A file loader creates a module object, not bare local functions.
-            .filter(|i| !file.ends_with(".py") || !i.name.starts_with("file:"))
+            // A file loader or search path does not establish a bare function binding.
+            .filter(|i| !file.ends_with(".py") || !i.name.contains(':'))
             .filter_map(|i| i.target.as_ref())
             .collect();
         for call in &mut facts.calls {

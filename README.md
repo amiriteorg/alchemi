@@ -1130,6 +1130,20 @@ and function-local loaders can still leave gaps. See
 [ADR 0081](docs/decisions/0081-python-file-imports.md) for the supported
 forms and cache compatibility.
 
+For a package under `src/`, start with the source file you plan to change.
+
+```sh
+alchemi trace-tests fixtures/python-roots --focus src/shop/rates.py
+alchemi trace-tests fixtures/python-roots --focus bench/cart/items.py
+```
+
+The first trace finds `tests/test_rates.py` through the Hatch wheel
+package declared in `pyproject.toml`. The second finds two tests. One
+inserts the bench directory into `sys.path` before importing the module.
+The other loads it by file name. An agent can request either trace with
+`alchemi_trace_tests`. If multiple roots could supply the same module,
+inspect the test setup manually. See [ADR 0087](docs/decisions/0087-python-roots.md).
+
 For JavaScript and TypeScript, `impact.tests` includes files under an
 `e2e` directory and names such as `test-cart.mjs`, `cart-test.js`,
 `cart_test.ts`, `cart.cy.ts` and `cart.e2e.tsx`. This list can include

@@ -238,3 +238,70 @@ fn swift_and_rust_use_only_resolved_sites() {
     fs::write(root.join("Other.swift"), "func price() -> Int { return 2 }").unwrap();
     assert_eq!(trace(root, "Price.swift", &[], true)["total"], 0);
 }
+
+#[test]
+fn python_roots_use_only_declarations_and_ordered_module_level_insertions() {
+    let root = fixture("python-roots");
+    for (focus, test, kind, line) in [
+        ("src/shop/rates.py", "tests/test_rates.py", "import", 1),
+        (
+            "bench/cart/items.py",
+            "bench/tests/test_items.py",
+            "import",
+            5,
+        ),
+        (
+            "bench/cart/items.py",
+            "bench/tests/test_loader.py",
+            "fileLoad",
+            7,
+        ),
+    ] {
+        let report = trace(&root, focus, &["--test", test], true);
+        assert_eq!(
+            report["tests"],
+            json!([{"test":test,"steps":[{"file":test,"kind":kind,"line":line,"target":focus}]}])
+        );
+    }
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    fs::create_dir(root.join("lib")).unwrap();
+    fs::write(root.join("lib/helper.py"), "").unwrap();
+    let start = "import sys\nfrom pathlib import Path\n";
+    let insert = "sys.path.insert(0, str(Path(__file__).parent / 'lib'))";
+    let check = |body: &str, total: usize| {
+        fs::write(root.join("test_a.py"), format!("{start}{body}\n")).unwrap();
+        assert_eq!(
+            trace(root, "lib/helper.py", &[], true)["total"],
+            total,
+            "{body}"
+        );
+    };
+    check(&format!("{insert}\nimport helper"), 1);
+    check(&format!("import helper\n{insert}"), 0);
+    for clause in [
+        "sys = other",
+        "str = fake",
+        "Path = other",
+        "import other as sys",
+        "from other import Path",
+        "from other import str",
+        "__file__ = other",
+        "from other import *",
+    ] {
+        check(&format!("{clause}\n{insert}\nimport helper"), 0);
+    }
+    for change in [
+        insert.replace("0,", "1,"),
+        insert.replace("'lib'", "name"),
+        insert.replace(".parent", ".parents[1]"),
+        format!("if ready:\n    {insert}"),
+        format!("{insert}\nsys.path.clear()"),
+        format!("{insert}\n{insert}"),
+    ] {
+        check(&format!("{change}\nimport helper"), 0);
+    }
+    fs::write(root.join("helper.py"), "").unwrap();
+    check(&format!("{insert}\nimport helper"), 0);
+    assert_eq!(trace(root, "helper.py", &[], true)["total"], 0);
+}

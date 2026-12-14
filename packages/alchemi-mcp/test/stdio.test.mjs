@@ -2,7 +2,7 @@ import { test } from "node:test";
 import { appStoreReport, consistentAppStore } from "../dist/app-store.js";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, writeFileSync, readFileSync, rmSync, symlinkSync } from "node:fs";
+import { cpSync, mkdtempSync, writeFileSync, readFileSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -324,6 +324,23 @@ test("test traces are fresh, local and static even for paths containing spaces",
   assert.notEqual(fresh.structuredContent.snapshotId, result.structuredContent.snapshotId);
   writeFileSync(join(root, target), "const = ;");
   assert.equal((await call("trace_tests", {focus:file})).isError, true);
+});
+
+test("Python test traces refresh package mappings without loading project code", async t => {
+  const { root, call } = await project(t);
+  cpSync(fileURLToPath(new URL("../../../fixtures/python-roots", import.meta.url)), root, {recursive:true});
+  const focus = "src/shop/rates.py";
+  const trace = async path => {
+    const reply = await call("trace_tests", {focus:path});
+    assert.equal(reply.isError, undefined, JSON.stringify(reply.content));
+    assert(!JSON.stringify(reply).includes("PRIVATE_"));
+    assert.equal(reply.structuredContent.behavior, "unverified");
+    return reply.structuredContent.tests;
+  };
+  assert.deepEqual((await trace(focus)).map(item => item.test), ["tests/test_rates.py"]);
+  assert.deepEqual((await trace("bench/cart/items.py")).map(item => item.steps[0].kind), ["import", "fileLoad"]);
+  writeFileSync(join(root, "pyproject.toml"), "");
+  assert.deepEqual(await trace(focus), []);
 });
 
 test("test traces reject inconsistent counts, disconnected steps and false execution claims", async () => {

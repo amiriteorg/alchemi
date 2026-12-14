@@ -163,8 +163,11 @@ impl Indexer {
         let swift = file.ends_with(".swift");
         let mut out = Facts::default();
         let mut remaining = 2 * 1024 * 1024;
+        let mut search = None;
         if python {
-            for (name, line) in python::file_imports(tree.root_node(), source, &mut remaining) {
+            let links = python::file_imports(tree.root_node(), source, &mut remaining);
+            search = links.search;
+            for (name, line) in links.files {
                 out.imports.push(Import {
                     name,
                     line,
@@ -188,7 +191,7 @@ impl Indexer {
             }
             let mut names = vec![];
             if python && matches!(node.kind(), "import_statement" | "import_from_statement") {
-                python::imports(node, source, &mut names, &mut remaining);
+                python::imports(node, source, &mut names, &mut remaining, &search);
             } else if swift && node.kind() == "import_declaration" {
                 for part in node
                     .named_children(&mut node.walk())
@@ -208,7 +211,10 @@ impl Indexer {
                     && !name.is_empty()
                     && !name.starts_with('/')
                     && name.chars().all(|c| {
-                        c.is_alphanumeric() || "_-@./$".contains(c) || test_links && c == ' '
+                        c.is_alphanumeric()
+                            || "_-@./$".contains(c)
+                            || test_links && c == ' '
+                            || python && c == ':'
                     })
                 {
                     out.imports.push(Import {

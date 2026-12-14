@@ -8,7 +8,7 @@ fn links(src: &str, budget: &mut usize) -> Vec<(String, usize)> {
         .unwrap();
     let tree = parser.parse(src, None).unwrap();
     assert!(!tree.root_node().has_error(), "{src}");
-    extract(tree.root_node(), src, budget)
+    extract(tree.root_node(), src, budget).files
 }
 
 #[test]

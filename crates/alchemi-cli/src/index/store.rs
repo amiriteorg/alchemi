@@ -13,7 +13,7 @@ use std::{
 // Version syntax facts independently of the content-only snapshot ID.
 fn extractor_tag(path: &str) -> &'static str {
     match path.rsplit_once('.').map(|(_, ext)| ext) {
-        Some("py") => "py-load-v1:",
+        Some("py") => "py-load-v2:",
         Some("ts" | "tsx" | "cts" | "mts") => "ts-query-v1:",
         _ => "",
     }

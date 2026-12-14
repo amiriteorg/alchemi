@@ -127,22 +127,45 @@ fn loaded<'a>(
     (id == origin).then_some((path, *line))
 }
 
-pub(crate) fn extract(root: Node, src: &str, remaining: &mut usize) -> Vec<(String, usize)> {
-    let mut links = Vec::new();
-    if !src.contains("spec_from_file_location") {
+#[derive(Default)]
+pub(crate) struct Links {
+    pub files: Vec<(String, usize)>,
+    // Only the uninterrupted run of top-level imports after one insertion.
+    pub search: Option<(std::ops::Range<usize>, String)>,
+}
+
+fn insertion(node: Node, src: &str, bindings: &BTreeMap<&str, Binding>) -> Option<String> {
+    let values = args(node, src, "sys.path.insert", 2)?;
+    if &src[values.named_child(0)?.byte_range()] != "0" {
+        return None;
+    }
+    let value = args(values.named_child(1)?, src, "str", 1)?.named_child(0)?;
+    path(value, src, bindings)
+}
+
+pub(crate) fn extract(root: Node, src: &str, remaining: &mut usize) -> Links {
+    let mut links = Links::default();
+    if !src.contains("spec_from_file_location") && !src.contains("sys.path.insert") {
         return links;
     }
     let mut bindings = BTreeMap::new();
-    let (mut util, mut pathlib) = (false, false);
+    let (mut util, mut pathlib, mut sys) = (false, false, false);
+    let mut allow_insert = true;
+    let mut following = false;
     for stmt in root.named_children(&mut root.walk()) {
         match stmt.kind() {
             "comment" | "future_import_statement" => continue,
             "import_statement" | "import_from_statement" => {
                 bindings.clear();
+                if following && let Some((span, _)) = &mut links.search {
+                    span.end = stmt.end_byte();
+                }
                 let text = &src[stmt.byte_range()];
                 for item in stmt.children_by_field_name("name", &mut stmt.walk()) {
                     let name = item.child_by_field_name("alias").unwrap_or(item);
                     match src[name.byte_range()].split('.').next() {
+                        Some("sys") => sys = text == "import sys",
+                        Some("str") => allow_insert = false,
                         Some("Path") => pathlib = text == "from pathlib import Path",
                         Some("importlib") => util = text == "import importlib.util",
                         Some("__file__") => return links,
@@ -154,17 +177,35 @@ pub(crate) fn extract(root: Node, src: &str, remaining: &mut usize) -> Vec<(Stri
                 }
                 continue;
             }
-            "assert_statement" if !src[stmt.byte_range()].contains(":=") => continue,
+            "assert_statement" if !src[stmt.byte_range()].contains(":=") => {
+                allow_insert = false;
+                following = false;
+                continue;
+            }
             "expression_statement" => {}
             _ => break,
         }
+        following = false;
         let Some(node) = stmt.named_child(0) else {
             break;
         };
         if node.kind() == "string" && !src[stmt.byte_range()].contains(":=") {
             continue;
         }
-        if !pathlib || !util || src[stmt.byte_range()].contains(":=") {
+        if !pathlib || src[stmt.byte_range()].contains(":=") {
+            break;
+        }
+        if sys
+            && allow_insert
+            && let Some(dir) = insertion(node, src, &bindings)
+        {
+            let at = stmt.end_byte();
+            links.search = Some((at..at, dir));
+            following = true;
+            allow_insert = false;
+            continue;
+        }
+        if !util && (!sys || !allow_insert) {
             break;
         }
         if node.kind() == "assignment" {
@@ -192,7 +233,11 @@ pub(crate) fn extract(root: Node, src: &str, remaining: &mut usize) -> Vec<(Stri
                 break;
             }
             bindings.remove(name);
-            if let Some(value) = bind(right, src, &bindings) {
+            let value = bind(right, src, &bindings);
+            if matches!(name, "sys" | "str") || !matches!(value, Some(Binding::Path(_))) {
+                allow_insert = false;
+            }
+            if let Some(value) = value {
                 if bindings.len() >= 256 {
                     break;
                 }
@@ -203,7 +248,7 @@ pub(crate) fn extract(root: Node, src: &str, remaining: &mut usize) -> Vec<(Stri
             if *remaining == 0 {
                 break;
             }
-            links.push((name.to_owned(), line));
+            links.files.push((name.to_owned(), line));
         } else {
             break;
         }
