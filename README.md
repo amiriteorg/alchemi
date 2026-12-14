@@ -194,6 +194,35 @@ evidence makes the comparison incomplete and exits **2**. Test paths are
 inferred, so keep independent examples for important behavior. See
 [ADR 0056](docs/decisions/0056-original-tests.md) for scope and limits.
 
+### Find the first failing commit
+
+Continue the price example above. Commit the proposed change in the temporary
+repository, then check ten items with an [independent contract](fixtures/bisect/contract.json).
+
+```sh
+git -C "$demo/project" add .
+git -C "$demo/project" -c user.name=Example -c user.email=demo@example.invalid \
+  -c commit.gpgSign=false commit -qm "Change the price boundary"
+./target/release/alchemi bisect "$demo/project" --good HEAD^ --bad HEAD \
+  --test 'PRICE case 1' --spec fixtures/bisect/contract.json \
+  --sandbox-image "$ALCHEMI_SANDBOX_IMAGE" --docker-socket "$ALCHEMI_DOCKER_SOCKET"
+```
+
+The report shows two passes on the parent and two `output-mismatch` results
+on the new commit. **Exit 0 means the regression was located.** Inspect
+`firstBad` and `lastGood` together. Exit 2 means the search was inconclusive
+or the request was invalid. Only a located result names a failing commit.
+
+Use a contract outside the target checkout. Choose a one-based key such as
+`PRICE case 1`, `SORT case 1 inputs` (with `preserveArgs`), `CART api 1 step 2`,
+`HOME journey 1`, or a configured suite (`node:test`, `unittest` or `pytest`).
+Use the matching runtime image. The default bad revision is `HEAD`.
+
+Alchemi reads committed files without changing your index or working tree.
+It checks up to 32 first-parent steps and retests earlier gaps to catch
+reverted failures. A matching failure category does not establish a common
+cause. See [ADR 0057](docs/decisions/0057-regression-bisect.md) for limits.
+
 ## Try it
 
 With Rust installed through rustup, a C compiler, and Git available, run from a clone of this repository.
@@ -2110,6 +2139,7 @@ The client starts the process. It communicates over stdin and stdout. There is n
 | Tool | Arguments | Result |
 | --- | --- | --- |
 | `alchemi_app_store_check` (opt-in) | None | [Packaged iOS app review](#review-an-ios-app-before-submission) with static findings and coverage |
+| `alchemi_bisect` (opt-in) | `{"test":"PRICE case 1"}` | [First reproducible failure](#find-the-first-failing-commit) in an operator-selected range |
 | `alchemi_review` (opt-in) | None | [Local Git review](#review-a-git-change), affected tests and optional regression evidence |
 | `alchemi_audit` | None | Requirement IDs and evidence, project checks, findings and affected tests against HEAD |
 | `alchemi_explore_site` (opt-in) | Optional relative HTML `page` | [Rendered controls and page health](#explore-a-site-without-a-contract) on mobile and desktop |
@@ -2133,6 +2163,8 @@ The agent cannot supply paths or change these requirements.
 Append `--enable-rule-compiler` for the two rule authoring tools. Both are
 read-only. Use the CLI to install an approved rule. Python and Swift patch
 previews stay static even when the optional npm runner is configured.
+
+Enable `alchemi_bisect` with `--bisect-good <full-commit-id> --bisect-bad <full-commit-id> --bisect-spec /absolute/path/to/acceptance.json` and the sandbox image and socket. Use two distinct local commit IDs. Only the test key comes from the client. Allow time for up to 66 isolated attempts.
 
 Append `--review-base HEAD` to enable `alchemi_review` for working changes, or supply a full local commit ID for a fixed base. Ask the agent to **review the change, list new findings and explain which tests to run**. Add `--review-spec /absolute/path/to/acceptance.json` with `--sandbox-image` and `--docker-socket` to execute both snapshots and [replay changed native tests](#catch-a-changed-test-that-hides-a-regression). The operator chooses these settings at startup. The audit tool's `--audit-spec` and optional review imports do not enable execution for Git review.
 
@@ -2928,6 +2960,7 @@ make check-challenge    # requires Node and browser images, the socket and locke
 make check-strengthen   # requires Node, Python and pytest images, the socket and locked MCP dependencies
 make check-http-compare # requires Node, Python and browser images, the socket and locked MCP dependencies
 make check-compare      # requires Node and Python images, the socket and locked MCP dependencies
+make check-bisect       # requires Node, Python, pytest and browser images, socket and locked MCP dependencies
 make check-review       # requires Node, Python, pytest and browser images, socket and locked MCP dependencies
 make check-ci            # Node 22+, three local Git projects and simulated GitHub
 make check-github-review # Node 22+, Node image and socket. Uses a simulated GitHub API

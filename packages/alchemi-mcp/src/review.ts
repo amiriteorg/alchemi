@@ -8,7 +8,7 @@ const paths = z.array(path);
 const hash = z.string().regex(/^[0-9a-f]{64}$/);
 const count = z.number().int().nonnegative();
 const run = repairReport.shape.baseline;
-const trial=z.strictObject({
+export const trial=z.strictObject({
   suiteId:hash,collected:count.max(1_000_000),failed:count,skipped:count,failureId:hash.optional(),
 });
 const replay=z.strictObject({
@@ -29,13 +29,15 @@ function testInput(file:string,node:boolean):boolean {
           : name.startsWith("test") || name.endsWith("_test.py") || name==="conftest.py");
 }
 
+export function consistentTrial(t:z.infer<typeof trial>, node:boolean):boolean {
+  return t.failed+t.skipped<=t.collected && (!node || t.collected<=10_000) &&
+    Boolean(t.failureId)===(t.failed>0) &&
+    (!t.failureId || (t.failureId===t.suiteId)===(t.failed===t.collected));
+}
+
 function consistentReplay(evidence:z.infer<typeof replay>,id:string,node:boolean):boolean {
   const {control,first,second}=evidence;
-  for (const t of [control,first,second]) {
-    if (t && (t.failed+t.skipped>t.collected || (node && t.collected>10_000) ||
-        Boolean(t.failureId)!==(t.failed>0) ||
-        (t.failureId && (t.failureId===t.suiteId)!==(t.failed===t.collected)))) return false;
-  }
+  if ([control, first, second].some(t => t && !consistentTrial(t, node))) return false;
   const clean=control && control.suiteId===id && control.collected>0 && !control.failed && !control.skipped;
   if (!clean && (first || second)) return false;
   if (!clean || !first || !second || first.suiteId!==id || first.collected!==control.collected ||

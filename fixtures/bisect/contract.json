@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "nodeTests": {"minTests": 1},
+  "requirements": [{
+    "id": "PRICE",
+    "title": "Ten items qualify for the four dollar price",
+    "cases": [{"module": "price.mjs", "export": "price", "args": [10], "expect": 40}]
+  }]
+}

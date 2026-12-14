@@ -1,5 +1,6 @@
 //! First-party review of two in-memory snapshots. No external review service.
 mod base;
+pub mod bisect;
 pub mod ci;
 mod replay;
 

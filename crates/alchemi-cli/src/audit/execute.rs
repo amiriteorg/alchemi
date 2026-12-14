@@ -82,7 +82,7 @@ pub(super) fn matches_value(a: &Value, b: &Value) -> bool {
     }
 }
 
-fn observe(
+pub(super) fn observe(
     runtime: Runtime,
     case: &Case<Value>,
     files: &BTreeMap<&str, &str>,
@@ -304,7 +304,7 @@ pub(super) fn checks(
     Ok(checks)
 }
 
-fn select<'a>(
+pub(super) fn select<'a>(
     spec: &Contract,
     all: &'a Files,
     bounded: bool,

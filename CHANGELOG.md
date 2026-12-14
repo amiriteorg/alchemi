@@ -2,6 +2,9 @@
 
 ## 0.1.0 (unreleased)
 
+- Find the earliest repeatable failure across up to 32 local first-parent
+  steps with `alchemi bisect` or the opt-in `alchemi_bisect` MCP tool.
+  Check a single contract outcome or a configured Node or Python suite.
 - Catch regressions hidden by changed assertions in local review, CI and
   MCP. With both native suites passing, replay recognized test edits from
   the base against the proposed code twice. Upgrade the CLI and MCP server

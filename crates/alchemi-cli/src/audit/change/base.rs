@@ -203,3 +203,27 @@ fn read_blobs(root: &Path, blobs: Vec<(&str, &str)>, limit: usize) -> Result<Fil
     ensure!(status.success(), "cannot read base blobs");
     Ok(files)
 }
+
+pub(super) fn first_parent(root: &Path, good: &str, bad: &str) -> Result<Vec<String>> {
+    use alchemi_core::bisect::MAX_DISTANCE;
+    // Both endpoints are already resolved to full local object IDs.
+    let max = format!("--max-count={}", MAX_DISTANCE + 1);
+    let list = listing(root, &["rev-list", "--first-parent", &max, bad, "--"])?;
+    let mut history = Vec::new();
+    for oid in list.lines() {
+        ensure!(
+            oid.len() == bad.len() && oid.bytes().all(|c| c.is_ascii_hexdigit()),
+            "invalid Git history"
+        );
+        history.push(oid.to_owned());
+        if oid == good {
+            break;
+        }
+    }
+    ensure!(
+        history.len() >= 2 && history[0] == bad && history.last().is_some_and(|id| id == good),
+        "good must be a distinct first-parent ancestor within {MAX_DISTANCE} steps of bad"
+    );
+    history.reverse();
+    Ok(history)
+}
