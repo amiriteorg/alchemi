@@ -26,6 +26,11 @@ check-mcp: build
 check-sandbox: build-mcp
 	node --test packages/alchemi-mcp/test/sandbox.mjs
 
+.PHONY: check-command-tests
+check-command-tests:
+	@test -n "$$ALCHEMI_SANDBOX_IMAGE" && test -n "$$ALCHEMI_DOCKER_SOCKET" || { echo "Set the Node image ID and local Docker socket"; exit 2; }
+	"$(CARGO)" test --locked -p alchemi-cli --test command_test -- --include-ignored --test-threads=1
+
 .PHONY: check-rust-tests
 check-rust-tests:
 	python3 -IB crates/alchemi-sandbox/tests/rust_guest.py

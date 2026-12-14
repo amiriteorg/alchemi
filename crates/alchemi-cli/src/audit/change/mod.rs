@@ -2,6 +2,7 @@
 mod base;
 pub mod bisect;
 pub mod ci;
+pub mod command_test;
 pub mod fix;
 pub mod page;
 pub mod quarantine;

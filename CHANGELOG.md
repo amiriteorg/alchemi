@@ -2,6 +2,10 @@
 
 ## 0.1.0 (unreleased)
 
+- `alchemi command-test` compares a committed Node program's exit code,
+  stdout and stderr with a private JSON contract in two fresh offline
+  Docker guests per case.
+
 - `alchemi_repo_health` shows recurring findings across distinct commits
   and flags changed measurements on the same revision. Export private
   Autopilot history with `tools/alchemi-health`. Optional confirmed defect

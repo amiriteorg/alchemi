@@ -287,6 +287,12 @@ impl Runner {
         Ok(bytes)
     }
 
+    pub fn node_command(&self, data: &str) -> Result<Vec<u8>> {
+        let (status, bytes) = self.engine.execute(&tempdir()?, data, "node-command")?;
+        ensure!(status.success(), "command guest unavailable");
+        Ok(bytes)
+    }
+
     pub fn rust_tests(&self, data: &str, large_build: bool) -> Result<Vec<u8>> {
         let stage = if large_build {
             "rust-tests-large"
