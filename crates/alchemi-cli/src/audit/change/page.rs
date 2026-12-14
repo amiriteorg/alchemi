@@ -24,6 +24,9 @@ use std::{
 pub struct Args {
     #[arg(default_value = ".")]
     path: PathBuf,
+    /// Full commit to test with an operator-approved followFiles list.
+    #[arg(long)]
+    head: Option<String>,
     /// Absolute operator-owned JSON plan outside the repository.
     #[arg(long)]
     plan: PathBuf,
@@ -44,20 +47,47 @@ struct Plan {
     commit: String,
     script: String,
     files: Vec<String>,
+    #[serde(default, rename = "followFiles")]
+    follow_files: Vec<String>,
     journeys: Vec<Journey>,
 }
 
-fn input(root: &Path, plan: &Plan) -> Result<String> {
+fn validate_commit(root: &Path, id: &str) -> Result<()> {
     ensure!(
-        plan.version == 1
-            && matches!(plan.commit.len(), 40 | 64)
-            && plan
-                .commit
+        matches!(id.len(), 40 | 64)
+            && id
                 .bytes()
                 .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
-            && base::resolve(root, &plan.commit)? == plan.commit,
-        "expected a v1 render plan pinned to a full commit ID"
+            && base::resolve(root, id)? == id,
+        "expected a full commit ID"
     );
+    Ok(())
+}
+
+fn selected(root: &Path, id: &str, mut names: BTreeSet<&str>) -> Result<BTreeMap<String, String>> {
+    let tree = base::listing(root, &["ls-tree", "-rz", id])?;
+    let mut blobs = BTreeMap::new();
+    for record in tree.split_terminator('\0') {
+        let (header, name) = record.split_once('\t').context("invalid render tree")?;
+        if !names.remove(name) {
+            continue;
+        }
+        let (mode, oid) = header
+            .split_once(" blob ")
+            .context("invalid render entry")?;
+        ensure!(
+            matches!(mode, "100644" | "100755"),
+            "expected regular render files"
+        );
+        blobs.insert(name.to_owned(), oid.to_owned());
+    }
+    ensure!(names.is_empty(), "missing render input");
+    Ok(blobs)
+}
+
+fn input(root: &Path, plan: &Plan, head: &str) -> Result<String> {
+    ensure!(plan.version == 1, "expected a v1 render plan");
+    validate_commit(root, &plan.commit)?;
     ensure!(
         (1..=8).contains(&plan.journeys.len()),
         "expected 1–8 browser journeys"
@@ -109,24 +139,44 @@ fn input(root: &Path, plan: &Plan) -> Result<String> {
         plan.script.ends_with(".py") && names.contains(plan.script.as_str()),
         "select a Python entry point among the inputs"
     );
-    let tree = base::listing(root, &["ls-tree", "-rz", &plan.commit])?;
-    let mut blobs = Vec::new();
-    for record in tree.split_terminator('\0') {
-        let (header, name) = record.split_once('\t').context("invalid render tree")?;
-        if !names.remove(name) {
-            continue;
-        }
-        let (mode, oid) = header
-            .split_once(" blob ")
-            .context("invalid render entry")?;
+    let mut follow = BTreeSet::new();
+    for name in &plan.follow_files {
         ensure!(
-            matches!(mode, "100644" | "100755"),
-            "expected regular render files"
+            names.contains(name.as_str())
+                && matches!(
+                    name.rsplit_once('.').map(|(_, ext)| ext),
+                    Some("html" | "css" | "js" | "mjs" | "svg")
+                )
+                && follow.insert(name.as_str()),
+            "invalid or duplicate follow file"
         );
-        blobs.push((name, oid));
     }
-    ensure!(names.is_empty(), "missing render input");
-    let files = base::read_blobs(root, blobs, 2 * 1024 * 1024)?;
+    let blobs = if head == plan.commit {
+        selected(root, head, names)?
+    } else {
+        ensure!(
+            !follow.is_empty(),
+            "a different commit requires followFiles"
+        );
+        validate_commit(root, head)?;
+        let approved = selected(root, &plan.commit, names.clone())?;
+        let current = selected(root, head, names)?;
+        ensure!(
+            current.iter().all(
+                |(path, oid)| follow.contains(path.as_str()) || approved.get(path) == Some(oid)
+            ),
+            "pinned render input changed"
+        );
+        current
+    };
+    let files = base::read_blobs(
+        root,
+        blobs
+            .iter()
+            .map(|(name, oid)| (name.as_str(), oid.as_str()))
+            .collect(),
+        2 * 1024 * 1024,
+    )?;
     ensure!(
         files
             .iter()
@@ -201,7 +251,8 @@ pub fn run(args: Args) -> Result<ExitCode> {
         .map_err(|_| anyhow::anyhow!("invalid render plan"))?;
     let plan: Plan =
         serde_json::from_str(&text).map_err(|_| anyhow::anyhow!("invalid render plan"))?;
-    let data = input(&root, &plan)?;
+    let head = args.head.as_deref().unwrap_or(&plan.commit);
+    let data = input(&root, &plan, head)?;
     let python = Runner::new(
         args.python_image.clone(),
         args.docker_socket.clone(),
@@ -221,7 +272,7 @@ pub fn run(args: Args) -> Result<ExitCode> {
     let status = verdict(&attempts[0], &attempts[1]);
     let report = RenderReport {
         version: 1,
-        commit: plan.commit,
+        commit: head.to_owned(),
         plan_sha256: digest(&text),
         python_image: args.python_image,
         browser_image: args.browser_image,

@@ -22,7 +22,7 @@ function directory(path) {
 }
 
 // Report metadata can select only a commit within the operator's pinned project.
-function revision(root,owner,name,id) {
+function revision(root,owner,name,id,template) {
   directory(root);
   const status=JSON.parse(read(join(root,"status.json"),4096));
   const age=Date.now()-Date.parse(status.finishedAt);
@@ -35,7 +35,17 @@ function revision(root,owner,name,id) {
   const matches=summary.repositories.filter(r=>r.id===id || r.name.toLowerCase()===name);
   const row=matches[0];
   requireValid(matches.length===1 && row.id===id && row.name.toLowerCase()===name &&
-    ["review","blocked","no-new-findings"].includes(row.verdict) && /^(?!0{40}$)[a-f0-9]{40}$/.test(row.head));
+    !row.error && typeof row.head==="string" && /^(?!0{40}$)[a-f0-9]{40}$/.test(row.head));
+  if (row.verdict==="incomplete" && template) {
+    // A named template may contain a placeholder. Require its exact static
+    // bundle and keep the original incomplete verdict in the job summary.
+    const report=evidence(join(dir,"repo-"+id),row.head,2);
+    const blockers=report.findings.filter(f=>f.priority==="blocker");
+    requireValid(row.blockers===1 && blockers.length===1 && blockers[0].rule==="syntax.parse" &&
+      blockers[0].file===template && isDeepStrictEqual(report.unparsed,[template]));
+    return {head:row.head,reviewedAt:status.finishedAt,staticIncomplete:true};
+  }
+  requireValid(["review","blocked","no-new-findings"].includes(row.verdict));
   return {head:row.head,reviewedAt:status.finishedAt};
 }
 
@@ -65,10 +75,40 @@ export function outcomes(report) {
     passed:labels(items.filter(([,v])=>v==="passed"))};
 }
 
+// The trusted renderer computes the verdict. Verify its binding to this job
+// before publishing the private report, keeping all browser prose out of logs.
+function renderResult(bytes,code,head,render,plan,digest) {
+  const r=JSON.parse(bytes);
+  const behavior=code===0?"passed":"failed";
+  requireValid(r.version===1 && r.commit===head && r.planSha256===digest &&
+    r.pythonImage===render.python && r.browserImage===render.browser &&
+    r.inputs===plan.files.length && r.status===behavior && /^[a-f0-9]{64}$/.test(r.pageSha256) &&
+    Number.isInteger(r.pageBytes) && r.pageBytes>0 && r.pageBytes<=8*1024*1024 &&
+    Array.isArray(r.attempts) && r.attempts.length===2);
+  const attempts=r.attempts.map(visits=>{
+    requireValid(Array.isArray(visits) && visits.length===plan.journeys.length && visits.length>=1 && visits.length<=8);
+    return visits.map(({result:v,issues},i)=>{
+      const j=plan.journeys[i];
+      requireValid(v.page==="index.html" && v.viewport===j.viewport && v.blockedRequests===0 &&
+        v.assertions===j.expect.length && Number.isInteger(v.completedSteps) && v.completedSteps>=0 &&
+        v.completedSteps<=(j.steps?.length??0) && Array.isArray(v.mismatches) && Array.isArray(v.accessibility) &&
+        Array.isArray(issues) && v.status===(issues.some(e=>e.priority==="blocker")?"failed":"passed"));
+      if (v.status==="passed") requireValid(!v.mismatches.length && v.overflowPx===0 && v.pageErrors===0 &&
+        v.completedSteps===(j.steps?.length??0) && !v.accessibility.some(x=>["serious","critical"].includes(x.impact)));
+      return [v.status,v.completedSteps,v.mismatches,v.selectors,v.reloadChecks,v.transition?.checks,
+        v.pageErrors,v.accessibility,issues.map(e=>[e.rule,e.priority])];
+    });
+  });
+  const failed=attempts[0].filter(([status])=>status==="failed").length;
+  requireValid(isDeepStrictEqual(...attempts) && (failed>0)===(code===1));
+  return {behavior,failed,total:attempts[0].length,reportSha256:createHash("sha256").update(bytes).digest("hex")};
+}
+
 export async function checkProject(args,home=homedir(),analyze=inspect) {
   const s={type:"string"};
   const parsed=parseArgs({args,tokens:true,options:{
     repo:s,id:s,contract:s,sha256:s,workspace:s,"workspace-sha256":s,"sandbox-image":s,"docker-socket":s,
+    plan:s,template:s,"python-image":s,"browser-image":s,
   }});
   const v=parsed.values;
   const repository=v.repo.toLowerCase();
@@ -76,18 +116,20 @@ export async function checkProject(args,home=homedir(),analyze=inspect) {
   const [owner,name]=repository.split("/");
   const share=join(home,".local/share");
   const root=join(share,"alchemi",owner);
-  const out=join(share,"alchemi-tests",owner);
-  for (const dir of [join(share,"alchemi-tests"),out]) {
+  const rendering=v.plan!==undefined;
+  const store=join(share,rendering?"alchemi-render":"alchemi-tests");
+  const out=join(store,owner);
+  for (const dir of [store,out]) {
     mkdirSync(dir,{recursive:true,mode:0o700});
     directory(dir);
   }
   const file=join(out,name+".json");
   const lock=file+".lock";
   mkdirSync(lock,{mode:0o700});
-  const publish=fields=>{
+  const publish=(fields,bytes)=>{
     const temp=file+"."+randomUUID();
-    const result={version:1,kind:"contract",repository,generatedAt:new Date().toISOString(),...fields};
-    writeFileSync(temp,JSON.stringify(result)+"\n",{flag:"wx",mode:0o600});
+    const result={version:1,kind:rendering?"render":"contract",repository,generatedAt:new Date().toISOString(),...fields};
+    writeFileSync(temp,bytes??(JSON.stringify(result)+"\n"),{flag:"wx",mode:0o600});
     renameSync(temp,file);
     return result;
   };
@@ -95,12 +137,39 @@ export async function checkProject(args,home=homedir(),analyze=inspect) {
   try {
     publish({behavior:"unverified",stage:"running",head:null});
     const id=Number(v.id),image=v["sandbox-image"],socket=v["docker-socket"];
+    const pinned=value=>/^sha256:[a-f0-9]{64}$/.test(value);
+    const count=Object.keys(v).length;
+    requireValid(parsed.tokens.length===count && (process.env.ALCHEMI_PAUSED??"false")==="false" &&
+      Number.isSafeInteger(id) && id>0 && String(id)===v.id && isAbsolute(socket) && /^[a-f0-9]{64}$/.test(v.sha256));
+    if (rendering) {
+      const python=v["python-image"],browser=v["browser-image"];
+      requireValid(count===(v.template===undefined?7:8) && pinned(python) && pinned(browser) && isAbsolute(v.plan));
+      stage="plan";
+      const bytes=read(v.plan,2*1024*1024);
+      requireValid(createHash("sha256").update(bytes).digest("hex")===v.sha256);
+      const plan=JSON.parse(bytes);
+      requireValid(plan.version===1 && typeof plan.commit==="string" && /^(?!0{40}$)[a-f0-9]{40}$/.test(plan.commit) &&
+        Array.isArray(plan.files) && (v.template===undefined || (/\.(m?js|html)$/.test(v.template) && plan.files.includes(v.template))));
+      stage="inventory";
+      const current=()=>revision(root,owner,name,id,v.template);
+      const pin=current();
+      requireValid(pin.head===plan.commit || (Array.isArray(plan.followFiles) && plan.followFiles.length>0));
+      work=mkdtempSync(join(tmpdir(),"alchemi-render-"));
+      const render={plan:join(work,"plan.json"),python,browser,socket};
+      const output=join(work,"report.json");
+      writeFileSync(render.plan,bytes,{flag:"wx",mode:0o600});
+      stage="render";
+      const {code}=await analyze({repository,head:pin.head,base:plan.commit,output,render,env:{PATH:process.env.PATH}});
+      requireValid(code===0 || code===1);
+      stage="evidence";
+      const report=read(output,65536);
+      const summary=renderResult(report,code,pin.head,render,plan,v.sha256);
+      requireValid(isDeepStrictEqual(pin,current()));
+      return publish({...pin,id,planSha256:v.sha256,...summary},report);
+    }
     const workspace=v.workspace!==undefined;
-    const count=workspace?8:6;
-    requireValid(parsed.tokens.length===count && Object.keys(v).length===count &&
-      workspace===(v["workspace-sha256"]!==undefined) &&
-      (process.env.ALCHEMI_PAUSED??"false")==="false" && Number.isSafeInteger(id) && id>0 && String(id)===v.id &&
-      /^sha256:[a-f0-9]{64}$/.test(image) && isAbsolute(socket) && isAbsolute(v.contract));
+    requireValid(count===(workspace?8:6) && workspace===(v["workspace-sha256"]!==undefined) &&
+      pinned(image) && isAbsolute(v.contract));
     stage="contract";
     const bytes=read(v.contract,1024*1024);
     requireValid(createHash("sha256").update(bytes).digest("hex")===v.sha256);

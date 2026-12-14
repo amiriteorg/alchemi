@@ -1,16 +1,16 @@
 // Operator-side acquisition only. Fetch into an empty repository without checking out files.
 // The Rust reviewer gets a commit and a path, never a GitHub token or a configured remote.
 import {spawn} from "node:child_process";
-import {mkdtempSync, rmSync} from "node:fs";
+import {closeSync, mkdtempSync, openSync, rmSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {fileURLToPath} from "node:url";
 
 const binary = fileURLToPath(new URL("../../target/release/alchemi", import.meta.url));
 
-export function run(command, args, settings, timeout) {
+export function run(command, args, settings, timeout, stdout="ignore") {
   return new Promise((resolve, reject) => {
-    const child = spawn(command, args, {...settings, detached:true, stdio:"ignore"});
+    const child = spawn(command, args, {...settings, detached:true, stdio:["ignore",stdout,"ignore"]});
     let expired = false;
     const timer = setTimeout(() => {
       expired = true;
@@ -25,10 +25,11 @@ export function run(command, args, settings, timeout) {
   });
 }
 
-export async function inspect({repository, head, base, output, runtime, env}, execute = run) {
+export async function inspect({repository, head, base, output, runtime, render, env}, execute = run) {
   const commit = id => typeof id==="string" && /^(?!0{40}$)[a-f0-9]{40}$/.test(id);
   if (!/^[a-z0-9-]+\/[a-z0-9_.-]+$/i.test(repository) || /^\.+$/.test(repository.split("/")[1]) ||
       !commit(head) || (base!==undefined && !commit(base))) throw Error("Invalid snapshot");
+  if (render && (!base || runtime || env.ALCHEMI_GITHUB_TOKEN)) throw Error("Invalid render scope");
   const cwd = mkdtempSync(join(tmpdir(), "alchemi-org-"));
   const clean = {
     PATH:env.PATH, GIT_CONFIG_GLOBAL:"/dev/null", GIT_CONFIG_NOSYSTEM:"1",
@@ -48,6 +49,14 @@ export async function inspect({repository, head, base, output, runtime, env}, ex
       "fetch","--depth=1","--no-tags","--no-recurse-submodules","--no-write-fetch-head",
       "https://github.com/" + repository + ".git", id], {cwd,env:auth}, 120000);
     if (await fetch(head) !== 0) return {error:"download"};
+    if (render) {
+      if (base!==head && await fetch(base)!==0) return {error:"base-download"};
+      const args=["render",cwd,"--head",head,"--plan",render.plan,"--python-image",render.python,
+        "--browser-image",render.browser,"--docker-socket",render.socket];
+      const fd=openSync(output,"wx",0o600);
+      try { return {code:await execute(binary,args,{cwd,env:clean},1200000,fd)}; }
+      finally { closeSync(fd); }
+    }
     const review = (scope,dir) => {
       const args = ["ci", cwd, ...scope, "--head", head, "--output", dir];
       if (runtime) args.push("--spec", runtime.spec, "--sandbox-image", runtime.image,

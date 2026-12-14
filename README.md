@@ -298,6 +298,48 @@ rebuild the dependency image when needed and approve a new plan.
 Never generate or approve pins inside the scheduled job. The agent
 inbox includes `scheduled.workspaceSha256` for completed workspace runs.
 
+### Schedule generated-page checks
+
+Use a separate job on the trusted worker with the same prerequisites
+as [scheduled contract tests](#schedule-contract-tests). Prepare and test
+a [render plan](#verify-a-generated-page) and both local images. Keep the
+plan outside the project. Its `commit` is the approved baseline.
+
+To follow a page across commits, add a list of existing inputs to the
+plan, for example `"followFiles": ["web/page.html", "web/style.css"]`.
+Only selected HTML, CSS, JS, MJS and SVG files may follow the scanned
+commit. Keep the script and supporting files pinned. Review the
+generator to ensure that it treats changing files as untrusted data.
+Without this list the job requires the approved commit itself.
+
+Review the final plan and record its SHA-256 once. Save a private script
+like the following with your own fixed values.
+
+```sh
+#!/bin/sh
+set -eu
+umask 077
+cd "$HOME/alchemi"
+exec node tools/autopilot-checks.mjs --repo example/shop --id 123456 \
+  --plan "$HOME/contracts/page.json" --sha256 APPROVED_PLAN_DIGEST \
+  --python-image sha256:PYTHON_ID --browser-image sha256:BROWSER_ID \
+  --docker-socket /var/run/docker.sock
+```
+
+If an unrendered placeholder prevents parsing, add `--template web/view.js`
+only for a reviewed template listed in the plan. Alchemi requires it to
+be the sole unparsed file and the only static blocker. The static review
+remains incomplete even if the generated page passes.
+
+Run the script once and schedule it after the hourly scan. Exit 0 means
+all journeys passed twice, 1 means a failure repeated and 2 means the
+run is unverified. Read the job summary for the commit, counts and
+`reportSha256`. Review the private file at
+`~/.local/share/alchemi-render/OWNER/NAME.json` before
+[sharing it with an agent](#share-generated-page-results). Copy approved
+bytes to a stable location since the next run replaces this file.
+See [operations and rollback](docs/decisions/0075-scheduled-pages.md).
+
 ### Review a GitHub organization
 
 Use Node 22+, Git and a trusted Alchemi clone on macOS or Linux. Run
@@ -1809,6 +1851,11 @@ means missing or inconsistent evidence. Setup and generation errors
 can exit 2 before a report is available. See the [limits and trust
 boundaries](docs/decisions/0073-generated-pages.md). You can also
 [share the results with your agent](#share-generated-page-results).
+
+To test a specific revision with the same plan, add `--head FULL_COMMIT_ID`
+and configure [which page files may change](#schedule-generated-page-checks).
+Both commits must be available locally. The report identifies the tested
+commit and the original plan digest.
 
 ### Set performance limits on a browser journey
 

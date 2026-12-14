@@ -53,6 +53,9 @@ fn fixture() -> (TempDir, Value) {
     (tmp, plan)
 }
 fn run(tmp: &TempDir, plan: &Value, live: bool) -> Output {
+    run_head(tmp, plan, live, None)
+}
+fn run_head(tmp: &TempDir, plan: &Value, live: bool, head: Option<&str>) -> Output {
     let path = tmp.path().join("plan.json");
     fs::write(&path, plan.to_string()).unwrap();
     let image = |key| {
@@ -69,6 +72,7 @@ fn run(tmp: &TempDir, plan: &Value, live: bool) -> Output {
     };
     clean(env!("CARGO_BIN_EXE_alchemi"))
         .arg("render")
+        .args(head.into_iter().flat_map(|id| ["--head", id]))
         .arg(tmp.path().join("repo"))
         .arg("--plan")
         .arg(path)
@@ -183,6 +187,66 @@ fn generated_journeys_repeat_without_checkout_or_expected_values_in_reports() {
         fs::read_to_string(root.join("fixtures/rendered-page/render.py")).unwrap(),
         "raise Exception()"
     );
+}
+
+#[test]
+#[ignore = "uses pinned Python and browser images"]
+fn following_a_page_never_adopts_an_unapproved_generator_or_new_inputs() {
+    let (tmp, mut plan) = fixture();
+    let root = tmp.path().join("repo");
+    let page = "fixtures/rendered-page/page.html";
+    let script = "fixtures/rendered-page/render.py";
+    let commit = || {
+        git(&root, &["commit", "-qam", "revision"]);
+        git(&root, &["rev-parse", "HEAD"])
+    };
+    let original = fs::read_to_string(root.join(page)).unwrap();
+    fs::write(root.join(page), original.replace("@@PRICE@@", "49")).unwrap();
+    let changed = commit();
+    let check = |plan: &Value, id: &str| run_head(&tmp, plan, true, Some(id));
+    let reject = |plan: &Value, id: &str| {
+        let reply = check(plan, id);
+        assert_eq!(reply.status.code(), Some(2));
+        assert!(reply.stdout.is_empty());
+    };
+    for files in [
+        json!([]),
+        json!([script]),
+        json!([page, page]),
+        json!(["absent.js"]),
+    ] {
+        plan["followFiles"] = files;
+        reject(&plan, &changed);
+    }
+    plan["followFiles"] = json!([page]);
+    reject(&plan, "HEAD");
+    let output = check(&plan, &changed);
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["commit"], changed);
+    assert_eq!(
+        report["planSha256"],
+        alchemi_core::strengthen::digest(&plan.to_string())
+    );
+    assert_eq!(report["status"], "failed");
+    for attempt in report["attempts"].as_array().unwrap() {
+        assert_eq!(attempt[0]["issues"][0]["rule"], "browser.result");
+    }
+    fs::write(root.join(page), original).unwrap();
+    let restored = commit();
+    assert_eq!(check(&plan, &restored).status.code(), Some(0));
+    // A changed generator could still write a matching page.
+    let generator = fs::read_to_string(root.join(script)).unwrap();
+    fs::write(root.join(script), format!("{generator}\n# changed\n")).unwrap();
+    reject(&plan, &commit());
+    fs::write(root.join(script), generator).unwrap();
+    fs::remove_file(root.join(page)).unwrap();
+    reject(&plan, &commit());
 }
 
 #[test]
