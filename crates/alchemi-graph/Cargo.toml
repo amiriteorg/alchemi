@@ -14,3 +14,5 @@ serde_json.workspace = true
 toml = "1"
 # MIT OR Unlicense. Match bounded TS include/exclude lists against snapshot paths.
 globset = "0.4"
+# MIT OR Apache-2.0. Bound YAML events and reject aliases before building XcodeGen links.
+saphyr-parser = "0.4.1"

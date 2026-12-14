@@ -1102,9 +1102,23 @@ The test constructs a `Reading` on line 5 and calls `number` on line 7.
 The trace reports the first direct call. The index retains both sites.
 Alchemi recognizes [specific uses of contextual identifiers](docs/decisions/0088-swift-context.md)
 while preserving original line numbers. It follows unambiguous direct
-Swift calls in the same directory. Check the project's test target for
-additional sources compiled together across directories. A successful
-parse alone cannot confirm a Swift build, test discovery or execution.
+Swift calls within a directory for files outside recognized test targets.
+
+For [XcodeGen unit tests](docs/decisions/0089-xcodegen-test-links.md),
+Alchemi also reads literal file and directory paths in `project.yml` or
+`project.yaml`. Run this from the Alchemi checkout to try it.
+
+```sh
+alchemi trace-tests fixtures/xcodegen --focus apple/Math/Point.swift
+```
+
+The test on line 5 of `apple/Specs/PointTests.swift` calls the `Point`
+declared in `apple/Math/Point.swift`. The other target's `Point` stays
+separate. In your own project, pass a source path relative to the project
+root and add `--head HEAD` to ignore local edits. Agents can use
+`alchemi_trace_tests` on the working tree with the same `focus` path.
+Check the returned lines before choosing tests to run. These paths leave
+compilation, discovery and behavior unverified.
 
 ### Workspace imports
 

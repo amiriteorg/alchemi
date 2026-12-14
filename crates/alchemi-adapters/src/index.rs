@@ -47,6 +47,23 @@ pub(super) fn definition(n: Node, src: &str) -> Option<String> {
     identifier(n.child_by_field_name("name")?, src)
 }
 
+fn swift_module_site(node: Node, source: &str) -> bool {
+    matches!(node.kind(), "class_declaration" | "function_declaration")
+        && node
+            .parent()
+            .is_some_and(|parent| parent.kind() == "source_file")
+        && node
+            .child_by_field_name("declaration_kind")
+            .is_none_or(|k| k.kind() != "extension")
+        && !node.named_children(&mut node.walk()).any(|child| {
+            child.kind() == "modifiers"
+                && child.named_children(&mut child.walk()).any(|m| {
+                    m.kind() == "visibility_modifier"
+                        && matches!(&source[m.byte_range()], "private" | "fileprivate")
+                })
+        })
+}
+
 fn caller(mut n: Node, src: &str) -> Option<String> {
     for _ in 0..64 {
         n = n.parent()?;
@@ -181,7 +198,11 @@ impl Indexer {
             }
             let line = node.start_position().row + 1;
             if let Some(name) = definition(node, source) {
-                out.symbols.push(Site { name, line });
+                out.symbols.push(Site {
+                    name,
+                    line,
+                    swift_module: swift && swift_module_site(node, source),
+                });
             }
             if matches!(node.kind(), "call" | "call_expression") {
                 let routes = out.routes.len();
