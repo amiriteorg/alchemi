@@ -484,5 +484,5 @@ async function main() {
   } finally { await active?.close(); }
 }
 
-setTimeout(() => process.exit(124), 8500).unref();
+setTimeout(() => process.exit(124), process.argv[1] === "render" ? 50000 : 8500).unref();
 main().catch(() => process.exit(125));

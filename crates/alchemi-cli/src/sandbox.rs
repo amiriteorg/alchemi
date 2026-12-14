@@ -55,6 +55,7 @@ pub struct Runner {
     pub scope: &'static str,
     pub identity: String,
     pub image: String,
+    generated: bool,
     engine: Box<dyn alchemi_sandbox::Runner>,
 }
 
@@ -180,6 +181,7 @@ impl Runner {
             _ => fingerprint(["sandbox/v1", scope, &image]),
         };
         Ok(Self {
+            generated: false,
             capture_failure_ids: false,
             workspace: None,
             image,
@@ -248,8 +250,31 @@ impl Runner {
         }
     }
 
+    pub fn generated_browser(image: String, endpoint: PathBuf) -> Result<Self> {
+        let mut runner = Self::new(image, endpoint, Backend::Docker)?;
+        runner.generated = true;
+        Ok(runner)
+    }
+
+    pub fn render_html(&self, data: &str) -> Result<String> {
+        let (status, bytes) = self.engine.execute(&tempdir()?, data, "render-html")?;
+        ensure!(
+            status.success(),
+            "renderer failed or produced no usable page"
+        );
+        let page =
+            String::from_utf8(bytes).map_err(|_| anyhow::anyhow!("expected a UTF-8 page"))?;
+        ensure!(!page.trim().is_empty(), "empty rendered page");
+        Ok(page)
+    }
+
     pub fn journey(&self, data: &str) -> Result<Vec<u8>> {
-        let (status, bytes) = self.engine.execute(&tempdir()?, data, "browser")?;
+        let stage = if self.generated {
+            "render-browser"
+        } else {
+            "browser"
+        };
+        let (status, bytes) = self.engine.execute(&tempdir()?, data, stage)?;
         ensure!(status.success(), "browser unavailable");
         Ok(bytes)
     }

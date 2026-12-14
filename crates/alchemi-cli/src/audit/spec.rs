@@ -430,7 +430,7 @@ fn validate_target(runtime: Runtime, module: &str, export: &str) -> Result<()> {
     Ok(())
 }
 
-fn validate_journey(journey: &alchemi_core::journey::Journey) -> Result<()> {
+pub(super) fn validate_journey(journey: &alchemi_core::journey::Journey) -> Result<()> {
     use alchemi_core::journey::{Step, Target};
     let page = &journey.page;
     ensure!(

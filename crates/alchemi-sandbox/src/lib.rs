@@ -133,6 +133,13 @@ impl Docker {
                 "--env=TMPDIR=/fixtures",
                 "--tmpfs=/fixtures:rw,exec,nosuid,nodev,size=16m,mode=0700,uid=1000,gid=1000",
             ]);
+        } else if stage == "render-browser" {
+            command.args([
+                "--pids-limit=160",
+                "--memory=1g",
+                "--memory-swap=1g",
+                "--cpus=2",
+            ]);
         } else {
             command.args([
                 if stage == "browser" {
@@ -163,7 +170,12 @@ impl Docker {
                 "--label=io.alchemi.sandbox=1",
                 "--tmpfs=/work:rw,nosuid,nodev,size=64m,mode=0700,uid=1000,gid=1000",
                 "--tmpfs=/tmp:rw,noexec,nosuid,nodev,size=32m,mode=1777",
-                if analyzer(stage) || matches!(stage, "python" | "python-tests" | "python-api") {
+                if analyzer(stage)
+                    || matches!(
+                        stage,
+                        "python" | "python-tests" | "python-api" | "render-html"
+                    )
+                {
                     "--entrypoint=python3"
                 } else {
                     "--entrypoint=node"
@@ -176,6 +188,8 @@ impl Docker {
             name if analyzer(name) => {
                 command.args(["-I", "-B", "-c", include_str!("guest/local.py"), name])
             }
+            "render-html" => command.args(["-I", "-B", "-c", include_str!("guest/render.py")]),
+            "render-browser" => command.args(["-e", include_str!("guest/browser.cjs"), "render"]),
             "node-api" => command.args(["-e", include_str!("guest/api.cjs")]),
             "python-api" => command.args(["-I", "-B", "-c", include_str!("guest/api.py")]),
             "browser" => command.args(["-e", include_str!("guest/browser.cjs")]),
@@ -248,7 +262,8 @@ fn input(data: &str, stage: &str) -> Result<(std::fs::File, u64)> {
         "build" | "typecheck" | "test" => 0,
         name if workspace(name) => 0,
         "node" | "node-tests" | "python" | "python-tests" | "browser" | "node-api"
-        | "python-api" => 65536,
+        | "python-api" | "render-browser" => 65536,
+        "render-html" => 8 * 1024 * 1024,
         name if analyzer(name) || uses_xcode(name) => 2 * 1024 * 1024,
         _ => bail!("unsupported stage"),
     };
@@ -286,11 +301,16 @@ impl Runner for Docker {
         command.stdin(stdin);
         let result = run(
             command,
-            Duration::from_secs(if analyzer(stage) || workspace(stage) {
-                60
-            } else {
-                10
-            }),
+            Duration::from_secs(
+                if analyzer(stage)
+                    || workspace(stage)
+                    || matches!(stage, "render-browser" | "render-html")
+                {
+                    60
+                } else {
+                    10
+                },
+            ),
             limit,
         );
         if result.is_err()
@@ -310,7 +330,9 @@ impl Runner for Docker {
 impl Runner for MacVm {
     fn execute(&self, temp: &TempDir, data: &str, stage: &str) -> Result<(ExitStatus, Vec<u8>)> {
         ensure!(
-            !analyzer(stage) && !workspace(stage) && stage != "browser",
+            !analyzer(stage)
+                && !workspace(stage)
+                && !matches!(stage, "browser" | "render-html" | "render-browser"),
             "stage requires a Linux guest"
         );
         let (stdin, limit) = input(data, stage)?;
@@ -401,6 +423,8 @@ mod tests {
             "python",
             "python-tests",
             "browser",
+            "render-html",
+            "render-browser",
             "semgrep",
             "osv",
             "gitleaks",
@@ -419,18 +443,22 @@ mod tests {
                 "--rm",
                 if stage.starts_with("workspace-") {
                     "--pids-limit=256"
-                } else if stage == "browser" {
+                } else if matches!(stage, "browser" | "render-browser") {
                     "--pids-limit=160"
                 } else {
                     "--pids-limit=64"
                 },
                 if stage.starts_with("workspace-") {
                     "--memory=3g"
+                } else if stage == "render-browser" {
+                    "--memory=1g"
                 } else {
                     "--memory=512m"
                 },
                 if stage.starts_with("workspace-") {
                     "--cpus=3"
+                } else if stage == "render-browser" {
+                    "--cpus=2"
                 } else {
                     "--cpus=1"
                 },
