@@ -13,6 +13,8 @@ pub(super) struct Manifest {
     pub python_paths: Vec<String>,
     pub fixtures: BTreeMap<String, String>,
     #[serde(default)]
+    pub package_files: BTreeMap<String, String>,
+    #[serde(default)]
     pub shell_sources: BTreeMap<String, String>,
     #[serde(default)]
     pub image_tools: BTreeMap<String, String>,
@@ -119,7 +121,10 @@ fn tool_path(path: &str) -> bool {
 
 impl Manifest {
     pub fn pin_count(&self) -> usize {
-        self.fixtures.len() + self.shell_sources.len() + self.image_tools.len()
+        self.fixtures.len()
+            + self.package_files.len()
+            + self.shell_sources.len()
+            + self.image_tools.len()
     }
 
     pub fn read(reader: impl Read) -> Result<Self> {
@@ -140,6 +145,17 @@ impl Manifest {
             m.version == 1
                 && (1..=512).contains(&m.python_paths.len())
                 && m.shell_sources.len() <= 32
+                && m.package_files.len() <= 32
+                && m.package_files.iter().all(|(path, hash)| {
+                    super::package::path(path)
+                        && hash.len() == 64
+                        && hash
+                            .bytes()
+                            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+                        && !m.fixtures.contains_key(path)
+                        && !m.image_tools.contains_key(path)
+                        && !m.shell_sources.contains_key(path)
+                })
                 && m.image_tools.len() <= 8
                 && m.image_tools.iter().all(|(path, hash)| tool_path(path)
                     && hash.len() == 64

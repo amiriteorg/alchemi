@@ -393,3 +393,34 @@ test("agents can check input drift at the inbox commit without a runtime or priv
   writeFileSync(path,JSON.stringify(approved)+" ");
   assert.equal((await call(name)).isError,true);
 });
+
+test("package reports bind every role and grant no replay or scheduling",async t=>{
+  const {root,report,connect}=setup(t);
+  const pin="3".repeat(64), descriptor="kit/.codex-plugin/plugin.json";
+  const fixtures={"kit/skills/check/SKILL.md":pin};
+  const packageFiles={skills:sha("kit/skills"),[descriptor]:pin,"qa-fixtures/one.js":pin};
+  const raw={...report,pythonPaths:["tests"],fixtures,packageFiles};
+  const {call,digest}=await connect(raw,["--test-image",report.image,"--test-docker-socket","/unused.sock"]);
+  const {structuredContent:summary}=await call("alchemi_test_results");
+  assert.deepEqual(summary.packageFiles,packageFiles);
+  assert.equal(summary.candidate,null);
+  assert.equal((await call("alchemi_recheck_tests",{reportSha256:digest,candidate:raw.headCommit})).isError,true);
+  assert.throws(()=>replaySelected(root,raw,raw.headCommit,raw.snapshotId,"/unused.sock"),/operator/);
+  assert.throws(()=>checkedReplay(raw,1,raw,raw.headCommit,raw.snapshotId),/package/);
+  const {approve}=await import("../../../tools/scheduled-selection.mjs");
+  const bytes=Buffer.from(JSON.stringify(raw)+"\n");
+  assert.throws(()=>approve(bytes,sha(bytes),report.image),/operator/);
+  const zero={matched:0,changed:0,missing:0,invalid:0};
+  const review={version:1,headCommit:raw.headCommit,baseCommit:raw.headCommit,reportSha256:digest,
+    fixtures:{...zero,matched:1},shellSources:zero,imageTools:zero,packageFiles:{...zero,matched:3},
+    matches:true,behavior:"unverified",verifiedPatch:false};
+  assert.deepEqual(checkInputReview(review,0,raw.headCommit,digest,raw),review);
+  for (const group of [undefined,zero])
+    assert.throws(()=>checkInputReview({...review,packageFiles:group},0,raw.headCommit,digest,raw));
+  for (const patch of [{backend:"rootless"},{pythonPaths:undefined},{fixtures:{}},{packageFiles:{}},
+    {packageFiles:undefined,fixtures:packageFiles},{packageFiles:{...packageFiles,skills:sha("else/skills")}},
+    {packageFiles:Object.fromEntries(Array.from({length:33},(_,i)=>["fixtures/"+i+".js",pin]))},
+    ...[".env",".git/fixtures/a.js","target/fixtures/a.js","kit/.codex-plugin/other.json","app.js",
+      "kit/skills","skills/skills","fixtures/"+"é".repeat(251)+".js"].map(p=>({packageFiles:{[p]:pin}}))])
+    assert.throws(()=>parseSelected({...raw,...patch}));
+});

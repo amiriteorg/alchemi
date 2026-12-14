@@ -47,6 +47,8 @@ fn setup() -> (tempfile::TempDir, Value) {
     ] {
         fs::write(root.join(path), text).unwrap();
     }
+    fs::create_dir(root.join(".claude-plugin")).unwrap();
+    fs::write(root.join(".claude-plugin/plugin.json"), "{}").unwrap();
     git(root, &["add", "."]);
     git(root, &["update-index", "--chmod=+x", "build.sh"]);
     let base = commit(root);
@@ -500,5 +502,37 @@ fn version_changes_must_still_be_numeric_and_non_executable() {
         let head = commit(root);
         let r = review(root, &head, &raw, &digest(&raw), false, false, 1);
         assert_eq!(r["fixtures"][kind], 1);
+    }
+}
+
+#[test]
+fn package_changes_require_a_new_review_and_keep_paths_private() {
+    let (dir, mut report) = setup();
+    let root = dir.path();
+    let file = ".claude-plugin/plugin.json";
+    report["packageFiles"] = json!({file:digest("{}")});
+    let raw = report.to_string();
+    let compare =
+        |head: &str, private, code| review(root, head, &raw, &digest(&raw), private, false, code);
+    assert_eq!(
+        compare(report["headCommit"].as_str().unwrap(), false, 0)["packageFiles"]["matched"],
+        1
+    );
+    for (text, kind) in [
+        (r#"{"name":"PRIVATE_PACKAGE"}"#, "changed"),
+        ("[]", "invalid"),
+    ] {
+        fs::write(root.join(file), text).unwrap();
+        git(root, &["add", file]);
+        let head = commit(root);
+        let counts = compare(&head, false, 1);
+        assert_eq!(counts["packageFiles"][kind], 1);
+        assert!(!counts.to_string().contains(file));
+        let details = compare(&head, true, 1);
+        assert_eq!(
+            details["paths"][0],
+            json!({"group":"packageFiles","path":file,"change":kind})
+        );
+        assert!(!details.to_string().contains("PRIVATE_PACKAGE"));
     }
 }

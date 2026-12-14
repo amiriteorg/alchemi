@@ -59,7 +59,7 @@ pub(super) fn scope(report: &Value) -> Result<(Vec<String>, Option<Manifest>)> {
     if let Some(paths) = report.get("pythonPaths") {
         let mut manifest = json!({"version":1,"fixtures":report["fixtures"]});
         manifest["pythonPaths"] = paths.clone();
-        for group in ["shellSources", "imageTools"] {
+        for group in ["shellSources", "imageTools", "packageFiles"] {
             if let Some(pins) = report.get(group) {
                 manifest[group] = pins.clone();
             }
@@ -70,7 +70,9 @@ pub(super) fn scope(report: &Value) -> Result<(Vec<String>, Option<Manifest>)> {
         ));
     }
     ensure!(
-        report.get("shellSources").is_none() && report.get("imageTools").is_none(),
+        report.get("shellSources").is_none()
+            && report.get("imageTools").is_none()
+            && report.get("packageFiles").is_none(),
         "scripts require a manifest"
     );
     let pins: BTreeMap<String, String> =
@@ -97,8 +99,8 @@ pub(super) fn selection(
     require_pass: bool,
 ) -> Result<(super::Args, Option<Manifest>)> {
     ensure!(
-        report.get("generatedHelpers").is_none(),
-        "generated helper reports cannot authorize execution"
+        report.get("generatedHelpers").is_none() && report.get("packageFiles").is_none(),
+        "generated helper or package reports cannot authorize execution"
     );
     let (fixture, manifest) = scope(report)?;
     let snapshot_id = inspect::identity(input);
@@ -234,12 +236,15 @@ pub fn run(args: Args) -> Result<ExitCode> {
     })?;
     let (mut data, mut shell, mut tools) =
         (Counts::default(), Counts::default(), Counts::default());
+    let mut packages = Counts::default();
     let mut differences = vec![];
     for (path, original) in &approved {
         let (group, counts) = if manifest.is_some_and(|m| m.image_tools.contains_key(path)) {
             ("imageTools", &mut tools)
         } else if manifest.is_some_and(|m| m.shell_sources.contains_key(path)) {
             ("shellSources", &mut shell)
+        } else if manifest.is_some_and(|m| m.package_files.contains_key(path)) {
+            ("packageFiles", &mut packages)
         } else {
             ("fixtures", &mut data)
         };
@@ -266,6 +271,9 @@ pub fn run(args: Args) -> Result<ExitCode> {
     let matches = differences.is_empty();
     let mut result = json!({"version":1,"headCommit":args.head,"baseCommit":base_id,"reportSha256":args.report_sha256,
         "fixtures":data,"shellSources":shell,"imageTools":tools,"matches":matches,"behavior":"unverified","verifiedPatch":false});
+    if manifest.is_some_and(|m| !m.package_files.is_empty()) {
+        result["packageFiles"] = json!(packages);
+    }
     if args.show_paths {
         result["paths"] = Value::Array(differences);
     }

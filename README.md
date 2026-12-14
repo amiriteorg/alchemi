@@ -2250,6 +2250,42 @@ Agents can read `generatedHelpers: true` reports through MCP. Repeating
 this run requires an explicit CLI command. See the
 [profile limits and approval rules](docs/decisions/0139-generated-helpers.md).
 
+#### Test a plugin as packaged
+
+When an installer test fails on a missing descriptor, inspect the files
+at the exact commit. Use `git ls-tree "$head" -- skills` to check the link
+mode and `git cat-file blob "$head:skills" | shasum -a 256` to hash the
+target text. Review and hash each required blob the same way. Keep the
+manifest outside the checkout and replace each placeholder below with
+its own lowercase SHA-256.
+
+```json
+{
+  "version": 1,
+  "pythonPaths": ["tests"],
+  "fixtures": {"kit/skills/check/SKILL.md": "SKILL_DIGEST"},
+  "packageFiles": {
+    ".claude-plugin/plugin.json": "PLUGIN_DIGEST",
+    "fixtures/positive/example.js": "EXAMPLE_DIGEST",
+    "skills": "LINK_DIGEST"
+  }
+}
+```
+
+This example expects `skills` to point to `kit/skills`. Omit unneeded
+entries. Run the same committed tests with and without `packageFiles`.
+
+```sh
+alchemi run-tests . --head "$head" --snapshot-id "$snapshot" \
+  --test tests/test_installer.py --framework unittest --diagnose \
+  --input-manifest --sandbox-image "$image" --docker-socket "$socket" < "$manifest"
+```
+
+Compare suite IDs, failures and skips across both attempts. Provide any
+required scanner in your trusted offline image. Package pins appear in
+the private report. MCP can read it, and every new execution requires a
+fresh CLI invocation. See [permitted paths and limits](docs/decisions/0140-package-files.md).
+
 ### Give agents a test report
 
 Generate a report with `run-tests --head "$head" --diagnose` and your

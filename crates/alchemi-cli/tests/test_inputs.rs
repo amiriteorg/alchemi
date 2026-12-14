@@ -967,3 +967,156 @@ class Helper(unittest.TestCase):
         control
     );
 }
+
+#[cfg(unix)]
+fn package_project() -> (tempfile::TempDir, Value) {
+    use std::os::unix::fs::symlink;
+    let dir = project();
+    let root = dir.path();
+    let mut m = json!({"version":1,"pythonPaths":["src","test_price.py"], "fixtures":{}, "packageFiles":{}});
+    for (path, text) in [
+        (
+            "kit/.claude-plugin/plugin.json",
+            r#"{"name":"PRIVATE_PLUGIN"}"#,
+        ),
+        (".codex-plugin/plugin.json", "{}"),
+        (".agents/plugins/marketplace.json", "{}"),
+        (".claude-plugin/marketplace.json", "{}"),
+        ("test-fixtures/positive/input.js", "// PRIVATE_JS"),
+        ("kit/skills/check/SKILL.md", "PRIVATE_SKILL"),
+    ] {
+        let file = root.join(path);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, text).unwrap();
+        m[if path.ends_with(".md") {
+            "fixtures"
+        } else {
+            "packageFiles"
+        }][path] = json!(digest(text));
+    }
+    symlink("kit/skills", root.join("skills")).unwrap();
+    m["packageFiles"]["skills"] = json!(digest("kit/skills"));
+    fs::write(
+        root.join("test_price.py"),
+        r#"from pathlib import Path
+import unittest, os
+class Package(unittest.TestCase):
+    def test_layout(self):
+        self.assertIn("PRIVATE_PLUGIN",Path("kit/.claude-plugin/plugin.json").read_text())
+        self.assertEqual(os.readlink("skills"),"kit/skills")
+        self.assertEqual(Path("skills/check/SKILL.md").read_text(),"PRIVATE_SKILL")
+        self.assertFalse(Path(".env").exists())
+        js = Path("test-fixtures/positive/input.js")
+        self.assertIn("PRIVATE_JS",js.read_text())
+        self.assertEqual(js.stat().st_mode & 0o111,0)
+"#,
+    )
+    .unwrap();
+    commit(root);
+    (dir, m)
+}
+
+#[test]
+#[cfg(unix)]
+#[ignore = "uses the pinned Python image"]
+fn package_layout_is_bound_to_committed_blobs_and_created_only_in_the_guest() {
+    let (dir, m) = package_project();
+    let root = dir.path();
+    let details = plan_details(root);
+    let id = details["snapshotId"].as_str().unwrap();
+    let head = details["headCommit"].as_str().unwrap();
+    fs::remove_file(root.join("skills")).unwrap();
+    fs::write(root.join("kit/.claude-plugin/plugin.json"), "PRIVATE_DIRTY").unwrap();
+    let run_layout = |manifest: &Value, code| {
+        run_at(
+            root,
+            id,
+            &manifest.to_string(),
+            true,
+            code,
+            &["--diagnose"],
+            head,
+        )
+        .0
+    };
+    let mut control = m.clone();
+    control.as_object_mut().unwrap().remove("packageFiles");
+    let before = run_layout(&control, 1);
+    let after = run_layout(&m, 0);
+    assert_eq!(after["packageFiles"], m["packageFiles"]);
+    assert_eq!(after["tests"][0]["first"], after["tests"][0]["second"]);
+    assert_eq!(
+        after["tests"][0]["first"]["suiteId"],
+        before["tests"][0]["first"]["suiteId"]
+    );
+    assert_ne!(before["selectionId"], after["selectionId"]);
+    assert!(!root.join("skills").exists());
+    assert_eq!(
+        fs::read_to_string(root.join("kit/.claude-plugin/plugin.json")).unwrap(),
+        "PRIVATE_DIRTY"
+    );
+}
+
+#[test]
+#[cfg(unix)]
+fn package_layout_rejects_unreviewed_paths_links_and_roles() {
+    let (dir, m) = package_project();
+    let root = dir.path();
+    let details = plan_details(root);
+    let id = details["snapshotId"].as_str().unwrap();
+    let head = details["headCommit"].as_str().unwrap();
+    for (revision, flags) in [
+        ("HEAD", vec!["--diagnose"]),
+        (head, vec![]),
+        (head, vec!["--diagnose", "--sandbox-backend", "rootless"]),
+    ] {
+        let (r, err) = run_at(root, id, &m.to_string(), false, 2, &flags, revision);
+        assert!(
+            r.is_null() && err.contains("package files require"),
+            "{err}"
+        );
+    }
+    let reject = |m: &Value, reason: &str| {
+        let details = plan_details(root);
+        let (r, err) = run_at(
+            root,
+            details["snapshotId"].as_str().unwrap(),
+            &m.to_string(),
+            false,
+            2,
+            &["--diagnose"],
+            details["headCommit"].as_str().unwrap(),
+        );
+        assert!(r.is_null() && err.contains(reason), "{err}");
+    };
+    for name in [
+        ".env",
+        ".git/config",
+        ".private/.claude-plugin/plugin.json",
+        "kit/.codex-plugin/other.json",
+        "app.js",
+        "other/skills",
+        "dist/fixtures/a.js",
+        "fixtures/../app.js",
+        "fixtures/.x.js",
+    ] {
+        let mut bad = m.clone();
+        bad["packageFiles"][name] = json!(digest("bad"));
+        reject(&bad, "invalid input manifest");
+    }
+    let mut bad = m.clone();
+    bad["fixtures"] = json!({});
+    reject(&bad, "skill");
+    bad = m.clone();
+    bad["packageFiles"]["skills"] = json!(digest("stale"));
+    reject(&bad, "digest mismatch");
+    fs::remove_file(root.join("skills")).unwrap();
+    std::os::unix::fs::symlink("../kit/skills", root.join("skills")).unwrap();
+    commit(root);
+    bad["packageFiles"]["skills"] = json!(digest("../kit/skills"));
+    reject(&bad, "skill");
+    fs::remove_file(root.join("skills")).unwrap();
+    fs::write(root.join("skills"), "kit/skills").unwrap();
+    commit(root);
+    reject(&m, "mode");
+}

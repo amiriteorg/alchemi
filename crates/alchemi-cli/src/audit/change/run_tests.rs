@@ -5,6 +5,7 @@ pub mod impact;
 mod inventory;
 mod manifest;
 mod originals;
+mod package;
 mod probe;
 pub mod review;
 use super::super::{execute, suite};
@@ -119,6 +120,11 @@ fn fixtures(
         );
     }
     if let Some(m) = manifest {
+        pins.extend(
+            m.package_files
+                .iter()
+                .map(|(p, h)| (p.as_str(), h.as_str())),
+        );
         pins.extend(m.image_tools.iter().map(|(p, h)| (p.as_str(), h.as_str())));
         for (path, hash) in &m.shell_sources {
             ensure!(
@@ -176,7 +182,9 @@ fn fixture_limit(manifest: Option<&Manifest>) -> usize {
 // Git permissions do not pass through to the guest. Directly invoked
 // tools require a separately provisioned immutable image copy.
 fn valid_mode(manifest: Option<&Manifest>, path: &str, mode: &str) -> bool {
-    if manifest.is_some_and(|m| m.image_tools.contains_key(path)) {
+    if path == "skills" && manifest.is_some_and(|m| m.package_files.contains_key(path)) {
+        mode == "120000"
+    } else if manifest.is_some_and(|m| m.image_tools.contains_key(path)) {
         mode == "100755"
     } else {
         mode == "100644"
@@ -186,6 +194,9 @@ fn valid_mode(manifest: Option<&Manifest>, path: &str, mode: &str) -> bool {
 
 fn check_input(manifest: Option<&Manifest>, name: &str, text: &str) -> Result<()> {
     if let Some(m) = manifest {
+        if m.package_files.contains_key(name) {
+            package::check(m, name, text)?;
+        }
         if manifest::version_file(name) {
             ensure!(manifest::version_data(text), "invalid version data");
         }
@@ -292,6 +303,19 @@ pub fn run(args: Args) -> Result<ExitCode> {
         .input_manifest
         .then(|| Manifest::read(io::stdin().lock()))
         .transpose()?;
+    if manifest
+        .as_ref()
+        .is_some_and(|m| !m.package_files.is_empty())
+    {
+        ensure!(
+            matches!(args.sandbox_backend, Backend::Docker)
+                && args.diagnose
+                && head_commit.is_some()
+                && args.head == head_commit
+                && args.replay_from.is_none(),
+            "package files require Docker, --diagnose and a full commit ID without replay"
+        );
+    }
     let original = args
         .replay_from
         .as_deref()
@@ -466,6 +490,16 @@ fn evaluate_staged(
             binding.push_str(name);
         }
     }
+    let package_files = manifest
+        .map(|m| &m.package_files)
+        .filter(|pins| !pins.is_empty());
+    if let Some(paths) = package_files {
+        binding.push_str("\0package-files/v1");
+        for name in paths.keys() {
+            binding.push('\0');
+            binding.push_str(name);
+        }
+    }
     let shell_sources = manifest
         .map(|m| &m.shell_sources)
         .filter(|pins| !pins.is_empty());
@@ -554,6 +588,8 @@ fn evaluate_staged(
         #[serde(skip_serializing_if = "Option::is_none")]
         python_paths: Option<&'a [String]>,
         #[serde(skip_serializing_if = "Option::is_none")]
+        package_files: Option<&'a BTreeMap<String, String>>,
+        #[serde(skip_serializing_if = "Option::is_none")]
         shell_sources: Option<&'a BTreeMap<String, String>>,
         #[serde(skip_serializing_if = "Option::is_none")]
         image_tools: Option<&'a BTreeMap<String, String>>,
@@ -582,6 +618,7 @@ fn evaluate_staged(
             generated_helpers: args.generated_helpers,
             pytest_asyncio: args.pytest_asyncio,
             python_paths: manifest.map(|m| m.python_paths.as_slice()),
+            package_files,
             shell_sources,
             image_tools,
             diagnose: args.diagnose,
@@ -667,6 +704,7 @@ fn evaluate_staged(
             snapshot_id,
             selection_id,
             fixtures: pins,
+            package_files: package_files.cloned().unwrap_or_default(),
             shell_sources: shell_sources.cloned().unwrap_or_default(),
             image_tools: image_tools.cloned().unwrap_or_default(),
             python_paths: manifest.map(|m| m.python_paths.clone()),

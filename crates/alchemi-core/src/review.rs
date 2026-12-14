@@ -368,6 +368,8 @@ pub struct SelectedRuns {
     pub selection_id: String,
     pub fixtures: std::collections::BTreeMap<String, String>,
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub package_files: std::collections::BTreeMap<String, String>,
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub shell_sources: std::collections::BTreeMap<String, String>,
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub image_tools: std::collections::BTreeMap<String, String>,

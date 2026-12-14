@@ -840,7 +840,7 @@ if (testReport && testDigest) {
     if (await snapshotFor(r,r.headCommit,signal)!==r.snapshotId) throw Error("Different source snapshot");
     return r;
   };
-  const available=(r:Selected)=>!r.generatedHelpers && testSocket && r.backend==="docker" && r.image===configuredImage
+  const available=(r:Selected)=>!r.generatedHelpers && !r.packageFiles && testSocket && r.backend==="docker" && r.image===configuredImage
     ? candidate??r.headCommit : null;
   server.registerTool("alchemi_test_results", {
     description:"Read the operator-pinned Python test report at its committed revision. Counts cover repeated observations only. " +
