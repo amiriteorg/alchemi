@@ -286,9 +286,19 @@ pub struct MissingInput {
     pub count: u32,
 }
 
+#[derive(Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FailureLine {
+    pub line: u32,
+    pub kind: FailureKind,
+    pub count: u32,
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FileDiagnostics {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lines: Option<Vec<FailureLine>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub missing_inputs: Option<Vec<MissingInput>>,
     pub state: &'static str,
@@ -349,6 +359,8 @@ pub struct SelectedRuns {
     pub diagnose: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub diagnose_inputs: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub failure_lines: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub python_root: Option<String>,
     pub min_tests: u32,

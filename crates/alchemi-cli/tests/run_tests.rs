@@ -687,3 +687,75 @@ fn original_assertions_survive_edited_tests_and_helpers() {
             .contains("PRIVATE_dirty")
     );
 }
+
+#[test]
+#[ignore = "uses the pinned Python and pytest images"]
+fn failure_lines_are_relative_to_the_committed_test_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path();
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap())
+            .current_dir(p)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+    };
+    fs::write(
+        p.join("helper.py"),
+        "def fail(): raise FileNotFoundError('PRIVATE_name')\n",
+    )
+    .unwrap();
+    fs::write(
+        p.join("test_price.py"),
+        r#"import unittest
+from helper import fail
+class Case(unittest.TestCase):
+    def check(self): self.fail("PRIVATE_text")
+    def test_PRIVATE_price(self): self.check()
+    def test_second(self): self.check()
+    def test_io(self): fail()
+    if "pytest" not in __import__("sys").modules:
+        def test_ambiguous(self):
+            with self.subTest(i=1): self.fail("PRIVATE_first")
+            with self.subTest(i=2): self.fail("PRIVATE_second")
+"#,
+    )
+    .unwrap();
+    git(&["init", "-q"]);
+    git(&["add", "."]);
+    git(&[
+        "-c",
+        "user.name=Tests",
+        "-c",
+        "user.email=test@example.invalid",
+        "-c",
+        "commit.gpgSign=false",
+        "commit",
+        "-qm",
+        "fixture",
+    ]);
+    let id = plan(p);
+    fs::write(p.join("test_price.py"), "raise Exception('PRIVATE_dirty')").unwrap();
+    for fw in ["unittest", "pytest"] {
+        let check = |args: &[&str], code| run(p, &id, fw, &["test_price.py"], args, code);
+        let plain = check(&["--head", "HEAD", "--diagnose"], 1);
+        assert!(plain.get("failureLines").is_none());
+        assert!(plain["tests"][0]["diagnostics"].get("lines").is_none());
+        let report = check(&["--head", "HEAD", "--diagnose", "--failure-lines"], 1);
+        assert_ne!(plain["selectionId"], report["selectionId"]);
+        assert_eq!(report["failureLines"], true);
+        assert_eq!(report["tests"][0]["first"], plain["tests"][0]["first"]);
+        assert_eq!(
+            report["tests"][0]["diagnostics"]["lines"],
+            serde_json::json!([
+                {"line":4,"kind":"assertion","count":2},
+                {"line":7,"kind":"missingFile","count":1}
+            ])
+        );
+        assert!(check(&["--head", "HEAD", "--failure-lines"], 2).is_null());
+        assert!(check(&["--diagnose", "--failure-lines"], 2).is_null());
+    }
+}

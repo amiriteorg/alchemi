@@ -2,6 +2,10 @@
 
 ## 0.1.0 (unreleased)
 
+- Find repeated failures in a committed Python test with
+  `run-tests --diagnose --failure-lines`. Agents can open the matching
+  revision for both current and replayed tests.
+
 - Replay original Python tests and helpers against proposed code with
   `run-tests --replay-from`, optionally in Autopilot and MCP. Show agents
   when current tests pass but earlier expectations fail.

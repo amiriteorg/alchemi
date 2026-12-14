@@ -59,6 +59,9 @@ pub struct Args {
     /// Match missing-file errors against committed files omitted from the guest.
     #[arg(long, requires_all = ["head", "diagnose"])]
     diagnose_inputs: bool,
+    /// Include repeated failure locations in the selected committed test file.
+    #[arg(long, requires_all = ["head", "diagnose"])]
+    failure_lines: bool,
     /// Compare changed test inputs with those in this approved revision.
     #[arg(long, requires_all = ["head", "diagnose", "replay_snapshot_id"])]
     replay_from: Option<String>,
@@ -160,6 +163,7 @@ fn observed(
     framework: PythonTests,
     diagnose: bool,
     inventory_size: Option<usize>,
+    line_count: Option<usize>,
 ) -> Option<Observation> {
     let mut json = alchemi_adapters::openapi::unique_json(std::str::from_utf8(bytes).ok()?).ok()?;
     if json.as_object_mut()?.remove("selection")? != selection {
@@ -177,7 +181,7 @@ fn observed(
     let trial = suite::trial(&serde_json::to_vec(&json).ok()?, framework.label(), None)?;
     if profile
         .as_ref()
-        .is_some_and(|p| !p.valid(trial.failed, inventory_size))
+        .is_some_and(|p| !p.valid(trial.failed, inventory_size, line_count))
     {
         return None;
     }
@@ -356,6 +360,9 @@ fn evaluate(
     } else {
         None
     };
+    if args.failure_lines {
+        binding.push_str("\0failure-lines/v1");
+    }
     if original {
         binding.push_str("\0original-python/v1\0");
         binding.push_str(&originals::binding(&files));
@@ -401,6 +408,8 @@ fn evaluate(
         #[serde(skip_serializing_if = "Option::is_none")]
         input_commit: Option<&'a str>,
         #[serde(skip_serializing_if = "std::ops::Not::not")]
+        failure_lines: bool,
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
         original: bool,
         replay: bool,
     }
@@ -416,6 +425,7 @@ fn evaluate(
             diagnose: args.diagnose,
             input_hashes: inventory.as_ref().map(|i| i.hashes.as_slice()),
             input_commit: head_commit.as_deref().filter(|_| args.diagnose_inputs),
+            failure_lines: args.failure_lines,
             original,
             replay: true,
         })?;
@@ -423,6 +433,14 @@ fn evaluate(
             "{}\0{import_root}\0{target}{binding}",
             framework.label()
         ));
+        // Python accepts LF, CRLF and bare CR as physical line endings.
+        let line_count = args.failure_lines.then(|| {
+            files[target]
+                .replace("\r\n", "\n")
+                .replace('\r', "\n")
+                .lines()
+                .count()
+        });
         let attempt = || {
             observed(
                 &runner.python_suite(&data).ok()?,
@@ -430,6 +448,7 @@ fn evaluate(
                 framework,
                 args.diagnose,
                 inventory.as_ref().map(|i| i.hashes.len()),
+                line_count,
             )
         };
         let first = attempt();
@@ -475,6 +494,7 @@ fn evaluate(
         pytest_asyncio: args.pytest_asyncio,
         diagnose: args.diagnose,
         diagnose_inputs: args.diagnose_inputs,
+        failure_lines: args.failure_lines,
         python_root: args.python_root.clone(),
         min_tests: args.min_tests,
         image: runner.image,
@@ -497,6 +517,7 @@ mod tests {
                 &selection,
                 PythonTests::Pytest,
                 true,
+                None,
                 None,
             )
         };
@@ -540,6 +561,7 @@ mod tests {
                 PythonTests::Unittest,
                 true,
                 size,
+                None,
             )
         };
         let mut reply = json!({"id":digest("cases"),"failed":3,"skipped":0,"collected":4,
@@ -573,6 +595,48 @@ mod tests {
     }
 
     #[test]
+    fn failure_lines_require_stable_bounded_rows() {
+        let selection = digest("lines");
+        let row = json!({"line":3,"kind":"assertion","count":1});
+        let read = |lines: serde_json::Value, limit: Option<usize>| {
+            let r = json!({"id":digest("cases"),"failed":2,"collected":3,"skipped":0,
+                "failureId":digest("failed"),"selection":selection,
+                "profile":{"id":digest("assigned"),"counts":{"assertion":2},"lines":lines}});
+            observed(
+                &serde_json::to_vec(&r).unwrap(),
+                &selection,
+                PythonTests::Pytest,
+                true,
+                None,
+                limit,
+            )
+        };
+        let entry = |line: u32, n: u32| json!({"line":line,"kind":"assertion","count":n});
+        for bad in [
+            json!(null),
+            json!([entry(0, 1)]),
+            json!([entry(4, 1)]),
+            json!([entry(3, 0)]),
+            json!([entry(1, 2), row]),
+            json!([row, row]),
+            json!([row, entry(1, 1)]),
+            json!([{"kind":"timeout","line":2,"count":1}]),
+            json!([{"kind":"assertion","line":1,"count":1,"path":"PRIVATE_path"}]),
+        ] {
+            assert!(read(bad, Some(3)).is_none());
+        }
+        assert!(read(json!([row]), None).is_none());
+        let a = read(json!([row]), Some(3)).unwrap();
+        let b = read(json!([entry(2, 1)]), Some(3)).unwrap();
+        assert_eq!(verdict(Some(&a), Some(&b), 1), Status::Unverified);
+        assert!(
+            diagnostics::explain(Some(&a), Some(&b), 1, None)
+                .lines
+                .is_none()
+        );
+    }
+
+    #[test]
     fn missing_or_inconsistent_evidence_never_passes() {
         let framework = PythonTests::Unittest;
         let id = "c".repeat(64);
@@ -584,6 +648,7 @@ mod tests {
                 &selection,
                 framework,
                 false,
+                None,
                 None,
             )
         };

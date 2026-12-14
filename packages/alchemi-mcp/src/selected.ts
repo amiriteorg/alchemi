@@ -20,7 +20,12 @@ const actions = {
   multiple: "Inspect setup, subtests and teardown separately.",
   other: "Reproduce the failing case in isolation with the same revision and dependencies.",
 };
-const failures = z.partialRecord(z.enum(Object.keys(actions) as (keyof typeof actions)[]), count.positive());
+const failureKind=z.enum(Object.keys(actions) as (keyof typeof actions)[]);
+const failures = z.partialRecord(failureKind, count.positive());
+const lines=z.array(z.strictObject({
+  line:count.positive().max(2*1024*1024),kind:failureKind,count:count.positive(),
+})).max(16);
+const locations=z.strictObject({commit:commitId,lines}).optional();
 const inputActions = {
   fixture: "Review the data for secrets and verify its SHA-256 before pinning it.",
   shellSource: "Review the shell source as code before pinning it. Keep guest execution restrictions.",
@@ -36,7 +41,7 @@ const missingInputs = z.array(z.strictObject({
   count:count.positive(),
 })).max(16).optional();
 const diagnostics = z.strictObject({
-  missingInputs,
+  missingInputs, lines:lines.optional(),
   state, failures, next:z.array(z.string().max(512)).max(10),
 });
 const file = z.strictObject({
@@ -52,7 +57,7 @@ const replayScope=z.strictObject({
 const selected = z.strictObject({
   testReplay:replayScope.extend({control:groupSchema.optional(),original:groupSchema.optional()}).optional(),
   version:z.literal(1), headCommit:commitId, snapshotId:hash, selectionId:hash, diagnose:z.literal(true),
-  diagnoseInputs:z.literal(true).optional(),
+  diagnoseInputs:z.literal(true).optional(),failureLines:z.literal(true).optional(),
   backend:z.enum(["docker","rootless","microvm","macos-vm"]), image:testImage,
   framework:z.enum(["unittest","pytest"]), pytestAsyncio:z.literal(true).optional(),
   minTests:count.positive().max(1_000_000), pythonRoot:path.optional(),
@@ -78,6 +83,19 @@ function validFile(f:File, min:number) {
 function consistentInputs(r:Selected) {
   const staged=new Set([...r.tests.map(f=>f.test),...Object.keys(r.fixtures),...Object.keys(r.shellSources??{})]);
   return r.tests.every(({diagnostics:d})=>{
+    if (!!d.lines!==(!!r.failureLines && d.state==="repeated")) return false;
+    if (d.lines) {
+      const remaining={...d.failures},seen=new Set<string>();
+      let previous=0;
+      for (const {line,kind,count} of d.lines) {
+        const key=line+"/"+kind;
+        const available=remaining[kind]??0;
+        if (line<previous || seen.has(key) || count>available) return false;
+        remaining[kind]=available-count;
+        seen.add(key);
+        previous=line;
+      }
+    }
     if (!r.diagnoseInputs || d.state!=="repeated") return d.missingInputs===undefined;
     if (!d.missingInputs) return false;
     let remaining=d.failures.missingFile??0;
@@ -124,6 +142,7 @@ function replayVerdict(r:Selected,approved?:Selected) {
         !isDeepStrictEqual(pinned.second,c.second) || pinned.status!==c.status ||
         pinned.diagnostics.state!==c.diagnostics.state ||
         !isDeepStrictEqual(pinned.diagnostics.failures,c.diagnostics.failures) ||
+        !isDeepStrictEqual(pinned.diagnostics.lines,c.diagnostics.lines) ||
         !isDeepStrictEqual(pinned.diagnostics.missingInputs,c.diagnostics.missingInputs))
       throw Error("Original control did not reproduce");
   }
@@ -157,6 +176,7 @@ export function replaySelected(root:string, r:Selected, head:string, snapshot:st
     "--docker-socket",socket,...r.tests.map(f=>"--test="+f.test)];
   if (originals) args.push("--replay-from",r.headCommit,"--replay-snapshot-id",r.snapshotId);
   if (r.diagnoseInputs) args.push("--diagnose-inputs");
+  if (r.failureLines) args.push("--failure-lines");
   if (r.pythonRoot) args.push("--python-root="+r.pythonRoot);
   if (r.pytestAsyncio) args.push("--pytest-asyncio");
   let stdin;
@@ -202,9 +222,10 @@ export const selectedSummary=z.strictObject({
   candidate:commitId.nullable(), status, scope:z.literal("selected-python"), verifiedPatch:z.literal(false),
   reportFiles:count, partial:z.boolean(), observedFiles:count, collected:count, passed:count, failed:count, skipped:count,
   files:z.array(z.strictObject({
-    test:path,status,state,change,failures,missingInputs,next:z.array(z.string()),
+    test:path,status,state,change,failures,missingInputs,locations,next:z.array(z.string()),
     observation:trial.nullable(),
-    original:z.strictObject({control:trial.nullable(),observation:trial.nullable(),status,failures,change}).optional(),
+    original:z.strictObject({control:trial.nullable(),observation:trial.nullable(),status,failures,change,
+      locations,controlLocations:locations}).optional(),
   })),
 });
 
@@ -239,9 +260,14 @@ export function summarizeSelected(r:Selected, digest:string, candidate:string|nu
       for (const kind of Object.keys(failures) as (keyof typeof actions)[]) next.push(actions[kind]);
       for (const kind of new Set(missingInputs?.map(m=>m.kind))) next.push(inputActions[kind]);
     }
+    const current=f.diagnostics.lines ? {locations:{commit:r.headCommit,lines:f.diagnostics.lines}} : {};
     const control=r.testReplay?.control?.tests[i], replay=r.testReplay?.original?.tests[i];
-    if (control && replay) {
+    if (control && replay && r.testReplay) {
+      // Both runs use the approved test file, even when the code comes from the candidate.
+      const commit=r.testReplay.baseCommit;
       const original={
+        ...(control.diagnostics.lines && {controlLocations:{commit,lines:control.diagnostics.lines}}),
+        ...(replay.diagnostics.lines && {locations:{commit,lines:replay.diagnostics.lines}}),
         control:control.diagnostics.state==="repeated"?control.first:null,
         observation:replay.diagnostics.state==="repeated"?replay.first:null,
         status:replay.status,failures:replay.diagnostics.failures,change:compare(replay,control),
@@ -254,9 +280,9 @@ export function summarizeSelected(r:Selected, digest:string, candidate:string|nu
         change=original.change;
         next.unshift("Original tests failed twice on the proposed code. Check whether the expected behavior changed before proposing a fix.");
       }
-      return {test,status,state,change,failures,next,observation,missingInputs,original};
+      return {test,status,state,change,failures,next,observation,missingInputs,original,...current};
     }
-    return {test,status,state,change,failures,next,observation,...(missingInputs && {missingInputs})};
+    return {test,status,state,change,failures,next,observation,...current,...(missingInputs && {missingInputs})};
   });
   const scope=r.testReplay && replayScope.parse({
     baseCommit:r.testReplay.baseCommit,baseSnapshotId:r.testReplay.baseSnapshotId,files:r.testReplay.files,

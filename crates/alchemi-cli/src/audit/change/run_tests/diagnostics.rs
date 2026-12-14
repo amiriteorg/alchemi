@@ -1,5 +1,5 @@
 //! Produce operator guidance from repeated, bounded observations only.
-use alchemi_core::review::{FailureKind, FileDiagnostics, Trial};
+use alchemi_core::review::{FailureKind, FailureLine, FileDiagnostics, Trial};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 
@@ -12,10 +12,41 @@ pub(super) struct Profile {
     counts: BTreeMap<FailureKind, u32>,
     // Sorted host inventory slots. No guest-provided filename crosses the boundary.
     matches: Option<Vec<(usize, u32)>>,
+    lines: Option<Vec<FailureLine>>,
 }
 
 impl Profile {
-    pub fn valid(&self, failed: u32, inventory_size: Option<usize>) -> bool {
+    pub fn valid(
+        &self,
+        failed: u32,
+        inventory_size: Option<usize>,
+        line_count: Option<usize>,
+    ) -> bool {
+        match (&self.lines, line_count) {
+            (None, None) => {}
+            (Some(lines), Some(limit)) => {
+                let mut remaining = self.counts.clone();
+                let mut seen = std::collections::BTreeSet::new();
+                if lines.len() > 16 || lines.windows(2).any(|p| p[0].line > p[1].line) {
+                    return false;
+                }
+                for row in lines {
+                    let Some(n) = remaining.get_mut(&row.kind) else {
+                        return false;
+                    };
+                    if row.line == 0
+                        || row.line as usize > limit
+                        || row.count == 0
+                        || row.count > *n
+                        || !seen.insert((row.line, row.kind))
+                    {
+                        return false;
+                    }
+                    *n -= row.count;
+                }
+            }
+            _ => return false,
+        }
         match (&self.matches, inventory_size) {
             (None, None) => {}
             (Some(matches), Some(size)) => {
@@ -66,6 +97,7 @@ pub(super) fn explain(
         state,
         failures: BTreeMap::new(),
         missing_inputs: None,
+        lines: None,
         next: vec![action],
     };
     let (Some(a), Some(b)) = (first, second) else {
@@ -110,6 +142,7 @@ pub(super) fn explain(
     FileDiagnostics {
         state: "repeated",
         failures: profile.counts.clone(),
+        lines: profile.lines.clone(),
         missing_inputs: inventory
             .zip(profile.matches.as_deref())
             .map(|(i, m)| i.describe(m)),
