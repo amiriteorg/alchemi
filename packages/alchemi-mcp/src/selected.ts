@@ -10,7 +10,7 @@ export const testImage = z.string().regex(/^sha256:[a-f0-9]{64}$/);
 const status = z.enum(["passed", "failed", "unverified"]);
 const count = z.number().int().nonnegative();
 const state = z.enum(["repeated", "changed", "incomplete"]);
-const actions = {
+export const actions = {
   assertion: "Reproduce the expected behavior with a minimal input and check the contract.",
   missingFile: "Check fixture pins and required tools in the guest.",
   import: "Check the Python import root, selected helpers and guest dependencies.",
@@ -26,7 +26,7 @@ const lines=z.array(z.strictObject({
   line:count.positive().max(2*1024*1024),kind:failureKind,count:count.positive(),
 })).max(16);
 const locations=z.strictObject({commit:commitId,lines}).optional();
-const inputActions = {
+export const inputActions = {
   fixture: "Review the data for secrets and verify its SHA-256 before pinning it.",
   shellSource: "Review the shell source as code before pinning it. Keep guest execution restrictions.",
   python: "Review the Python paths and import root in the input manifest.",

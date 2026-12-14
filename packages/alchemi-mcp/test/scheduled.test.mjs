@@ -50,6 +50,9 @@ test("scheduled selections are bound to a single scan and never turn stale evide
       {generatedAt:"2100-01-01T00:00:00.000Z"},{pull:{}},{report:{...report,fixtures:{"a.txt":sha("x")}}}]) {
     f.write(f.file,{...saved,...change});
     const rejected=await read();
+    const compact=(await call("alchemi_next")).structuredContent;
+    assert.equal(compact.selected,undefined);
+    assert.equal(compact.actions[0].reason,"refresh");
     assert.equal(rejected.selected,undefined);
     assert.ok(rejected.warnings.includes("selected-unavailable"));
   }
@@ -136,6 +139,13 @@ test("a passing fixture experiment never clears the scheduled failure or authori
   assert.equal(accepted.selected.behavior,"failed");
   assert.equal(accepted.selected.results.fixtureProbe.expanded.passed,1);
   assert.deepEqual(accepted.selected.results.files[0].fixtureProbe.change,probe.changes[0]);
+  const next=async()=> (await call("alchemi_next")).structuredContent;
+  const compact=await next();
+  assert.equal(compact.selected,"failed");
+  assert.equal(compact.behavior,"unverified");
+  assert.equal(compact.actions[0].reason,"assertion");
+  assert.equal(compact.actions[1].reason,"nowPassing");
+  assert.equal(compact.actions[1].source,"fixtureProbe");
   const saved=JSON.parse(readFileSync(f.file));
   for (const patch of [{fixtures:{"sample.yaml":sha("different")}},{changes:[null]}]){
     f.write(f.file,{...saved,report:{...report,fixtureProbe:{...probe,...patch}}});
@@ -143,4 +153,30 @@ test("a passing fixture experiment never clears the scheduled failure or authori
     assert.equal(rejected.selected,undefined);
     assert.ok(rejected.warnings.includes("selected-unavailable"));
   }
+});
+
+test("next keeps independent path and line counts, ranks matches and limits disclosure",async t=>{
+  const fixture=setup(t);
+  const a=fixture.report.tests[0];
+  const missingInputs=[1,4,2,3].map((count,i)=>({path:i+".json",kind:"fixture",count}));
+  const lines=[{line:2,kind:"missingFile",count:1},{line:5,kind:"missingFile",count:8}];
+  const trial={...a.first,collected:12,failed:11,skipped:1,failureId:sha("eleven")};
+  const diagnostics={...a.diagnostics,failures:{missingFile:11},lines,missingInputs};
+  const report={...fixture.report,status:"unverified",diagnoseInputs:true,failureLines:true,
+    tests:[{...a,status:"unverified",first:trial,second:trial,diagnostics}]};
+  const f=schedule(fixture,report);
+  const result=await f.check(async()=>({code:2,report,changedTests:[]}));
+  assert.equal(result.behavior,"unverified");
+  const {call}=await f.open();
+  const r=(await call("alchemi_next")).structuredContent;
+  assert.equal(r.selected,"unverified");
+  assert.equal(r.verifiedPatch,false);
+  const first=r.actions[0];
+  assert.equal(first.cases,11);
+  assert.equal(first.line,5);
+  assert.equal(first.lineCases,8);
+  assert.equal(first.omittedInputs,1);
+  assert.deepEqual(first.inputMatches.map(m=>m.count),[4,3,2]);
+  assert.match(first.inputMatches[0].suggestion,/SHA-256/);
+  assert.ok(r.actions.some(a=>a.reason==="skipped"));
 });
