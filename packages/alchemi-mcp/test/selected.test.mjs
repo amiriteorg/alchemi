@@ -7,7 +7,7 @@ import { test } from "node:test";
 import { prioritize } from "../dist/next.js";
 import { compareSelection } from "../dist/scheduled.js";
 import { setup } from "./selected-fixture.mjs";
-import { checkedReplay, parseSelected, summarizeSelected } from "../dist/selected.js";
+import { checkedReplay, parseSelected, replaySelected, summarizeSelected } from "../dist/selected.js";
 
 test("reject partial startup approvals before connecting",()=>{
   const server=fileURLToPath(new URL("../dist/server.js",import.meta.url));
@@ -233,4 +233,25 @@ test("fixture comparisons reject invented recoveries, scope changes and unapprov
   assert.deepEqual(r.files[0].fixtureProbe.change,delta);
   assert.equal(r.verifiedPatch,false);
   assert.ok(!JSON.stringify(r).includes("PRIVATE_"));
+});
+
+test("image tools stay bound to the approved Docker selection and agent replay",t=>{
+  const {report,root}=setup(t);
+  const pin="a".repeat(64),tools={"kit/bin/run":pin,"ops.sh":pin};
+  const base=parseSelected({...report,pythonPaths:["tests"],imageTools:tools});
+  const rerun=replaySelected(root,base,base.headCommit,base.snapshotId,"/socket");
+  assert.deepEqual(JSON.parse(rerun.stdin).imageTools,tools);
+  assert.deepEqual(summarizeSelected(base,pin,null).imageTools,tools);
+  const missing=parseSelected({...base,status:"unverified",tests:[{test:base.tests[0].test,
+    status:"unverified",first:null,second:null,diagnostics:{state:"incomplete",failures:{},next:[]}}]});
+  const summary=summarizeSelected(missing,pin,null);
+  assert.equal(summary.observedFiles,0);
+  assert.match(summary.files[0].next.join(" "),/imageTools/);
+  for (const update of [{backend:"macos-vm"},{pythonPaths:undefined},{imageTools:{}},
+      {shellSources:{"ops.sh":pin}},{fixtures:{"kit/bin/run":pin}},
+      {imageTools:Object.fromEntries(Array.from({length:9},(_,i)=>["bin/tool"+i,pin]))},
+      ...["file","../bin/run","bin/.hidden","bin/app.py","src/a.json"].map(p=>({imageTools:{[p]:pin}}))])
+    assert.throws(()=>parseSelected({...base,...update}));
+  for (const imageTools of [undefined,{"bin/run":pin},{"kit/bin/run":"b".repeat(64),"ops.sh":pin}])
+    assert.throws(()=>checkedReplay({...base,imageTools},1,base,base.headCommit,base.snapshotId));
 });

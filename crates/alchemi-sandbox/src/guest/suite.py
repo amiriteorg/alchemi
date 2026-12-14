@@ -196,11 +196,30 @@ fixtures = {}
 shell_sources = request.get("shellSources", {})
 if shell_sources and ("target" not in request or "pythonPaths" not in request):
     sys.exit(125)
+# Link only to a matching regular tool in the read-only operator image.
+# No source from the repository is made executable.
+image_tools = request.get("imageTools", {})
+if image_tools and ("target" not in request or "pythonPaths" not in request):
+    sys.exit(125)
+staged_tools = {}
 staged_shell = {}
 for filename, content in request["files"].items():
     path = Path(filename)
     if not path.resolve().is_relative_to("/work"):
         sys.exit(125)
+    if filename in image_tools:
+        checksum = hashlib.sha256(content.encode()).hexdigest()
+        tool = Path("/opt/alchemi/tools", checksum)
+        if (image_tools[filename] != checksum or tool.resolve() != tool
+                or not tool.is_file() or tool.stat().st_uid != 0
+                or tool.stat().st_mode & 0o7022 or not os.access(tool, os.X_OK)
+                or tool.stat().st_size != len(content.encode())
+                or tool.read_bytes() != content.encode()):
+            sys.exit(125)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.symlink_to(tool)
+        staged_tools[filename] = fixtures[filename] = checksum
+        continue
     if path.suffix == ".py":
         paths.append(path)
     elif path.suffix == ".sh" and filename in shell_sources:
@@ -216,14 +235,14 @@ for filename, content in request["files"].items():
     with path.open("x", encoding="utf-8") as output:
         output.write(content)
 
-if staged_shell != shell_sources:
+if staged_shell != shell_sources or staged_tools != image_tools:
     sys.exit(125)
 
 channel = os.dup(1)
 with open(os.devnull, "w") as sink:
     for fd in (1, 2):
         os.dup2(sink.fileno(), fd)
-signal.alarm(6)
+signal.alarm(30 if staged_tools else 6)
 os.environ["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] = "1"
 if request["framework"] == "pytest":
     import pytest
@@ -270,6 +289,8 @@ if "target" in request:
         material.extend(sorted(str(path) for path in paths))
     if staged_shell:
         material.append("shell-sources/v1")
+    if staged_tools:
+        material.extend(["image-tools/v1", *sorted(staged_tools)])
     if request.get("original"):
         original_paths = sorted(str(path) for path in paths)
     paths = [selected]

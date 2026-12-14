@@ -2,6 +2,10 @@
 
 ## 0.1.0 (unreleased)
 
+- Selected Python tests can invoke reviewed launchers from a pinned
+  Docker image using `imageTools`. Agent rechecks and scheduled selections
+  preserve the launcher pins and reject changed inputs.
+
 - Run Python contracts, WSGI handlers and unittest files under names
   such as `site`, `http` and `json` that can collide with interpreter
   modules. Check the loaded file against the requested path.

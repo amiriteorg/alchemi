@@ -39,8 +39,7 @@ pub(super) struct Evaluation {
 
 pub(super) fn expand(base: &Manifest, pins: &[String]) -> Result<Manifest> {
     ensure!(
-        (1..=32).contains(&pins.len())
-            && base.fixtures.len() + base.shell_sources.len() + pins.len() <= 512,
+        (1..=32).contains(&pins.len()) && base.pin_count() + pins.len() <= 512,
         "invalid probe fixture count"
     );
     let mut expanded = base.clone();

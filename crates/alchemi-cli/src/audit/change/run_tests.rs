@@ -110,6 +110,7 @@ fn fixtures(
         );
     }
     if let Some(m) = manifest {
+        pins.extend(m.image_tools.iter().map(|(p, h)| (p.as_str(), h.as_str())));
         for (path, hash) in &m.shell_sources {
             ensure!(
                 manifest::allowed(path)
@@ -135,11 +136,16 @@ fn fixtures(
             let (mode, oid) = header
                 .split_once(" blob ")
                 .context("expected fixture blob")?;
-            // Only explicitly approved shell text may come from a Git executable.
-            // No executable permissions are carried into the guest.
+            // No Git permissions are carried into the guest. Directly invoked
+            // tools require a separately provisioned immutable image copy.
+            let tool = manifest.is_some_and(|m| m.image_tools.contains_key(path));
             let shell = manifest.is_some_and(|m| m.shell_sources.contains_key(path));
             ensure!(
-                mode == "100644" || (shell && mode == "100755"),
+                if tool {
+                    mode == "100755"
+                } else {
+                    mode == "100644" || (shell && mode == "100755")
+                },
                 "expected regular file with approved mode"
             );
             blobs.push((path, oid));
@@ -158,6 +164,18 @@ fn fixtures(
                 .all(|(p, text)| !text.contains('\0') && digest(text) == pins[p.as_str()]),
         "fixture missing or digest mismatch"
     );
+    if let Some(m) = manifest {
+        for name in m.image_tools.keys() {
+            let text = &files[name];
+            ensure!(
+                text.len() <= 65536
+                    && (text.starts_with("#!/bin/sh\n")
+                        || text.starts_with("#!/bin/bash\n")
+                        || text.starts_with("#!/usr/bin/env bash\n")),
+                "invalid image tool script"
+            );
+        }
+    }
     Ok(files)
 }
 
@@ -342,12 +360,25 @@ fn evaluate(
         "pytest" => PythonTests::Pytest,
         _ => anyhow::bail!("unsupported framework"),
     };
+    let image_tools = manifest
+        .map(|m| &m.image_tools)
+        .filter(|pins| !pins.is_empty());
+    if image_tools.is_some() {
+        ensure!(
+            selected.len() <= 4,
+            "image tools support at most four test files"
+        );
+        ensure!(
+            matches!(args.sandbox_backend, Backend::Docker),
+            "image tools require Docker"
+        );
+    }
     let mut pins = BTreeMap::new();
     let mut binding = String::new();
     for (name, body) in &data_files {
         let hash = digest(body);
         binding.push_str(&format!("\0{name}\0{hash}"));
-        if !name.ends_with(".sh") {
+        if !name.ends_with(".sh") && !image_tools.is_some_and(|tools| tools.contains_key(name)) {
             pins.insert(name.clone(), hash);
         }
         files.insert(name.as_str(), body.as_str());
@@ -368,6 +399,13 @@ fn evaluate(
         .filter(|pins| !pins.is_empty());
     if shell_sources.is_some() {
         binding.push_str("\0shell-sources/v1");
+    }
+    if let Some(tools) = image_tools {
+        binding.push_str("\0image-tools/v1");
+        for name in tools.keys() {
+            binding.push('\0');
+            binding.push_str(name);
+        }
     }
     if args.pytest_asyncio {
         binding.push_str("\0pytest-asyncio/auto/function/v1");
@@ -435,6 +473,8 @@ fn evaluate(
         python_paths: Option<&'a [String]>,
         #[serde(skip_serializing_if = "Option::is_none")]
         shell_sources: Option<&'a BTreeMap<String, String>>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        image_tools: Option<&'a BTreeMap<String, String>>,
         #[serde(skip_serializing_if = "std::ops::Not::not")]
         diagnose: bool,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -458,6 +498,7 @@ fn evaluate(
             pytest_asyncio: args.pytest_asyncio,
             python_paths: manifest.map(|m| m.python_paths.as_slice()),
             shell_sources,
+            image_tools,
             diagnose: args.diagnose,
             input_hashes: inventory.as_ref().map(|i| i.hashes.as_slice()),
             input_commit: head_commit.as_deref().filter(|_| args.diagnose_inputs),
@@ -479,8 +520,14 @@ fn evaluate(
                 .count()
         });
         let attempt = || {
+            let bytes = if image_tools.is_some() {
+                runner.python_tool_suite(&data)
+            } else {
+                runner.python_suite(&data)
+            }
+            .ok()?;
             observed(
-                &runner.python_suite(&data).ok()?,
+                &bytes,
                 &selection,
                 framework,
                 args.diagnose,
@@ -533,6 +580,7 @@ fn evaluate(
             selection_id,
             fixtures: pins,
             shell_sources: shell_sources.cloned().unwrap_or_default(),
+            image_tools: image_tools.cloned().unwrap_or_default(),
             python_paths: manifest.map(|m| m.python_paths.clone()),
             backend: match args.sandbox_backend {
                 Backend::Docker => "docker",
