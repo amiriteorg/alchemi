@@ -14,6 +14,8 @@ pub(super) struct Manifest {
     pub fixtures: BTreeMap<String, String>,
     #[serde(default)]
     pub shell_sources: BTreeMap<String, String>,
+    #[serde(default)]
+    pub image_tools: BTreeMap<String, String>,
 }
 
 pub(super) fn allowed(path: &str) -> bool {
@@ -31,7 +33,28 @@ pub(super) fn data_path(path: &str, manifest: bool) -> bool {
             || (manifest && matches!(ext, Some("svg" | "yaml" | "yml" | "md" | "toml" | "conf"))))
 }
 
+fn tool_path(path: &str) -> bool {
+    let (parent, name) = path.rsplit_once('/').unwrap_or(("", path));
+    let stem = if let Some(stem) = name.strip_suffix(".sh") {
+        stem
+    } else if parent.rsplit('/').next() == Some("bin") {
+        name
+    } else {
+        return false;
+    };
+    allowed(path)
+        && path.len() <= 512
+        && !stem.is_empty()
+        && stem
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+}
+
 impl Manifest {
+    pub fn pin_count(&self) -> usize {
+        self.fixtures.len() + self.shell_sources.len() + self.image_tools.len()
+    }
+
     pub fn read(reader: impl Read) -> Result<Self> {
         const LIMIT: u64 = 256 * 1024;
         let mut bytes = Vec::new();
@@ -50,7 +73,15 @@ impl Manifest {
             m.version == 1
                 && (1..=512).contains(&m.python_paths.len())
                 && m.shell_sources.len() <= 32
-                && m.fixtures.len() + m.shell_sources.len() <= 512
+                && m.image_tools.len() <= 8
+                && m.image_tools.iter().all(|(path, hash)| tool_path(path)
+                    && hash.len() == 64
+                    && hash
+                        .bytes()
+                        .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+                    && !m.shell_sources.contains_key(path)
+                    && !m.fixtures.contains_key(path))
+                && m.pin_count() <= 512
                 && m.python_paths.iter().all(|p| allowed(p)),
             "invalid input manifest version, paths or limits"
         );
@@ -93,6 +124,45 @@ impl Manifest {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn image_tools_have_distinct_paths_and_share_the_pin_budget() {
+        use serde_json::json;
+        let pin = "a".repeat(64);
+        let mut m = json!({"version":1,"pythonPaths":["tests"],"fixtures":{}});
+        let valid = |m: &serde_json::Value| Manifest::read(m.to_string().as_bytes()).is_ok();
+        for path in ["kit/bin/run", "run.sh", "ops/test_1.sh"] {
+            m["imageTools"] = json!({path:pin});
+            assert!(valid(&m));
+        }
+        for path in [
+            "run",
+            "bin/app.py",
+            ".git/bin/tool",
+            "bin/.run",
+            "../run.sh",
+            "dist/bin/run",
+        ] {
+            m["imageTools"] = json!({path:pin});
+            assert!(!valid(&m));
+        }
+        m["imageTools"] = json!({"bin/run":pin.to_uppercase()});
+        assert!(!valid(&m));
+        m["imageTools"] = json!({});
+        for n in 0..8 {
+            m["imageTools"][format!("bin/tool{n}")] = json!(pin);
+        }
+        assert!(valid(&m));
+        m["imageTools"]["ops.sh"] = json!(pin);
+        assert!(!valid(&m));
+        m["imageTools"] = json!({"bin/run":pin});
+        for n in 0..511 {
+            m["fixtures"][format!("{n}.txt")] = json!(pin);
+        }
+        assert!(valid(&m));
+        m["shellSources"] = json!({"ops.sh":pin});
+        assert!(!valid(&m));
+    }
+
     #[test]
     fn bounded_and_strict() {
         for input in [

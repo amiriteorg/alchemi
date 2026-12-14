@@ -182,7 +182,11 @@ impl Docker {
                 if analyzer(stage)
                     || matches!(
                         stage,
-                        "python" | "python-tests" | "python-api" | "render-html"
+                        "python"
+                            | "python-tests"
+                            | "python-tool-tests"
+                            | "python-api"
+                            | "render-html"
                     )
                 {
                     "--entrypoint=python3"
@@ -221,7 +225,7 @@ impl Docker {
                 process.exit(child.status === 0 ? 0 : 125);"#,
                 include_str!("guest/suite.cjs"),
             ]),
-            "python-tests" => command.args([
+            "python-tests" | "python-tool-tests" => command.args([
                 "-I",
                 "-B",
                 "-c",
@@ -285,8 +289,8 @@ fn input(data: &str, stage: &str) -> Result<(std::fs::File, u64)> {
     let limit = match stage {
         "build" | "typecheck" | "test" => 0,
         name if workspace(name) => 0,
-        "node" | "node-tests" | "python" | "python-tests" | "browser" | "node-api"
-        | "python-api" | "render-browser" => 65536,
+        "node" | "node-tests" | "python" | "python-tests" | "python-tool-tests" | "browser"
+        | "node-api" | "python-api" | "render-browser" => 65536,
         "render-html" => 8 * 1024 * 1024,
         name if analyzer(name) || uses_xcode(name) => 2 * 1024 * 1024,
         _ => bail!("unsupported stage"),
@@ -331,6 +335,8 @@ impl Runner for Docker {
                     || matches!(stage, "render-browser" | "render-html")
                 {
                     60
+                } else if stage == "python-tool-tests" {
+                    36
                 } else {
                     10
                 },
@@ -446,6 +452,7 @@ mod tests {
             "node-tests",
             "python",
             "python-tests",
+            "python-tool-tests",
             "python-api",
             "browser",
             "render-html",
@@ -496,7 +503,10 @@ mod tests {
                 args.iter().any(|a| a.starts_with("--tmpfs=/fixtures:")),
                 stage.starts_with("workspace-")
             );
-            if matches!(stage, "python" | "python-tests" | "python-api") {
+            if matches!(
+                stage,
+                "python" | "python-tests" | "python-tool-tests" | "python-api"
+            ) {
                 let script = args.last().unwrap();
                 assert_eq!(script.matches("def load_project(target):").count(), 1);
                 assert!(!script.contains("# insert trusted imports.py"));

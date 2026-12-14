@@ -456,3 +456,99 @@ fn fixture_probe_rejects_unapproved_overlapping_or_stale_inputs() {
         assert!(!err.contains("unexpected argument"));
     }
 }
+
+fn tool_project() -> (tempfile::TempDir, Value) {
+    let dir = project();
+    let root = dir.path();
+    let source = "#!/bin/sh\necho PRIVATE_TOOL\n";
+    fs::create_dir(root.join("bin")).unwrap();
+    fs::write(root.join("bin/run"), source).unwrap();
+    fs::write(root.join("also.sh"), source).unwrap();
+    fs::write(root.join("bin/plain"), "PRIVATE_no_header").unwrap();
+    fs::write(
+        root.join("test_price.py"),
+        "import unittest\nclass Test(unittest.TestCase):\n    def test_control(self): pass\n",
+    )
+    .unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("run", root.join("bin/link")).unwrap();
+    commit(root);
+    let pin = digest(source);
+    let m = json!({"version":1,"pythonPaths":["src","test_price.py"],"fixtures":{},"imageTools":{"bin/run":pin}});
+    assert!(run(root, &plan(root), &m.to_string(), false, 2).0.is_null());
+    git(
+        root,
+        &[
+            "update-index",
+            "--chmod=+x",
+            "bin/run",
+            "also.sh",
+            "bin/plain",
+        ],
+    );
+    git(
+        root,
+        &[
+            "-c",
+            "user.name=Tests",
+            "-c",
+            "user.email=test@example.invalid",
+            "-c",
+            "commit.gpgSign=false",
+            "commit",
+            "-qm",
+            "mode",
+        ],
+    );
+    (dir, m)
+}
+
+#[test]
+#[ignore = "uses the pinned Python image without tools"]
+fn image_tools_need_both_git_and_image_approval() {
+    let (dir, m) = tool_project();
+    let root = dir.path();
+    let id = plan(root);
+    // Even a test that never calls the missing tool cannot pass.
+    let report = run(root, &id, &m.to_string(), true, 2).0;
+    assert_eq!(report["status"], "unverified");
+    assert_eq!(report["imageTools"], m["imageTools"]);
+    assert!(report["tests"][0]["first"].is_null());
+    assert!(report["tests"][0]["second"].is_null());
+    assert!(report["fixtures"].as_object().unwrap().is_empty());
+}
+
+#[test]
+fn image_tools_reject_unsafe_paths_modes_and_pins() {
+    let (dir, mut m) = tool_project();
+    let root = dir.path();
+    let id = plan(root);
+    let pin = m["imageTools"]["bin/run"].clone();
+    let invalid = |m: &Value| assert!(run(root, &id, &m.to_string(), false, 2).0.is_null());
+    let backend = run_with(
+        root,
+        &id,
+        &m.to_string(),
+        false,
+        2,
+        &["--sandbox-backend", "macos-vm"],
+    );
+    assert!(backend.0.is_null() && backend.1.contains("require Docker"));
+    m["imageTools"] = json!({"bin/link":pin});
+    invalid(&m);
+    for name in [
+        "other",
+        "src/amount.py",
+        "bin/../run",
+        "bin/.hidden",
+        "bin/run",
+    ] {
+        m["imageTools"] = json!({name:digest("stale")});
+        invalid(&m);
+    }
+    m["imageTools"] = json!({"bin/plain":digest("PRIVATE_no_header")});
+    invalid(&m);
+    m["imageTools"] = json!({"also.sh":pin});
+    m["shellSources"] = m["imageTools"].clone();
+    invalid(&m);
+}

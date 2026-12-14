@@ -67,6 +67,11 @@ check-python: build-mcp
 	"$(CARGO)" test --locked -p alchemi-cli --test run_tests --test test_inputs -- --include-ignored --test-threads=1
 	node --test packages/alchemi-mcp/test/python.mjs
 
+.PHONY: check-image-tools
+check-image-tools: build-mcp
+	@test -n "$(ALCHEMI_TOOL_IMAGE)" || { echo "Set ALCHEMI_TOOL_IMAGE to the trusted launcher image ID"; exit 2; }
+	node --test packages/alchemi-mcp/test/image-tools.mjs
+
 .PHONY: check-pytest-asyncio
 check-pytest-asyncio:
 	"$(CARGO)" test --locked -p alchemi-cli --test pytest_asyncio -- --include-ignored

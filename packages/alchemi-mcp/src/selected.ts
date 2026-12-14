@@ -28,9 +28,9 @@ const lines=z.array(z.strictObject({
 const locations=z.strictObject({commit:commitId,lines}).optional();
 export const inputActions = {
   fixture: "Review the data for secrets and verify its SHA-256 before pinning it.",
-  shellSource: "Review the shell source as code before pinning it. Keep guest execution restrictions.",
+  shellSource: "Review the script. Use shellSources for text or imageTools for a matching launcher already in the trusted Docker image.",
   python: "Review the Python paths and import root in the input manifest.",
-  executable: "Check for a trusted tool in the guest image. Keep executable restrictions in place.",
+  executable: "Check for a reviewed shell launcher under bin. Use imageTools only if the trusted Docker image contains an identical copy.",
   unsupported: "Check the prerequisite independently. Keep credentials and unsupported files out of the guest.",
 };
 const visiblePath = path.refine(p=>p.split("/").every(part=>
@@ -57,7 +57,10 @@ const replayScope=z.strictObject({
 const probePins=z.record(visiblePath.refine(p=>Buffer.byteLength(p)<=512 &&
   /\.(txt|json|csv|order|svg|yaml|yml|md|toml|conf)$/.test(p)),hash);
 const transition=z.strictObject({nowPassing:count,nowFailing:count,stillFailing:count}).nullable();
+const imageTools=z.record(visiblePath.refine(p=>Buffer.byteLength(p)<=512 &&
+  /(?:^|\/)(?:bin\/[A-Za-z0-9_-]+|[A-Za-z0-9_-]+\.sh)$/.test(p)),hash).optional();
 const selected = z.strictObject({
+  imageTools,
   fixtureProbe:groupSchema.extend({fixtures:probePins,changes:z.array(transition).min(1).max(64)}).optional(),
   testReplay:replayScope.extend({control:groupSchema.optional(),original:groupSchema.optional()}).optional(),
   version:z.literal(1), headCommit:commitId, snapshotId:hash, selectionId:hash, diagnose:z.literal(true),
@@ -86,7 +89,7 @@ function validFile(f:File, min:number, probing=false) {
 }
 
 function consistentInputs(r:Selected) {
-  const staged=new Set([...r.tests.map(f=>f.test),...Object.keys(r.fixtures),...Object.keys(r.shellSources??{})]);
+  const staged=new Set([...r.tests.map(f=>f.test),...Object.keys(r.fixtures),...Object.keys(r.shellSources??{}),...Object.keys(r.imageTools??{})]);
   return r.tests.every(({diagnostics:d})=>{
     if (!!d.lines!==(!!r.failureLines && d.state==="repeated")) return false;
     if (d.lines) {
@@ -125,7 +128,7 @@ function probeVerdict(r:Selected) {
   const probe=r.fixtureProbe!;
   const pins=Object.keys(probe.fixtures);
   if (!r.pythonPaths || r.testReplay || !pins.length || pins.length>32 ||
-      pins.length+Object.keys(r.fixtures).length+Object.keys(r.shellSources??{}).length>512 ||
+      pins.length+Object.keys(r.fixtures).length+Object.keys(r.shellSources??{}).length+Object.keys(r.imageTools??{}).length>512 ||
       pins.some(p=>Object.hasOwn(r.fixtures,p)) || probe.selectionId===r.selectionId ||
       probe.tests.length!==r.tests.length || probe.changes.length!==r.tests.length ||
       !consistentInputs({...r,fixtures:{...r.fixtures,...probe.fixtures},tests:probe.tests}))
@@ -187,13 +190,16 @@ export function parseSelected(data:unknown,approved?:Selected) {
   const r = selected.parse(data);
   planInput.parse({paths:r.tests.map(f=>f.test)});
   const scripts=Object.keys(r.shellSources??{});
+  const tools=Object.keys(r.imageTools??{});
   if (approved && r.fixtureProbe) throw Error("Cannot combine fixture and original test comparisons");
   const overall=r.fixtureProbe ? probeVerdict(r) : replayVerdict(r,approved);
   if (overall!==r.status || !consistentInputs(r) || !r.tests.every(f=>validFile(f,r.minTests,!!r.fixtureProbe)) ||
       (r.pytestAsyncio && r.framework!=="pytest") ||
+      (r.imageTools && (r.tests.length>4 || r.backend!=="docker" || !r.pythonPaths || !tools.length || tools.length>8 ||
+        tools.some(p=>scripts.includes(p) || Object.hasOwn(r.fixtures,p)))) ||
       (r.shellSources && (!r.pythonPaths || !scripts.length || scripts.length>32)) ||
       Object.keys(r.fixtures).some(p=>p.endsWith(".sh")) ||
-      Object.keys(r.fixtures).length+scripts.length>(r.pythonPaths ? 512 : 32) ||
+      Object.keys(r.fixtures).length+scripts.length+tools.length>(r.pythonPaths ? 512 : 32) ||
       (r.pythonPaths && new Set(r.pythonPaths).size!==r.pythonPaths.length)) throw Error("Invalid test evidence");
   return r;
 }
@@ -218,11 +224,12 @@ export function replaySelected(root:string, r:Selected, head:string, snapshot:st
   let stdin;
   if (r.pythonPaths) {
     args.push("--input-manifest");
-    stdin=JSON.stringify({version:1,pythonPaths:r.pythonPaths,fixtures:r.fixtures,shellSources:r.shellSources});
+    stdin=JSON.stringify({version:1,pythonPaths:r.pythonPaths,fixtures:r.fixtures,shellSources:r.shellSources,imageTools:r.imageTools});
   } else {
     for (const [file,pin] of Object.entries(r.fixtures)) args.push("--fixture="+file+"="+pin);
   }
-  return {args,stdin,timeout:60_000+(originals?90_000:r.fixtureProbe?60_000:30_000)*r.tests.length,allowReport:true};
+  const perFile = r.imageTools ? 90_000 : 30_000;
+  return {args,stdin,timeout:60_000+(originals?3:r.fixtureProbe?2:1)*perFile*r.tests.length,allowReport:true};
 }
 
 export function checkedReplay(data:unknown,code:number,base:Selected,head:string,snapshot:string,test?:string,originals=false) {
@@ -252,6 +259,7 @@ function repeatedCounts(group?:z.infer<typeof groupSchema>) {
     passed:collected-failed-skipped};
 }
 export const selectedSummary=z.strictObject({
+  imageTools,
   fixtureProbe:z.strictObject({fixtures:probePins,baselineStatus:status,expanded:totals}).optional(),
   testReplay:replayScope.extend({
     currentStatus:status,control:totals.optional(),original:totals.optional(),
@@ -288,8 +296,10 @@ export function summarizeSelected(r:Selected, digest:string, candidate:string|nu
     let change=compare(f,base?.tests.find(old=>old.test===test));
     const next:string[]=[];
     if (change==="collectionChanged") next.push("Review changed test identities before comparing outcomes.");
-    if (!observation) next.push("Recheck collection and guest availability in fresh isolated runs.");
-    else {
+    if (!observation) {
+      next.push("Recheck collection and guest availability in fresh isolated runs.");
+      if (r.imageTools) next.push("Check every imageTools digest against the committed launcher and the root-owned executable under /opt/alchemi/tools in the pinned image.");
+    } else {
       observedFiles++;
       collected+=observation.collected;
       failed+=observation.failed;
@@ -340,6 +350,7 @@ export function summarizeSelected(r:Selected, digest:string, candidate:string|nu
     baseCommit:r.testReplay.baseCommit,baseSnapshotId:r.testReplay.baseSnapshotId,files:r.testReplay.files,
   });
   return selectedSummary.parse({
+    ...(r.imageTools && {imageTools:r.imageTools}),
     ...(r.fixtureProbe && {fixtureProbe:{fixtures:r.fixtureProbe.fixtures,baselineStatus:aggregate(r.tests),
       expanded:repeatedCounts(r.fixtureProbe)}}),
     ...(scope && {testReplay:{...scope,currentStatus:aggregate(r.tests),

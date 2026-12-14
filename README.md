@@ -1280,6 +1280,40 @@ so review them as code. Direct execution may fail. Keep the sandbox
 restrictions in place. The [same pins](docs/decisions/0098-selected-helper-sources.md)
 apply to agent rechecks.
 
+#### Test a command supplied by a trusted image
+
+Some test suites invoke a repository launcher directly. When a missing
+command blocks a selected Python suite, review its committed bytes and its
+invoked code. If you have an independently trusted copy, add it to your
+offline Docker image at `/opt/alchemi/tools/<sha256>`. Make it a regular
+root-owned file with mode `0555`. Pin that image's immutable ID. Keep the
+image free of secrets. All code in that guest can see the image contents.
+
+Add `imageTools` to the external manifest. This example matches the
+Invincible launcher in this checkout at the time of writing.
+
+```json
+{
+  "version": 1,
+  "pythonPaths": ["kit/lib", "kit/tests"],
+  "fixtures": {},
+  "imageTools": {
+    "kit/bin/eng": "1a2319af8fa9c43ddcecdb6a75b21ed793e2337824df59c850611962f5fef709"
+  }
+}
+```
+
+Use the same `run-tests --head … --input-manifest` workflow. Alchemi
+checks the executable Git blob against your pin. The guest compares the
+image file byte for byte before linking it at the requested path. Missing
+or different tools cannot pass. Ordinary `shellSources` remain plain text.
+The link can affect tools that resolve their own real path. Repeat without
+the pin in the same image to measure the effect on test results.
+
+This mode supports up to eight shell launchers and four selected test
+files on Docker. See [the image recipe and limits](docs/decisions/0106-image-tools.md).
+MCP and scheduled runs reuse the same approvals.
+
 ### Give agents a test report
 
 Generate a report with `run-tests --head "$head" --diagnose` and your
