@@ -495,6 +495,58 @@ as `--inbox`, `shop.json` as `--inbox-tests` and `OWNER/shop` as
 `alchemi_inbox` to compare local work. The standalone reader adds the
 full file view and checks the [handoff metadata](docs/decisions/0129-project-handoffs.md).
 
+##### Run approved Python tests alongside contracts
+
+An example can pass while a project's own tests fail. To run both,
+install the locked MCP dependencies and run `make build-mcp` on the
+operator host. Start with a [reviewed Python test report](#give-agents-a-test-report)
+from a committed snapshot, generated with Docker and `--diagnose`.
+Use an ordinary run without a fixture experiment or original replay.
+Review its test list, inputs, dependencies and image. Keep the report
+private, outside the project, owned by the operator and mode 0600.
+
+Add a `selection` object to each participating project in the batch
+plan. Keep the existing contract and image fields. The Python image
+must match the report and may differ from the contract image.
+
+```json
+{
+  "selection": {
+    "report": "/private/approved/shop-python.json",
+    "sha256": "REVIEWED_REPORT_SHA256",
+    "image": "sha256:REVIEWED_PYTHON_IMAGE_ID"
+  }
+}
+```
+
+Review and pin the updated plan separately. Add `--py-suites` to the
+batch command. At least one project must have a selection. The job
+rejects plans containing selections when the flag is absent. Add
+`--handoffs` to include the scoped results in agent copies.
+
+The operator can read all outcomes together with
+
+```sh
+reports=$(cd -P /private/batch/latest && pwd -P) || exit 2
+tools/alchemi-inbox --queue --directory "$reports" \
+  --heads "$reports/metadata/heads.json" --tests --py-suites
+```
+
+The updated `--handoff` reader detects the suite automatically. Existing
+contract counts exclude the Python suite. Read `selected.behavior` and
+the current counts separately. If the project changed its tests, check
+`selected.original` for the approved assertions on the proposed code.
+The runner counts each repeated case once. Changed collections, skips
+and incomplete runs cannot earn a pass. A repeated original failure can
+still fail a run where the edited tests pass. Review changed fixture
+pins privately and approve new inputs only after inspecting them.
+
+For detailed file and failure locations, use the [scheduled selection
+MCP setup](#schedule-selected-python-tests) with `selected/NAME.json` as
+`--inbox-selected` and the separately approved report and digest. Keep
+the Docker socket on the operator host. See [ADR 0130](docs/decisions/0130-batch-python-suites.md)
+for exit codes, rollback and privacy.
+
 ##### Rank findings by file
 
 A short brief can miss repeated problems in one module. Add

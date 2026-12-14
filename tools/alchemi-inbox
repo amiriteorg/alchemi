@@ -696,6 +696,92 @@ def file_review(options, hashes, row, brief, receipt):
     return summary, next((t for _, _, t in ranked if t), None)
 
 
+def repeated_counts(tests, minimum):
+    # Count a test once, only when both guest observations agreed.
+    counts = dict(observedFiles=0, collected=0, failed=0, skipped=0)
+    for test in tests:
+        state = test["diagnostics"]["state"]
+        if state in ("changed", "incomplete") and test["status"] == "unverified":
+            continue
+        trial = test["first"]
+        if (state != "repeated" or not trial or trial != test["second"]
+                or any(type(trial[k]) is not int or not 0 <= trial[k] <= 1000000
+                       for k in ("collected", "failed", "skipped"))
+                or trial["failed"] + trial["skipped"] > trial["collected"]):
+            raise ValueError("Inconsistent Python observations")
+        incomplete = trial["collected"] < minimum or trial["skipped"]
+        expected = "unverified" if incomplete else "failed" if trial["failed"] else "passed"
+        if test["status"] != expected:
+            raise ValueError("Inconsistent file status")
+        counts["observedFiles"] += 1
+        for key in ("collected", "failed", "skipped"):
+            counts[key] += trial[key]
+    counts["passed"] = counts["collected"] - counts["failed"] - counts["skipped"]
+    return counts
+
+
+def selected_tests(options, row, now):
+    # The operator verified both Git snapshots against the private approval.
+    # This offline projection validates the receipt binding, never executes it.
+    info = options.summary
+    entry, = [e for e in info["repositories"] if e["repository"] == row["repository"] or e["id"] == row["id"]]
+    if not positive(entry["id"]) or any(entry[k] != row[k] for k in ("repository", "head", "id")):
+        raise ValueError("Different project")
+    if "selection" not in entry:
+        return None
+    pin = entry["selection"]
+    if "inputChanges" in pin:
+        drift = pin["inputChanges"]
+        if (set(pin) != {"behavior", "inputChanges"} or pin["behavior"] != "unverified"
+                or set(drift) != {"changed", "total", "baselineCommit"}
+                or not positive(drift["changed"]) or not positive(drift["total"])
+                or not drift["changed"] <= drift["total"] <= 512
+                or not re.fullmatch(COMMIT, drift["baselineCommit"]) or drift["baselineCommit"] == row["head"]
+                or timestamp(info["generatedAt"], now) < timestamp(row["review"]["generatedAt"], now)):
+            raise ValueError("Invalid input changes")
+        return {"behavior": "unverified", "inputChanges": drift}
+    name = row["repository"].split("/")[1]
+    raw = read_export(options.directory / "selected" / (name + ".json"), 2 * 1024 * 1024)
+    if sha256(raw).hexdigest() != pin["receiptSha256"]:
+        raise ValueError("Different selection")
+    record = json.loads(raw, object_pairs_hook=unique_fields)
+    report = record["report"]
+    tests, replay = report["tests"], report["testReplay"]
+    behavior = record["behavior"]
+    times = [timestamp(record[k], now) for k in ("briefAt", "reviewedAt", "generatedAt")]
+    if (record["kind"] != "selection" or type(record["version"]) is not int or record["version"] != 1
+            or type(record["code"]) is not int or record["code"] != {"passed": 0, "failed": 1, "unverified": 2}[report["status"]]
+            or not positive(report["minTests"]) or report["minTests"] > 1000000
+            or record["replayOriginal"] is not True or "pull" in record or "base" in record
+            or not positive(record["id"]) or any(record[k] != row[k] for k in ("repository", "head", "id"))
+            or record["briefAt"] != row["review"]["generatedAt"] or times != sorted(times)
+            or times[-1] > timestamp(info["generatedAt"], now)
+            or not re.fullmatch(r"[a-f0-9]{64}", pin["approvalSha256"])
+            or record["approvalSha256"] != pin["approvalSha256"] or behavior != pin["behavior"]
+            or behavior not in ("passed", "failed", "unverified") or report["headCommit"] != row["head"]
+            or report["backend"] != "docker" or not re.fullmatch(COMMIT, replay["baseCommit"])
+            or not positive(pin["files"]) or not isinstance(tests, list) or not 1 <= len(tests) == pin["files"] <= 64
+            or type(pin["changedTestFiles"]) is not int or not isinstance(record["changedTests"], list)
+            or not 0 <= pin["changedTestFiles"] == len(record["changedTests"]) <= len(tests)
+            or not isinstance(replay["files"], list) or bool(replay["files"]) != ("original" in replay)):
+        raise ValueError("Inconsistent selection")
+    result = dict(behavior=behavior, files=len(tests), baselineCommit=replay["baseCommit"],
+                  changedTestFiles=pin["changedTestFiles"], **repeated_counts(tests, report["minTests"]))
+    if "original" in replay:
+        original = replay["original"]["tests"]
+        if [t["test"] for t in original] != [t["test"] for t in tests]:
+            raise ValueError("Unexpected original tests")
+        result["original"] = repeated_counts(original, report["minTests"])
+    if behavior == "passed" and (report["status"] != "passed" or replay["files"] or record["changedTests"]
+                                 or result["failed"] or result["skipped"] or not result["collected"]
+                                 or result["observedFiles"] != len(tests) or any(t["status"] != "passed" for t in tests)):
+        raise ValueError("Incomplete suite")
+    if behavior == "failed" and (report["status"] != "failed" or not (
+            result["failed"] or result.get("original", {}).get("failed"))):
+        raise ValueError("Missing failure")
+    return result
+
+
 def queue_action(row):
     tests, review = row.get("tests", {}), row.get("review", {})
     task = review.get("task")
@@ -704,12 +790,23 @@ def queue_action(row):
             "Provision the missing tools in the offline image and repeat both attempts."
             if tests["missingTools"] else
             "Reproduce the failed checks in isolation. Keep the approved expectations fixed.")
+    selected = row.get("selected", {})
+    if selected.get("behavior") == "failed":
+        if selected.get("original", {}).get("failed"):
+            return 0, "selected-failure", "Reproduce the original failing assertions before accepting changes to the tests."
+        return 0, "selected-failure", "Inspect the failing Python files in alchemi_inbox and rerun them in isolation."
     if review.get("blockers") or review.get("comparison") == "blocked":
         return 1, "blocker", (task["suggestion"] if task and task["priority"] == "blocker"
                               else "Inspect the full review for blockers before editing.")
     if not review:
         return 2, "refresh-review", "Confirm the current branch tip and run a fresh static review."
     if row["warnings"]:
+        if "inputChanges" in selected:
+            return 2, "selection-inputs", "Review the changed Python suite inputs privately before approving new pins."
+        if "selection-unverified" in row["warnings"]:
+            return 2, "check-selection", "Check Python failures, skips, collection and changed test inputs against the approved run."
+        if "selection-unavailable" in row["warnings"]:
+            return 2, "refresh-selection", "Repeat the approved Python selection for the same scan and commit."
         if "python-hints-unavailable" in row["warnings"]:
             return 2, "refresh-python-hints", "Request embedded Python hints from the same batch as the file review."
         if "file-review-unavailable" in row["warnings"]:
@@ -760,6 +857,15 @@ def queue_row(project, pin, brief, receipt, hashes, options, now):
                 row["review"]["task"] = task
         except READ_ERRORS:
             warnings.append("file-review-unavailable")
+    if options.py_suites and "review" in row:
+        try:
+            selected = selected_tests(options, row, now)
+            if selected:
+                row["selected"] = selected
+                if selected["behavior"] == "unverified":
+                    warnings.append("selection-unverified")
+        except READ_ERRORS:
+            warnings.append("selection-unavailable")
     rank, reason, suggestion = queue_action(row)
     row["action"] = {"reason": reason, "suggestion": suggestion} if reason else None
     return rank, project, row
@@ -778,7 +884,7 @@ def handoff(a):
         root = Path(git("rev-parse", "--show-toplevel")).resolve(strict=True)
         if not a.handoff.is_absolute() or a.directory == root or root in a.directory.parents:
             raise ValueError("Expected external handoff")
-        for folder in ("metadata", "agents", "files", "hints"):
+        for folder in ("metadata", "agents", "files", "hints", "selected"):
             if (a.directory / folder).is_symlink():
                 raise ValueError("Unexpected link")
         a.heads = a.directory / "metadata/heads.json"
@@ -788,8 +894,9 @@ def handoff(a):
         timestamp(summary["generatedAt"], datetime.now(timezone.utc))
         entry, = summary["repositories"]
         fields = {"version", "scope", "generatedAt", "embeddedPython", "digests", "repositories", "exitCode"}
-        failed = entry["behavior"] == "failed" or entry.get("verdict") == "blocked"
-        status = 2 if "reason" in entry else int(failed)
+        suite = entry["selection"]["behavior"] if "selection" in entry else None
+        failed = entry["behavior"] == "failed" or entry.get("verdict") == "blocked" or suite == "failed"
+        status = 2 if "reason" in entry or suite == "unverified" else int(failed)
         if (not pin or set(summary) != fields
                 or type(summary["version"]) is not int or summary["version"] != 1
                 or summary["scope"] != "handoff" or type(summary["embeddedPython"]) is not bool
@@ -802,6 +909,7 @@ def handoff(a):
             raise ValueError("Mismatched project")
         check_checkout(project, pin["head"])
         a.summary = summary
+        a.py_suites = "selection" in entry
         a.tests = a.file_review = True
         a.embedded_python = summary["embeddedPython"]
         batch = collect(a, project, pin)
@@ -819,6 +927,22 @@ def queue(a):
         pins = queue_targets(a)
     except READ_ERRORS:
         sys.exit("Invalid queue selection. Check repository names and pins.")
+    if a.py_suites:
+        try:
+            a.directory = a.directory.resolve(strict=True)
+            raw = read_export(a.directory / "metadata/summary.json", 65536)
+            summary = json.loads(raw, object_pairs_hook=unique_fields)
+            entries = summary["repositories"]
+            if (type(summary["version"]) is not int or summary["version"] != 1
+                    or not isinstance(entries, list) or len(entries) != len(pins)
+                    or {e["repository"] for e in entries} != {name for name, _ in pins}
+                    or not any("selection" in e for e in entries)
+                    or (a.directory / "selected").is_symlink()):
+                raise ValueError("Missing suite scope")
+            a.summary = summary
+        except READ_ERRORS:
+            # Keep independent review and contract failures visible.
+            a.summary = None
     with ThreadPoolExecutor(max_workers=4) as pool:
         jobs = [pool.submit(collect, a, name, pin) for name, pin in pins]
         batches = [job.result() for job in jobs]
@@ -829,7 +953,7 @@ def queue(a):
 
 def print_queue(a, rows, now):
     incomplete = any(r["warnings"] for r in rows)
-    failed = any(r.get("tests", {}).get("failed") for r in rows)
+    failed = any(r.get("tests", {}).get("failed") or r.get("selected", {}).get("behavior") == "failed" for r in rows)
     code = 2 if incomplete else 3 if failed else 0
     if a.json:
         source = {"source": "github" if a.github else "heads"}
@@ -853,6 +977,16 @@ def print_queue(a, rows, now):
             print(" · ".join(summary))
             if action:
                 print("  " + action["reason"] + " · " + action["suggestion"])
+            if "inputChanges" in row.get("selected", {}):
+                drift = row["selected"]["inputChanges"]
+                print(f"  Python suite unverified · {drift['changed']} of {drift['total']} pinned inputs changed")
+            elif "selected" in row:
+                suite = row["selected"]
+                print(f"  Selected Python tests · {suite['behavior']} · {suite['changedTestFiles']} changed test files")
+                for label, counts in [("Current", suite), ("Original assertions", suite.get("original"))]:
+                    if counts:
+                        print(f"    {label} · {counts['observedFiles']}/{suite['files']} files repeated · "
+                              f"{counts['passed']} passed · {counts['failed']} failed · {counts['skipped']} skipped")
             if "workspaceDrift" in row:
                 drift = row["workspaceDrift"]
                 print(f"  {drift['changed']} of {drift['total']} workspace inputs changed")
@@ -902,6 +1036,7 @@ def main():
     parser.add_argument("--queue", action="store_true", help="Rank default-branch reports for one owner")
     parser.add_argument("--file-review", action="store_true", help="Rank files from the local contract batch")
     parser.add_argument("--embedded-python", action="store_true", help="Include static Python subprocess imports")
+    parser.add_argument("--py-suites", action="store_true", help="Read separately approved Python suite receipts")
     parser.add_argument("--all-files", action="store_true", help="Show every ranked file instead of the first five")
     source = parser.add_mutually_exclusive_group()
     source.add_argument("--github", action="store_true", help="Look up public GitHub default branches")
@@ -918,6 +1053,8 @@ def main():
     group.add_argument("--directory", type=Path, help="Owner report directory or exported copy")
     group.add_argument("--handoff", type=Path, help="Read one external batch export matching this checkout")
     a = parser.parse_args()
+    if a.py_suites and not (a.queue and a.tests and a.heads and a.directory):
+        parser.error("--py-suites requires --queue --tests --directory and --heads")
     if a.handoff:
         if (a.queue or a.repo or a.github or a.heads or a.file_review or a.embedded_python
                 or a.pr or a.tests or a.render or a.target is not None or a.compare_sha256 is not None):
