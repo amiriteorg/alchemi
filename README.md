@@ -488,6 +488,38 @@ were withheld. `omittedFiles` counts groups beyond the display limit.
 A missing or inconsistent file export leaves independent results
 visible and makes the queue incomplete. See [ADR 0126](docs/decisions/0126-file-review.md).
 
+##### Include Python test hints in the batch
+
+Add `--embedded-python` alongside `--file-review` on both the operator
+batch command and the inbox reader. The static inventory looks for
+[imports in Python subprocess scripts](#find-embedded-python-tests) once
+per repository, using the same snapshot as the review. No extra fetch,
+checkout or test run is needed. Agents can read the results offline.
+
+```sh
+reports=$(cd -P /private/batch/latest && pwd -P) || exit 2
+tools/alchemi-inbox --queue --directory "$reports" \
+  --heads "$reports/metadata/heads.json" --tests --file-review --embedded-python
+```
+
+For each matching file, inspect the test at the listed call, launch
+and import lines. Look for an assertion that exercises the relevant
+behavior before adding a new test. An empty set leaves coverage unknown.
+
+Use `--all-files --json` for every module. The `fileReview.embeddedPython`
+summary counts modules searched, modules matched and total import sites.
+A site's count is per module, so one import line can contribute to
+several modules. Each module has its own `total`, `truncated` and up to
+50 sites. Include `hints/NAME.json` with that project's private handoff.
+Missing or inconsistent hints cause exit 2 when requested. Valid
+findings and contract results remain visible.
+
+To request just the static artifact locally, use
+`alchemi ci . --nightly --head HEAD --output /private/new-run --embedded-python`.
+Check `python-hints.json` for `unavailable` before using its `modules`.
+The normal CI verdict and exit code still describe the review.
+See [ADR 0128](docs/decisions/0128-batch-test-hints.md).
+
 #### Schedule Node command tests
 
 For [Python generators](#verify-generated-files), substitute a v2 contract and a pinned Python image in the steps below.

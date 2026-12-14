@@ -23,6 +23,9 @@ pub struct Args {
     /// Full inventory of the head commit, including existing findings.
     #[arg(long)]
     nightly: bool,
+    /// Write separate static Python subprocess hints for missing test imports.
+    #[arg(long, requires = "nightly", conflicts_with_all = ["spec","base"])]
+    embedded_python: bool,
     /// Trusted JSON file pins for nightly npm checks in a preprovisioned image.
     #[arg(long, requires_all = ["nightly", "spec"])]
     workspace: Option<PathBuf>,
@@ -209,7 +212,7 @@ pub fn run(args: Args) -> Result<ExitCode> {
         .map(|dir| super::quarantine::Gate::open(&args.path, dir, &output))
         .transpose()?;
     let root = args.path.clone();
-    let (report, code) = super::evaluate(
+    let (report, code, inputs) = super::evaluate(
         super::Args {
             path: args.path,
             base: args.base.unwrap_or_else(|| args.head.clone()),
@@ -245,6 +248,13 @@ pub fn run(args: Args) -> Result<ExitCode> {
         writeln!(summary, "\nCI run ID (SHA-256 of review.json) · `{run}`")?;
     }
     let mut files = vec![];
+    if args.embedded_python {
+        // This supplemental search must not invalidate independent CI evidence.
+        let hints = super::trace::inventory(&inputs, &report).unwrap_or_else(|_| {
+            br#"{"version":1,"behavior":"unverified","unavailable":true}"#.to_vec()
+        });
+        files.push(("python-hints.json", hints));
+    }
     let mut exit = code;
     if let Some(gate) = gate {
         let (decision, result) = gate.decision(&root, code)?;

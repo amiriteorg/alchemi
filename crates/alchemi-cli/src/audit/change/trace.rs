@@ -9,7 +9,7 @@ use alchemi_core::{
 use alchemi_graph::{Files, build, imports, link_with_build, trace};
 use anyhow::{Context, Result, ensure};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     io::{self, Write},
     path::{Path, PathBuf},
     process::ExitCode,
@@ -211,11 +211,25 @@ fn embedded<'a>(
     focus: &str,
     selected: Option<&str>,
 ) -> Result<EmbeddedPython<'a>> {
+    let mut modules = embedded_many(input, build, BTreeSet::from([focus]), selected)?;
+    modules.remove(focus).context("missing trace focus")
+}
+
+// Resolve each script once, including imports that name several requested files.
+fn embedded_many<'a, 'f>(
+    input: &'a super::Files,
+    build: &build::Build,
+    focuses: BTreeSet<&'f str>,
+    selected: Option<&str>,
+) -> Result<BTreeMap<&'f str, EmbeddedPython<'a>>> {
+    let mut modules: BTreeMap<_, _> = focuses.into_iter().map(|f| (f, BTreeSet::new())).collect();
+    if modules.is_empty() {
+        return Ok(BTreeMap::new());
+    }
     let known = input.keys().cloned().collect();
-    let mut sites = BTreeSet::new();
     let mut count = 0;
     for (test, text) in input {
-        if test == focus
+        if (modules.len() == 1 && modules.contains_key(test.as_str()))
             || !test.ends_with(".py")
             || !trace::candidate(test)
             || selected.is_some_and(|p| p != test)
@@ -225,8 +239,10 @@ fn embedded<'a>(
         for hint in alchemi_adapters::python::embedded::extract(text)? {
             count += 1;
             ensure!(count <= 500_000, "too many embedded imports");
-            if trace::embedded_target(build, &known, test, &hint.directory, &hint.module).as_deref()
-                == Some(focus)
+            if let Some(target) =
+                trace::embedded_target(build, &known, test, &hint.directory, &hint.module)
+                && target != *test
+                && let Some(sites) = modules.get_mut(target.as_str())
             {
                 sites.insert(EmbeddedSite {
                     test,
@@ -237,9 +253,43 @@ fn embedded<'a>(
             }
         }
     }
-    Ok(EmbeddedPython {
-        total: sites.len(),
-        truncated: sites.len() > 50,
-        sites: sites.into_iter().take(50).collect(),
-    })
+    Ok(modules
+        .into_iter()
+        .map(|(focus, sites)| {
+            (
+                focus,
+                EmbeddedPython {
+                    total: sites.len(),
+                    truncated: sites.len() > 50,
+                    sites: sites.into_iter().take(50).collect(),
+                },
+            )
+        })
+        .collect())
+}
+
+pub(super) fn inventory(input: &super::Files, report: &super::Report) -> Result<Vec<u8>> {
+    ensure!(report.unparsed.is_empty(), "incomplete inventory");
+    let focuses: BTreeSet<_> = report
+        .findings
+        .iter()
+        .filter(|f| f.rule == "testing.no-import" && f.file.ends_with(".py"))
+        .map(|f| f.file.as_str())
+        .collect();
+    ensure!(focuses.len() <= 10_000, "too many trace targets");
+    let build = build::Build::for_contract(input, None);
+    let modules = embedded_many(input, &build, focuses, None)?;
+    let data = alchemi_core::trace::EmbeddedInventory {
+        version: 1,
+        head_commit: report
+            .head_commit
+            .as_deref()
+            .context("missing nightly commit")?,
+        snapshot_id: &report.snapshot_id,
+        behavior: Status::Unverified,
+        modules,
+    };
+    let mut out = io::Cursor::new(vec![0u8; 2 * 1024 * 1024].into_boxed_slice());
+    serde_json::to_writer(&mut out, &data)?;
+    Ok(out.get_ref()[..out.position() as usize].to_vec())
 }

@@ -10,6 +10,10 @@ MIT OR Apache-2.0. Reviewers, work tracker, supported platform matrix and privac
 ## Repository map and invariants
 
 - `crates/alchemi-core` owns the report types, fingerprinting and configuration.
+- [ADR 0128](docs/decisions/0128-batch-test-hints.md) covers nightly
+  Python hints and private batch exports. Run the 0127 and 0050 suites.
+  Preserve CI artifacts and independent contract evidence. Require one
+  result per flagged Python module, including empty results.
 - [ADR 0127](docs/decisions/0127-embedded-python.md) covers opt-in Python
   subprocess hints. Run the 0086 and 0067 suites plus `make check-python`.
   Keep these hints out of dependency edges, plans and execution evidence.

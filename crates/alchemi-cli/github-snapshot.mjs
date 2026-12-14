@@ -25,10 +25,12 @@ export function run(command, args, settings, timeout, stdout="ignore") {
   });
 }
 
-export async function inspect({repository, head, base, output, runtime, render, selected, env}, execute = run) {
+export async function inspect({repository, head, base, output, runtime, render, selected, embeddedPython, env}, execute = run) {
   const commit = id => typeof id==="string" && /^(?!0{40}$)[a-f0-9]{40}$/.test(id);
   if (!/^[a-z0-9-]+\/[a-z0-9_.-]+$/i.test(repository) || /^\.+$/.test(repository.split("/")[1]) ||
       !commit(head) || (base!==undefined && !commit(base))) throw Error("Invalid snapshot");
+  if (embeddedPython && (embeddedPython!==true || base || runtime || render || selected))
+    throw Error("Embedded hints require a static nightly inventory");
   if (selected && (typeof selected!=="function" || !base || render || runtime || env.ALCHEMI_GITHUB_TOKEN))
     throw Error("Invalid selection scope");
   if (render && (!base || runtime || env.ALCHEMI_GITHUB_TOKEN)) throw Error("Invalid render scope");
@@ -65,6 +67,7 @@ export async function inspect({repository, head, base, output, runtime, render, 
     }
     const review = async (scope,dir) => {
       const args = ["ci", cwd, ...scope, "--head", head, "--output", dir];
+      if (embeddedPython) args.push("--embedded-python");
       if (runtime) args.push("--spec", runtime.spec, "--sandbox-image", runtime.image,
         "--docker-socket", runtime.socket);
       if (runtime?.workspace) {

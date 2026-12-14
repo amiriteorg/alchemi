@@ -512,6 +512,45 @@ def read_export(path, limit):
     return raw
 
 
+def python_hints(directory, name, project, tasks):
+    raw = read_export(directory / "hints" / (name + ".json"), 2 * 1024 * 1024)
+    if "reason" in project or sha256(raw).hexdigest() != project["pythonHintsSha256"]:
+        raise ValueError("Missing or inconsistent Python hints")
+    record = json.loads(raw, object_pairs_hook=unique_fields)
+    fields = {"version", "repository", "id", "headCommit", "behavior", "snapshotId", "filesSha256", "modules"}
+    if (set(record) != fields or type(record["version"]) is not int or record["version"] != 1
+            or record["behavior"] != "unverified" or not positive(record["id"])
+            or any(record[k] != project[k] for k in ("repository", "id", "filesSha256"))
+            or record["headCommit"] != project["head"] or record["snapshotId"] != project["pythonSnapshotId"]
+            or not re.fullmatch(r"[a-f0-9]{64}", record["snapshotId"])):
+        raise ValueError("Mismatched Python hints")
+    focuses = {t["file"] for t in tasks if t["rule"] == "testing.no-import"
+               and t["file"] and t["file"].endswith(".py")}
+    modules = record["modules"]
+    if not isinstance(modules, dict) or modules.keys() != focuses:
+        raise ValueError("Unexpected Python modules")
+    total = 0
+    for focus, group in modules.items():
+        count, sites = group["total"], group["sites"]
+        if (set(group) != {"total", "sites", "truncated"} or type(count) is not int or count < 0
+                or group["truncated"] is not (count > 50) or not isinstance(sites, list)
+                or len(sites) != min(50, count) or total + count > 500000):
+            raise ValueError("Inconsistent Python hint count")
+        total += count
+        previous = None
+        for site in sites:
+            test = site["test"]
+            lines = (site["callLine"], site["launchLine"], site["importLine"])
+            key = (test, *lines)
+            if (set(site) != {"test", "callLine", "launchLine", "importLine"}
+                    or not valid_file(test) or not test.endswith(".py") or test == focus
+                    or not all(positive(n) for n in lines) or lines[2] <= lines[0]
+                    or (previous and previous >= key)):
+                raise ValueError("Invalid Python test location")
+            previous = key
+    return modules
+
+
 def file_review(options, hashes, row, brief, receipt):
     raw = read_export(options.directory / "metadata/summary.json", 65536)
     summary = json.loads(raw, object_pairs_hook=unique_fields)
@@ -522,7 +561,8 @@ def file_review(options, hashes, row, brief, receipt):
                 if p["id"] == row["id"] or p["repository"] == row["repository"]]
     name = row["repository"].split("/")[1]
     raw = read_export(options.directory / "files" / (name + ".json"), 2 * 1024 * 1024)
-    if ("reason" in project or project["filesSha256"] != sha256(raw).hexdigest()
+    if (("reason" in project and project["reason"] != "python-hints-unavailable")
+            or project["filesSha256"] != sha256(raw).hexdigest()
             or any(type(project[k]) is not type(receipt[k]) or project[k] != receipt[k]
                    for k in ("repository", "id", "head", "behavior", "total", "failed"))):
         raise ValueError("Mismatched batch receipt")
@@ -549,6 +589,13 @@ def file_review(options, hashes, row, brief, receipt):
     locations = {tuple(t[k] for k in keys) for t in tasks}
     if any(tuple(t[k] for k in keys) not in locations for t in brief["tasks"]):
         raise ValueError("Unrelated task")
+
+    python = None
+    if options.embedded_python:
+        try:
+            python = python_hints(options.directory, name, project, tasks)
+        except READ_ERRORS:
+            row["warnings"].append("python-hints-unavailable")
 
     # Group by exact file. A missing path cannot connect two findings.
     groups, examples, seen = {}, {}, set()
@@ -577,6 +624,7 @@ def file_review(options, hashes, row, brief, receipt):
     hints = handlers = matched = 0
     for file, items in groups.items():
         by_rule = {}
+        embedded = python.get(file) if python else None
         counts = examples.get(file, {"passed": 0, "failed": 0})
         gap = any(t["rule"] == "testing.no-import" for t in items)
         catches = sum(t["rule"] == "quality.empty-catch" for t in items)
@@ -585,7 +633,13 @@ def file_review(options, hashes, row, brief, receipt):
                 task["suggestion"] = "Direct examples passed. Check for external test harnesses and remaining gaps."
                 task["verify"] = "Exercise a distinct boundary or failure. Passing examples do not establish branch coverage."
             if task["rule"] == "testing.no-import" and file.endswith(".py"):
-                task["suggestion"] += " Try alchemi_trace_tests with embeddedPython enabled to locate subprocess imports."
+                if embedded is None:
+                    task["suggestion"] += " Try alchemi_trace_tests with embeddedPython enabled to locate subprocess imports."
+                elif embedded["total"]:
+                    task["suggestion"] = "Inspect the embedded imports and nearby assertions before adding tests."
+                    task["verify"] = "Run the relevant harness in isolation. An import alone cannot prove coverage."
+                else:
+                    task["suggestion"] += " No matching subprocess import was found."
             if task["rule"] == "quality.empty-catch" and gap:
                 task["suggestion"] = "Check for an intended fallback and tests in external harnesses before editing."
                 task["verify"] = "Trigger the failure. Assert the fallback and confirm unexpected errors remain visible."
@@ -610,6 +664,8 @@ def file_review(options, hashes, row, brief, receipt):
         else:
             tier = 6 if counts["passed"] else 5
         detail = {"file": file, "findings": len(items), "examples": counts, "rules": list(by_rule.values())}
+        if embedded is not None:
+            detail["embeddedPython"] = embedded
         ranked.append(((tier, -counts["failed"], -catches, -len(items), file), detail, top))
     ranked.sort(key=lambda entry: entry[0])
     selected = ranked if options.all_files else ranked[:5]
@@ -619,6 +675,10 @@ def file_review(options, hashes, row, brief, receipt):
                "unlocated": sum(t["file"] is None for t in tasks),
                "omittedFiles": len(ranked) - len(selected),
                "files": [detail for _, detail, _ in selected]}
+    if python is not None:
+        summary["embeddedPython"] = {"behavior": "unverified", "modules": len(python),
+                                     "matched": sum(bool(g["total"]) for g in python.values()),
+                                     "sites": sum(g["total"] for g in python.values())}
     return summary, next((t for _, _, t in ranked if t), None)
 
 
@@ -636,6 +696,8 @@ def queue_action(row):
     if not review:
         return 2, "refresh-review", "Confirm the current branch tip and run a fresh static review."
     if row["warnings"]:
+        if "python-hints-unavailable" in row["warnings"]:
+            return 2, "refresh-python-hints", "Request embedded Python hints from the same batch as the file review."
         if "file-review-unavailable" in row["warnings"]:
             return 2, "refresh-file-review", "Export file review data from the same batch as the brief and tests."
         if "workspaceDrift" in row:
@@ -730,10 +792,21 @@ def queue(a):
                 details = row["fileReview"]
                 print(f"  {details['withoutImportPath']} files without a recognized test import · "
                       f"{details['emptyHandlersWithoutImportPath']} empty handlers in those files")
+                if "embeddedPython" in details:
+                    hints = details["embeddedPython"]
+                    print(f"  {hints['sites']} embedded imports across {hints['matched']} of {hints['modules']} "
+                          "Python modules · static only")
                 for file in details["files"]:
                     cases = file["examples"]
                     print(f"  {json.dumps(file['file'])} · {file['findings']} findings · "
                           f"{cases['passed']} passed / {cases['failed']} failed direct examples")
+                    embedded = file.get("embeddedPython")
+                    if embedded and embedded["total"]:
+                        for site in embedded["sites"]:
+                            print(f"    {json.dumps(site['test'])} · call {site['callLine']} · "
+                                  f"launch {site['launchLine']} · import {site['importLine']}")
+                        if embedded["truncated"]:
+                            print(f"    {embedded['total'] - len(embedded['sites'])} additional import sites omitted")
                     for group in file["rules"]:
                         lines = ", ".join(str(n) if n else "?" for n in group["lines"])
                         print(f"    {group['priority']} · {group['rule']} · lines {lines}")
@@ -756,6 +829,7 @@ def main():
     parser.add_argument("--repo", action="append", help="Explicit OWNER/NAME. Repeat with --queue --github.")
     parser.add_argument("--queue", action="store_true", help="Rank default-branch reports for one owner")
     parser.add_argument("--file-review", action="store_true", help="Rank files from the local contract batch")
+    parser.add_argument("--embedded-python", action="store_true", help="Include static Python subprocess imports")
     parser.add_argument("--all-files", action="store_true", help="Show every ranked file instead of the first five")
     source = parser.add_mutually_exclusive_group()
     source.add_argument("--github", action="store_true", help="Look up public GitHub default branches")
@@ -773,6 +847,8 @@ def main():
     a = parser.parse_args()
     if a.file_review and not (a.queue and a.tests and a.directory):
         parser.error("--file-review requires --queue --tests --directory")
+    if a.embedded_python and not a.file_review:
+        parser.error("--embedded-python requires --file-review")
     if a.all_files and not a.file_review:
         parser.error("--all-files requires --file-review")
     if a.queue:
