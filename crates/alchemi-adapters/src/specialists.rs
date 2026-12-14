@@ -120,8 +120,7 @@ impl Indexer {
                 let (owner, definition) = owner.unwrap_or_else(|| {
                     // route() restricts receiver and method to fixed names. Avoid
                     // copying any comments or whitespace between the two.
-                    let receiver = node
-                        .child_by_field_name("function")
+                    let receiver = super::callee(node)
                         .and_then(|f| f.child_by_field_name("object"))
                         .expect("validated route receiver");
                     let name = format!(
@@ -153,7 +152,7 @@ impl Indexer {
             let callee = if swift {
                 node.named_child(0)
             } else {
-                node.child_by_field_name("function")
+                super::callee(node)
             };
             let name = callee.map(|n| &src[n.byte_range()]).unwrap_or("");
             let kind = if swift && name == "Thread.sleep" {

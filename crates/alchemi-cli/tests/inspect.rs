@@ -246,3 +246,27 @@ fn specialist_uses_the_mapped_source_for_an_emitted_import() {
         "src/logic.ts"
     );
 }
+
+#[test]
+fn awaited_typed_routes_keep_guard_citations() {
+    let dir = tempdir().unwrap();
+    fs::write(
+        dir.path().join("routes.ts"),
+        concat!(
+            "function save() {}\n",
+            "await router.post<typeof import('./types')>('/PRIVATE_ROUTE', save);\n",
+            "class Api { async register() {\n",
+            "  await router.post<typeof import('./types')>('/PRIVATE_ROUTE', save);\n",
+            "  await router.post<typeof import('./types')>('/PRIVATE_CONTROL', authorize, save);\n",
+            "} }",
+        ),
+    )
+    .unwrap();
+    let result = run(dir.path(), &["inspect", "--guard", "authorize"], 1);
+    let rows = result["findings"].as_array().unwrap();
+    assert_eq!(rows.len(), 2, "{result}");
+    for (row, line) in rows.iter().zip([2, 4]) {
+        assert_eq!(row["location"]["startLine"], line);
+        assert_eq!(row["citations"][1]["symbol"], "save");
+    }
+}

@@ -2,6 +2,10 @@
 
 ## 0.1.0 (unreleased)
 
+- Recognize TypeScript generic calls with `typeof import("./module")`.
+  Preserve test selection findings and skip spurious comparison mutations.
+  Refresh existing TypeScript index entries on the next run.
+
 - Run `challenge --head REV` directly against a reviewed commit.
   Sample a specific line with `--at FILE:LINE` and supply pinned
   npm inputs with `--workspace PLAN`.

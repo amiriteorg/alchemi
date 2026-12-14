@@ -94,8 +94,13 @@ fn call(n: Node, swift: bool, src: &str, out: &mut Facts) -> Option<()> {
     let callee = if swift {
         n.named_child(0)?
     } else {
-        n.child_by_field_name("function")?
+        super::callee(n)?
     };
+    // A type query still contributes an import site, never a call to a
+    // synthetic identifier introduced by the TypeScript parser retry.
+    if callee.kind() == "identifier" && &src[callee.byte_range()] == "import" {
+        return None;
+    }
     let (name, direct) = match callee.kind() {
         "member_expression" => (
             identifier(callee.child_by_field_name("property")?, src)?,

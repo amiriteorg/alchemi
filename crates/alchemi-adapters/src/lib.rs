@@ -2,6 +2,7 @@
 pub mod challenge;
 mod distinct;
 pub mod examples;
+mod import_query;
 pub mod index;
 pub mod openapi;
 mod policy;
@@ -60,6 +61,18 @@ struct Rule {
     impact: &'static str,
 }
 
+// On a generic call the TypeScript grammar can attach await to the
+// function alone. Keep the actual callee visible to checks and the graph.
+fn callee(node: Node<'_>) -> Option<Node<'_>> {
+    let name = node.child_by_field_name("function")?;
+    if name.kind() == "await_expression" && node.child_by_field_name("type_arguments").is_some() {
+        return name
+            .named_children(&mut name.walk())
+            .find(|n| !n.is_extra());
+    }
+    Some(name)
+}
+
 fn check(node: Node, source: &str) -> Option<Rule> {
     let text = |n: Node| &source[n.byte_range()];
     match node.kind() {
@@ -72,7 +85,7 @@ fn check(node: Node, source: &str) -> Option<Rule> {
             impact: "Execution can pause when a debugger is attached.",
         }),
         "call_expression" => {
-            let callee = node.child_by_field_name("function")?;
+            let callee = callee(node)?;
             if callee.kind() != "member_expression"
                 || !matches!(
                     text(callee.child_by_field_name("object")?),
@@ -156,16 +169,19 @@ fn tag_types(missing: Node<'_>) -> Option<std::ops::Range<usize>> {
 fn parse_source(parser: &mut Parser, file: &str, source: &str) -> Result<Tree> {
     const INVALID: &str = "syntax error or unsupported syntax";
     let tree = parser.parse(source, None).context("parse cancelled")?;
+    let typescript = matches!(
+        file.rsplit_once('.').map(|(_, ext)| ext),
+        Some("ts" | "tsx" | "cts" | "mts")
+    );
+    let (tree, recovered) = if typescript {
+        import_query::recover(parser, tree, source)?
+    } else {
+        (tree, None)
+    };
     if !tree.root_node().has_error() {
         return Ok(tree);
     }
-    ensure!(
-        matches!(
-            file.rsplit_once('.').map(|(_, ext)| ext),
-            Some("ts" | "tsx" | "cts" | "mts")
-        ),
-        INVALID
-    );
+    ensure!(typescript, INVALID);
     // Retry once, only when every error is this exact grammar artifact.
     // Preserve byte positions and line endings for consumers of the original source.
     let mut ranges = Vec::new();
@@ -179,7 +195,8 @@ fn parse_source(parser: &mut Parser, file: &str, source: &str) -> Result<Tree> {
         }
     });
     ensure!(!invalid && !ranges.is_empty(), INVALID);
-    let mut bytes = source.as_bytes().to_vec();
+    // Keep any disambiguated import queries on this second retry.
+    let mut bytes = recovered.unwrap_or_else(|| source.as_bytes().to_vec());
     for range in ranges {
         for byte in &mut bytes[range] {
             if !matches!(*byte, b'\r' | b'\n') {

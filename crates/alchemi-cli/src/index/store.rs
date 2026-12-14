@@ -10,7 +10,14 @@ use std::{
     time::Duration,
 };
 
-const PYTHON_DIGEST_TAG: &str = "py-load-v1:";
+// Version syntax facts independently of the content-only snapshot ID.
+fn extractor_tag(path: &str) -> &'static str {
+    match path.rsplit_once('.').map(|(_, ext)| ext) {
+        Some("py") => "py-load-v1:",
+        Some("ts" | "tsx" | "cts" | "mts") => "ts-query-v1:",
+        _ => "",
+    }
+}
 
 const SCHEMA: &str = "
     CREATE TABLE identity(root TEXT PRIMARY KEY, version INTEGER NOT NULL) STRICT;
@@ -102,14 +109,8 @@ impl Cache {
             );
             let facts: Facts = serde_json::from_str(&text)?;
             data.files.insert(path.clone(), facts);
-            // New extractors must reparse legacy Python rows, even when the
-            // source is identical. Keep the public snapshot content-only.
-            if path.ends_with(".py") {
-                if let Some(raw) = digest.strip_prefix(PYTHON_DIGEST_TAG) {
-                    data.digests.insert(path.clone(), raw.to_owned());
-                }
-            } else {
-                data.digests.insert(path.clone(), digest);
+            if let Some(raw) = digest.strip_prefix(extractor_tag(&path)) {
+                data.digests.insert(path.clone(), raw.to_owned());
             }
             data.checksums.insert(path, checksum);
         }
@@ -131,13 +132,8 @@ impl Cache {
         let mut bytes = 0;
         for (path, facts) in &self.files {
             let raw = &self.digests[path];
-            let tagged;
-            let digest = if path.ends_with(".py") {
-                tagged = format!("{PYTHON_DIGEST_TAG}{raw}");
-                &tagged
-            } else {
-                raw
-            };
+            let tagged = format!("{}{raw}", extractor_tag(path));
+            let digest = tagged.as_str();
             let text = serde_json::to_string(facts)?;
             bytes += text.len();
             ensure!(bytes <= 128 * 1024 * 1024, "index exceeds size limit");
