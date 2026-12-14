@@ -408,3 +408,64 @@ fn build_metadata_relinks_unchanged_sources_and_tests() {
     assert!(changed["files"]["tests/run.rs"]["imports"][0]["target"].is_null());
     assert!(!String::from_utf8_lossy(&fs::read(db(cache.path())).unwrap()).contains("PRIVATE_"));
 }
+
+#[test]
+fn python_file_loads_relink_when_a_target_appears_and_disappears() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    let cache = tempdir().unwrap();
+    fs::create_dir(root.join("tests")).unwrap();
+    fs::create_dir(root.join("lib")).unwrap();
+    let test = "tests/test_price.py";
+    let target = "lib/price.py";
+    fs::write(
+        root.join(test),
+        include_str!("../../../fixtures/python-file-links/tests/test_price.py"),
+    )
+    .unwrap();
+    let cold = run(root, cache.path(), &[], true);
+    assert_eq!(cold["parsed"], 1);
+    fs::write(
+        root.join(target),
+        include_str!("../../../fixtures/python-file-links/lib/price.py"),
+    )
+    .unwrap();
+    let warm = run(root, cache.path(), &["--focus", target], true);
+    assert_eq!(warm["parsed"], 1);
+    assert_eq!(warm["impact"]["tests"], json!([test]));
+    let imports = warm["files"][test]["imports"].as_array().unwrap();
+    assert!(
+        imports
+            .iter()
+            .any(|i| i["target"] == target && i["line"] == 5)
+    );
+    assert!(
+        !String::from_utf8_lossy(&fs::read(db(cache.path())).unwrap()).contains("PRIVATE_LABEL")
+    );
+    // Simulate an intact previous-version row without file-loader sites.
+    let conn = Connection::open(db(cache.path())).unwrap();
+    let digest = alchemi_core::source_sha256(&fs::read(root.join(test)).unwrap());
+    let mut legacy = warm["files"][test].clone();
+    legacy["imports"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|i| i["target"] != target);
+    let facts = legacy.to_string();
+    let checksum = alchemi_core::fingerprint([test, &digest, &facts]);
+    conn.execute(
+        "UPDATE files SET digest=?1,facts=?2,checksum=?3 WHERE path=?4",
+        rusqlite::params![digest, facts, checksum, test],
+    )
+    .unwrap();
+    drop(conn);
+    let upgraded = run(root, cache.path(), &["--focus", target], true);
+    assert_eq!(upgraded["parsed"], 1);
+    assert_eq!(upgraded["snapshotId"], warm["snapshotId"]);
+    assert_eq!(upgraded["impact"], warm["impact"]);
+    assert_eq!(run(root, cache.path(), &[], true)["parsed"], 0);
+    fs::remove_file(root.join(target)).unwrap();
+    let removed = run(root, cache.path(), &[], true);
+    assert_eq!(removed["parsed"], 0);
+    assert_eq!(removed["impact"]["tests"], json!([test]));
+    assert_eq!(removed["snapshotId"], cold["snapshotId"]);
+}

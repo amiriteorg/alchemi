@@ -1040,6 +1040,21 @@ inherited configurations stay unresolved. The index also records literal
 Rust dependencies and Cargo binary links. See [ADR 0055](docs/decisions/0055-build-links.md)
 for supported layouts and limits.
 
+For Python, Alchemi follows dotted imports and simple file loads through
+`importlib.util`. Try the [Python fixture](fixtures/python-file-links).
+
+```sh
+./target/release/alchemi index fixtures/python-file-links --cache "$CACHE" --focus lib/price.py
+```
+
+The test builds a path from `__file__`, creates a spec and module, then
+calls the matching loader. Look for `tests/test_price.py` in
+`impact.tests`. This indicates which test to run. To confirm behavior,
+[run an isolated Python audit](#check-python-projects). Computed paths
+and function-local loaders can still leave gaps. See
+[ADR 0081](docs/decisions/0081-python-file-imports.md) for the supported
+forms and cache compatibility.
+
 For JavaScript and TypeScript, `impact.tests` includes files under an
 `e2e` directory and names such as `test-cart.mjs`, `cart-test.js`,
 `cart_test.ts`, `cart.cy.ts` and `cart.e2e.tsx`. This list can include

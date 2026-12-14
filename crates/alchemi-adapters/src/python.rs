@@ -1,4 +1,7 @@
 //! Syntax-only Python review, mutation selection and numeric boundary edits.
+mod file_loads;
+pub(super) use file_loads::extract as file_imports;
+
 use super::{Node, Parser, Result, challenge::Mutation, repair::Edit, review::Review, visit};
 use anyhow::{Context, ensure};
 
@@ -64,6 +67,12 @@ impl PythonSyntax {
         let mut review = Review::default();
         let mut remaining = 2 * 1024 * 1024;
         self.inspect(source, |node| {
+            if node.kind() == "module" {
+                for (name, line) in file_imports(node, source, &mut remaining) {
+                    review.imports.push(name);
+                    review.import_lines.push(line);
+                }
+            }
             if matches!(node.kind(), "import_statement" | "import_from_statement") {
                 imports(node, source, &mut review.imports, &mut remaining);
                 review

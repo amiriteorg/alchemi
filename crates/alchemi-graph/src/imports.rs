@@ -184,6 +184,13 @@ impl Graph {
 
 // Resolve dotted imports against the snapshot only. Never invoke Python's import machinery.
 pub fn resolve_python(file: &str, import: &str, known: &BTreeSet<String>) -> Option<String> {
+    if let Some(path) = import.strip_prefix("file:") {
+        if path.starts_with('/') || !path.ends_with(".py") {
+            return None;
+        }
+        let target = relative(file, path)?;
+        return known.contains(&target).then_some(target);
+    }
     let levels = import.bytes().take_while(|&b| b == b'.').count();
     let mut parts = vec![];
     if levels > 0 {
@@ -243,6 +250,15 @@ mod tests {
             ("app.py", "shop", Some("shop/__init__.py")),
             ("app.py", "..shop", None),
             ("app.py", "decimal", None),
+            (
+                "tests/test_cart.py",
+                "file:../shop/rates.py",
+                Some("shop/rates.py"),
+            ),
+            ("tests/test_cart.py", "file:../../shop/rates.py", None),
+            ("tests/test_cart.py", "file:/shop/rates.py", None),
+            ("tests/test_cart.py", "file:../shop", None),
+            ("tests/test_cart.py", "file:../shop/Rates.py", None),
         ] {
             assert_eq!(resolve_python(path, name, &known).as_deref(), expected);
         }

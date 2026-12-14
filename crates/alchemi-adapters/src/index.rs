@@ -152,6 +152,15 @@ impl Indexer {
         let swift = file.ends_with(".swift");
         let mut out = Facts::default();
         let mut remaining = 2 * 1024 * 1024;
+        if python {
+            for (name, line) in python::file_imports(tree.root_node(), source, &mut remaining) {
+                out.imports.push(Import {
+                    name,
+                    line,
+                    target: None,
+                });
+            }
+        }
         visit(tree.root_node(), |node| {
             if out.len() > 50_000 || remaining == 0 {
                 return;
