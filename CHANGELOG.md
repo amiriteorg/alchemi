@@ -2,6 +2,10 @@
 
 ## 0.1.0 (unreleased)
 
+- Compare a committed page change with the failing plan revision using
+  `alchemi render --verify-fix --head`. Inspect both sets of repeated
+  browser results in one JSON report.
+
 - Read scheduled browser results with `alchemi-inbox --render` locally
   or over SSH. Compare the exact report with a previously approved
   digest without changing the MCP configuration.

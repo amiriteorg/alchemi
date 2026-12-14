@@ -372,3 +372,25 @@ pub struct RenderReport {
     pub status: Status,
     pub attempts: [Vec<RenderedJourney>; 2],
 }
+
+/// Result of comparing two committed pages under one operator-owned plan.
+#[derive(Serialize, Debug, PartialEq, Eq, Clone, Copy)]
+#[serde(rename_all = "camelCase")]
+pub enum RenderFixOutcome {
+    JourneysVerified,
+    CandidateFailed,
+    BaselinePassed,
+    UnchangedPage,
+    ReviewRequired,
+    Incomplete,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RenderFixReport {
+    pub version: u8,
+    pub outcome: RenderFixOutcome,
+    pub changed_files: usize,
+    pub baseline: RenderReport,
+    pub candidate: RenderReport,
+}

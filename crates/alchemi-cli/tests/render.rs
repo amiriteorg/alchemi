@@ -56,6 +56,9 @@ fn run(tmp: &TempDir, plan: &Value, live: bool) -> Output {
     run_head(tmp, plan, live, None)
 }
 fn run_head(tmp: &TempDir, plan: &Value, live: bool, head: Option<&str>) -> Output {
+    invoke(tmp, plan, live, head, false)
+}
+fn invoke(tmp: &TempDir, plan: &Value, live: bool, head: Option<&str>, proof: bool) -> Output {
     let path = tmp.path().join("plan.json");
     fs::write(&path, plan.to_string()).unwrap();
     let image = |key| {
@@ -72,6 +75,7 @@ fn run_head(tmp: &TempDir, plan: &Value, live: bool, head: Option<&str>) -> Outp
     };
     clean(env!("CARGO_BIN_EXE_alchemi"))
         .arg("render")
+        .args(proof.then_some("--verify-fix"))
         .args(head.into_iter().flat_map(|id| ["--head", id]))
         .arg(tmp.path().join("repo"))
         .arg("--plan")
@@ -167,6 +171,7 @@ fn generated_journeys_repeat_without_checkout_or_expected_values_in_reports() {
         }
         let report: Value = serde_json::from_str(&text).unwrap();
         assert_eq!(report["commit"], plan["commit"]);
+        assert!(report.get("outcome").is_none() && report.get("candidate").is_none());
         assert_eq!(
             report["planSha256"],
             alchemi_core::strengthen::digest(&plan.to_string())
@@ -303,4 +308,105 @@ fn missing_assets_and_blockers_cannot_disguise_incomplete_evidence() {
         }
         assert_eq!(attempt[0]["result"]["status"], "failed");
     }
+}
+
+#[test]
+fn fix_scope_covers_the_entire_tree_before_any_guest_starts() {
+    let (tmp, mut plan) = fixture();
+    let dir = tmp.path().join("repo");
+    let page = "fixtures/rendered-page/page.html";
+    plan["followFiles"] = json!([page]);
+    let reject = |id: &str| {
+        let reply = invoke(&tmp, &plan, false, Some(id), true);
+        let err = String::from_utf8_lossy(&reply.stderr);
+        assert!(
+            err.contains("fix scope") && !err.contains("PRIVATE_"),
+            "{err}"
+        );
+        assert_eq!(reply.status.code(), Some(2));
+        assert!(reply.stdout.is_empty());
+    };
+    assert_eq!(
+        invoke(&tmp, &plan, false, None, true).status.code(),
+        Some(2)
+    );
+    reject(plan["commit"].as_str().unwrap());
+    fs::write(dir.join(page), "PRIVATE_changed").unwrap();
+    git(&dir, &["add", page]);
+    git(&dir, &["update-index", "--chmod=+x", page]);
+    git(&dir, &["commit", "-qm", "also change mode"]);
+    reject(&git(&dir, &["rev-parse", "HEAD"]));
+    git(&dir, &["update-index", "--chmod=-x", page]);
+    for extra in ["new.txt", "unselected.txt"] {
+        fs::write(dir.join(extra), "PRIVATE_extra").unwrap();
+        git(&dir, &["add", extra]);
+        git(&dir, &["commit", "-qm", "outside scope"]);
+        reject(&git(&dir, &["rev-parse", "HEAD"]));
+        git(&dir, &["rm", "-q", extra]);
+    }
+    git(&dir, &["commit", "-qm", "also delete"]);
+    reject(&git(&dir, &["rev-parse", "HEAD"]));
+}
+
+#[test]
+#[ignore = "uses pinned Python and browser images"]
+fn proof_requires_a_reproduced_failure_and_a_clean_changed_page() {
+    let (tmp, mut plan) = fixture();
+    let root = tmp.path().join("repo");
+    let page = "fixtures/rendered-page/page.html";
+    let original = fs::read_to_string(root.join(page)).unwrap();
+    let good = plan["commit"].as_str().unwrap().to_owned();
+    plan["followFiles"] = json!([page]);
+    let commit = |html: String| {
+        fs::write(root.join(page), html).unwrap();
+        git(&root, &["commit", "-qam", "template"]);
+        git(&root, &["rev-parse", "HEAD"])
+    };
+    let bad = commit(original.replace("@@PRICE@@", "49"));
+    let other = commit(original.replace("@@PRICE@@", "50"));
+    let unchanged = commit(original.replace("@@PRICE@@", "36"));
+    let warning = commit(original.replace("<main>", "").replace("</main>", ""));
+    let blocked = commit(original.replace(
+        "</head>",
+        r#"<link rel="stylesheet" href="missing.css"></head>"#,
+    ));
+    fs::write(root.join(page), "PRIVATE_dirty").unwrap();
+    for (base, head, exit, expected) in [
+        (&bad, &good, 0, "journeysVerified"),
+        (&bad, &other, 1, "candidateFailed"),
+        (&good, &bad, 2, "baselinePassed"),
+        (&good, &unchanged, 2, "unchangedPage"),
+        (&bad, &warning, 2, "reviewRequired"),
+        (&bad, &blocked, 2, "incomplete"),
+    ] {
+        plan["commit"] = json!(base);
+        let reply = invoke(&tmp, &plan, true, Some(head), true);
+        assert_eq!(
+            reply.status.code(),
+            Some(exit),
+            "{expected} {}",
+            String::from_utf8_lossy(&reply.stderr)
+        );
+        let text = String::from_utf8(reply.stdout).unwrap();
+        for secret in ["PRIVATE_", "$36", "Ticket price", "@@PRICE@@", page] {
+            assert!(!text.contains(secret));
+        }
+        let proof: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(proof["version"], 1);
+        assert_eq!(proof["outcome"], expected);
+        assert_eq!(proof["changedFiles"], 1);
+        assert_eq!(proof["baseline"]["commit"], *base);
+        assert_eq!(proof["candidate"]["commit"], *head);
+        for side in ["baseline", "candidate"] {
+            assert_eq!(
+                proof[side]["planSha256"],
+                alchemi_core::strengthen::digest(&plan.to_string())
+            );
+            assert_eq!(proof[side]["attempts"].as_array().unwrap().len(), 2);
+        }
+    }
+    assert_eq!(
+        fs::read_to_string(root.join(page)).unwrap(),
+        "PRIVATE_dirty"
+    );
 }

@@ -9,6 +9,22 @@ use anyhow::Result;
 use serde::Deserialize;
 use std::{collections::BTreeMap, fmt::Write, path::Path};
 
+// A blocker can take precedence over a missing sample in a normal journey.
+// A repair proof requires the requested observations even on the failing side.
+pub(super) fn missing_samples(r: &JourneyResult) -> bool {
+    r.reload_checks.iter().any(|c| {
+        c.after_reload == Status::Unverified || c.after_restart == Some(Status::Unverified)
+    }) || r.transition.as_ref().is_some_and(|t| {
+        t.checks
+            .iter()
+            .any(|c| [c.before, c.after, c.without_action].contains(&Status::Unverified))
+    }) || r.max_lcp_ms.is_some() && r.lcp_ms.is_none()
+        || r.max_layout_shift.is_some() && r.layout_shift.is_none()
+        || r.performance
+            .as_ref()
+            .is_some_and(|p| performance::check(p, r.worst_interaction_ms, &mut |_, _, _, _, _| {}))
+}
+
 fn binary(file: &str) -> bool {
     matches!(
         file.rsplit_once('.').map(|s| s.1),
