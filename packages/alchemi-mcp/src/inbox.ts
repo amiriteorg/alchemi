@@ -1,3 +1,4 @@
+import type {ContractBinding} from "./handoff.js";
 import { isDeepStrictEqual } from "node:util";
 import { createHash } from "node:crypto";
 import { approvePage, renderSummary, summarizeRender } from "./render.js";
@@ -59,8 +60,8 @@ export function readExternal(root:string, file:string, expectedDigest?:string, l
   } finally { closeSync(fd); }
 }
 
-export function readBrief(root:string, file:string, repo:string):Brief {
-  const b = source.parse(readExternal(root,file));
+export function readBrief(root:string, file:string, repo:string, pin?:string):Brief {
+  const b = source.parse(readExternal(root,file,pin,65536,pin!==undefined));
   const inventory=b.tasks.filter(t=>t.scope==="inventory");
   const delta=b.tasks.length-inventory.length;
   if (b.pull) {
@@ -119,8 +120,9 @@ const scheduled=z.strictObject({
 // label formats survive, never advice, commands or exporter warnings.
 const caseName=/^[a-z0-9_.-]+ (?:case [1-9]\d*(?: inputs)?|journey [1-9]\d*|api [1-9]\d* step [1-9]\d*)$/i;
 const projectCheck=/^project (?:build|test|typecheck)$/;
-function readScheduled(root:string,file:string,b:Brief) {
-  const raw=readExternal(root,file);
+function readScheduled({root,file,binding}:{root:string,file:string,binding?:ContractBinding},b:Brief) {
+  if (binding && !binding.sha256) throw Error("Missing contract digest");
+  const raw=readExternal(root,file,binding?.sha256??undefined,65536,!!binding);
   const failure=interrupted.safeParse(raw);
   if (failure.success) {
     const {repository,pr,generatedAt,workspaceDrift:d}=failure.data;
@@ -135,6 +137,9 @@ function readScheduled(root:string,file:string,b:Brief) {
   }
   const c=record.parse(raw);
   const {head,generatedAt,reviewedAt,contractSha256,image,behavior,total,failed}=c;
+  if (binding && (c.id!==binding.entry.id || behavior!==binding.entry.behavior || total!==binding.entry.total ||
+      failed!==binding.entry.failed || Date.parse(reviewedAt)<Date.parse(b.generatedAt) ||
+      Date.parse(generatedAt)>binding.end)) throw Error("Contract outside handoff");
   if (c.repository.toLowerCase()!==b.repository.toLowerCase() || head!==b.head ||
       failed>total || (failed>0)!==(behavior==="failed") ||
       c.failures.length!==Math.min(12,failed) || c.passed.length!==Math.min(12,total-failed) ||
@@ -195,13 +200,14 @@ export const inboxReport = z.strictObject({
   pull:pull.optional(),
   repository:projectName, reviewedCommit:sha, previousCommit:sha.nullable(), generatedAt:z.iso.datetime(),
   warnings:z.array(z.enum(["stale","clock-skew","incomplete-brief","working-changes","incomplete-review",
-    "tests-unavailable","tests-stale","render-unavailable","selected-unavailable","rust-unavailable","rust-approval-required",
+    "tests-unavailable","tests-stale","render-unavailable","selected-unavailable","challenge-unavailable","rust-unavailable","rust-approval-required",
     "workspace-inputs-changed","workspace-review-unavailable",
     "command-unavailable","command-approval-required","command-comparison-unavailable"])),
   rendered:renderSummary.optional(),
   rust:rustSummary.optional(),
   command:commandSummary.optional(),
   scheduled:scheduled.optional(),
+  selectionDrift:z.strictObject({baselineCommit:sha,changed:count.positive(),total:count.positive()}).optional(),
   workspaceDrift:driftSummary.optional(),
   workspaceReview:workspaceReview.optional(),
   autopilot:z.strictObject({
@@ -216,7 +222,7 @@ export const inboxReport = z.strictObject({
   behavior:z.literal("unverified"), verifiedPatch:z.literal(false),
 });
 
-export function summarize(b:Brief, r:z.infer<typeof reviewReport>, tests?:{root:string,file:string},
+export function summarize(b:Brief, r:z.infer<typeof reviewReport>, tests?:{root:string,file:string,binding?:ContractBinding},
   render?:{root:string,file:string,digest:string}) {
   const warnings:string[] = [];
   const age = Date.now()-Date.parse(b.generatedAt);
@@ -228,7 +234,7 @@ export function summarize(b:Brief, r:z.infer<typeof reviewReport>, tests?:{root:
   let results, workspaceDrift;
   if (tests) {
     try {
-      const c=readScheduled(tests.root,tests.file,b);
+      const c=readScheduled(tests,b);
       if ([c.generatedAt,c.reviewedAt,...(b.pull?[b.generatedAt]:[])].some(t=>{
         const age=Date.now()-Date.parse(t);
         return age>7200000 || age< -60000;

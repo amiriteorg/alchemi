@@ -9,6 +9,7 @@ import { traceInput, traceReport, consistentTrace, planInput, planReport, consis
 import { consistentReview, reviewReport } from "./review.js";
 import { pageFixSummary, summarizePageFix } from "./render.js";
 import {healthInput,healthReport,repoHealth} from "./health.js";
+import {challengeSummary,openHandoff,readChallenge,selectionDrift} from "./handoff.js";
 import { nextInput, nextReport, prioritize } from "./next.js";
 import {checkRust,parseRust,rustInvocation,rustSummary,summarizeRust,type RustReport} from "./rust.js";
 import { checkWorkspace, workspaceReview, inboxReport, projectName, readBrief, readPageApproval, readExternal, summarize, type Brief } from "./inbox.js";
@@ -41,7 +42,7 @@ const { values } = parseArgs({
     "inbox-command": {type:"string"}, "command-id": {type:"string"},
     "command-plan": {type:"string"}, "command-plan-sha256": {type:"string"},
     "inbox-rust": {type:"string"},
-    "inbox-selected": { type:"string" }, "inbox": { type: "string" }, "inbox-repo": { type: "string" }, "inbox-tests": { type:"string" },
+    "inbox-handoff": {type:"string"}, "inbox-selected": { type:"string" }, "inbox": { type: "string" }, "inbox-repo": { type: "string" }, "inbox-tests": { type:"string" },
     "rust-report": {type:"string"}, "rust-report-sha256": {type:"string"},
     "rust-image": {type:"string"}, "rust-docker-socket": {type:"string"},
     "test-replay-original": { type:"boolean" },
@@ -155,7 +156,13 @@ if ([good, bad, bisectSpec].some(v => v !== undefined) &&
 }
 
 const base = values["review-base"];
-const inbox = values.inbox, inboxRepo = values["inbox-repo"], inboxTests=values["inbox-tests"];
+const handoffDir=values["inbox-handoff"];
+if (handoffDir!==undefined && (!isAbsolute(handoffDir) || !projectName.safeParse(values["inbox-repo"]).success ||
+    Object.keys(values).some(k=>k==="inbox" || (k.startsWith("inbox-") && !["inbox-handoff","inbox-repo"].includes(k))))) {
+  console.error("Supply --inbox-handoff as an absolute directory with --inbox-repo and no other inbox sources.");
+  process.exit(2);
+}
+const inbox = values.inbox??handoffDir, inboxRepo = values["inbox-repo"], inboxTests=values["inbox-tests"];
 const workspaceFile=values["workspace-plan"],workspacePin=values["workspace-plan-sha256"];
 if ((workspaceFile!==undefined || workspacePin!==undefined) &&
     (!inbox || !workspaceFile || !isAbsolute(workspaceFile) || !workspacePin || !/^[a-f0-9]{64}$/.test(workspacePin))) {
@@ -666,20 +673,36 @@ if (inbox && inboxRepo) {
       (workspaceFile ? " workspaceReview compares the configured pins to the reviewed commit without running tests." : "") +
       (commandPair ? " Check command.comparison for a separate candidate commit. The working tree remains unverified." : "") +
       (inboxCommand ? " Inspect command.cases for repeated mismatches and incomplete attempts." : "") +
-      (inboxSelected ? " Use selected.behavior for the scheduled verdict. Raw counts may include changed tests." : ""),
-    annotations, inputSchema:z.strictObject({}), outputSchema:inboxSelected ? inboxReport.extend({selected:scheduledSelection.optional()}) : inboxReport,
+      (handoffDir ? " Check challenge for missed contract examples. Gaps concern selected tests only." : "") +
+      (inboxSelected || handoffDir ? " Use selected.behavior for the scheduled verdict. Raw counts may include changed tests." : ""),
+    annotations, inputSchema:z.strictObject({}), outputSchema:handoffDir
+      ? inboxReport.extend({selected:scheduledSelection.optional(),challenge:challengeSummary.optional()})
+      : inboxSelected ? inboxReport.extend({selected:scheduledSelection.optional()}) : inboxReport,
   },(_, {signal})=>loadInbox(inbox,inboxRepo,signal));
 }
 
 async function loadInbox(inbox:string,inboxRepo:string,signal:AbortSignal,focus?:z.infer<typeof nextInput>["focus"]) {
-  let brief;
-  try { brief=readBrief(root,inbox,inboxRepo); }
+  let brief, handoff;
+  try {
+    handoff=handoffDir?openHandoff(root,handoffDir,inboxRepo):undefined;
+    brief=handoff?.brief??readBrief(root,inbox,inboxRepo);
+  }
   catch { return failure("Invalid or unavailable Autopilot brief. Check the operator file and repository."); }
   let selected:z.infer<typeof scheduledSelection>|undefined;
-  if (inboxSelected && testReport && testDigest) {
+  const selectedFile=handoff?.entry.selection?handoff.selected:inboxSelected;
+  let approved:Selected|undefined, drift:ReturnType<typeof selectionDrift>|undefined;
+  if (selectedFile && testReport && testDigest) {
     try {
-      selected=await readScheduledSelection(root,inboxSelected,brief,readSelected(root,testReport,testDigest),
-        testDigest,(r,head)=>snapshotFor(r,head,signal));
+      approved=readSelected(root,testReport,testDigest);
+      if (handoff?.entry.selection?.inputChanges && !handoff.entry.selection.receiptSha256) {
+        const baseline=approved;
+        const checked=await request({operation:"inputReview",commit:brief.head},signal,(raw,code)=>
+          success(checkInputReview(raw,code,brief.head,testDigest,baseline)));
+        drift=selectionDrift(handoff,inputReview.parse(checked.structuredContent));
+      } else {
+        selected=await readScheduledSelection(root,selectedFile,brief,approved,
+          testDigest,(r,head)=>snapshotFor(r,head,signal),handoff);
+      }
     } catch { /* Preserve the independent static comparison and warn below. */ }
   }
   let rust:z.infer<typeof rustSummary>|undefined,needsApproval=false;
@@ -697,7 +720,7 @@ async function loadInbox(inbox:string,inboxRepo:string,signal:AbortSignal,focus?
   return request({operation:"inbox",commit:brief.head},signal,(raw,code)=>{
     const report=reviewReport.parse(raw);
     if (!consistentReview(report,code,brief.head)) return failure("Inconsistent working review.");
-    const result=summarize(brief,report,inboxTests?{root,file:inboxTests}:undefined,
+    const result=summarize(brief,report,handoff?.tests??(inboxTests?{root,file:inboxTests}:undefined),
       renderFile && renderDigest ? {root,file:renderFile,digest:renderDigest} : undefined);
     if (workspaceFile && !result.warnings.includes("stale") && !result.warnings.includes("clock-skew")) {
       const drift=result.workspaceDrift;
@@ -728,11 +751,18 @@ async function loadInbox(inbox:string,inboxRepo:string,signal:AbortSignal,focus?
         }
       } catch { result.warnings.push("command-unavailable"); }
     }
-    if (inboxSelected && !selected) result.warnings.push("selected-unavailable");
+    if (selectedFile && !selected) result.warnings.push("selected-unavailable");
+    if (drift && !result.warnings.includes("stale") && !result.warnings.includes("clock-skew"))
+      result.selectionDrift=drift;
+    let challenge;
+    if (handoff?.entry.challenge) {
+      try { challenge=readChallenge(root,handoff,result,approved,selected); }
+      catch { result.warnings.push("challenge-unavailable"); }
+    }
     if (rustFile && !rust) result.warnings.push(needsApproval?"rust-approval-required":"rust-unavailable");
     if (rust && !result.warnings.includes("stale") && !result.warnings.includes("clock-skew")) result.rust=rust;
-    if (focus) return success(prioritize(result,selected,focus));
-    return success(selected ? {...result,selected} : result);
+    if (focus) return success(prioritize(result,selected,focus,challenge));
+    return success({...result,...(selected && {selected}),...(challenge && {challenge})});
   });
 }
 
@@ -828,7 +858,7 @@ if (testReport && testDigest) {
     annotations,inputSchema:z.strictObject({}),outputSchema:inputReview,
   }, async (_, {signal})=>{
     try {
-      const brief=readBrief(root,inbox,inboxRepo);
+      const brief=handoffDir?openHandoff(root,handoffDir,inboxRepo).brief:readBrief(root,inbox,inboxRepo);
       const age=Date.now()-Date.parse(brief.generatedAt);
       if (age>7200000 || age< -60000 || brief.warnings?.length || brief.verdict==="incomplete")
         return failure("A fresh, complete Autopilot brief is required.");

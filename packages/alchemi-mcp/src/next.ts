@@ -1,5 +1,6 @@
 import {z} from "zod";
 import {commandAdvice,commandComparison} from "./command.js";
+import {challengeSummary,witnesses} from "./handoff.js";
 import {inboxReport} from "./inbox.js";
 import type {scheduledSelection} from "./scheduled.js";
 import {actions as failureActions, inputActions} from "./selected.js";
@@ -10,13 +11,14 @@ type Selection=z.infer<typeof scheduledSelection>;
 const count=z.number().int().nonnegative();
 const status=z.enum(["passed","failed","unverified"]);
 const action=z.strictObject({
-  source:z.enum(["workspace","evidence","working","autopilot","contract","render","selected","original","fixtureProbe","rust","command"]),
+  source:z.enum(["workspace","evidence","working","autopilot","contract","render","selected","original","fixtureProbe","rust","command","challenge"]),
   priority:z.enum(["blocker","investigate","review"]),
   reason:z.string(),suggestion:z.string(),verify:z.string(),
   file:z.string().optional(),line:count.positive().optional(),side:z.enum(["base","head"]).optional(),
   cases:count.positive().optional(),lineCases:count.positive().optional(),
   inputMatches:z.array(z.strictObject({path,kind:z.string(),count:count.positive(),suggestion:z.string()})).max(3).optional(),
   omittedInputs:count.optional(),
+  column:count.positive().optional(),mutationId:z.string().regex(/^[a-f0-9]{64}$/).optional(),witnesses:witnesses.optional(),
   journey:count.positive().optional(),caseId:z.string().optional(),
   candidateCommit:commandComparison.shape.candidateCommit.optional(),
 });
@@ -31,6 +33,7 @@ export const nextReport=inboxReport.pick({
   changedFiles:count,reviewedFindings:count,workingFindings:count,
   commandComparison:commandComparison.pick({candidateCommit:true,outcome:true}).optional(),
   command:status.optional(),rust:status.optional(),contract:status.optional(),render:status.optional(),selected:status.optional(),
+  challenge:challengeSummary.shape.status.optional(),
   originalCommit:inboxReport.shape.reviewedCommit.optional(),
   actions:z.array(action).max(5),omittedActions:count,
 });
@@ -114,7 +117,8 @@ function testActions(selection:Selection, add:(rank:Rank,a:Action)=>void) {
 }
 
 // Only consume the validated inbox. No additional repository access or test execution.
-export function prioritize(r:Inbox, selection:Selection|undefined, focus:z.infer<typeof nextInput>["focus"]="all") {
+export function prioritize(r:Inbox, selection:Selection|undefined, focus:z.infer<typeof nextInput>["focus"]="all",
+  challenge?:z.infer<typeof challengeSummary>) {
   const {repository,reviewedCommit,previousCommit,pull,generatedAt,warnings,behavior,verifiedPatch,
     working,autopilot,scheduled,rendered}=r;
   const queue:{rank:Rank;action:Action}[]=[];
@@ -135,9 +139,13 @@ export function prioritize(r:Inbox, selection:Selection|undefined, focus:z.infer
         : " Review changed inputs with the operator before replacing any pins. Dependency files match."),
       verify:"Have the operator inspect workspace-review --show-paths privately. Repeat the nightly checks after approval."});
   }
+  const inputs=!stale && r.selectionDrift;
+  if (inputs) add(Rank.Refresh,{source:"selected",priority:"investigate",reason:"selection-inputs",
+    suggestion:`${inputs.changed} of ${inputs.total} approved Python inputs differ. Review the changed files privately before replacing pins.`,
+    verify:"Check alchemi_test_inputs and repeat the approved suite in isolated guests. A pin difference alone does not explain a failure."});
   // Leave tests-unavailable visible even when the workspace action already covers the rerun.
   if (warnings.some(w=>w!=="working-changes" && w!=="workspace-inputs-changed" &&
-      !(drift && w==="tests-unavailable"))) add(Rank.Refresh,{
+      !(inputs && w==="selected-unavailable") && !(drift && w==="tests-unavailable"))) add(Rank.Refresh,{
     source:"evidence",priority:"investigate",reason:"refresh",
     suggestion:!stale && warnings.includes("command-approval-required")
       ? "Review a new command plan for the scanned revision before scheduling examples."
@@ -202,6 +210,16 @@ export function prioritize(r:Inbox, selection:Selection|undefined, focus:z.infer
           verify:"Regenerate the page and repeat the original journeys at every approved viewport."});
     }
     if (selection) testActions(selection,add);
+    for (const t of challenge?.trials??[]) {
+      if (t.status!=="gap" || !t.suggestion || !t.witnesses?.length) continue;
+      add(Rank.Coverage,{source:"challenge",priority:"investigate",reason:"test-gap",side:"head",
+        file:t.file,line:t.line,column:t.column,mutationId:t.id,witnesses:t.witnesses,cases:t.witnesses.length,
+        suggestion:t.suggestion+" Add a regression test for the missed contract examples.",
+        verify:"Repeat the same mutation with a newly approved test report. Require detection and a passing unchanged implementation."});
+    }
+    if (challenge?.unverified) add(Rank.Coverage,{source:"challenge",priority:"investigate",reason:"challenge-inconclusive",
+      suggestion:"Check whether the examples exposed a wrong answer and whether test collection stayed stable.",
+      verify:"Repeat the pinned challenge in isolation before drawing conclusions about test coverage."});
   }
   queue.sort((a,b)=>a.rank-b.rank || (b.action.cases??0)-(a.action.cases??0));
   const pair=r.command?.comparison;
@@ -210,7 +228,7 @@ export function prioritize(r:Inbox, selection:Selection|undefined, focus:z.infer
     focus,snapshotId:working.snapshotId,changedFiles:working.changedFiles,
     reviewedFindings:autopilot.findings,workingFindings:working.findings,
     ...(!stale && pair && {commandComparison:{candidateCommit:pair.candidateCommit,outcome:pair.outcome}}),
-    ...(!stale && {command:r.command?.behavior,rust:r.rust?.behavior,contract:scheduled?.behavior,render:rendered?.status,selected:selection?.behavior,
+    ...(!stale && {challenge:challenge?.status,command:r.command?.behavior,rust:r.rust?.behavior,contract:scheduled?.behavior,render:rendered?.status,selected:selection?.behavior,
       originalCommit:selection?.results.testReplay?.baseCommit}),
     actions:queue.slice(0,5).map(x=>x.action),omittedActions:Math.max(0,queue.length-5),
   });
