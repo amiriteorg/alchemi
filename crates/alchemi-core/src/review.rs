@@ -280,7 +280,17 @@ pub enum FailureKind {
 }
 
 #[derive(Serialize)]
+pub struct MissingInput {
+    pub path: String,
+    pub kind: &'static str,
+    pub count: u32,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct FileDiagnostics {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub missing_inputs: Option<Vec<MissingInput>>,
     pub state: &'static str,
     pub failures: std::collections::BTreeMap<FailureKind, u32>,
     pub next: Vec<&'static str>,
@@ -316,6 +326,8 @@ pub struct SelectedRuns {
     pub pytest_asyncio: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub diagnose: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub diagnose_inputs: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub python_root: Option<String>,
     pub min_tests: u32,

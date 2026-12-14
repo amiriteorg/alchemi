@@ -2,6 +2,10 @@
 
 ## 0.1.0 (unreleased)
 
+- Add `run-tests --diagnose-inputs` for repeated missing-file failures.
+  The CLI and MCP can show matching committed paths and suggest next
+  steps without automatically adding inputs.
+
 - Support pinned Markdown, TOML and `.conf` fixtures and separately reviewed
   shell source files in selected Python tests and MCP rechecks.
 

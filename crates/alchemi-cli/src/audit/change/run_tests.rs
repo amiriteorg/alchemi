@@ -1,5 +1,6 @@
 //! Repeat an explicit selection. This cannot satisfy a full-suite or repair gate.
 mod diagnostics;
+mod inventory;
 mod manifest;
 use super::super::{execute, suite};
 use super::{base, trace};
@@ -54,6 +55,9 @@ pub struct Args {
     /// Report repeated failure categories with local guidance, without raw test output.
     #[arg(long)]
     diagnose: bool,
+    /// Match missing-file errors against committed files omitted from the guest.
+    #[arg(long, requires_all = ["head", "diagnose"])]
+    diagnose_inputs: bool,
     /// Minimum number of collected tests in each file.
     #[arg(long, default_value_t=1, value_parser=clap::value_parser!(u32).range(1..=1_000_000))]
     min_tests: u32,
@@ -85,16 +89,7 @@ fn fixtures(
     }
     for (&path, &hash) in &pins {
         ensure!(
-            manifest::allowed(path)
-                && (matches!(
-                    path.rsplit_once('.'),
-                    Some((_, "txt" | "json" | "csv" | "order"))
-                ) || (manifest.is_some()
-                    && matches!(
-                        path.rsplit_once('.'),
-                        Some((_, "svg" | "yaml" | "yml" | "md" | "toml" | "conf"))
-                    )))
-                && !alchemi_graph::build::metadata(path)
+            manifest::data_path(path, manifest.is_some())
                 && hash.len() == 64
                 && hash.bytes().all(|c| c.is_ascii_hexdigit()),
             "invalid or repeated fixture pin"
@@ -157,6 +152,7 @@ fn observed(
     selection: &str,
     framework: PythonTests,
     diagnose: bool,
+    inventory_size: Option<usize>,
 ) -> Option<Observation> {
     let mut json = alchemi_adapters::openapi::unique_json(std::str::from_utf8(bytes).ok()?).ok()?;
     if json.as_object_mut()?.remove("selection")? != selection {
@@ -172,7 +168,10 @@ fn observed(
         None
     };
     let trial = suite::trial(&serde_json::to_vec(&json).ok()?, framework.label(), None)?;
-    if profile.as_ref().is_some_and(|p| !p.valid(trial.failed)) {
+    if profile
+        .as_ref()
+        .is_some_and(|p| !p.valid(trial.failed, inventory_size))
+    {
         return None;
     }
     Some(Observation { trial, profile })
@@ -282,6 +281,19 @@ pub fn run(args: Args) -> Result<ExitCode> {
         binding.push_str("\0failure-kinds/v1");
     }
     execute::bounded_inputs(&files)?;
+    let inventory = if args.diagnose_inputs {
+        let head = head_commit
+            .as_deref()
+            .context("missing input checks require a commit")?;
+        let index = inventory::Inventory::read(&root, head, &files)?;
+        binding.push_str("\0missing-inputs/v1\0");
+        binding.push_str(head);
+        binding.push('\0');
+        binding.push_str(&digest(&index.hashes.join("\0")));
+        Some(index)
+    } else {
+        None
+    };
     let runner = Runner::new(args.sandbox_image, args.docker_socket, args.sandbox_backend)?;
     let import_root = args.python_root.as_deref().unwrap_or_default();
     let selection_id = fingerprint(
@@ -313,6 +325,10 @@ pub fn run(args: Args) -> Result<ExitCode> {
         shell_sources: Option<&'a BTreeMap<String, String>>,
         #[serde(skip_serializing_if = "std::ops::Not::not")]
         diagnose: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        input_hashes: Option<&'a [String]>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        input_commit: Option<&'a str>,
         replay: bool,
     }
     for target in selected {
@@ -325,6 +341,8 @@ pub fn run(args: Args) -> Result<ExitCode> {
             python_paths: manifest.as_ref().map(|m| m.python_paths.as_slice()),
             shell_sources,
             diagnose: args.diagnose,
+            input_hashes: inventory.as_ref().map(|i| i.hashes.as_slice()),
+            input_commit: head_commit.as_deref().filter(|_| args.diagnose_inputs),
             replay: true,
         })?;
         let selection = digest(&format!(
@@ -337,13 +355,19 @@ pub fn run(args: Args) -> Result<ExitCode> {
                 &selection,
                 framework,
                 args.diagnose,
+                inventory.as_ref().map(|i| i.hashes.len()),
             )
         };
         let first = attempt();
         let second = attempt();
-        let diagnostics = args
-            .diagnose
-            .then(|| diagnostics::explain(first.as_ref(), second.as_ref(), args.min_tests));
+        let diagnostics = args.diagnose.then(|| {
+            diagnostics::explain(
+                first.as_ref(),
+                second.as_ref(),
+                args.min_tests,
+                inventory.as_ref(),
+            )
+        });
         let status = verdict(first.as_ref(), second.as_ref(), args.min_tests);
         tests.push(FileRun {
             test: target.to_owned(),
@@ -380,6 +404,7 @@ pub fn run(args: Args) -> Result<ExitCode> {
         framework,
         pytest_asyncio: args.pytest_asyncio,
         diagnose: args.diagnose,
+        diagnose_inputs: args.diagnose_inputs,
         python_root: args.python_root,
         min_tests: args.min_tests,
         image: runner.image,
@@ -410,6 +435,7 @@ mod tests {
                 &selection,
                 PythonTests::Pytest,
                 true,
+                None,
             )
         };
         let mut reply = json!({"id":digest("cases"),"collected":3,"skipped":0,"failed":2,"failureId":digest("failures"),"selection":selection});
@@ -421,7 +447,7 @@ mod tests {
         reply["profile"]["id"] = json!(digest("different assignment"));
         let b = read(&reply).unwrap();
         assert_eq!(verdict(Some(&a), Some(&b), 1), Status::Unverified);
-        let changed = diagnostics::explain(Some(&a), Some(&b), 1);
+        let changed = diagnostics::explain(Some(&a), Some(&b), 1, None);
         assert_eq!(changed.state, "changed");
         assert!(changed.failures.is_empty());
         for counts in [
@@ -443,6 +469,48 @@ mod tests {
     }
 
     #[test]
+    fn input_matches_require_known_unique_slots_and_consistent_counts() {
+        let selection = digest("inputs");
+        let read = |reply: &serde_json::Value, size: Option<usize>| {
+            observed(
+                &serde_json::to_vec(reply).unwrap(),
+                &selection,
+                PythonTests::Unittest,
+                true,
+                size,
+            )
+        };
+        let mut reply = json!({"id":digest("cases"),"failed":3,"skipped":0,"collected":4,
+            "failureId":digest("failed"),"selection":selection,
+            "profile":{"id":digest("mapping"),"counts":{"missingFile":2,"other":1}}});
+        assert!(read(&reply, Some(3)).is_none());
+        for bad in [
+            json!([[0, 0]]),
+            json!([[3, 1]]),
+            json!([[2, 1], [1, 1]]),
+            json!([[0, 1], [0, 1]]),
+            json!([[0, 1], [1, 2]]),
+            json!([["guest_path", 1]]),
+        ] {
+            reply["profile"]["matches"] = bad;
+            assert!(read(&reply, Some(3)).is_none());
+        }
+        reply["profile"]["matches"] = json!([[1, 2]]);
+        assert!(read(&reply, None).is_none());
+        let a = read(&reply, Some(3)).unwrap();
+        reply["profile"]["matches"] = json!([[0, 1], [1, 1]]);
+        let b = read(&reply, Some(3)).unwrap();
+        assert_eq!(verdict(Some(&a), Some(&b), 1), Status::Unverified);
+        let changed = diagnostics::explain(Some(&a), Some(&b), 1, None);
+        assert!(changed.missing_inputs.is_none());
+        reply["profile"]["matches"] = json!((0..17).map(|i| [i, 1]).collect::<Vec<_>>());
+        reply["collected"] = json!(20);
+        reply["failed"] = json!(18);
+        reply["profile"]["counts"]["missingFile"] = json!(17);
+        assert!(read(&reply, Some(20)).is_none());
+    }
+
+    #[test]
     fn missing_or_inconsistent_evidence_never_passes() {
         let framework = PythonTests::Unittest;
         let id = "c".repeat(64);
@@ -454,6 +522,7 @@ mod tests {
                 &selection,
                 framework,
                 false,
+                None,
             )
         };
         let first = read(&reply).unwrap();

@@ -23,6 +23,14 @@ pub(super) fn allowed(path: &str) -> bool {
         })
 }
 
+pub(super) fn data_path(path: &str, manifest: bool) -> bool {
+    let ext = path.rsplit_once('.').map(|(_, ext)| ext);
+    allowed(path)
+        && !alchemi_graph::build::metadata(path)
+        && (matches!(ext, Some("txt" | "json" | "csv" | "order"))
+            || (manifest && matches!(ext, Some("svg" | "yaml" | "yml" | "md" | "toml" | "conf"))))
+}
+
 impl Manifest {
     pub fn read(reader: impl Read) -> Result<Self> {
         const LIMIT: u64 = 256 * 1024;

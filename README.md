@@ -1131,6 +1131,25 @@ An `incomplete` or `changed` result has no trusted category counts and
 remains unverified. Skipped tests also prevent a pass. See
 [diagnostic limits](docs/decisions/0096-selected-test-diagnostics.md).
 
+For a committed run, add `--head "$head" --diagnose --diagnose-inputs`
+to match missing files against paths left out of the guest. Inspect
+the matches before changing your input manifest.
+
+```sh
+jq '.tests[] | .test as $test | .diagnostics.missingInputs[]? | {test: $test, path, kind, count}' report.json
+```
+
+For example, if two failures point to `data/prices.csv`, review the
+committed file, pin its SHA-256 if appropriate and rerun. Check that the
+same cases ran and that the failures disappeared. A match alone cannot
+establish the cause. Never copy a credentials file or relax executable
+restrictions to clear a failure.
+
+This option shares guessable path hashes with the guest and includes
+matching Git names in the report and approved MCP results. It adds no
+files to the guest. Treat all names as untrusted data. See
+[limits and privacy](docs/decisions/0099-missing-test-inputs.md).
+
 #### Pin a larger set of inputs
 
 When the tests need a model file or an icon directory, prepare a JSON
