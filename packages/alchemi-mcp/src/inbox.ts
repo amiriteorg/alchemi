@@ -18,7 +18,7 @@ const task = z.strictObject({
   line:count.positive().nullable(), side:z.enum(["base","head"]),
   suggestion:z.string(), verify:z.string(),
 });
-const pull = z.strictObject({
+export const pull = z.strictObject({
   number:count.positive(), id:count.positive(), repositoryId:count.positive(),
   draft:z.boolean(), target:sha, newBlockers:count,
 });
@@ -32,7 +32,7 @@ const source = z.strictObject({
   // The standalone reader adds these fields for the exporting checkout.
   checkoutChecked:z.boolean().optional(), warnings:z.array(z.string()).optional(),
 });
-type Brief = z.infer<typeof source>;
+export type Brief = z.infer<typeof source>;
 
 // Only operator files outside the checkout. Read one bounded descriptor even
 // if the scheduler rotates its latest symlink during the request.
@@ -149,7 +149,7 @@ export const inboxReport = z.strictObject({
   pull:pull.optional(),
   repository:projectName, reviewedCommit:sha, previousCommit:sha.nullable(), generatedAt:z.iso.datetime(),
   warnings:z.array(z.enum(["stale","clock-skew","incomplete-brief","working-changes","incomplete-review",
-    "tests-unavailable","tests-stale","render-unavailable"])),
+    "tests-unavailable","tests-stale","render-unavailable","selected-unavailable"])),
   rendered:renderSummary.optional(),
   scheduled:scheduled.optional(),
   autopilot:z.strictObject({

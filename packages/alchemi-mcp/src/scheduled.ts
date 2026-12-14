@@ -1,0 +1,67 @@
+// Validation shared between the operator job and read-only agent inbox.
+import {isDeepStrictEqual} from "node:util";
+import {z} from "zod";
+import {commitId} from "./bisect.js";
+import {projectName,pull,readExternal,type Brief} from "./inbox.js";
+import {checkedReplay,selectedSummary,summarizeSelected,type Selected} from "./selected.js";
+import {consistentPlan,path,planReport} from "./trace.js";
+
+const plan=planReport.extend({headCommit:commitId});
+export function selectedSnapshot(raw:unknown,head:string,paths:string[]) {
+  const p=plan.parse(raw);
+  if (p.headCommit!==head || p.unlinked.length || p.tests.length!==paths.length ||
+      !p.tests.every(f=>f.requested) || !consistentPlan(p,{paths})) throw Error("Test files changed");
+  return p.snapshotId;
+}
+
+const changed=z.array(path).max(64);
+const behavior=z.enum(["passed","failed","unverified"]);
+const receipt=z.strictObject({
+  version:z.literal(1),kind:z.literal("selection"),repository:projectName,
+  id:z.number().int().positive(),head:commitId,base:commitId.optional(),pull:pull.optional(),
+  briefAt:z.iso.datetime(),reviewedAt:z.iso.datetime(),generatedAt:z.iso.datetime(),
+  approvalSha256:z.string().regex(/^[a-f0-9]{64}$/),changedTests:changed,behavior,
+  code:z.number().int().min(0).max(2),report:z.unknown(),
+});
+export const scheduledSelection=z.strictObject({
+  changedTests:changed,behavior,results:selectedSummary,
+  generatedAt:z.iso.datetime(),reviewedAt:z.iso.datetime(),
+});
+
+export function compareSelection(report:Selected,approved:Selected,digest:string,changedTests:string[]) {
+  const known=approved.tests.map(f=>f.test);
+  changed.parse(changedTests);
+  if (!isDeepStrictEqual(changedTests,known.filter(test=>changedTests.includes(test))) ||
+      (report.headCommit===approved.headCommit && changedTests.length)) throw Error("Invalid test changes");
+  const results=summarizeSelected(report,digest,null,approved);
+  for (const file of results.files) {
+    if (changedTests.includes(file.test)) {
+      file.change="unverified";
+      file.next.unshift("Review changes to the test itself and rerun the original assertions independently.");
+    }
+  }
+  // A candidate can delete an assertion without changing the collected test IDs.
+  const comparable=results.files.every(f=>
+    f.change!=="collectionChanged" && f.change!=="unverified");
+  return {results,behavior:comparable ? results.status : "unverified" as const};
+}
+
+export async function readScheduledSelection(root:string,file:string,b:Brief,approved:Selected,
+  digest:string,snapshotFor:(report:Selected,head:string)=>Promise<string>) {
+  const r=receipt.parse(readExternal(root,file,undefined,2*1024*1024,true));
+  const times=[r.briefAt,r.reviewedAt,r.generatedAt].map(t=>Date.parse(t));
+  const now=Date.now();
+  if (r.repository!==b.repository.toLowerCase() || r.head!==b.head || r.briefAt!==b.generatedAt ||
+      b.warnings?.length || b.behavior!=="unverified" || b.verdict==="incomplete" ||
+      !isDeepStrictEqual(r.pull,b.pull) || (b.pull ? r.id!==b.pull.repositoryId || r.base!==b.base : r.base!==undefined) ||
+      r.approvalSha256!==digest || approved.backend!=="docker" ||
+      times.some((t,i)=>now-t>7200000 || now-t< -60000 || (i>0 && times[i-1]! > t)))
+    throw Error("Mismatched or stale selection");
+  const saved=await snapshotFor(approved,approved.headCommit);
+  if (saved!==approved.snapshotId) throw Error("Wrong baseline");
+  const snapshot=r.head===approved.headCommit?saved:await snapshotFor(approved,r.head);
+  const run=checkedReplay(r.report,r.code,approved,r.head,snapshot);
+  const result=compareSelection(run,approved,digest,r.changedTests);
+  if (result.behavior!==r.behavior) throw Error("Invalid selection outcome");
+  return scheduledSelection.parse({...result,changedTests:r.changedTests,generatedAt:r.generatedAt,reviewedAt:r.reviewedAt});
+}

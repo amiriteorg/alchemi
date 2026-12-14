@@ -338,6 +338,51 @@ Alchemi recognizes direct invocations of `bun`, `eslint`, `jest`, `pnpm`,
 unknown. Controls can add up to six guests to a failed nightly run.
 See [how the controls work](docs/decisions/0071-nightly-tools.md).
 
+#### Schedule selected Python tests
+
+To repeat a project's own tests after each Autopilot scan, start with
+[a reviewed test report](#give-agents-a-test-report) from that project.
+Use a compact `run-tests --head … --diagnose` report from Docker. Keep it
+outside the checkout. Review its commit, test list, image, helper paths
+and pins before recording its SHA-256. Use a separate worker suitable for
+untrusted code. A PR can change the Python code that runs in the guest.
+
+In the trusted Alchemi checkout, run
+`npm ci --prefix packages/alchemi-mcp --ignore-scripts` and
+`make build-mcp`. With Node 22+, run this job after the static scan,
+substituting the repository ID, absolute paths and approved digests.
+
+```sh
+node tools/autopilot-checks.mjs --repo example/shop --id 123456 \
+  --selection /private/approved/shop.json --sha256 APPROVED_REPORT_SHA256 \
+  --sandbox-image sha256:IMAGE_ID --docker-socket /var/run/docker.sock
+```
+
+Use the same scheduler as the contract job. For one [reviewed PR](#test-a-reviewed-pull-request),
+append `--pr 56`. The selection uses its own private result file. The
+default branch writes to `~/.local/share/alchemi-selected/example/shop.json`.
+PR 56 writes to `~/.local/share/alchemi-selected/example/pulls/tests/shop/pr-56.json`.
+
+Give the agent the matching [static brief](#bring-autopilot-into-an-agent-session),
+baseline and latest result. Use trusted absolute paths outside the project.
+Copy the files together if the agent works on a different machine.
+The local repository must contain both commits.
+
+```json
+["--inbox", "/private/scan/shop.json", "--inbox-repo", "example/shop",
+ "--test-report", "/private/approved/shop.json", "--test-report-sha256", "APPROVED_REPORT_SHA256",
+ "--inbox-selected", "/private/results/shop.json"]
+```
+
+Ask the agent to call `alchemi_inbox` and check `selected.behavior` first.
+Use `selected.results.files` to see which failures changed, then reproduce
+them before proposing a fix. Changed test files or collections, skipped
+cases and incomplete comparisons keep the scheduled result unverified.
+The job exits 0 for a comparable pass, 1 for comparable failures and 2
+for an unverified run. A missing or stale result adds `selected-unavailable`
+and leaves the static review available. This workflow grants the agent
+no execution access. See [the operating limits](docs/decisions/0100-scheduled-selections.md).
+
 #### Test a reviewed pull request
 
 Enable [PR scans](#review-open-pull-requests) for the public project.
@@ -3325,6 +3370,9 @@ example path with the absolute path above.
 ```json
 ["--inbox", "/private/reports/alchemi.json", "--inbox-repo", "amiriteorg/alchemi"]
 ```
+
+For a scheduled unittest or pytest run, also configure the
+[approved selection and result](#schedule-selected-python-tests).
 
 The server asks the client to call `alchemi_inbox` at task start and
 before proposing a change. Clients can ignore server instructions, so

@@ -1,8 +1,10 @@
+import {schedule} from "./scheduled-fixture.mjs";
+import {inspect,run} from "../../../crates/alchemi-cli/github-snapshot.mjs";
 import { setup, file, binary, sha } from "./selected-fixture.mjs";
 import { spawnSync } from "node:child_process";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -148,4 +150,57 @@ class TestInput(unittest.TestCase):
     assert.equal(response.structuredContent.verifiedPatch,false);
   }
   assert.equal(after.structuredContent.files[0].change,"unchanged");
+});
+
+
+test("Autopilot compares a fixed candidate and withholds a pass if its test changes",async t=>{
+  const fixture=setup(t);
+  const {root,headCommit,snapshotId,commit}=fixture;
+  const image=process.env.ALCHEMI_PYTHON_IMAGE;
+  const socket=process.env.ALCHEMI_DOCKER_SOCKET;
+  const result=spawnSync(binary,["run-tests",root,"--framework","unittest","--diagnose","--diagnose-inputs",
+    "--head",headCommit,"--snapshot-id",snapshotId,"--test",file,"--sandbox-image",image,"--docker-socket",socket],
+    {encoding:"utf8"});
+  assert.equal(result.status,1,result.stderr);
+  const source=JSON.parse(result.stdout);
+  let downloads=0;
+  const acquire=input=>inspect(input,(command,args,settings,timeout)=>{
+    assert.equal(command,"git");
+    assert.equal(settings.env.GIT_CONFIG_VALUE_0,undefined);
+    assert.ok(!existsSync(join(settings.cwd,file)));
+    if (args.includes("fetch")) {
+      assert.equal(args.at(-2),"https://github.com/sample/shop.git");
+      downloads++;
+      args[args.length-2]=root;
+      settings.env={...settings.env,GIT_ALLOW_PROTOCOL:"file"};
+    }
+    return run(command,args,settings,timeout);
+  });
+  const corrected=commit(2);
+  const f=schedule(fixture,source,corrected);
+  const ok=await f.check(acquire);
+  assert.equal(ok.behavior,"passed",JSON.stringify(ok));
+  const {call}=await f.open();
+  const read=async()=> (await call("alchemi_inbox")).structuredContent.selected;
+  const accepted=await read();
+  assert.equal(accepted.behavior,"passed");
+  assert.equal(accepted.results.files[0].change,"nowPassing");
+  assert.equal(accepted.results.verifiedPatch,false);
+  assert.equal(downloads,2);
+  // Change only the assertion and restore the original bug. Test identities stay the same.
+  const text=readFileSync(join(root,file),"utf8").replace("twice(2), 4","twice(2), 6");
+  writeFileSync(join(root,file),text);
+  const weakened=commit(3);
+  const dir=join(f.home,".local/share/alchemi/sample/latest");
+  f.write(f.inbox,{...f.data,head:weakened});
+  f.write(join(dir,"summary.json"),{version:1,org:"sample",repositories:[{name:"shop",id:9,head:weakened,verdict:"review"}]});
+  assert.equal(await read(),undefined);
+  const changed=await f.check(acquire);
+  assert.equal(changed.behavior,"unverified");
+  assert.equal(changed.changedTestFiles,1);
+  const check=await read();
+  assert.equal(check.results.passed,1);
+  assert.equal(check.results.files[0].change,"unverified");
+  assert.deepEqual(check.changedTests,[file]);
+  assert.equal(check.behavior,"unverified");
 });

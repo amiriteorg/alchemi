@@ -53,6 +53,11 @@ MIT OR Apache-2.0. Reviewers, work tracker, supported platform matrix and privac
   Run `cargo test --locked -p alchemi-cli --test swift_build`, `make check-macos-vm` with
   the trusted test binary and `make check-swift-build` on a provisioned Mac. Keep project
   builds in the disposable VM. Never send compiler prose or declaration names to the host.
+- [ADR 0100](docs/decisions/0100-scheduled-selections.md) covers
+  scheduled Python selections for the agent inbox. Run the 0064 and
+  0067 suites plus `make check-python check-sandbox`. Require the
+  approved selection, both commits and the matching static brief.
+  Test a weakened assertion and a changed PR target.
 - [ADR 0099](docs/decisions/0099-missing-test-inputs.md) covers
   opt-in missing file diagnostics. Run the 0098 suites and
   `cargo test --locked -p alchemi-cli --test run_tests missing_inputs -- --include-ignored`
