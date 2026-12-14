@@ -10,6 +10,10 @@ MIT OR Apache-2.0. Reviewers, work tracker, supported platform matrix and privac
 ## Repository map and invariants
 
 - `crates/alchemi-core` owns the report types, fingerprinting and configuration.
+- [ADR 0137](docs/decisions/0137-input-impact.md) covers
+  `test-input-impact`. Run the 0131 and 0133 suites. Vary only the
+  reviewed data or shell pin on fixed candidate sources. Require exact
+  approval replay and withhold transitions when no cases executed.
 - [ADR 0136](docs/decisions/0136-selected-regression.md) covers
   `test-strengthen`. Run the 0133 suites and `make check-mcp`. Keep patch
   output explicit and require repeated failures on the generated assertion

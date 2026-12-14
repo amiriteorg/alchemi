@@ -57,6 +57,8 @@ enum Command {
     RustTest(audit::change::rust_test::Args),
     /// Compare pinned Python suite inputs at a local commit without running tests.
     TestInputReview(audit::change::run_tests::review::Args),
+    /// Compare current Python tests with two reviewed versions of a single input.
+    TestInputImpact(audit::change::run_tests::impact::Args),
     /// Challenge a pinned Python test selection against independent contract examples.
     TestChallenge(audit::change::run_tests::challenge::Args),
     /// Prove an additive regression test against a missed Python mutation.
@@ -168,6 +170,7 @@ fn run() -> Result<ExitCode> {
         Command::RustTest(args) => audit::change::rust_test::run(args),
         Command::TestStrengthen(args) => audit::change::run_tests::challenge::regression::run(args),
         Command::TestChallenge(args) => audit::change::run_tests::challenge::run(args),
+        Command::TestInputImpact(args) => audit::change::run_tests::impact::run(args),
         Command::TestInputReview(args) => audit::change::run_tests::review::run(args),
         Command::RunTests(args) => audit::change::run_tests::run(args),
         Command::Init { path, dry_run } => {

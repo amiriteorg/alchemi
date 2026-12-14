@@ -181,6 +181,7 @@ test("changed inputs require agreement with the local Git comparison",async t=>{
   const first=await read();
   assert.equal(first.actions[0].reason,"selection-inputs");
   assert.match(first.actions[0].suggestion,/1 of 2/);
+  assert.match(first.actions[0].verify,/test-input-impact/);
   assert.doesNotMatch(JSON.stringify(first),/example\.sh|sample\.yaml/);
   assert.deepEqual((await call("alchemi_inbox")).structuredContent.selectionDrift,inputChanges);
   inputChanges.changed=2;

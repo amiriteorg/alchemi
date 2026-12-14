@@ -1,6 +1,7 @@
 //! Repeat an explicit selection. This cannot satisfy a full-suite or repair gate.
 pub mod challenge;
 mod diagnostics;
+pub mod impact;
 mod inventory;
 mod manifest;
 mod originals;
@@ -381,6 +382,28 @@ fn evaluate(
     original: bool,
 ) -> Result<probe::Evaluation> {
     let data_files = fixtures(root, head_commit.as_deref(), &args.fixture, manifest)?;
+    evaluate_staged(
+        args,
+        manifest,
+        root,
+        head_commit,
+        input,
+        original,
+        &data_files,
+    )
+}
+
+// The input comparison supplies two independently validated sets of Git
+// blobs. Both groups must use the same head for Python and inventory.
+fn evaluate_staged(
+    args: &Args,
+    manifest: Option<&Manifest>,
+    root: &Path,
+    head_commit: Option<String>,
+    input: &super::Files,
+    original: bool,
+    data_files: &super::Files,
+) -> Result<probe::Evaluation> {
     let mut files = python(input, manifest)?;
     let tests: Vec<_> = args.test.iter().map(String::as_str).collect();
     let selected = select_tests(&files, &tests, args.python_root.as_deref())?;
@@ -404,7 +427,7 @@ fn evaluate(
     }
     let mut pins = BTreeMap::new();
     let mut binding = String::new();
-    for (name, body) in &data_files {
+    for (name, body) in data_files {
         let hash = digest(body);
         binding.push_str(&format!("\0{name}\0{hash}"));
         if manifest.is_none_or(|m| m.fixtures.contains_key(name)) {

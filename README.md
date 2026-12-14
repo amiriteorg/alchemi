@@ -2289,6 +2289,47 @@ With both [inbox](#bring-autopilot-into-an-agent-session) and
 brief commit without private paths or access to a Docker socket.
 See [input review](docs/decisions/0131-test-input-review.md) for limits.
 
+### Measure the effect of one changed test input
+
+If the review finds one changed data fixture or shell helper, check
+whether the same tests behave differently with each version. Review
+both commits and the changed file first. Use an ordinary Docker
+`run-tests --input-manifest --diagnose` report for the earlier commit.
+Keep the image, socket, report and trusted digest under operator control.
+
+For example, after a price table changes, run `test-plan` at the new
+commit to get its snapshot ID. Inspect the new table and record its
+SHA-256 from the exact committed bytes. The table must already be in
+the approved manifest. Here the operator adds a test written for it.
+
+```sh
+alchemi test-input-impact /path/to/shop --head "$HEAD_SHA" \
+  --snapshot-id "$SNAPSHOT_ID" --report /private/reports/shop.json \
+  --report-sha256 "$APPROVED_SHA256" --input "data/prices.csv=$NEW_SHA256" \
+  --extra-test tests/test_discounts.py \
+  --sandbox-image "$ALCHEMI_PYTHON_IMAGE" --docker-socket "$ALCHEMI_DOCKER_SOCKET"
+```
+
+Alchemi reproduces the original report on its own commit. It then runs
+the **current** Python code and tests twice with the previous input and
+twice with the new one. Every other pin must match at both commits.
+`--extra-test` is optional and repeatable within the existing Python
+scope. Both versions use the same test files, including any additions.
+
+Read `files` in approval order followed by the additional tests in
+argument order. Each group has its own one-based `index`. Compare
+`before` and `after` for repeated counts and failure categories.
+`caseChange` counts newly passing, newly failing and persistently failing
+cases. A null comparison means the observations cannot be aligned or no
+case ran. Check `executed` and `skipped` before drawing conclusions.
+
+Exit 0 requires all three runs to pass. Exit 1 retains failures even if
+the changed input helped. Exit 2 covers skips, unavailable comparisons
+and invalid inputs. A rejected approval or invalid pin produces no report.
+The command neither updates approvals nor provides a repair verdict.
+Changing an image tool requires an independent image review. See
+[the comparison rules](docs/decisions/0137-input-impact.md).
+
 ### Would these tests catch a wrong answer?
 
 Suppose free shipping starts at 50. A test at 51 passes even if the

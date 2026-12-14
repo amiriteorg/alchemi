@@ -85,6 +85,72 @@ pub(super) fn scope(report: &Value) -> Result<(Vec<String>, Option<Manifest>)> {
     ))
 }
 
+// Reconstruct runner options from an external report. Callers must also
+// reproduce the full report on its approved commit before comparing runs.
+pub(super) fn selection(
+    report: &Value,
+    input: &super::super::Files,
+    root: &Path,
+    head: &str,
+    image: &str,
+    socket: &Path,
+    require_pass: bool,
+) -> Result<(super::Args, Option<Manifest>)> {
+    let (fixture, manifest) = scope(report)?;
+    let snapshot_id = inspect::identity(input);
+    ensure!(
+        report["headCommit"] == head
+            && report["snapshotId"] == snapshot_id
+            && report["image"] == image
+            && (!require_pass || report["status"] == "passed"),
+        "expected a {} approval for this commit, snapshot and image",
+        if require_pass { "passing" } else { "matching" }
+    );
+    let min_tests: u32 = serde_json::from_value(report["minTests"].clone())?;
+    let framework: String = serde_json::from_value(report["framework"].clone())?;
+    let flag = |name: &str| {
+        report.get(name).map_or(Ok(false), |v| {
+            v.as_bool().context("invalid diagnostic flag")
+        })
+    };
+    let pytest_asyncio = flag("pytestAsyncio")?;
+    ensure!(
+        (1..=1_000_000).contains(&min_tests) && (!pytest_asyncio || framework == "pytest"),
+        "invalid approved test options"
+    );
+    let test = report["tests"]
+        .as_array()
+        .context("missing tests")?
+        .iter()
+        .map(|t| serde_json::from_value(t["test"].clone()))
+        .collect::<Result<_, _>>()?;
+    Ok((
+        super::Args {
+            path: root.to_owned(),
+            head: Some(head.to_owned()),
+            snapshot_id,
+            test,
+            framework,
+            pytest_asyncio,
+            python_root: serde_json::from_value(report["pythonRoot"].clone())?,
+            fixture,
+            input_manifest: manifest.is_some(),
+            probe_fixture: vec![],
+            diagnose: true,
+            diagnose_inputs: flag("diagnoseInputs")?,
+            failure_lines: flag("failureLines")?,
+            replay_from: None,
+            compare_cases: false,
+            replay_snapshot_id: None,
+            min_tests,
+            sandbox_image: image.to_owned(),
+            docker_socket: socket.to_owned(),
+            sandbox_backend: super::Backend::Docker,
+        },
+        manifest,
+    ))
+}
+
 #[derive(Default, Serialize)]
 struct Counts {
     matched: usize,
