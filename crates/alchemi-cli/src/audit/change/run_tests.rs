@@ -1,4 +1,5 @@
 //! Repeat an explicit selection. This cannot satisfy a full-suite or repair gate.
+mod diagnostics;
 mod manifest;
 use super::super::{execute, suite};
 use super::{base, trace};
@@ -10,10 +11,11 @@ use crate::{
 use alchemi_core::{
     audit::{PythonTests, Runtime, Status},
     fingerprint,
-    review::{FileRun, SelectedRuns, Trial},
+    review::{FileRun, SelectedRuns},
     strengthen::digest,
 };
 use anyhow::{Context, Result, ensure};
+use diagnostics::{Observation, Profile};
 use manifest::Manifest;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -49,6 +51,9 @@ pub struct Args {
     /// Read a v1 JSON manifest of Python paths and fixture hashes from stdin.
     #[arg(long, requires = "head", conflicts_with = "fixture")]
     input_manifest: bool,
+    /// Report repeated failure categories with local guidance, without raw test output.
+    #[arg(long)]
+    diagnose: bool,
     /// Minimum number of collected tests in each file.
     #[arg(long, default_value_t=1, value_parser=clap::value_parser!(u32).range(1..=1_000_000))]
     min_tests: u32,
@@ -87,7 +92,8 @@ fn fixtures(
                 && (matches!(
                     path.rsplit_once('.'),
                     Some((_, "txt" | "json" | "csv" | "order"))
-                ) || (manifest.is_some() && path.ends_with(".svg")))
+                ) || (manifest.is_some()
+                    && matches!(path.rsplit_once('.'), Some((_, "svg" | "yaml" | "yml")))))
                 && !alchemi_graph::build::metadata(path)
                 && hash.len() == 64
                 && hash.bytes().all(|c| c.is_ascii_hexdigit()),
@@ -125,21 +131,39 @@ fn fixtures(
     Ok(files)
 }
 
-fn observed(bytes: &[u8], selection: &str, framework: PythonTests) -> Option<Trial> {
+fn observed(
+    bytes: &[u8],
+    selection: &str,
+    framework: PythonTests,
+    diagnose: bool,
+) -> Option<Observation> {
     let mut json = alchemi_adapters::openapi::unique_json(std::str::from_utf8(bytes).ok()?).ok()?;
     if json.as_object_mut()?.remove("selection")? != selection {
         return None;
     }
-    suite::trial(&serde_json::to_vec(&json).ok()?, framework.label(), None)
+    let profile = if diagnose {
+        let raw = json.as_object_mut()?.remove("profile")?;
+        if !raw.is_object() {
+            return None;
+        }
+        Some(serde_json::from_value::<Profile>(raw).ok()?)
+    } else {
+        None
+    };
+    let trial = suite::trial(&serde_json::to_vec(&json).ok()?, framework.label(), None)?;
+    if profile.as_ref().is_some_and(|p| !p.valid(trial.failed)) {
+        return None;
+    }
+    Some(Observation { trial, profile })
 }
 
-fn verdict(first: Option<&Trial>, second: Option<&Trial>, min: u32) -> Status {
+fn verdict(first: Option<&Observation>, second: Option<&Observation>, min: u32) -> Status {
     let Some(a) = first else {
         return Status::Unverified;
     };
-    if first != second || a.collected < min || a.skipped != 0 {
+    if first != second || a.trial.collected < min || a.trial.skipped != 0 {
         Status::Unverified
-    } else if a.failed > 0 {
+    } else if a.trial.failed > 0 {
         Status::Failed
     } else {
         Status::Passed
@@ -224,6 +248,9 @@ pub fn run(args: Args) -> Result<ExitCode> {
     if args.pytest_asyncio {
         binding.push_str("\0pytest-asyncio/auto/function/v1");
     }
+    if args.diagnose {
+        binding.push_str("\0failure-kinds/v1");
+    }
     execute::bounded_inputs(&files)?;
     let runner = Runner::new(args.sandbox_image, args.docker_socket, args.sandbox_backend)?;
     let import_root = args.python_root.as_deref().unwrap_or_default();
@@ -252,6 +279,8 @@ pub fn run(args: Args) -> Result<ExitCode> {
         pytest_asyncio: bool,
         #[serde(skip_serializing_if = "Option::is_none")]
         python_paths: Option<&'a [String]>,
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        diagnose: bool,
         replay: bool,
     }
     for target in selected {
@@ -262,21 +291,33 @@ pub fn run(args: Args) -> Result<ExitCode> {
             python_root: import_root,
             pytest_asyncio: args.pytest_asyncio,
             python_paths: manifest.as_ref().map(|m| m.python_paths.as_slice()),
+            diagnose: args.diagnose,
             replay: true,
         })?;
         let selection = digest(&format!(
             "{}\0{import_root}\0{target}{binding}",
             framework.label()
         ));
-        let attempt = || observed(&runner.python_suite(&data).ok()?, &selection, framework);
+        let attempt = || {
+            observed(
+                &runner.python_suite(&data).ok()?,
+                &selection,
+                framework,
+                args.diagnose,
+            )
+        };
         let first = attempt();
         let second = attempt();
+        let diagnostics = args
+            .diagnose
+            .then(|| diagnostics::explain(first.as_ref(), second.as_ref(), args.min_tests));
         let status = verdict(first.as_ref(), second.as_ref(), args.min_tests);
         tests.push(FileRun {
             test: target.to_owned(),
             status,
-            first,
-            second,
+            first: first.map(|o| o.trial),
+            second: second.map(|o| o.trial),
+            diagnostics,
         });
     }
     ensure!(
@@ -304,6 +345,7 @@ pub fn run(args: Args) -> Result<ExitCode> {
         head_commit,
         framework,
         pytest_asyncio: args.pytest_asyncio,
+        diagnose: args.diagnose,
         python_root: args.python_root,
         min_tests: args.min_tests,
         image: runner.image,
@@ -326,13 +368,59 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn diagnostic_evidence_rejects_bad_counts_and_changing_assignments() {
+        let selection = digest("diagnostic");
+        let read = |reply: &serde_json::Value| {
+            observed(
+                &serde_json::to_vec(reply).unwrap(),
+                &selection,
+                PythonTests::Pytest,
+                true,
+            )
+        };
+        let mut reply = json!({"id":digest("cases"),"collected":3,"skipped":0,"failed":2,"failureId":digest("failures"),"selection":selection});
+        assert!(read(&reply).is_none());
+        let profile = json!({"id":digest("assignment"),"counts":{"assertion":1,"missingFile":1}});
+        reply["profile"] = profile.clone();
+        let a = read(&reply).unwrap();
+        assert_eq!(verdict(Some(&a), Some(&a), 1), Status::Failed);
+        reply["profile"]["id"] = json!(digest("different assignment"));
+        let b = read(&reply).unwrap();
+        assert_eq!(verdict(Some(&a), Some(&b), 1), Status::Unverified);
+        let changed = diagnostics::explain(Some(&a), Some(&b), 1);
+        assert_eq!(changed.state, "changed");
+        assert!(changed.failures.is_empty());
+        for counts in [
+            json!({"assertion":1}),
+            json!({"other":3}),
+            json!({"import":0,"other":2}),
+            json!({"missingFile":u32::MAX,"other":3}),
+            json!({"PRIVATE_exception":2}),
+        ] {
+            reply["profile"]["counts"] = counts;
+            assert!(read(&reply).is_none());
+        }
+        reply["profile"] = profile;
+        reply["profile"]["message"] = json!("PRIVATE_prose");
+        assert!(read(&reply).is_none());
+        reply["profile"].as_object_mut().unwrap().remove("message");
+        reply["profile"]["id"] = json!("invalid");
+        assert!(read(&reply).is_none());
+    }
+
+    #[test]
     fn missing_or_inconsistent_evidence_never_passes() {
         let framework = PythonTests::Unittest;
         let id = "c".repeat(64);
         let selection = digest("selection");
         let reply = json!({"id":id,"collected":2,"failed":0,"skipped":0,"selection":selection});
         let read = |r: &serde_json::Value| {
-            observed(&serde_json::to_vec(r).unwrap(), &selection, framework)
+            observed(
+                &serde_json::to_vec(r).unwrap(),
+                &selection,
+                framework,
+                false,
+            )
         };
         let first = read(&reply).unwrap();
         assert_eq!(verdict(Some(&first), None, 1), Status::Unverified);

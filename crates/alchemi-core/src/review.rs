@@ -265,6 +265,27 @@ mod tests {
     }
 }
 
+/// Only these failure categories can cross the selected test boundary.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum FailureKind {
+    Assertion,
+    MissingFile,
+    Import,
+    Permission,
+    Timeout,
+    Process,
+    Multiple,
+    Other,
+}
+
+#[derive(Serialize)]
+pub struct FileDiagnostics {
+    pub state: &'static str,
+    pub failures: std::collections::BTreeMap<FailureKind, u32>,
+    pub next: Vec<&'static str>,
+}
+
 /// Evidence for an operator-selected test file, independent of the full suite.
 #[derive(Serialize)]
 pub struct FileRun {
@@ -272,6 +293,8 @@ pub struct FileRun {
     pub status: crate::audit::Status,
     pub first: Option<Trial>,
     pub second: Option<Trial>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub diagnostics: Option<FileDiagnostics>,
 }
 
 #[derive(Serialize)]
@@ -289,6 +312,8 @@ pub struct SelectedRuns {
     pub framework: crate::audit::PythonTests,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub pytest_asyncio: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub diagnose: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub python_root: Option<String>,
     pub min_tests: u32,

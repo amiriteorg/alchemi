@@ -1,4 +1,4 @@
-"""Fixed test harness. Only counts and a digest leave the isolated container."""
+"""Fixed test harness. Return counts, digests and optional fixed failure categories."""
 import hashlib
 import importlib
 import json
@@ -7,6 +7,28 @@ from pathlib import Path
 import signal
 import sys
 import unittest
+
+
+# Fixed categories only. Never copy exception names, messages or paths.
+def record_failure(name, error):
+    if not diagnose:
+        return
+    if isinstance(error, AssertionError):
+        kind = "assertion"
+    elif isinstance(error, FileNotFoundError):
+        kind = "missingFile"
+    elif isinstance(error, ImportError):
+        kind = "import"
+    elif isinstance(error, PermissionError):
+        kind = "permission"
+    elif isinstance(error, (TimeoutError, subprocess.TimeoutExpired)):
+        kind = "timeout"
+    elif isinstance(error, subprocess.CalledProcessError):
+        kind = "process"
+    else:
+        kind = "other"
+    if failure_kinds.setdefault(name, kind) != kind:
+        failure_kinds[name] = "multiple"
 
 
 def unittest_results(paths, target):
@@ -34,6 +56,21 @@ def unittest_results(paths, target):
         def __init__(self):
             super().__init__()
             self.passed = set()
+
+        def addFailure(self, test, err):
+            if diagnose:
+                record_failure(test.id(), err[1])
+            super().addFailure(test, err)
+
+        def addError(self, test, err):
+            if diagnose:
+                record_failure(test.id(), err[1])
+            super().addError(test, err)
+
+        def addSubTest(self, test, subtest, err):
+            if diagnose and err is not None:
+                record_failure(test.id(), err[1])
+            super().addSubTest(test, subtest, err)
 
         def addSuccess(self, test):
             self.passed.add(test.id())
@@ -94,6 +131,17 @@ def pytest_results(pytest, target, async_plugin):
     stats = Outcomes()
     args = ["-q", "-p", "no:cacheprovider", "--capture=no"]
     plugins = [stats]
+    if diagnose:
+        class Categories:
+            @pytest.hookimpl(wrapper=True, tryfirst=True)
+            def pytest_runtest_makereport(self, item, call):
+                # The unittest adapter attaches exceptions during this hook.
+                report = yield
+                if report.failed and call.excinfo is not None:
+                    record_failure(item.nodeid, call.excinfo.value)
+                return report
+
+        plugins.append(Categories())
     if async_plugin:
         plugins.append(async_plugin)
         args.extend(["--asyncio-mode=auto", "-o", "asyncio_default_fixture_loop_scope=function"])
@@ -118,7 +166,7 @@ for filename, content in request["files"].items():
         paths.append(path)
     elif "target" in request and (
         path.suffix in (".txt", ".json", ".csv", ".order")
-        or ("pythonPaths" in request and path.suffix == ".svg")
+        or ("pythonPaths" in request and path.suffix in (".svg", ".yaml", ".yml"))
     ):
         fixtures[filename] = hashlib.sha256(content.encode()).hexdigest()
     else:
@@ -135,6 +183,12 @@ signal.alarm(6)
 os.environ["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] = "1"
 if request["framework"] == "pytest":
     import pytest
+diagnose = request.get("diagnose", False)
+failure_kinds = {}
+if diagnose:
+    if "target" not in request:
+        sys.exit(125)
+    import subprocess
 async_plugin = None
 if request.get("pytestAsyncio"):
     if request["framework"] != "pytest" or "target" not in request:
@@ -163,6 +217,8 @@ if "target" in request:
     paths = [selected]
     if async_plugin:
         material.append("pytest-asyncio/auto/function/v1")
+    if diagnose:
+        material.append("failure-kinds/v1")
     selection = hashlib.sha256("\0".join(material).encode()).hexdigest()
 if request["framework"] == "unittest":
     names, failed, skipped = unittest_results(paths, target)
@@ -182,6 +238,14 @@ def digest(ids):
 reply = dict(id=digest(names), collected=len(names), failed=len(failed), skipped=skipped)
 if target:
     reply["selection"] = selection
+if diagnose:
+    groups = {}
+    mapping = []
+    for name in sorted(failed):
+        kind = failure_kinds.get(name, "other")
+        groups[kind] = groups.get(kind, 0) + 1
+        mapping.append([name, kind])
+    reply["profile"] = dict(id=digest(mapping), counts=groups)
 if request.get("replay") and failed:
     reply["failureId"] = digest(failed)
 if "added" in request:

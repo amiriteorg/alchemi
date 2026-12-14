@@ -2,6 +2,9 @@
 
 ## 0.1.0 (unreleased)
 
+- Add `run-tests --diagnose` for repeated failure categories and
+  troubleshooting guidance. Accept pinned YAML data in input manifests.
+
 - Add `run-tests --input-manifest` to select Python source paths and
   pin larger committed data files and SVG assets for isolated tests.
 

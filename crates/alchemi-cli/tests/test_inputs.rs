@@ -34,6 +34,7 @@ from amount import value
 class TestPrice(unittest.TestCase):
     def test_assets(self):
         self.assertEqual(value, 7)
+        self.assertEqual(Path("settings.yaml").read_text(), "mode: test")
         self.assertFalse(Path("src2/other.py").exists())
         self.assertEqual(Path("large.json").read_text(), " " * 300000 + "{}")
         self.assertEqual(Path("icons/0.svg").read_text(), "<svg>PRIVATE_data</svg>")
@@ -49,6 +50,7 @@ class TestPrice(unittest.TestCase):
         )
         .unwrap();
     }
+    fs::write(root.join("settings.yaml"), "mode: test").unwrap();
     fs::write(root.join("large.json"), " ".repeat(300000) + "{}").unwrap();
     commit(root);
     dir
@@ -205,6 +207,7 @@ fn selected_inputs_are_explicit_and_committed() {
     for i in 0..40 {
         m["fixtures"][format!("icons/{i}.svg")] = json!(digest("<svg>PRIVATE_data</svg>"));
     }
+    m["fixtures"]["settings.yaml"] = json!(digest("mode: test"));
     fs::write(root.join("icons/0.svg"), "PRIVATE_dirty").unwrap();
     let check = |m: &Value, code| run(root, &id, &m.to_string(), true, code).0;
     let r = check(&m, 0);
