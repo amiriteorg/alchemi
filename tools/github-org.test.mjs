@@ -1872,6 +1872,7 @@ test("file review ranks repeated silent failures beyond the brief and separates 
   assert.equal(all.files.reduce((n,f)=>n+f.findings,0)+all.unlocated,20);
   assert.doesNotMatch(q.run(...flags).stdout,/PRIVATE/);
   assert.match(q.run(...flags).stdout,/errors.py/);
+  assert.match(q.run(...flags).stdout,/alchemi_trace_tests with embeddedPython/);
   assert.equal(q.read(0,"--tests")[0].fileReview,undefined);
 });
 

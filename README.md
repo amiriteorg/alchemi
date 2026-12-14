@@ -2159,6 +2159,33 @@ An empty list can mean an unsupported loader, package layout or alias.
 Malformed or unsupported syntax stops the trace with exit 2. A completed
 trace exits 0 even if no path was found. See [ADR 0086](docs/decisions/0086-test-paths.md).
 
+### Find embedded Python tests
+
+A test can pass a Python script to a subprocess. When a Python file
+has no recognized import path, check for these scripts too.
+
+```sh
+alchemi trace-tests . --head HEAD --focus plugins/widget.py --embedded-python
+```
+
+With MCP, call `alchemi_trace_tests` with
+`{"focus":"plugins/widget.py","embeddedPython":true}` against the working tree.
+Use the optional `test` field or CLI `--test` to narrow either search.
+
+For each `embeddedPython.sites` entry, open `test` at `callLine`. Follow
+`launchLine` to see how the script is passed to the subprocess, then
+inspect `importLine` and nearby assertions. All three are one-based
+lines in the original file. Direct calls have the same call and launch
+line. The nested `total` counts distinct sites, including multiple
+imports in one test. Check `truncated` for the 50-site limit.
+
+These are leads for manual review. Alchemi recognizes a limited
+Python `-c` pattern with a literal script and an explicit directory
+argument. It does not interpret code or verify test discovery.
+Dynamic scripts, aliases and other launchers may be missed. The usual
+`tests` and `total`, test plans and verification results stay unchanged.
+See [ADR 0127](docs/decisions/0127-embedded-python.md).
+
 ## Index a project
 
 Use a private cache directory outside the project. The first run parses
@@ -4196,7 +4223,7 @@ The client starts the process. It communicates over stdin and stdout. There is n
 | `alchemi_test_results` (opt-in) | None | [Read a pinned report](#give-agents-a-test-report) with repeated counts and guidance |
 | `alchemi_recheck_tests` (opt-in) | `reportSha256`, `candidate`, optional listed `test` | Rerun selected files in isolated Docker guests and compare observations |
 | `alchemi_test_plan` | Relative source and test `paths` | [Group files by nearest candidate test](#choose-tests-for-a-change) and identify unlinked sources |
-| `alchemi_trace_tests` | Relative `focus` file and optional relative `test` | [Static paths from candidate tests](#trace-a-test-path) in the current working tree |
+| `alchemi_trace_tests` | Relative `focus` file, optional relative `test` and optional `embeddedPython` | [Static paths from candidate tests](#trace-a-test-path) in the current working tree |
 | `alchemi_audit` | None | Requirement IDs and evidence, project checks, findings and affected tests against HEAD |
 | `alchemi_explore_site` (opt-in) | Optional relative HTML `page` | [Rendered controls and page health](#explore-a-site-without-a-contract) on mobile and desktop |
 | `alchemi_check_diff` | Optional `paths` array of exact relative file names and optional `depth` of `"fast"` | Changed file count and findings from built-in and installed rules |

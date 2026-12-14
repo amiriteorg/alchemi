@@ -2,6 +2,10 @@
 
 ## 0.1.0 (unreleased)
 
+- `trace-tests --embedded-python` and MCP `embeddedPython` locate
+  imports in literal Python subprocess scripts. The agent inbox suggests
+  this check for missing Python test imports. Results are static hints.
+
 - `--file-review` on the batch job and agent queue groups findings by
   file, highlights repeated empty handlers and shows matching direct
   examples. Static findings and test results keep their original counts.

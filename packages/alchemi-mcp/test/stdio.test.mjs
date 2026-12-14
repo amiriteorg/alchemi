@@ -488,3 +488,48 @@ test("promoted Swift static calls keep the type in the rule preview", async t =>
   assert.equal(preview.structuredContent.testsPassed, 2);
   assert.equal(git("status","--porcelain").toString(), before);
 });
+
+test("embedded Python hints stay separate from links and selected test plans", async t => {
+  const {root,call} = await project(t);
+  const focus="widget.py", target="test_widget.py";
+  writeFileSync(join(root,focus), "raise RuntimeError('PRIVATE_CODE')");
+  writeFileSync(join(root,target), `import subprocess
+from pathlib import Path
+subprocess.run(['python3', '-c', r"""
+import sys
+sys.path.insert(0,sys.argv[1])
+import widget
+raise Exception('PRIVATE_CODE')
+""", str(Path(__file__).parent)])
+`);
+  const input={focus,test:target,embeddedPython:true};
+  const reply=await call("trace_tests", input);
+  assert.equal(reply.isError, undefined, JSON.stringify(reply.content));
+  assert(!JSON.stringify(reply).includes("PRIVATE_"));
+  const data=reply.structuredContent;
+  const site={test:target,callLine:3,launchLine:3,importLine:6};
+  assert.deepEqual(data.embeddedPython,{total:1,truncated:false,sites:[site]});
+  assert.equal(data.total,0);
+  assert.deepEqual(data.tests,[]);
+  assert.equal(data.behavior,"unverified");
+  const plain=(await call("trace_tests",{focus})).structuredContent;
+  assert.equal(plain.embeddedPython,undefined);
+  assert.equal(plain.snapshotId,data.snapshotId);
+  const plan=(await call("test_plan",{paths:[focus]})).structuredContent;
+  assert.deepEqual(plan.tests,[]);
+  assert.deepEqual(plan.unlinked,[focus]);
+  const {traceReport,consistentTrace}=await import("../dist/trace.js");
+  assert(!consistentTrace(plain,input));
+  assert(!consistentTrace(data,{focus}));
+  for(const change of [{total:2},{truncated:true},{sites:[site,site],total:2},
+    {sites:[{...site,importLine:1}]},{sites:[{...site,test:focus}]},
+    {sites:[{...site,test:"test_other.py"}]},{sites:[{...site,body:"PRIVATE"}]}]){
+    const parsed=traceReport.safeParse({...data,embeddedPython:{...data.embeddedPython,...change}});
+    assert(!parsed.success || !consistentTrace(parsed.data,input));
+  }
+  writeFileSync(join(root,target), "pass");
+  const fresh=(await call("trace_tests",input)).structuredContent;
+  assert.notEqual(fresh.snapshotId,data.snapshotId);
+  assert.deepEqual(fresh.embeddedPython.sites,[]);
+  assert.equal((await call("trace_tests",{focus:file,embeddedPython:true})).isError,true);
+});

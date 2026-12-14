@@ -435,3 +435,121 @@ fn swift_static_calls_keep_the_receiver_and_exact_source() {
     );
     assert_eq!(trace(&root, "Math/Radius.swift", &[], true)["total"], 0);
 }
+
+const HARNESS: &str = r#"import subprocess
+from pathlib import Path
+
+def launch(env, program, *args):
+    result = subprocess.run([env.python, "-c", program, *map(str, args)], check=True)
+    return result
+
+def test_session(env):
+    launch(env, r"""
+import json, sys
+sys.path.insert(0, sys.argv[1])
+import sibling, widget as PRIVATE_alias
+from widget import PRIVATE_name
+raise Exception("PRIVATE_body")
+""", Path(__file__).resolve().parents[1] / "plugins")
+"#;
+
+#[test]
+fn embedded_python_locates_launch_and_import_without_claiming_an_edge() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let focus = "plugins/widget.py";
+    let test = "tests/test_session.py";
+    fs::create_dir(root.join("plugins")).unwrap();
+    fs::create_dir(root.join("tests")).unwrap();
+    fs::write(root.join(focus), "").unwrap();
+    fs::write(root.join(test), HARNESS).unwrap();
+    let normal = trace(root, focus, &[], true);
+    assert_eq!(normal["tests"], json!([]));
+    let mut hints = trace(root, focus, &["--embedded-python"], true);
+    assert_eq!(
+        hints
+            .as_object_mut()
+            .unwrap()
+            .remove("embeddedPython")
+            .unwrap(),
+        json!({
+            "total":2, "truncated":false, "sites":[
+                {"test":test,"callLine":9,"launchLine":5,"importLine":12},
+                {"test":test,"callLine":9,"launchLine":5,"importLine":13}
+            ]
+        })
+    );
+    assert_eq!(normal, hints);
+    let no_hints = |body: &str| {
+        fs::write(root.join(test), body).unwrap();
+        let data = trace(root, focus, &["--embedded-python"], true);
+        assert_eq!(
+            data["embeddedPython"],
+            json!({"total":0,"truncated":false,"sites":[]}),
+            "{body}"
+        );
+    };
+    fs::write(root.join("widget.py"), "").unwrap();
+    no_hints(HARNESS);
+    fs::remove_file(root.join("widget.py")).unwrap();
+    for (old, new) in [
+        ("launch(env, r", "print(env, r"),
+        ("r\"\"\"", "f\"\"\""),
+        ("sys.argv[1]", "sys.argv[2]"),
+        ("import json, sys", "import json"),
+        ("-c", "-m"),
+        ("env.python", "'sh'"),
+        (
+            "result = subprocess",
+            "program = 'other'\n    result = subprocess",
+        ),
+        ("result = subprocess", "args = []\n    result = subprocess"),
+        ("sys.path.insert", "sys = other\nsys.path.insert"),
+        ("*map(str, args)", "'other', *args"),
+        ("program, *map", "other, *map"),
+        ("parents[1]", "parents[2]"),
+        ("plugins", "other"),
+        ("import sibling", "x = 0\nimport sibling"),
+        ("import sibling", "broken = !\nimport sibling"),
+        ("sys.path.insert", "# sys.path.insert"),
+    ] {
+        no_hints(&HARNESS.replace(old, new));
+    }
+    no_hints(&format!("{HARNESS}\ndef launch(a,b,*args): pass\n"));
+}
+
+#[test]
+fn embedded_python_limits_sites_and_respects_test_filter() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let focus = "widget.py";
+    let script = r#"import subprocess
+from pathlib import Path
+subprocess.run(["python", "-c", '''
+import sys
+sys.path.insert(0,sys.argv[1])
+import widget, widget
+''', str(Path(__file__).parent)])
+"#;
+    fs::write(root.join(focus), "").unwrap();
+    fs::write(root.join("helper.py"), script).unwrap();
+    fs::write(root.join("test_one.py"), script.repeat(52)).unwrap();
+    fs::write(root.join("test_two.py"), script).unwrap();
+    let all = trace(root, focus, &["--embedded-python"], true);
+    let details = &all["embeddedPython"];
+    assert_eq!(details["total"], 53);
+    assert_eq!(details["truncated"], true);
+    assert_eq!(details["sites"].as_array().unwrap().len(), 50);
+    let selected = trace(
+        root,
+        focus,
+        &["--test", "test_two.py", "--embedded-python"],
+        true,
+    );
+    assert_eq!(
+        selected["embeddedPython"]["sites"],
+        json!([
+            {"test":"test_two.py","callLine":3,"launchLine":3,"importLine":6}
+        ])
+    );
+}

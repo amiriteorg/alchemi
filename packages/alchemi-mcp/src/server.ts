@@ -413,7 +413,7 @@ type Request =
   | { operation: "triage"; test: string }
   | { operation: "bisect"; test: string }
   | { operation: "review" }
-  | { operation: "trace"; focus: string; test?: string | undefined }
+  | { operation: "trace"; embeddedPython?: boolean | undefined; focus: string; test?: string | undefined }
   | { operation: "rust"; report:RustReport; run:boolean }
   | { operation: "selectedPlan"; paths:string[]; head:string }
   | { operation: "selectedRun"; report:Selected; head:string; snapshot:string }
@@ -445,7 +445,8 @@ function invocation(input: Request): {args:string[]; timeout:number; stdin?:stri
         timeout: 60_000, allowReport: false };
     case "trace":
       return { args: ["trace-tests", root, "--focus=" + input.focus,
-        ...(input.test ? ["--test=" + input.test] : [])], timeout: 60_000, allowReport: false };
+        ...(input.test ? ["--test=" + input.test] : []),
+        ...(input.embeddedPython ? ["--embedded-python"] : [])], timeout: 60_000, allowReport: false };
     case "appStore": {
       if (!artifact) throw new ToolError("App review disabled.");
       return { args: ["app-store-check", artifact,
@@ -855,7 +856,7 @@ server.registerTool("alchemi_test_plan", {
 
 server.registerTool("alchemi_trace_tests", {
   description: "Find static paths from candidate tests to a relative focus file in the working tree. " +
-    "Optional test selects one relative test file. No tests run. Empty results cannot prove a coverage gap.",
+    "Optional test selects one relative test file. Set embeddedPython to find separate subprocess import hints in Python tests. No tests run. Empty results cannot prove a coverage gap.",
   annotations, inputSchema: traceInput, outputSchema: traceReport,
 }, async (input, {signal}) => request({operation: "trace", ...input}, signal, raw => {
   const report = traceReport.parse(raw);

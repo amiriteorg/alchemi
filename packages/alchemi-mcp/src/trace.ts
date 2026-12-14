@@ -4,13 +4,19 @@ export const path = z.string().min(1).max(4096).refine(value =>
   Buffer.byteLength(value) <= 4096 && !/[\\:\p{Cc}]/u.test(value) &&
   value.split("/").every(part => part !== "" && part !== "." && part !== ".."));
 
-export const traceInput = z.strictObject({ focus: path, test: path.optional() });
+export const traceInput = z.strictObject({ focus: path, test: path.optional(), embeddedPython: z.boolean().optional() });
 const step = z.strictObject({
   file: path, line: z.number().int().positive(), target: path,
   kind: z.enum(["import","workspaceImport","fileLoad","rustDependency","swiftCall"]),
 });
+const line = z.number().int().positive();
+const embedded = z.strictObject({
+  total:z.number().int().nonnegative().max(500_000), truncated:z.boolean(),
+  sites:z.array(z.strictObject({test:path,callLine:line,launchLine:line,importLine:line})).max(50),
+});
 export const traceReport = z.strictObject({
   version: z.literal(1), snapshotId: z.string().regex(/^[a-f0-9]{64}$/),
+  embeddedPython: embedded.optional(),
   focus: path, behavior: z.literal("unverified"),
   total: z.number().int().nonnegative().max(20_000), truncated: z.boolean(),
   tests: z.array(z.strictObject({ test: path, steps: z.array(step).min(1).max(256) })).max(50),
@@ -30,6 +36,21 @@ function connects(test: string, steps: z.infer<typeof step>[], focus: string) {
 export function consistentTrace(report: z.infer<typeof traceReport>, input: z.infer<typeof traceInput>) {
   if (report.focus !== input.focus || report.tests.length !== Math.min(report.total, 50) ||
       report.truncated !== (report.total > 50) || (input.test && report.total > 1)) return false;
+  const hints = report.embeddedPython;
+  if (Boolean(hints) !== Boolean(input.embeddedPython)) return false;
+  if (hints) {
+    if (!input.focus.endsWith(".py") || (input.test && !input.test.endsWith(".py")) ||
+        hints.sites.length !== Math.min(hints.total, 50) || hints.truncated !== (hints.total > 50)) return false;
+    let previous: typeof hints.sites[number] | undefined;
+    for (const site of hints.sites) {
+      if (site.test === input.focus || !site.test.endsWith(".py") || (input.test && site.test !== input.test) ||
+          site.importLine <= site.callLine) return false;
+      if (previous && (Buffer.compare(Buffer.from(previous.test),Buffer.from(site.test)) ||
+          previous.callLine - site.callLine || previous.launchLine - site.launchLine ||
+          previous.importLine - site.importLine) >= 0) return false;
+      previous = site;
+    }
+  }
   const seen = new Set<string>();
   let distance = 0;
   for (const {test, steps} of report.tests) {

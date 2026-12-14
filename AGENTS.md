@@ -10,6 +10,9 @@ MIT OR Apache-2.0. Reviewers, work tracker, supported platform matrix and privac
 ## Repository map and invariants
 
 - `crates/alchemi-core` owns the report types, fingerprinting and configuration.
+- [ADR 0127](docs/decisions/0127-embedded-python.md) covers opt-in Python
+  subprocess hints. Run the 0086 and 0067 suites plus `make check-python`.
+  Keep these hints out of dependency edges, plans and execution evidence.
 - [ADR 0126](docs/decisions/0126-file-review.md) covers the opt-in
   file review export. Run the 0125 suites. Keep guidance local, check
   the summary and both report digests and preserve static test hints

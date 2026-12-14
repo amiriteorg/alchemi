@@ -4,7 +4,7 @@ use crate::{index, inspect, sources};
 use alchemi_adapters::index::Indexer;
 use alchemi_core::{
     audit::Status,
-    trace::{Plan, Report},
+    trace::{EmbeddedPython, EmbeddedSite, Plan, Report},
 };
 use alchemi_graph::{Files, build, imports, link_with_build, trace};
 use anyhow::{Context, Result, ensure};
@@ -25,6 +25,9 @@ pub struct Args {
     /// Return only paths from this relative test candidate.
     #[arg(long)]
     test: Option<String>,
+    /// Also locate possible imports in Python subprocess scripts. Never selects tests.
+    #[arg(long)]
+    embedded_python: bool,
     /// Read a local Git revision, excluding working tree edits.
     #[arg(long)]
     head: Option<String>,
@@ -46,6 +49,7 @@ enum Query<'a> {
     Trace {
         focus: &'a str,
         test: Option<&'a str>,
+        embedded_python: bool,
     },
     Plan(BTreeSet<&'a str>),
 }
@@ -57,6 +61,7 @@ pub fn run(args: Args) -> Result<ExitCode> {
         Query::Trace {
             focus: &args.focus,
             test: args.test.as_deref(),
+            embedded_python: args.embedded_python,
         },
     )
 }
@@ -104,7 +109,16 @@ fn execute(path: PathBuf, head: Option<String>, query: Query<'_>) -> Result<Exit
             && !imports::declaration(path)
     };
     match &query {
-        Query::Trace { focus, test } => {
+        Query::Trace {
+            focus,
+            test,
+            embedded_python,
+        } => {
+            ensure!(
+                !embedded_python
+                    || focus.ends_with(".py") && test.is_none_or(|t| t.ends_with(".py")),
+                "embedded hints require Python files"
+            );
             ensure!(supported(focus), "focus must name an implementation file");
             if let Some(test) = test {
                 ensure!(
@@ -138,7 +152,11 @@ fn execute(path: PathBuf, head: Option<String>, query: Query<'_>) -> Result<Exit
     // Bound serialization before emitting anything, even for long shared paths.
     let mut json = io::Cursor::new(vec![0u8; 1024 * 1024 - 1].into_boxed_slice());
     match query {
-        Query::Trace { focus, test } => {
+        Query::Trace {
+            focus,
+            test,
+            embedded_python,
+        } => {
             let (total, tests) = trace::paths(&files, focus, test).map_err(anyhow::Error::msg)?;
             serde_json::to_writer(
                 &mut json,
@@ -151,6 +169,9 @@ fn execute(path: PathBuf, head: Option<String>, query: Query<'_>) -> Result<Exit
                     total,
                     truncated: tests.len() < total,
                     tests,
+                    embedded_python: embedded_python
+                        .then(|| embedded(&input, &build, focus, test))
+                        .transpose()?,
                 },
             )
         }
@@ -182,4 +203,43 @@ fn execute(path: PathBuf, head: Option<String>, query: Query<'_>) -> Result<Exit
     output.write_all(&json.get_ref()[..json.position() as usize])?;
     writeln!(output)?;
     Ok(ExitCode::SUCCESS)
+}
+
+fn embedded<'a>(
+    input: &'a super::Files,
+    build: &build::Build,
+    focus: &str,
+    selected: Option<&str>,
+) -> Result<EmbeddedPython<'a>> {
+    let known = input.keys().cloned().collect();
+    let mut sites = BTreeSet::new();
+    let mut count = 0;
+    for (test, text) in input {
+        if test == focus
+            || !test.ends_with(".py")
+            || !trace::candidate(test)
+            || selected.is_some_and(|p| p != test)
+        {
+            continue;
+        }
+        for hint in alchemi_adapters::python::embedded::extract(text)? {
+            count += 1;
+            ensure!(count <= 500_000, "too many embedded imports");
+            if trace::embedded_target(build, &known, test, &hint.directory, &hint.module).as_deref()
+                == Some(focus)
+            {
+                sites.insert(EmbeddedSite {
+                    test,
+                    call_line: hint.call_line,
+                    launch_line: hint.launch_line,
+                    import_line: hint.import_line,
+                });
+            }
+        }
+    }
+    Ok(EmbeddedPython {
+        total: sites.len(),
+        truncated: sites.len() > 50,
+        sites: sites.into_iter().take(50).collect(),
+    })
 }

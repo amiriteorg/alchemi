@@ -1,4 +1,5 @@
 //! Syntax-only Python review, mutation selection and numeric boundary edits.
+pub mod embedded;
 mod file_loads;
 pub(super) use file_loads::extract as file_imports;
 
