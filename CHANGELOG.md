@@ -2,6 +2,10 @@
 
 ## 0.1.0 (unreleased)
 
+- Run isolated acceptance checks on the exact public commit reviewed
+  by Autopilot. Use `alchemi-inbox --tests` for repeated failures and
+  passing checks, separately from suggested fixes.
+
 - Recognize web end-to-end inputs, Cypress files and Node test names
   when tracing affected tests. Keep TypeScript declarations out of test
   reachability and protect these files from automated repair.

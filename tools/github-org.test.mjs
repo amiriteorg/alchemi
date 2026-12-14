@@ -1,7 +1,9 @@
+import {createHash} from "node:crypto";
+import {checkProject,outcomes} from "./autopilot-checks.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
-import {execFileSync} from "node:child_process";
-import {cpSync,existsSync,mkdirSync,mkdtempSync,readFileSync,rmSync,statSync,writeFileSync} from "node:fs";
+import {execFileSync,spawnSync} from "node:child_process";
+import {cpSync,existsSync,mkdirSync,mkdtempSync,readFileSync,rmSync,statSync,symlinkSync,writeFileSync} from "node:fs";
 import {join,resolve} from "node:path";
 import {tmpdir} from "node:os";
 import {organization} from "./github-org.mjs";
@@ -478,3 +480,128 @@ test("inbox briefs are pinned to commits and stale or dirty checkouts are flagge
   writeFileSync(path,JSON.stringify({...b,repository:"other/store"}));
   assert.throws(inbox,e=>e.status===1 && !e.stdout);
 });
+
+function scheduled(t) {
+  const f=setup(t);
+  const root=join(f.parent,".local/share/alchemi/sample");
+  const report="scan-"+Date.now()+"-"+"a".repeat(36);
+  const dir=join(root,report);
+  mkdirSync(dir,{recursive:true,mode:0o700});
+  symlinkSync(report,join(root,"latest"));
+  const file=join(f.parent,".local/share/alchemi-tests/sample/store.json");
+  const contract=resolve("fixtures/audit-store/alchemi.audit.json");
+  const digest=createHash("sha256").update(readFileSync(contract)).digest("hex");
+  const flags=["--repo","sample/store","--id","1","--contract",contract,"--sha256",digest,
+    "--sandbox-image",process.env.ALCHEMI_SANDBOX_IMAGE??"sha256:"+"c".repeat(64),
+    "--docker-socket",process.env.ALCHEMI_DOCKER_SOCKET??"/tmp/unused"];
+  const pin=(row={},offset=0)=>{
+    writeFileSync(join(root,"status.json"),JSON.stringify({state:"incomplete",report,
+      finishedAt:new Date(Date.now()+offset).toISOString()}));
+    writeFileSync(join(dir,"summary.json"),JSON.stringify({version:1,user:"Sample",
+      repositories:[{name:"Store",id:1,head:f.commits.get(1)??"a".repeat(40),verdict:"review",...row}]}));
+  };
+  const inbox=()=>spawnSync("tools/alchemi-inbox",["--repo","sample/store","--tests","--json"],
+    {env:{PATH:env.PATH,HOME:f.parent},encoding:"utf8"});
+  pin();
+  return {...f,file,flags,pin,inbox,check:(run=assert.fail,args=flags)=>checkProject(args,f.parent,run)};
+}
+
+test("scheduled checks refuse missing, stale, incomplete and replaced targets before execution",async t=>{
+  const f=scheduled(t);
+  let calls=0;
+  const unexpected=()=>{calls++; throw Error("must not run");};
+  for (const [row,offset] of [[{id:2}],[{name:"another"}],[{verdict:"incomplete"}],[{head:"0".repeat(40)}],[{},-7201000]]) {
+    f.pin(row,offset);
+    assert.equal((await f.check(unexpected)).stage,"inventory");
+  }
+  f.pin();
+  const wrong=[...f.flags];
+  wrong[7]="b".repeat(64);
+  writeFileSync(f.file,JSON.stringify({behavior:"passed"}));
+  assert.equal((await f.check(unexpected,wrong)).stage,"contract");
+  assert.equal(f.inbox().status,2);
+  assert.equal(json(f.file).behavior,"unverified");
+  assert.equal((await f.check(unexpected,[...f.flags,"--repo","sample/store"])).stage,"configuration");
+  await assert.rejects(f.check(unexpected,[...f.flags,"--all"]));
+  assert.equal(calls,0);
+});
+
+test("only matching, nonempty outcomes can pass and only safe labels reach agents",()=>{
+  const snapshotId="a".repeat(64);
+  const a={snapshotId,outcomes:{"A case 1":"passed"},checks:{}};
+  const summarize=(b,base=a)=>outcomes({snapshotId,baselineId:snapshotId,behavior:"passed",
+    comparison:{baseline:base,current:b,suiteChanged:false}});
+  assert.equal(summarize(a).total,1);
+  assert.throws(()=>summarize({...a,skippedTests:1}));
+  assert.throws(()=>summarize({...a,outcomes:{"A case 1":"failed"}}));
+  for (const values of [{},{"A case 1":"unverified"},{"A case 1":"failed"}]) {
+    const b={...a,outcomes:values};
+    assert.throws(()=>summarize(b,b));
+  }
+  const b={...a,outcomes:{"unsafe\nmessage":"passed"}};
+  assert.deepEqual(summarize(b,b).passed,["other"]);
+});
+
+test("scheduled checks use one immutable snapshot and invalidate results during execution",async t=>{
+  const f=scheduled(t);
+  f.commit(1);
+  f.pin();
+  let calls=0;
+  const simulate=async input=>{
+    calls++;
+    assert.deepEqual(input.env,{PATH:env.PATH});
+    assert.equal(f.inbox().status,2);
+    assert.equal(json(f.file).stage,"running");
+    await assert.rejects(f.check(),{code:"EEXIST"});
+    assert.notEqual(input.runtime.spec,f.flags[5]);
+    assert.deepEqual(readFileSync(input.runtime.spec),readFileSync(f.flags[5]));
+    const result=await f.analyze({...input,env,runtime:undefined});
+    const report=join(input.output,"review.json"),sarif=join(input.output,"review.sarif");
+    const r=json(report),s=json(sarif);
+    const run={snapshotId:r.snapshotId,outcomes:{"A case 1":"passed"},checks:{}};
+    r.comparison={baseline:run,current:run,image:input.runtime.image,suiteChanged:false};
+    r.behavior=s.runs[0].properties.behavior="passed";
+    writeFileSync(report,JSON.stringify(r));
+    writeFileSync(sarif,JSON.stringify(s));
+    return result;
+  };
+  assert.equal((await f.check(simulate)).behavior,"passed");
+  assert.equal(calls,1);
+  assert.equal(f.inbox().status,0);
+  const record=json(f.file);
+  const cwd=join(f.parent,"1");
+  execFileSync("git",["remote","add","origin","https://github.com/sample/store"],{cwd});
+  const local=()=>spawnSync(resolve("tools/alchemi-inbox"),["--tests","--json"],
+    {cwd,env:{PATH:env.PATH,HOME:f.parent},encoding:"utf8"});
+  assert.equal(local().status,2);
+  rmSync(join(cwd,"uncommitted.js"));
+  assert.equal(local().status,0);
+  writeFileSync(f.file,JSON.stringify({...record,head:"b".repeat(40)}));
+  assert.equal(local().status,2);
+  writeFileSync(f.file,JSON.stringify({...record,reviewedAt:"2020-01-01T00:00:00Z"}));
+  assert.equal(f.inbox().status,2);
+  writeFileSync(f.file,JSON.stringify({...record,total:0}));
+  assert.equal(f.inbox().status,1);
+  const moved=await f.check(async input=>{
+    const result=await simulate(input);
+    f.pin({head:"b".repeat(40)});
+    return result;
+  });
+  assert.equal(moved.stage,"evidence");
+  assert.equal(f.inbox().status,2);
+});
+
+test("scheduled store failure reaches the test inbox independently of static advice",
+  {skip:process.env.ALCHEMI_ORG_RUNTIME!=="1"},async t=>{
+    const f=scheduled(t);
+    f.commit(1,"audit-store");
+    f.pin();
+    const result=await f.check(input=>f.analyze({...input,env}));
+    assert.equal(result.behavior,"failed",JSON.stringify(result));
+    assert.deepEqual(result.failures,["POST-2 case 1"]);
+    assert.equal(result.head,f.commits.get(1));
+    const reply=f.inbox();
+    assert.equal(reply.status,3);
+    assert.deepEqual(JSON.parse(reply.stdout).failures,result.failures);
+    assert.doesNotMatch(reply.stdout,/cart.mjs|fixture-only|Orders below/);
+  });

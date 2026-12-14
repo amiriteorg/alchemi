@@ -208,6 +208,48 @@ For agents with [MCP support](#use-with-a-coding-agent), use
 [`alchemi_inbox`](#bring-autopilot-into-an-agent-session) to see the last
 scan and new findings in the local working tree together.
 
+### Schedule contract tests
+
+Pick a public project with a complete Autopilot inventory. Write an
+[acceptance spec](#audit-a-generated-project) outside the checkout. On the trusted
+Linux worker host, build the matching CLI with `make build`. Use Node 22+
+and a local Docker image for the project's runtime. Keep Docker access
+with the operator. The hourly scan stays static.
+
+Get the numeric project ID from the owner's `latest/summary.json`.
+Review the contract, run `sha256sum /path/to/shop.json` once and record
+the digest. Get the local image ID with
+`docker image inspect --format '{{.Id}}' IMAGE`. Save a private script
+with your values in place of the examples.
+
+```sh
+#!/bin/sh
+set -eu
+cd "$HOME/alchemi"
+exec node tools/autopilot-checks.mjs --repo example/shop --id 123456 \
+  --contract "$HOME/contracts/shop.json" --sha256 APPROVED_DIGEST \
+  --sandbox-image sha256:IMAGE_ID --docker-socket /var/run/docker.sock
+```
+
+Run it once, then schedule it with your user scheduler. For example,
+`15 * * * * /bin/sh "$HOME/check-shop.sh"` runs hourly at minute 15.
+Use a trusted PATH. The job fetches the exact reviewed commit and runs
+the checks twice in isolated guests. A changed contract needs a new
+approved digest. [Operations and rollback](docs/decisions/0069-scheduled-contracts.md).
+
+For enrolled projects, add this step to the agent instructions.
+
+> Run `alchemi-inbox --host YOUR_SERVER --tests --json` in the checkout.
+> Check the commit, timestamps and warnings. For a failed case, reproduce
+> it with the approved contract, make the smallest fix and rerun both
+> attempts. Limit claims to the checks that ran.
+
+The test reader exits 0 for passing checks, 3 for repeated failures, 2
+for stale, incomplete or mismatched evidence and 1 for unavailable data.
+It shows up to 12 passing and 12 failing labels. Agents without SSH can
+read an exported lowercase `NAME.json` with `--tests --directory DIR`.
+The original inbox still reports static findings separately.
+
 ### Review a GitHub organization
 
 Use Node 22+, Git and a trusted Alchemi clone on macOS or Linux. Run
