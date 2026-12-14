@@ -1,0 +1,58 @@
+// Operator-side acquisition only. Fetch into an empty repository without checking out files.
+// The Rust reviewer gets a commit and a path, never a GitHub token or a configured remote.
+import {spawn} from "node:child_process";
+import {mkdtempSync, rmSync} from "node:fs";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
+import {fileURLToPath} from "node:url";
+
+const binary = fileURLToPath(new URL("../../target/release/alchemi", import.meta.url));
+
+export function run(command, args, settings, timeout) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(command, args, {...settings, detached:true, stdio:"ignore"});
+    let expired = false;
+    const timer = setTimeout(() => {
+      expired = true;
+      // The transport can have a remote helper and index-pack running.
+      try { process.kill(-child.pid, "SIGKILL"); } catch { child.kill("SIGKILL"); }
+    }, timeout);
+    child.once("error", err => { clearTimeout(timer); reject(err); });
+    child.once("close", code => {
+      clearTimeout(timer);
+      resolve(expired ? null : code);
+    });
+  });
+}
+
+export async function inspect({repository, head, output, runtime, env}, execute = run) {
+  if (!/^[a-z0-9-]+\/[a-z0-9_.-]+$/i.test(repository) || /^\.+$/.test(repository.split("/")[1]) ||
+      !/^[a-f0-9]{40}$/.test(head)) throw Error("Invalid snapshot");
+  const cwd = mkdtempSync(join(tmpdir(), "alchemi-org-"));
+  const clean = {
+    PATH:env.PATH, GIT_CONFIG_GLOBAL:"/dev/null", GIT_CONFIG_NOSYSTEM:"1",
+    GIT_TERMINAL_PROMPT:"0", GIT_ALLOW_PROTOCOL:"https", GIT_NO_LAZY_FETCH:"1",
+  };
+  try {
+    if (await execute("git", ["init","--quiet","--template=","--object-format=sha1"],
+      {cwd,env:clean}, 10000) !== 0) return {error:"init"};
+    const auth = {...clean};
+    if (env.ALCHEMI_GITHUB_TOKEN) {
+      const basic = Buffer.from("x-access-token:" + env.ALCHEMI_GITHUB_TOKEN).toString("base64");
+      auth.GIT_CONFIG_COUNT = "1";
+      auth.GIT_CONFIG_KEY_0 = "http.https://github.com/.extraHeader";
+      auth.GIT_CONFIG_VALUE_0 = "Authorization: Basic " + basic;
+    }
+    const fetch = ["-c","http.followRedirects=false","-c","fetch.fsckObjects=true",
+      "fetch","--depth=1","--no-tags","--no-recurse-submodules","--no-write-fetch-head",
+      "https://github.com/" + repository + ".git", head];
+    if (await execute("git", fetch, {cwd,env:auth}, 120000) !== 0) return {error:"download"};
+    const args = ["ci", cwd, "--nightly", "--head", head, "--output", output];
+    if (runtime) args.push("--spec", runtime.spec, "--sandbox-image", runtime.image,
+      "--docker-socket", runtime.socket);
+    const code = await execute(binary, args, {cwd,env:clean}, runtime ? 900000 : 120000);
+    return {code};
+  } finally {
+    rmSync(cwd, {recursive:true,force:true});
+  }
+}

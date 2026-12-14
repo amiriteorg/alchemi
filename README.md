@@ -12,6 +12,7 @@ The built-in reviewer works offline with JavaScript, TypeScript, JSX, TSX and Py
 | --- | --- |
 | A pull request or local changes | [Review a Git change](#review-a-git-change) to find new problems, affected tests and regressions. |
 | A GitLab merge request or Forgejo pull request | [Review on your own forge](#review-on-gitlab-or-forgejo) with one comment, a commit status and private SARIF. |
+| Several GitHub repositories | [Review an organization](#review-a-github-organization) with one read-only job and a local report for each project. |
 | A self-hosted GitHub review job | [Preview a PR summary](#review-a-pull-request) or update one comment with links to the reviewed lines. |
 | A call that needs closer review | [Inspect linked functions](#inspect-linked-functions) and see evidence at both ends of a call. |
 | A mistake that keeps coming back | [Compile a local rule](#compile-a-local-rule) from accepted findings and catch repeats in scans and PRs. |
@@ -124,6 +125,51 @@ The [GitHub Action](packages/alchemi-action/README.md) annotates the job and
 can update one review comment. Publication is opt-in. The Action never pushes
 or merges. See [ADR 0050](docs/decisions/0050-suggest-only-ci.md) for the
 artifact contract, limits and failure handling.
+
+### Review a GitHub organization
+
+Use Node 22+, Git and a trusted Alchemi clone on macOS or Linux. Run
+`make build` first. List visible projects, then scan one or more by name.
+No workflow installation or repository write is needed.
+
+```sh
+node tools/github-org.mjs --org amiriteorg --list
+reports=$(mktemp -d)
+node tools/github-org.mjs --org amiriteorg --repo alchemi --output "$reports/first"
+```
+
+Open `digest.md` in the output directory. It links each commit's review
+and ranks the checks with the most blockers and widest reach. The Alchemi
+repository contains intentional findings, including a focused test in
+`fixtures/checkout`. A finding in that example is expected.
+
+Repeat `--repo NAME` to select more projects. Replace the named selection
+with `--all` for a static review of up to 50 visible, active, non-fork
+repositories. Check `summary.json` for exclusions. Only public projects
+are available anonymously. For private repositories inject a scoped
+GitHub App installation token or fine-grained token as
+`ALCHEMI_GITHUB_TOKEN` with read access to metadata and contents.
+Keep job logs and artifacts private. Pin a named list in scheduled jobs
+so a repository disappearing from view fails the run.
+
+For runtime checks, put an independently reviewed contract in a trusted
+directory for each named project, for example `shop.json` and `cart.json`.
+Use the [local sandbox setup](#run-examples). Substitute your organization
+and repository names and an image that supports both projects.
+
+```sh
+node tools/github-org.mjs --org example --repo shop --repo cart \
+  --contracts /absolute/path/to/contracts --output "$reports/tested" \
+  --sandbox-image "$ALCHEMI_SANDBOX_IMAGE" --docker-socket "$ALCHEMI_DOCKER_SOCKET"
+```
+
+Omit the three runtime flags for static review.
+Static results leave behavior unverified. A requested test run never
+falls back to static results. **Exit 2** means incomplete evidence or
+an error, **1** means findings require attention or behavior failed, and
+**0** means the selected checks were clean. See [ADR 0064](docs/decisions/0064-github-organization.md)
+for limits and [the GitHub Action](packages/alchemi-action/README.md)
+to add continuous PR feedback.
 
 ### Review on GitLab or Forgejo
 
@@ -3231,6 +3277,7 @@ make check-quarantine   # requires Node, Python and pytest images and the local 
 make check-triage       # requires Node and Python images, socket and locked MCP dependencies
 make check-bisect       # requires Node, Python, pytest and browser images, socket and locked MCP dependencies
 make check-review       # requires Node, Python, pytest and browser images, socket and locked MCP dependencies
+make check-github-org-runtime # Node 22+, local Git, Node image and socket
 make check-ci            # Node 22+, local Git projects and simulated GitHub, GitLab and Forgejo
 make check-forge-review  # GitLab and Forgejo adapter tests with simulated APIs
 make check-forge-runtime # adds the Node image and socket for isolated acceptance checks

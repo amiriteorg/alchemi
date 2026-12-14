@@ -2,6 +2,9 @@
 
 ## 0.1.0 (unreleased)
 
+- Review selected GitHub repositories or all visible active originals from
+  a self-hosted job. Keep per-commit reports local and optionally run a
+  trusted acceptance contract twice for each named project.
 - Check iOS button transitions with a separate no-tap control and audit
   launch-screen accessibility using `xcode-test --journeys`. Require the
   generated cases on each selected simulator and both attempts.
