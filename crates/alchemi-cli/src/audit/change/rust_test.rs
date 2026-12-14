@@ -7,7 +7,7 @@ use crate::{
 use alchemi_core::{
     audit::Status,
     fingerprint,
-    rust_test::{Attempt, Report, verdict},
+    rust_test::{Attempt, Report, ReturnProbe, verdict},
     strengthen::digest,
 };
 use anyhow::{Context, Result, ensure};
@@ -38,6 +38,9 @@ pub struct Args {
         value_name = "PATH=SHA256"
     )]
     fixture: Vec<String>,
+    /// Repeat with markers on opening test guards in this Rust input. Requires a snapshot to run.
+    #[arg(long, value_name = "FILE")]
+    probe_returns: Option<String>,
     /// Minimum number of passing tests required in each guest.
     #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u32).range(1..=10000))]
     min_tests: u32,
@@ -87,6 +90,14 @@ fn fixture_pins(values: &[String]) -> Result<BTreeMap<String, String>> {
     Ok(pins)
 }
 
+fn check_size(files: &Files) -> Result<()> {
+    ensure!(
+        files.iter().map(|(p, s)| p.len() + s.len()).sum::<usize>() <= 8 * 1024 * 1024,
+        "Rust input exceeds 8 MiB"
+    );
+    Ok(())
+}
+
 fn sources_at(args: &Args, pins: &BTreeMap<String, String>) -> Result<Files> {
     let root = args.path.canonicalize()?;
     ensure!(
@@ -134,10 +145,7 @@ fn sources_at(args: &Args, pins: &BTreeMap<String, String>) -> Result<Files> {
     }
     ensure!(!blobs.is_empty(), "missing Rust inputs");
     let files = base::read_blobs(&root, blobs, 2 * 1024 * 1024)?;
-    ensure!(
-        files.iter().map(|(p, s)| p.len() + s.len()).sum::<usize>() <= 8 * 1024 * 1024,
-        "Rust input exceeds 8 MiB"
-    );
+    check_size(&files)?;
     for (path, hash) in pins {
         let text = files.get(path).context("missing Cargo fixture")?;
         ensure!(
@@ -160,11 +168,15 @@ pub fn run(args: Args) -> Result<ExitCode> {
         !args.large_build || args.plan || args.snapshot.is_some(),
         "--large-build execution requires a reviewed --snapshot"
     );
+    ensure!(
+        args.probe_returns.is_none() || args.plan || args.snapshot.is_some(),
+        "--probe-returns execution requires a reviewed --snapshot"
+    );
     let fixtures = fixture_pins(&args.fixture)?;
-    let files = sources_at(&args, &fixtures)?;
+    let mut files = sources_at(&args, &fixtures)?;
     let data =
         json!({"files":files,"package":args.package,"standalone":args.standalone}).to_string();
-    let snapshot_id = fingerprint([
+    let mut snapshot_id = fingerprint([
         if args.large_build {
             "rust-tests/large/v1"
         } else {
@@ -175,6 +187,36 @@ pub fn run(args: Args) -> Result<ExitCode> {
         &args.min_tests.to_string(),
         &data,
     ]);
+    let mut probe_data = None;
+    let mut return_probe = None;
+    if let Some(file) = args.probe_returns {
+        let source = files
+            .get(&file)
+            .filter(|_| file.ends_with(".rs"))
+            .context("expected a selected Rust source")?;
+        let (instrumented, lines) = alchemi_adapters::rust_returns::instrument(source)?;
+        ensure!(
+            instrumented.len() <= 2 * 1024 * 1024,
+            "instrumented file exceeds 2 MiB"
+        );
+        files.insert(file.clone(), instrumented);
+        check_size(&files)?;
+        let payload = json!({
+            "files":files,
+            "package":args.package,
+            "standalone":args.standalone,
+            "returnProbe":lines.len()
+        })
+        .to_string();
+        snapshot_id = fingerprint(["rust-return-probe/v1", &snapshot_id, &file, &payload]);
+        probe_data = Some(payload);
+        return_probe = Some(ReturnProbe {
+            file,
+            lines,
+            attempts: vec![],
+            returned_early: vec![],
+        });
+    }
     ensure!(
         args.snapshot.as_ref().is_none_or(|pin| pin == &snapshot_id),
         "unexpected Rust snapshot"
@@ -182,17 +224,39 @@ pub fn run(args: Args) -> Result<ExitCode> {
     let mut attempts = Vec::new();
     if let Some(socket) = args.docker_socket {
         let runner = Runner::new(args.sandbox_image.clone(), socket, Backend::Docker)?;
-        for _ in 0..2 {
-            let attempt = runner
-                .rust_tests(&data, args.large_build)
-                .ok()
-                .and_then(|bytes| serde_json::from_slice::<Attempt>(&bytes).ok())
-                .filter(Attempt::valid)
-                .unwrap_or(Attempt::RunnerUnavailable);
-            attempts.push(attempt);
+        let pair = |input: &str, probing: bool| {
+            (0..2)
+                .map(|_| {
+                    runner
+                        .rust_tests(input, args.large_build)
+                        .ok()
+                        .and_then(|bytes| serde_json::from_slice::<Attempt>(&bytes).ok())
+                        .filter(Attempt::valid)
+                        .filter(|a| {
+                            probing
+                                || !matches!(
+                                    a,
+                                    Attempt::Complete {
+                                        returns: Some(_),
+                                        ..
+                                    }
+                                )
+                        })
+                        .unwrap_or(Attempt::RunnerUnavailable)
+                })
+                .collect::<Vec<_>>()
+        };
+        attempts = pair(&data, false);
+        if let (Some(probe), Some(input)) = (&mut return_probe, probe_data)
+            && verdict(&attempts, args.min_tests).0 == Status::Passed
+        {
+            probe.attempts = pair(&input, true);
         }
     }
-    let (behavior, reason) = verdict(&attempts, args.min_tests);
+    let (behavior, reason) = match &mut return_probe {
+        Some(probe) => probe.evaluate(&attempts, args.min_tests),
+        None => verdict(&attempts, args.min_tests),
+    };
     let report = Report {
         version: 1,
         head_commit: args.head,
@@ -204,6 +268,7 @@ pub fn run(args: Args) -> Result<ExitCode> {
         build_profile: args.large_build.then_some("large"),
         inputs: files.into_keys().collect(),
         fixtures,
+        return_probe,
         attempts,
         behavior,
         reason,

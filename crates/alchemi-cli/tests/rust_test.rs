@@ -473,3 +473,120 @@ fn rust_large_build_repeats_passes_and_failures() {
         assert_eq!(r["attempts"][0], r["attempts"][1]);
     }
 }
+
+const PROBE: &[&str] = &["--package", "fixture", "--probe-returns", "src/lib.rs"];
+
+#[test]
+fn rust_probe_pins_selection_and_rejects_empty_or_unavailable_sites() {
+    let (dir, head) = fixture(
+        r#"#[test]
+fn private_case() -> Result<(), ()> {
+    let Some(_) = Some(42) else { return Ok(()) };
+    Ok(())
+}"#,
+    );
+    let root = dir.path();
+    let plain = invoke(root, &head, PACKAGE, false, 0);
+    let plan = invoke(root, &head, PROBE, false, 0);
+    assert!(plain.get("returnProbe").is_none());
+    assert_ne!(plan["snapshotId"], plain["snapshotId"]);
+    assert_eq!(plan["returnProbe"]["file"], "src/lib.rs");
+    assert_eq!(plan["returnProbe"]["lines"], serde_json::json!([3]));
+    assert_eq!(plan["returnProbe"]["attempts"], serde_json::json!([]));
+    let unapproved = clean(env!("CARGO_BIN_EXE_alchemi"))
+        .arg("rust-test")
+        .arg(root)
+        .args(PROBE)
+        .args([
+            "--head",
+            &head,
+            "--sandbox-image",
+            &format!("sha256:{}", "b".repeat(64)),
+            "--docker-socket",
+            "/missing/docker.sock",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(unapproved.status.code(), Some(2));
+    assert!(unapproved.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&unapproved.stderr).contains("--snapshot"));
+    let mut stale = PROBE.to_vec();
+    stale.extend(["--snapshot", plain["snapshotId"].as_str().unwrap()]);
+    invoke(root, &head, &stale, false, 2);
+    for file in [
+        "Cargo.toml",
+        "tests/public.rs",
+        "missing.rs",
+        "../src/lib.rs",
+    ] {
+        invoke(
+            root,
+            &head,
+            &["--package", "fixture", "--probe-returns", file],
+            false,
+            2,
+        );
+    }
+}
+
+#[test]
+#[ignore = "runs the opening return checks in fresh Docker guests"]
+fn rust_probe_distinguishes_early_success_from_running_the_test_body() {
+    for (body, exit, reason) in [
+        (
+            r#"#[test] fn private_case(){ if false {return;} std::fs::write("/tmp/alchemi-return-0", "x").unwrap(); }"#,
+            2,
+            "returnProbeIncomplete",
+        ),
+        (
+            "#[test] fn private_case(){ if true {return;} panic!(\"PRIVATE_FAILURE\"); }",
+            2,
+            "earlyReturnObserved",
+        ),
+        (
+            "#[test] fn private_case(){ if false {return;} assert!(true); }",
+            0,
+            "repeatedPass",
+        ),
+        (
+            "#[test] fn private_case(){ if false {return;} assert!(false); }",
+            1,
+            "testFailure",
+        ),
+        (
+            "#[cfg(any())] #[test] fn private_case(){ if true {return;} assert!(false); }",
+            2,
+            "returnProbeIncomplete",
+        ),
+    ] {
+        let (dir, head) = fixture(body);
+        let root = dir.path();
+        let image = std::env::var("ALCHEMI_RUST_IMAGE").unwrap();
+        let out = clean(env!("CARGO_BIN_EXE_alchemi"))
+            .arg("rust-test")
+            .arg(root)
+            .args(["--head", &head, "--plan", "--sandbox-image", &image])
+            .args(PROBE)
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        let plan: Value = serde_json::from_slice(&out.stdout).unwrap();
+        let mut args = PROBE.to_vec();
+        args.extend(["--snapshot", plan["snapshotId"].as_str().unwrap()]);
+        let r = invoke(root, &head, &args, true, exit);
+        assert_eq!(r["reason"], reason);
+        for attempt in r["returnProbe"]["attempts"].as_array().unwrap() {
+            assert!(attempt.get("returns").is_none());
+            assert!(attempt.get("signature").is_none());
+        }
+        assert_eq!(
+            r["returnProbe"]["attempts"].as_array().unwrap().len(),
+            if exit == 1 { 0 } else { 2 }
+        );
+        if reason == "earlyReturnObserved" {
+            assert_eq!(r["returnProbe"]["returnedEarly"], serde_json::json!([1]));
+            assert_eq!(r["attempts"][0]["passed"], 2);
+        }
+        assert_eq!(fs::read_to_string(root.join("src/lib.rs")).unwrap(), body);
+    }
+}

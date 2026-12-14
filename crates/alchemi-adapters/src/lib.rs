@@ -11,6 +11,7 @@ pub mod repair;
 pub mod reports;
 pub mod review;
 mod rust_links;
+pub mod rust_returns;
 pub mod schema;
 pub mod specialists;
 mod swift_names;

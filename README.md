@@ -1175,6 +1175,50 @@ snapshot. Review a repeated failure against those same inputs. A build
 or runner problem requires investigation before drawing a conclusion
 about project behavior. See [ADR 0110](docs/decisions/0110-rust-tests.md).
 
+#### Detect a test that silently returns success
+
+A test can return `Ok(())` when a device is missing. The harness counts a
+pass even though no rendering took place. Add `--probe-returns` with one
+staged Rust file to see which opening guards actually returned.
+
+```sh
+alchemi rust-test "$repo" --head "$head" --package shop --min-tests 8 \
+  --probe-returns tests/device.rs --sandbox-image "$ALCHEMI_RUST_IMAGE" \
+  --plan > guard-plan.json
+jq '.returnProbe' guard-plan.json
+```
+
+Check the proposed lines in that commit. Run with the same options and
+the reviewed snapshot. For a larger build include `--large-build` on
+both commands.
+
+```sh
+alchemi rust-test "$repo" --head "$head" --package shop --min-tests 8 \
+  --probe-returns tests/device.rs --sandbox-image "$ALCHEMI_RUST_IMAGE" \
+  --snapshot "$(jq -er .snapshotId guard-plan.json)" \
+  --docker-socket "$ALCHEMI_DOCKER_SOCKET"
+```
+
+Alchemi runs the original suite twice. Only two matching passes enable
+two more fresh guests with branch markers inserted in memory. Budget
+up to four guest deadlines. The checkout stays unchanged.
+
+* `earlyReturnObserved` exits 2. Open `returnProbe.file` at the
+  one-based lines in `returnProbe.returnedEarly`. Check the prerequisite
+  and rerun where it is available. If it is required, make its absence
+  fail the test. An early return can also be intentional.
+* `returnProbeIncomplete` exits 2. Check that the selected package
+  actually runs every listed test and that the marked version can
+  compile and write to guest temporary storage.
+* A pass confirms execution reached the point after each listed guard.
+  Later returns, hidden helpers, custom macros and assertion quality
+  remain outside the check.
+
+This supports 1–128 direct opening `if` or `let … else` guards in native
+`#[test]` functions with a single successful return and a following
+statement. It requires the standard library. The test process can affect
+the markers. Treat this as diagnostic evidence. See [ADR 0113](docs/decisions/0113-rust-returns.md).
+
 #### Larger Cargo builds
 
 If a cold build exhausts the standard guest, check the worker has enough
