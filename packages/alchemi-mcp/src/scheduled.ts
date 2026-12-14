@@ -21,7 +21,7 @@ const receipt=z.strictObject({
   id:z.number().int().positive(),head:commitId,base:commitId.optional(),pull:pull.optional(),
   briefAt:z.iso.datetime(),reviewedAt:z.iso.datetime(),generatedAt:z.iso.datetime(),
   approvalSha256:z.string().regex(/^[a-f0-9]{64}$/),changedTests:changed,behavior,
-  replayOriginal:z.literal(true).optional(),
+  replayOriginal:z.literal(true).optional(),compareCases:z.literal(true).optional(),
   code:z.number().int().min(0).max(2),report:z.unknown(),
 });
 export const scheduledSelection=z.strictObject({
@@ -70,7 +70,8 @@ export async function readScheduledSelection(root:string,file:string,b:Brief,app
   const saved=await snapshotFor(approved,approved.headCommit);
   if (saved!==approved.snapshotId) throw Error("Wrong baseline");
   const snapshot=r.head===approved.headCommit?saved:await snapshotFor(approved,r.head);
-  const run=checkedReplay(r.report,r.code,approved,r.head,snapshot,undefined,r.replayOriginal);
+  if (r.compareCases && !r.replayOriginal) throw Error("Case comparison requires original replay");
+  const run=checkedReplay(r.report,r.code,approved,r.head,snapshot,undefined,r.compareCases?"cases":r.replayOriginal);
   const result=compareSelection(run,approved,digest,r.changedTests);
   if (result.behavior!==r.behavior) throw Error("Invalid selection outcome");
   return scheduledSelection.parse({...result,changedTests:r.changedTests,generatedAt:r.generatedAt,reviewedAt:r.reviewedAt});

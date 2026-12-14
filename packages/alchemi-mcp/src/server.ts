@@ -34,6 +34,7 @@ const { values } = parseArgs({
     "review-base": { type: "string" }, "review-spec": { type: "string" },
     "inbox-selected": { type:"string" }, "inbox": { type: "string" }, "inbox-repo": { type: "string" }, "inbox-tests": { type:"string" },
     "test-replay-original": { type:"boolean" },
+    "test-compare-cases": { type:"boolean" },
     "test-report": { type:"string" }, "test-report-sha256": { type:"string" },
     "test-candidate": { type:"string" }, "test-image": { type:"string" }, "test-docker-socket": { type:"string" },
     "page-plan": { type:"string" }, "page-docker-socket": { type:"string" },
@@ -95,13 +96,13 @@ const bridgeArgs = ["mcp-request", root, ...runtimeArgs];
 // Selected tests cannot enable execution in the generic audit or patch tools.
 const testReport=values["test-report"], testDigest=values["test-report-sha256"];
 const candidate=values["test-candidate"], testSocket=values["test-docker-socket"], configuredImage=values["test-image"];
-const replayOriginal=values["test-replay-original"]===true;
+const replayOriginal=values["test-compare-cases"] ? "cases" : values["test-replay-original"]===true;
 const recheck=replayOriginal || [candidate,testSocket,configuredImage].some(v=>v!==undefined);
 if ((testReport!==undefined || testDigest!==undefined || recheck) &&
     (!testReport || !isAbsolute(testReport) || !testDigest || !/^[a-f0-9]{64}$/.test(testDigest) ||
      (recheck && (!testSocket || !isAbsolute(testSocket) || !testImage.safeParse(configuredImage).success)) ||
      (candidate!==undefined && !commitId.safeParse(candidate).success))) {
-  console.error("Supply absolute --test-report and --test-report-sha256. Rechecks require --test-image and absolute --test-docker-socket. Optional --test-candidate must be a full commit ID. --test-replay-original requires a runtime.");
+  console.error("Supply absolute --test-report and --test-report-sha256. Rechecks require --test-image and absolute --test-docker-socket. Optional --test-candidate must be a full commit ID. --test-replay-original and --test-compare-cases require a runtime.");
   process.exit(2);
 }
 
@@ -661,7 +662,8 @@ if (testReport && testDigest) {
   if (testSocket) server.registerTool("alchemi_recheck_tests", {
     description:"Run the approved Python tests twice per file and input set in fresh Docker guests. " +
       "Use reportSha256 and candidate from alchemi_test_results. No repair proof. " +
-      (replayOriginal ? "Original test replay requires the entire selection." : "Optional test repeats one listed file only."),
+      (replayOriginal ? "Original test replay requires the entire selection." : "Optional test repeats one listed file only.") +
+      (replayOriginal==="cases" ? " Check caseChange for transitions against the approved assertions." : ""),
     annotations:{...annotations,readOnlyHint:false},
     inputSchema:z.strictObject({reportSha256:id,candidate:commitId,test:traceInput.shape.test}),outputSchema:selectedSummary,
   },async (input,{signal})=>{

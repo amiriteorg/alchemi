@@ -65,7 +65,8 @@ const imageTools=z.record(visiblePath.refine(p=>Buffer.byteLength(p)<=512 &&
 const selected = z.strictObject({
   imageTools,
   fixtureProbe:groupSchema.extend({fixtures:probePins,changes:z.array(transition).min(1).max(64)}).optional(),
-  testReplay:replayScope.extend({control:groupSchema.optional(),original:groupSchema.optional()}).optional(),
+  testReplay:replayScope.extend({control:groupSchema.optional(),original:groupSchema.optional(),
+    caseChanges:z.array(transition).min(1).max(64).optional()}).optional(),
   version:z.literal(1), headCommit:commitId, snapshotId:hash, selectionId:hash, diagnose:z.literal(true),
   diagnoseInputs:z.literal(true).optional(),failureLines:z.literal(true).optional(),
   backend:z.enum(["docker","rootless","microvm","macos-vm"]), image:testImage,
@@ -129,6 +130,17 @@ function aggregate(files:File[]) {
     files.some(f=>f.status==="failed") ? "failed" : "passed";
 }
 
+function checkTransition(base:File,file:File,delta:NonNullable<z.infer<typeof transition>>,min:number) {
+  const a=base.first, b=file.first;
+  if (!a || !b || base.diagnostics.state!=="repeated" || file.diagnostics.state!=="repeated" ||
+      a.suiteId!==b.suiteId || a.collected!==b.collected || a.collected<min ||
+      a.skipped!==b.skipped || delta.nowPassing+delta.stillFailing!==a.failed ||
+      delta.nowFailing+delta.stillFailing!==b.failed ||
+      a.failed+delta.nowFailing+a.skipped>a.collected ||
+      (a.failureId===b.failureId)!==(delta.nowPassing===0 && delta.nowFailing===0))
+    throw Error("Inconsistent case comparison counts");
+}
+
 function probeVerdict(r:Selected) {
   const probe=r.fixtureProbe!;
   const pins=Object.keys(probe.fixtures);
@@ -143,14 +155,7 @@ function probeVerdict(r:Selected) {
     if (file.test!==base.test || !validFile(file,r.minTests,true))
       throw Error("Inconsistent fixture comparison file");
     if (!delta) continue;
-    const a=base.first, b=file.first;
-    if (!a || !b || base.diagnostics.state!=="repeated" || file.diagnostics.state!=="repeated" ||
-        a.suiteId!==b.suiteId || a.collected!==b.collected || a.collected<r.minTests ||
-        a.skipped!==b.skipped || delta.nowPassing+delta.stillFailing!==a.failed ||
-        delta.nowFailing+delta.stillFailing!==b.failed ||
-        a.failed+delta.nowFailing+a.skipped>a.collected ||
-        (a.failureId===b.failureId)!==(delta.nowPassing===0 && delta.nowFailing===0))
-      throw Error("Inconsistent fixture comparison counts");
+    checkTransition(base,file,delta,r.minTests);
   }
   return probe.changes.includes(null) ? "unverified" : aggregate([...r.tests,...probe.tests]);
 }
@@ -162,17 +167,20 @@ function replayVerdict(r:Selected,approved?:Selected) {
   if (!proof || !approved || proof.baseCommit!==approved.headCommit ||
       proof.baseSnapshotId!==approved.snapshotId || r.selectionId===approved.selectionId)
     throw Error("Invalid original test scope");
-  const {files,control,original}=proof;
-  if (!files.length && !control && !original) return aggregate(r.tests);
-  if (!files.length || !control || !original || approved.snapshotId===r.snapshotId ||
-      control.selectionId!==approved.selectionId || new Set([r.selectionId,control.selectionId,original.selectionId]).size!==3 ||
+  const {files,control,original,caseChanges}=proof;
+  if (!files.length && !control && !original && !caseChanges) return aggregate(r.tests);
+  if (!control || !!files.length!==!!original || (!files.length && !caseChanges) ||
+      (caseChanges && caseChanges.length!==r.tests.length) ||
+      (original && (approved.snapshotId===r.snapshotId ||
+        [r.selectionId,control.selectionId].includes(original.selectionId))) ||
+      control.selectionId!==approved.selectionId ||
       files.reduce((n,p)=>n+Buffer.byteLength(p),0)>65536 ||
       files.some((p,i)=> (i>0 && Buffer.compare(Buffer.from(files[i-1]!),Buffer.from(p))>=0) ||
         (r.pythonPaths && !r.pythonPaths.some(root=>p===root || p.startsWith(root+"/")))))
     throw Error("Invalid original test evidence");
-  for (const g of [control,original]) {
+  for (const g of original ? [control,original] : [control]) {
     if (g.tests.length!==r.tests.length || !consistentInputs({...r,tests:g.tests}) ||
-        !g.tests.every((f,i)=>f.test===r.tests[i]!.test && validFile(f,r.minTests)))
+        !g.tests.every((f,i)=>f.test===r.tests[i]!.test && validFile(f,r.minTests,!!caseChanges)))
       throw Error("Inconsistent original test group");
   }
   for (const [i,c] of control.tests.entries()) {
@@ -184,11 +192,13 @@ function replayVerdict(r:Selected,approved?:Selected) {
         !isDeepStrictEqual(pinned.diagnostics.lines,c.diagnostics.lines) ||
         !isDeepStrictEqual(pinned.diagnostics.missingInputs,c.diagnostics.missingInputs))
       throw Error("Original control did not reproduce");
+    const delta=caseChanges?.[i];
+    if (delta) checkTransition(c,(original?.tests??r.tests)[i]!,delta,r.minTests);
   }
-  if (control.tests.some((f,i)=>f.status==="unverified" ||
-      [original.tests[i]!,r.tests[i]!].some(t=>t.status==="unverified" ||
+  if (caseChanges?.includes(null) || control.tests.some((f,i)=>f.status==="unverified" ||
+      [(original?.tests??r.tests)[i]!,r.tests[i]!].some(t=>t.status==="unverified" ||
         t.first?.suiteId!==f.first?.suiteId || t.first?.collected!==f.first?.collected))) return "unverified";
-  return aggregate([...r.tests,...original.tests]);
+  return original ? aggregate([...r.tests,...original.tests]) : aggregate(r.tests);
 }
 
 export function parseSelected(data:unknown,approved?:Selected) {
@@ -198,7 +208,7 @@ export function parseSelected(data:unknown,approved?:Selected) {
   const tools=Object.keys(r.imageTools??{});
   if (approved && r.fixtureProbe) throw Error("Cannot combine fixture and original test comparisons");
   const overall=r.fixtureProbe ? probeVerdict(r) : replayVerdict(r,approved);
-  if (overall!==r.status || !consistentInputs(r) || !r.tests.every(f=>validFile(f,r.minTests,!!r.fixtureProbe)) ||
+  if (overall!==r.status || !consistentInputs(r) || !r.tests.every(f=>validFile(f,r.minTests,!!r.fixtureProbe || !!r.testReplay?.caseChanges)) ||
       (r.pytestAsyncio && r.framework!=="pytest") ||
       (r.imageTools && (r.tests.length>4 || r.backend!=="docker" || !r.pythonPaths || !tools.length || tools.length>8 ||
         tools.some(p=>scripts.includes(p) || Object.hasOwn(r.fixtures,p)))) ||
@@ -214,7 +224,9 @@ export function readSelected(root:string, report:string, digest:string) {
   return parseSelected(readExternal(root,report,digest,1024*1024,true));
 }
 
-export function replaySelected(root:string, r:Selected, head:string, snapshot:string, socket:string, originals=false) {
+type ReplayMode=boolean|"cases";
+
+export function replaySelected(root:string, r:Selected, head:string, snapshot:string, socket:string, originals:ReplayMode=false) {
   const args = ["run-tests",root,"--head",head,"--snapshot-id",snapshot,"--diagnose",
     "--framework",r.framework,"--min-tests",String(r.minTests),"--sandbox-image",r.image,
     "--docker-socket",socket,...r.tests.map(f=>"--test="+f.test)];
@@ -223,6 +235,7 @@ export function replaySelected(root:string, r:Selected, head:string, snapshot:st
     for (const [file,pin] of Object.entries(r.fixtureProbe.fixtures)) args.push("--probe-fixture="+file+"="+pin);
   }
   if (originals) args.push("--replay-from",r.headCommit,"--replay-snapshot-id",r.snapshotId);
+  if (originals==="cases") args.push("--compare-cases");
   if (r.diagnoseInputs) args.push("--diagnose-inputs");
   if (r.failureLines) args.push("--failure-lines");
   if (r.pythonRoot) args.push("--python-root="+r.pythonRoot);
@@ -238,9 +251,10 @@ export function replaySelected(root:string, r:Selected, head:string, snapshot:st
   return {args,stdin,timeout:60_000+(originals?3:r.fixtureProbe?2:1)*perFile*r.tests.length,allowReport:true};
 }
 
-export function checkedReplay(data:unknown,code:number,base:Selected,head:string,snapshot:string,test?:string,originals=false) {
+export function checkedReplay(data:unknown,code:number,base:Selected,head:string,snapshot:string,test?:string,originals:ReplayMode=false) {
   if (test!==undefined && originals) throw Error("Original tests require the full selection");
   const r=parseSelected(data,originals?base:undefined);
+  if ((originals==="cases")!==!!r.testReplay?.caseChanges) throw Error("Unexpected case comparison mode");
   const scope=({testReplay,fixtureProbe,selectionId,headCommit,snapshotId,status,tests,...rest}:Selected)=>
     ({...rest,probePins:fixtureProbe?.fixtures,tests:tests.map(f=>f.test)});
   const expected=scope(base);
@@ -274,7 +288,7 @@ export const selectedSummary=z.strictObject({
   candidate:commitId.nullable(), status, scope:z.literal("selected-python"), verifiedPatch:z.literal(false),
   reportFiles:count, partial:z.boolean(), observedFiles:count, collected:count, passed:count, failed:count, skipped:count,
   files:z.array(z.strictObject({
-    test:path,status,state,change,failures,missingInputs,locations,next:z.array(z.string()),
+    test:path,status,state,change,failures,missingInputs,locations,caseChange:transition.optional(),next:z.array(z.string()),
     observation:trial.nullable(),
     fixtureProbe:z.strictObject({status,change:transition,observation:trial.nullable(),failures,locations,missingInputs}).optional(),
     original:z.strictObject({control:trial.nullable(),observation:trial.nullable(),status,failures,change,
@@ -315,7 +329,12 @@ export function summarizeSelected(r:Selected, digest:string, candidate:string|nu
       for (const kind of Object.keys(failures) as (keyof typeof actions)[]) next.push(actions[kind]);
       for (const kind of new Set(missingInputs?.map(m=>m.kind))) next.push(inputActions[kind]);
     }
-    const current=f.diagnostics.lines ? {locations:{commit:r.headCommit,lines:f.diagnostics.lines}} : {};
+    const caseChange=r.testReplay?.caseChanges?.[i];
+    const current={...(f.diagnostics.lines && {locations:{commit:r.headCommit,lines:f.diagnostics.lines}}),
+      ...(caseChange!==undefined && {caseChange})};
+    if (caseChange===null) next.unshift("Check collection, skipped identities and repeatability before comparing cases.");
+    if (caseChange?.nowFailing) next.unshift("Investigate newly failing cases against the original assertions, even if other tests recovered.");
+    if (caseChange?.nowPassing) next.push("Confirm the recovered cases against the intended behavior. Review remaining failures separately.");
     if (r.fixtureProbe) {
       const probe=r.fixtureProbe.tests[i]!, delta=r.fixtureProbe.changes[i]!;
       const extra=probe.diagnostics;

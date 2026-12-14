@@ -691,3 +691,76 @@ fn packaged_inputs_reject_wrong_roles_and_non_shell_hooks() {
         reject(&m, "fixture pin");
     }
 }
+
+#[test]
+#[ignore = "uses the pinned Python image"]
+fn replay_case_changes_separate_exchanged_failures_and_skip_drift() {
+    let dir = project();
+    let root = dir.path();
+    let test = r#"import unittest
+from amount import value
+class Cases(unittest.TestCase):
+    def test_PRIVATE_a(self): self.assertEqual(value, 7)
+    def test_PRIVATE_b(self): self.assertEqual(value, 8)
+    def test_PRIVATE_c(self): self.fail()
+    @unittest.skipIf(value != 9, "PRIVATE_skip")
+    def test_PRIVATE_d(self): pass
+    @unittest.skipIf(value == 9, "PRIVATE_skip")
+    def test_PRIVATE_e(self): pass
+"#;
+    fs::write(root.join("test_price.py"), test).unwrap();
+    commit(root);
+    let id = plan(root);
+    let m = json!({"version":1,"pythonPaths":["src","test_price.py"],"fixtures":{}}).to_string();
+    let control = run_with(root, &id, &m, true, 2, &["--diagnose"]).0;
+    let base = control["headCommit"].as_str().unwrap();
+    let compare = || {
+        let r = run_with(
+            root,
+            &plan(root),
+            &m,
+            true,
+            2,
+            &[
+                "--diagnose",
+                "--replay-from",
+                base,
+                "--replay-snapshot-id",
+                &id,
+                "--compare-cases",
+            ],
+        )
+        .0;
+        assert_eq!(
+            r["testReplay"]["control"]["selectionId"],
+            control["selectionId"]
+        );
+        assert_eq!(r["testReplay"]["control"]["tests"], control["tests"]);
+        assert_eq!(r["status"], "unverified");
+        assert!(!r.to_string().contains("\"cases\""));
+        r
+    };
+    fs::write(root.join("src/amount.py"), "value=8\n").unwrap();
+    commit(root);
+    let swapped = compare();
+    let expected = json!([{"nowPassing":1,"nowFailing":1,"stillFailing":1}]);
+    assert_eq!(swapped["testReplay"]["caseChanges"], expected);
+    assert!(swapped["testReplay"].get("original").is_none());
+    fs::write(
+        root.join("test_price.py"),
+        test.replace("self.fail()", "pass"),
+    )
+    .unwrap();
+    commit(root);
+    let edited = compare();
+    assert_eq!(edited["tests"][0]["first"]["failed"], 1);
+    assert_eq!(
+        edited["testReplay"]["original"]["tests"][0]["first"]["failed"],
+        2
+    );
+    assert_eq!(edited["testReplay"]["caseChanges"], expected);
+    fs::write(root.join("src/amount.py"), "value=9\n").unwrap();
+    commit(root);
+    let drift = compare();
+    assert_eq!(drift["testReplay"]["caseChanges"], json!([null]));
+}

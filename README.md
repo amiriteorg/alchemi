@@ -360,7 +360,9 @@ node tools/autopilot-checks.mjs --repo example/shop --id 123456 \
 
 Use the same scheduler as the contract job. For one [reviewed PR](#test-a-reviewed-pull-request),
 append `--pr 56`. Add `--replay-original` to [check original assertions](#check-original-assertions)
-when the tests change. The selection uses its own private result file. The
+when the tests change. Use `--compare-cases` to include original replay
+and [count individual changes](#compare-test-cases-across-commits) even
+when the tests stay the same. The selection uses its own private result file. The
 default branch writes to `~/.local/share/alchemi-selected/example/shop.json`.
 PR 56 writes to `~/.local/share/alchemi-selected/example/pulls/tests/shop/pr-56.json`.
 
@@ -1397,6 +1399,40 @@ A deliberate change to a label can break an old assertion. Different
 test identities, skips or incomplete trials leave the comparison unverified.
 This check covers recognized tests and helpers in the selected Python
 paths. It cannot prove a repair. See [the replay rules](docs/decisions/0101-selected-original-tests.md).
+
+### Compare test cases across commits
+
+Two failing tests before a change and two afterward can hide a regression.
+Add `--compare-cases` to the replay command above. Alchemi reruns the
+approved baseline and compares each case with the same assertion on the
+candidate. If tests changed, Alchemi restores the approved tests in memory
+for that comparison and reports the candidate's tests separately.
+
+```sh
+./target/release/alchemi run-tests "$repo" --framework unittest \
+  --test tests/test_price.py --head "$candidate" --snapshot-id "$candidate_snapshot" \
+  --diagnose --replay-from "$approved_commit" --replay-snapshot-id "$approved_snapshot" \
+  --compare-cases --sandbox-image "$image" --docker-socket "$socket" > replay.json
+# Inspect replay.json even on exit 1 (failed) or 2 (unverified).
+jq '.testReplay.caseChanges' replay.json
+```
+
+The entries follow the order of `tests`. For example,
+`{"nowPassing":1,"nowFailing":1,"stillFailing":1}` means one failure
+cleared, another appeared and a third persisted. Investigate the new
+failure before accepting the change. A null entry means the cases could
+not be matched reliably. Matching skips permit counts for executed cases
+while the verdict stays unverified.
+
+For direct agent rechecks, start the server with `--test-compare-cases`
+and the runtime arguments above. For Autopilot, add `--compare-cases`
+to the scheduled selection. Both include original test replay. Start from
+the ordinary pinned report and request the entire selection. Read
+`files[].caseChange` from `alchemi_recheck_tests` or
+`selected.results.files[].caseChange` from `alchemi_inbox`.
+Allow four fresh guests per file, six if tests changed. Keep fixture
+probes separate. [Comparison rules](docs/decisions/0108-replay-case-changes.md)
+explain missing counts and evidence limits.
 
 ### Check whether missing data explains a failure
 

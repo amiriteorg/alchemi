@@ -318,6 +318,10 @@ if "target" in request:
         entries = [item for path in original_paths for item in
                    (path, hashlib.sha256(request["files"][path].encode()).hexdigest())]
         material.extend(["original-python/v1", hashlib.sha256("\0".join(entries).encode()).hexdigest()])
+    if request.get("compareCases"):
+        if not diagnose or request.get("probe"):
+            sys.exit(125)
+        material.append("replay-cases/v1")
     selection = hashlib.sha256("\0".join(material).encode()).hexdigest()
 if request["framework"] == "unittest":
     names, failed, skipped = unittest_results(paths, target)
@@ -360,7 +364,7 @@ if diagnose:
             dict(line=line, kind=kind, count=sites[line, kind])
             for line, kind in sorted(sites)[:16]
         ]
-    if request.get("probe"):
+    if request.get("probe") or request.get("compareCases"):
         # Positions refer only to this sorted suite. Never return names.
         if len(failed) + len(skipped) > 4096:
             sys.exit(125)

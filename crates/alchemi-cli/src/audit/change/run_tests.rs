@@ -69,6 +69,9 @@ pub struct Args {
     /// Compare changed test inputs with those in this approved revision.
     #[arg(long, requires_all = ["head", "diagnose", "replay_snapshot_id"])]
     replay_from: Option<String>,
+    /// Reproduce the baseline and count case transitions against the original assertions.
+    #[arg(long, requires = "replay_from")]
+    compare_cases: bool,
     /// Source snapshot of the approved revision from test-plan.
     #[arg(long, requires = "replay_from")]
     replay_snapshot_id: Option<String>,
@@ -284,7 +287,7 @@ pub fn run(args: Args) -> Result<ExitCode> {
             false,
         )?)
     };
-    let baseline = evaluate(
+    let mut baseline = evaluate(
         &args,
         manifest.as_ref(),
         &root,
@@ -292,10 +295,6 @@ pub fn run(args: Args) -> Result<ExitCode> {
         &input,
         false,
     )?;
-    let mut report = match expanded {
-        Some(extra) => probe::compare(baseline, extra),
-        None => baseline.report,
-    };
     if let Some((commit, before)) = original {
         originals::compare(
             &args,
@@ -304,9 +303,13 @@ pub fn run(args: Args) -> Result<ExitCode> {
             &before,
             &input,
             commit,
-            &mut report,
+            &mut baseline,
         )?;
     }
+    let report = match expanded {
+        Some(extra) => probe::compare(baseline, extra),
+        None => baseline.report,
+    };
     ensure!(
         head_commit == resolve()?
             && (head_commit.is_some() || input == trace::snapshot(&root, None)?),
@@ -464,6 +467,11 @@ fn evaluate(
         .into_iter()
         .chain(selected.iter().copied()),
     );
+    // Keep the control selection ID comparable to the ordinary approval.
+    // Bind private case observations in the guest and the combined replay ID.
+    if args.compare_cases {
+        binding.push_str("\0replay-cases/v1");
+    }
     let mut tests = Vec::new();
     let mut cases = Vec::new();
     #[derive(serde::Serialize)]
@@ -493,6 +501,8 @@ fn evaluate(
         original: bool,
         #[serde(skip_serializing_if = "std::ops::Not::not")]
         probe: bool,
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        compare_cases: bool,
         replay: bool,
     }
     for target in selected {
@@ -511,6 +521,7 @@ fn evaluate(
             failure_lines: args.failure_lines,
             original,
             probe: probing,
+            compare_cases: args.compare_cases,
             replay: true,
         })?;
         let selection = digest(&format!(
@@ -539,7 +550,7 @@ fn evaluate(
                 args.diagnose,
                 inventory.as_ref().map(|i| i.hashes.len()),
                 line_count,
-                probing,
+                probing || args.compare_cases,
             )
         };
         let mut first = attempt();
@@ -553,7 +564,7 @@ fn evaluate(
             )
         });
         let status = verdict(first.as_ref(), second.as_ref(), args.min_tests);
-        if probing {
+        if probing || args.compare_cases {
             let repeated = first == second;
             cases.push(if repeated {
                 first

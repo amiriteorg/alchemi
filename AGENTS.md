@@ -53,6 +53,10 @@ MIT OR Apache-2.0. Reviewers, work tracker, supported platform matrix and privac
   Run `cargo test --locked -p alchemi-cli --test swift_build`, `make check-macos-vm` with
   the trusted test binary and `make check-swift-build` on a provisioned Mac. Keep project
   builds in the disposable VM. Never send compiler prose or declaration names to the host.
+- [ADR 0108](docs/decisions/0108-replay-case-changes.md) covers case
+  transitions across revisions. Run the 0107 and 0104 suites. Compare
+  approved assertions only, keep case positions private and withhold a
+  verdict for skipped or incomparable runs.
 - [ADR 0107](docs/decisions/0107-packaged-inputs.md) covers packaged hook
   sources and VERSION metadata. Run the 0106 suites and the packaged_inputs
   tests with the Python image. Keep hooks as plain text, reject hidden paths

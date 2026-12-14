@@ -334,6 +334,9 @@ pub struct SelectedReplay {
     pub control: Option<SelectedTrials>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub original: Option<SelectedTrials>,
+    /// Approved assertions on both revisions, in selected file order.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub case_changes: Option<Vec<Option<FixtureChange>>>,
 }
 
 #[derive(Serialize)]

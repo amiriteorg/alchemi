@@ -187,6 +187,12 @@ test("Autopilot compares a fixed candidate and withholds a pass if its test chan
   assert.equal(accepted.results.files[0].change,"nowPassing");
   assert.equal(accepted.results.verifiedPatch,false);
   assert.equal(downloads,2);
+  const compared=await f.check(acquire,[...f.args,"--compare-cases"]);
+  assert.equal(compared.behavior,"passed");
+  const transitions=await read();
+  assert.deepEqual(transitions.results.files[0].caseChange,{nowPassing:1,nowFailing:0,stillFailing:0});
+  assert.equal(transitions.results.testReplay.control.failed,1);
+  assert.equal(transitions.results.testReplay.original,undefined);
   // Change only the assertion and restore the original bug. Test identities stay the same.
   const text=readFileSync(join(root,file),"utf8").replace("twice(2), 4","twice(2), 6");
   writeFileSync(join(root,file),text);
@@ -221,6 +227,9 @@ test("Autopilot compares a fixed candidate and withholds a pass if its test chan
   assert.deepEqual(detail.locations,{commit:weakened,lines:[]});
   assert.deepEqual(detail.original.locations,{commit:headCommit,lines:[{line:6,kind:"assertion",count:1}]});
   assert.deepEqual(detail.original.controlLocations,detail.original.locations);
+  const protectedRun=await f.check(acquire,[...f.args,"--compare-cases"]);
+  assert.equal(protectedRun.behavior,"failed");
+  assert.deepEqual((await read()).results.files[0].caseChange,{nowPassing:0,nowFailing:0,stillFailing:1});
   assert.notEqual(detail.change,"nowPassing");
 
   const agent=await fixture.connect(source,["--test-image",image,"--test-docker-socket",socket,
@@ -267,4 +276,28 @@ def test_PRIVATE_missing(i):
     assert.equal(r.verifiedPatch,false);
   }
   assert.equal(b.structuredContent.headCommit,candidate);
+});
+
+test("pytest case rechecks distinguish a regression from a simultaneous recovery",async t=>{
+  const {root,commit,connect}=setup(t);
+  const image=process.env.ALCHEMI_PYTEST_IMAGE,socket=process.env.ALCHEMI_DOCKER_SOCKET;
+  writeFileSync(join(root,file),`from mathlib import twice
+def test_PRIVATE_first(): assert twice(2)==4
+def test_PRIVATE_second(): assert twice(2)==6
+`);
+  const head=commit(2);
+  const {snapshotId}=JSON.parse(execFileSync(binary,["test-plan",root,"--head",head,"--focus",file]));
+  const source=spawnSync(binary,["run-tests",root,"--framework","pytest","--diagnose","--head",head,
+    "--snapshot-id",snapshotId,"--test",file,"--sandbox-image",image,"--docker-socket",socket],{encoding:"utf8"});
+  assert.equal(source.status,1,source.stderr);
+  const candidate=commit(3);
+  const {call,digest}=await connect(source.stdout,["--test-image",image,"--test-docker-socket",socket,
+    "--test-candidate",candidate,"--test-compare-cases"]);
+  const args={candidate,reportSha256:digest};
+  assert.equal((await call("alchemi_recheck_tests",{...args,test:file})).isError,true);
+  const result=await call("alchemi_recheck_tests",args);
+  assert.ok(!result.isError,JSON.stringify(result.content));
+  assert.equal(result.structuredContent.status,"failed");
+  assert.deepEqual(result.structuredContent.files[0].caseChange,{nowPassing:1,nowFailing:1,stillFailing:0});
+  assert.equal(result.structuredContent.verifiedPatch,false);
 });
