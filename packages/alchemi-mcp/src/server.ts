@@ -2,6 +2,7 @@
 import { api, usage, appStoreReport, consistentAppStore } from "./app-store.js";
 import { consistentTriage, runId, triageReport } from "./triage.js";
 import { bisectReport, commitId, consistentBisect, testKey } from "./bisect.js";
+import { readScheduledSelection, scheduledSelection, selectedSnapshot } from "./scheduled.js";
 import { checkedReplay, readSelected, replaySelected, selectedSummary, summarizeSelected, testImage, type Selected } from "./selected.js";
 import { traceInput, traceReport, consistentTrace, planInput, planReport, consistentPlan } from "./trace.js";
 import { consistentReview, reviewReport } from "./review.js";
@@ -30,7 +31,7 @@ const { values } = parseArgs({
     "triage-run": { type: "string" }, "triage-report": { type: "string" }, "triage-spec": { type: "string" },
     "bisect-good": { type: "string" }, "bisect-bad": { type: "string" }, "bisect-spec": { type: "string" },
     "review-base": { type: "string" }, "review-spec": { type: "string" },
-    "inbox": { type: "string" }, "inbox-repo": { type: "string" }, "inbox-tests": { type:"string" },
+    "inbox-selected": { type:"string" }, "inbox": { type: "string" }, "inbox-repo": { type: "string" }, "inbox-tests": { type:"string" },
     "test-report": { type:"string" }, "test-report-sha256": { type:"string" },
     "test-candidate": { type:"string" }, "test-image": { type:"string" }, "test-docker-socket": { type:"string" },
     "page-plan": { type:"string" }, "page-docker-socket": { type:"string" },
@@ -130,6 +131,11 @@ if ([good, bad, bisectSpec].some(v => v !== undefined) &&
 
 const base = values["review-base"];
 const inbox = values.inbox, inboxRepo = values["inbox-repo"], inboxTests=values["inbox-tests"];
+const inboxSelected=values["inbox-selected"];
+if (inboxSelected!==undefined && (!inbox || !isAbsolute(inboxSelected) || !testReport || !testDigest)) {
+  console.error("Supply absolute --inbox-selected with the inbox and an approved --test-report and digest.");
+  process.exit(2);
+}
 const renderFile=values["inbox-render"], renderDigest=values["inbox-render-sha256"];
 if ((renderFile!==undefined || renderDigest!==undefined) &&
     (!inbox || !renderFile || !isAbsolute(renderFile) || !renderDigest || !/^[a-f0-9]{64}$/.test(renderDigest))) {
@@ -520,19 +526,36 @@ const annotations = { readOnlyHint: true, destructiveHint: false, openWorldHint:
 const latest = new Map<string, { finding: z.infer<typeof finding>; snapshot: string }>();
 const unknownFinding = "Unknown or expired finding. Run alchemi_check_diff first.";
 
+async function snapshotFor(report:Selected, head:string, signal:AbortSignal) {
+  const paths=report.tests.map(f=>f.test);
+  const result=await request({operation:"selectedPlan",paths,head},signal,raw=>
+    success({snapshotId:selectedSnapshot(raw,head,paths)}));
+  return id.parse(result.structuredContent?.snapshotId);
+}
+
 if (inbox && inboxRepo) server.registerTool("alchemi_inbox", {
   description:"Read the configured Autopilot brief and compare the current working tree with its local commit. " +
-    "Check warnings first. Scheduled tests and generated-page results cover the reviewed commit only. Local changes remain unverified.",
-  annotations, inputSchema:z.strictObject({}), outputSchema:inboxReport,
+    "Check warnings first. Scheduled tests and generated-page results cover the reviewed commit only. Local changes remain unverified." +
+    (inboxSelected ? " Use selected.behavior for the scheduled verdict. Raw counts may include changed tests." : ""),
+  annotations, inputSchema:z.strictObject({}), outputSchema:inboxSelected ? inboxReport.extend({selected:scheduledSelection.optional()}) : inboxReport,
 }, async (_, {signal})=>{
   let brief;
   try { brief=readBrief(root,inbox,inboxRepo); }
   catch { return failure("Invalid or unavailable Autopilot brief. Check the operator file and repository."); }
+  let selected:z.infer<typeof scheduledSelection>|undefined;
+  if (inboxSelected && testReport && testDigest) {
+    try {
+      selected=await readScheduledSelection(root,inboxSelected,brief,readSelected(root,testReport,testDigest),
+        testDigest,(r,head)=>snapshotFor(r,head,signal));
+    } catch { /* Preserve the independent static comparison and warn below. */ }
+  }
   return request({operation:"inbox",commit:brief.head},signal,(raw,code)=>{
     const report=reviewReport.parse(raw);
     if (!consistentReview(report,code,brief.head)) return failure("Inconsistent working review.");
-    return success(summarize(brief,report,inboxTests?{root,file:inboxTests}:undefined,
-      renderFile && renderDigest ? {root,file:renderFile,digest:renderDigest} : undefined));
+    const result=summarize(brief,report,inboxTests?{root,file:inboxTests}:undefined,
+      renderFile && renderDigest ? {root,file:renderFile,digest:renderDigest} : undefined);
+    if (inboxSelected && !selected) result.warnings.push("selected-unavailable");
+    return success(selected ? {...result,selected} : result);
   });
 });
 
@@ -605,18 +628,6 @@ if (good && bad && bisectSpec && sandboxImage) server.registerTool("alchemi_bise
 }));
 
 if (testReport && testDigest) {
-  const committedPlan=planReport.extend({headCommit:commitId});
-  const snapshotFor=async (report:Selected, head:string, signal:AbortSignal)=>{
-    const paths=report.tests.map(f=>f.test);
-    const result=await request({operation:"selectedPlan",paths,head},signal,raw=>{
-      const plan=committedPlan.parse(raw);
-      if (plan.headCommit!==head || plan.unlinked.length || plan.tests.length!==paths.length ||
-          !plan.tests.every(f=>f.requested) || !consistentPlan(plan,{paths}))
-        return failure("Test files changed.");
-      return success({snapshotId:plan.snapshotId});
-    });
-    return id.parse(result.structuredContent?.snapshotId);
-  };
   const fetchReport=async (signal:AbortSignal)=>{
     const r=readSelected(root,testReport,testDigest);
     if (await snapshotFor(r,r.headCommit,signal)!==r.snapshotId) throw Error("Different source snapshot");

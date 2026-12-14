@@ -25,10 +25,12 @@ export function run(command, args, settings, timeout, stdout="ignore") {
   });
 }
 
-export async function inspect({repository, head, base, output, runtime, render, env}, execute = run) {
+export async function inspect({repository, head, base, output, runtime, render, selected, env}, execute = run) {
   const commit = id => typeof id==="string" && /^(?!0{40}$)[a-f0-9]{40}$/.test(id);
   if (!/^[a-z0-9-]+\/[a-z0-9_.-]+$/i.test(repository) || /^\.+$/.test(repository.split("/")[1]) ||
       !commit(head) || (base!==undefined && !commit(base))) throw Error("Invalid snapshot");
+  if (selected && (typeof selected!=="function" || !base || render || runtime || env.ALCHEMI_GITHUB_TOKEN))
+    throw Error("Invalid selection scope");
   if (render && (!base || runtime || env.ALCHEMI_GITHUB_TOKEN)) throw Error("Invalid render scope");
   const cwd = mkdtempSync(join(tmpdir(), "alchemi-org-"));
   const clean = {
@@ -49,6 +51,10 @@ export async function inspect({repository, head, base, output, runtime, render, 
       "fetch","--depth=1","--no-tags","--no-recurse-submodules","--no-write-fetch-head",
       "https://github.com/" + repository + ".git", id], {cwd,env:auth}, 120000);
     if (await fetch(head) !== 0) return {error:"download"};
+    if (selected) {
+      if (base!==head && await fetch(base)!==0) return {error:"base-download"};
+      return await selected({binary,cwd,env:clean});
+    }
     if (render) {
       if (base!==head && await fetch(base)!==0) return {error:"base-download"};
       const args=["render",cwd,"--head",head,"--plan",render.plan,"--python-image",render.python,

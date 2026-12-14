@@ -2,6 +2,10 @@
 
 ## 0.1.0 (unreleased)
 
+- Schedule approved Python selections for a public project's default
+  branch or one reviewed PR. Read fresh results in `alchemi_inbox`
+  without giving the agent a Docker socket.
+
 - Add `run-tests --diagnose-inputs` for repeated missing-file failures.
   The CLI and MCP can show matching committed paths and suggest next
   steps without automatically adding inputs.

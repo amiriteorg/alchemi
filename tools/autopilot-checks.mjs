@@ -57,7 +57,7 @@ function pullRevision(dir,summary,owner,name,id,number,reviewedAt) {
 }
 
 // Report metadata can select only a commit within the operator's pinned project.
-function revision(root,owner,name,id,{template,pr}={}) {
+function revision(root,owner,name,id,{template,pr,selection}={}) {
   directory(root);
   const status=JSON.parse(read(join(root,"status.json"),4096));
   const age=Date.now()-Date.parse(status.finishedAt);
@@ -85,6 +85,14 @@ function revision(root,owner,name,id,{template,pr}={}) {
     requireValid([0,1,2].includes(status.pulls) && status.pulls===summary.pulls.exitCode &&
       new Date(status.finishedAt).toISOString()===status.finishedAt);
     return pullRevision(dir,summary,owner,name,id,pr,status.finishedAt);
+  }
+  if (selection) {
+    const brief=JSON.parse(read(join(dir,"agents",name+".json"),65536));
+    requireValid(brief.version===1 && brief.repository.toLowerCase()===owner+"/"+name &&
+      brief.head===row.head && brief.verdict===row.verdict && !brief.pull && brief.verifiedPatch===false &&
+      brief.behavior==="unverified" && new Date(brief.generatedAt).toISOString()===brief.generatedAt &&
+      Date.parse(brief.generatedAt)<=Date.parse(status.finishedAt) && Date.now()-Date.parse(brief.generatedAt)<=7200000);
+    return {head:row.head,briefAt:brief.generatedAt,reviewedAt:status.finishedAt};
   }
   return {head:row.head,reviewedAt:status.finishedAt};
 }
@@ -147,7 +155,7 @@ function renderResult(bytes,code,head,render,plan,digest) {
 export async function checkProject(args,home=homedir(),analyze=inspect) {
   const s={type:"string"};
   const parsed=parseArgs({args,tokens:true,options:{
-    repo:s,id:s,pr:s,contract:s,sha256:s,workspace:s,"workspace-sha256":s,"sandbox-image":s,"docker-socket":s,
+    repo:s,id:s,pr:s,selection:s,contract:s,sha256:s,workspace:s,"workspace-sha256":s,"sandbox-image":s,"docker-socket":s,
     plan:s,template:s,"python-image":s,"browser-image":s,
   }});
   const v=parsed.values;
@@ -156,11 +164,12 @@ export async function checkProject(args,home=homedir(),analyze=inspect) {
   const [owner,name]=repository.split("/");
   const share=join(home,".local/share");
   const root=join(share,"alchemi",owner);
-  const rendering=v.plan!==undefined;
+  const rendering=v.plan!==undefined,selection=v.selection!==undefined;
+  requireValid(!selection || (!rendering && v.contract===undefined));
   const pr=v.pr===undefined?undefined:Number(v.pr);
   if (pr!==undefined) requireValid(!rendering && Number.isSafeInteger(pr) && pr>0 && String(pr)===v.pr &&
     parsed.tokens.filter(t=>t.name==="pr").length===1);
-  const store=join(share,rendering?"alchemi-render":"alchemi-tests");
+  const store=join(share,selection?"alchemi-selected":rendering?"alchemi-render":"alchemi-tests");
   const out=join(store,owner);
   for (const dir of [store,out]) {
     mkdirSync(dir,{recursive:true,mode:0o700});
@@ -189,8 +198,9 @@ export async function checkProject(args,home=homedir(),analyze=inspect) {
     renameSync(temp,target);
   };
   const publish=(fields,bytes)=>{
-    const result={version:1,kind:rendering?"render":"contract",repository,generatedAt:new Date().toISOString(),...fields};
+    const result={version:1,kind:selection?"selection":rendering?"render":"contract",repository,generatedAt:new Date().toISOString(),...fields};
     const metadata=JSON.stringify(result)+"\n";
+    if (selection) requireValid(Buffer.byteLength(metadata)<=2*1024*1024);
     // Invalidate before replacing the report. Publish its digest last so
     // interrupted and overlapping reads cannot combine different runs.
     if (rendering && !bytes) replace(receipt,metadata);
@@ -207,6 +217,24 @@ export async function checkProject(args,home=homedir(),analyze=inspect) {
     const count=Object.keys(v).length;
     requireValid(parsed.tokens.length===count && (process.env.ALCHEMI_PAUSED??"false")==="false" &&
       Number.isSafeInteger(id) && id>0 && String(id)===v.id && isAbsolute(socket) && /^[a-f0-9]{64}$/.test(v.sha256));
+    if (selection) {
+      requireValid(count===6+(pr?1:0) && pinned(image) && isAbsolute(v.selection));
+      stage="selection";
+      const {approve,runSelection,validateRun}=await import("./scheduled-selection.mjs");
+      const approved=approve(read(v.selection,1024*1024),v.sha256,image);
+      stage="inventory";
+      const current=()=>revision(root,owner,name,id,{selection,pr});
+      const pin=current();
+      stage="tests";
+      const trial=await analyze({repository,head:pin.head,base:approved.headCommit,env:{PATH:process.env.PATH},
+        selected:context=>runSelection(context,approved,pin.head,socket)});
+      stage="evidence";
+      const record=validateRun(trial,approved,pin.head,v.sha256);
+      requireValid(isDeepStrictEqual(pin,current()));
+      const {report,changedTests,code,...summary}=publish({...pin,id,approvalSha256:v.sha256,...record});
+      // Console logs contain counts and identifiers only. Keep paths in the private file.
+      return {...summary,files:report.tests.length,changedTestFiles:changedTests.length};
+    }
     if (rendering) {
       const python=v["python-image"],browser=v["browser-image"];
       requireValid(count===(v.template===undefined?7:8) && pinned(python) && pinned(browser) && isAbsolute(v.plan));
