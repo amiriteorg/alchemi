@@ -211,3 +211,178 @@ fn rust_test_refuses_ignored_empty_unbuildable_and_falsely_successful_suites() {
         assert_eq!(r["attempts"].as_array().unwrap().len(), 2);
     }
 }
+
+fn cargo_fixtures() -> (TempDir, String, String, String) {
+    let (dir, _) = fixture(
+        r#"#[test] fn private_case() {
+        assert_eq!(include_str!("../cases.json"),"[42]");
+        assert!(include_str!("../client.ts").contains("42"));
+    }"#,
+    );
+    let root = dir.path();
+    let pin = |name: &str, text: &str| {
+        fs::write(root.join(name), text).unwrap();
+        format!("{}={}", name, alchemi_core::strengthen::digest(text))
+    };
+    let cases = pin("cases.json", "[42]");
+    let client = pin("client.ts", "export const value = 42; // PRIVATE_SOURCE");
+    pin("package.json", "[42]");
+    pin("binary.txt", "abc\0xyz");
+    git(root, &["add", "."]);
+    git(root, &["commit", "-qm", "fixture data"]);
+    let head = git(root, &["rev-parse", "HEAD"]);
+    fs::remove_file(root.join("cases.json")).unwrap();
+    fs::write(root.join("client.ts"), "dirty").unwrap();
+    (dir, head, cases, client)
+}
+
+#[test]
+fn rust_fixture_pins_require_regular_visible_commit_inputs_and_match_bytes() {
+    let (dir, head, cases, client) = cargo_fixtures();
+    let root = dir.path();
+    let plan = |flags: &[&str]| invoke(root, &head, flags, false, 0);
+    let plain = plan(PACKAGE);
+    assert!(plain.get("fixtures").is_none());
+    let selected =
+        |a: &str, b: &str| plan(&["--package", "fixture", "--fixture", a, "--fixture", b]);
+    let pinned = selected(&cases, &client);
+    assert_ne!(pinned["snapshotId"], plain["snapshotId"]);
+    assert_eq!(pinned, selected(&client, &cases));
+    assert_eq!(
+        pinned["fixtures"]["cases.json"],
+        alchemi_core::strengthen::digest("[42]")
+    );
+    assert_eq!(pinned["inputs"].as_array().unwrap().len(), 6);
+    for bad in [
+        "missing.json",
+        "../cases.json",
+        "package.json",
+        ".cases.json",
+        "target/tmp.ts",
+        "src/lib.rs",
+        "Cargo.lock",
+        "a.sh",
+        "client.ts",
+    ] {
+        let pin = cases.replace("cases.json", bad);
+        invoke(
+            root,
+            &head,
+            &["--package", "fixture", "--fixture", &pin],
+            false,
+            2,
+        );
+    }
+    let nul = format!(
+        "binary.txt={}",
+        alchemi_core::strengthen::digest("abc\0xyz")
+    );
+    for flags in [
+        vec![
+            "--package",
+            "fixture",
+            "--fixture",
+            &cases,
+            "--fixture",
+            &cases,
+        ],
+        vec!["--package", "fixture", "--fixture", &nul],
+        vec!["--package", "fixture", "--fixture", "cases.json=123"],
+        vec!["--standalone", "src/lib.rs", "--fixture", &cases],
+        vec![
+            "--package",
+            "fixture",
+            "--fixture",
+            &cases,
+            "--snapshot",
+            plain["snapshotId"].as_str().unwrap(),
+        ],
+    ] {
+        invoke(root, &head, &flags, false, 2);
+    }
+}
+
+#[test]
+#[ignore = "runs Rust compile-time includes in Docker"]
+fn rust_fixture_includes_require_both_pins_and_ignore_the_working_tree() {
+    let (dir, head, cases, client) = cargo_fixtures();
+    let root = dir.path();
+    let missing = invoke(
+        root,
+        &head,
+        &["--package", "fixture", "--fixture", &cases],
+        true,
+        2,
+    );
+    assert_eq!(missing["reason"], "buildUnavailable");
+    let full = invoke(
+        root,
+        &head,
+        &[
+            "--package",
+            "fixture",
+            "--fixture",
+            &cases,
+            "--fixture",
+            &client,
+        ],
+        true,
+        0,
+    );
+    assert_eq!(full["reason"], "repeatedPass");
+    assert_eq!(full["attempts"][0]["passed"], 2);
+    assert_eq!(full["attempts"][0], full["attempts"][1]);
+    assert!(!root.join("cases.json").exists());
+}
+
+#[test]
+fn rust_fixture_limits_count_bytes_and_git_mode() {
+    let (dir, _) = fixture("");
+    let root = dir.path();
+    let mut pins = Vec::new();
+    for index in 0..33 {
+        let path = format!("case-{index}.csv");
+        let text = if index == 0 {
+            "a".repeat(256 * 1024)
+        } else {
+            index.to_string()
+        };
+        fs::write(root.join(&path), &text).unwrap();
+        pins.push(format!(
+            "{path}={}",
+            alchemi_core::strengthen::digest(&text)
+        ));
+    }
+    let large = "a".repeat(256 * 1024 + 1);
+    fs::write(root.join("large.txt"), &large).unwrap();
+    git(root, &["add", "."]);
+    git(root, &["commit", "-qm", "regular data"]);
+    let head = git(root, &["rev-parse", "HEAD"]);
+    let mut flags = PACKAGE.to_vec();
+    for pin in &pins[..32] {
+        flags.extend(["--fixture", pin]);
+    }
+    let plan = invoke(root, &head, &flags, false, 0);
+    assert_eq!(plan["fixtures"].as_object().unwrap().len(), 32);
+    flags.extend(["--fixture", &pins[32]]);
+    invoke(root, &head, &flags, false, 2);
+    let oversize = format!("large.txt={}", alchemi_core::strengthen::digest(&large));
+    invoke(
+        root,
+        &head,
+        &["--package", "fixture", "--fixture", &oversize],
+        false,
+        2,
+    );
+
+    git(root, &["update-index", "--chmod=+x", "case-0.csv"]);
+    git(root, &["commit", "-qm", "executable data"]);
+    let executable = git(root, &["rev-parse", "HEAD"]);
+    invoke(
+        root,
+        &executable,
+        &["--package", "fixture", "--fixture", &pins[0]],
+        false,
+        2,
+    );
+}

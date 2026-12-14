@@ -54,6 +54,8 @@ pub struct Report {
     pub standalone: Option<String>,
     pub min_tests: u32,
     pub inputs: Vec<String>,
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub fixtures: std::collections::BTreeMap<String, String>,
     pub attempts: Vec<Attempt>,
     pub behavior: Status,
     pub reason: &'static str,

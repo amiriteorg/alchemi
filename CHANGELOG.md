@@ -2,6 +2,10 @@
 
 ## 0.1.0 (unreleased)
 
+- Cargo test plans and runs accept repeatable `--fixture PATH=SHA256`
+  for committed JSON, CSV, TXT and TypeScript data. Standalone Rust
+  checks still compile exactly one file.
+
 - `alchemi rust-test` plans and repeats a locked Cargo package or a
   standalone Rust file in two offline Docker guests. Reports include
   test counts and fixed reasons. Ignored tests prevent a passing verdict.
