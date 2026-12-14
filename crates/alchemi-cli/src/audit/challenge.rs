@@ -80,7 +80,7 @@ fn eligible(name: &str, runtime: Runtime, syntax: &WebSyntax) -> bool {
             .any(|suffix| name.ends_with(suffix))
 }
 
-fn sample(
+pub(super) fn sample(
     files: &Files,
     scope: Option<&BTreeSet<String>>,
     runtime: Runtime,

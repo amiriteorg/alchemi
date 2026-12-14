@@ -31,7 +31,7 @@ pub struct Args {
     show_paths: bool,
 }
 
-fn commit(root: &Path, id: &str) -> Result<()> {
+pub(super) fn commit(root: &Path, id: &str) -> Result<()> {
     ensure!(
         matches!(id.len(), 40 | 64)
             && id.bytes().all(|b| b.is_ascii_hexdigit())
@@ -43,7 +43,7 @@ fn commit(root: &Path, id: &str) -> Result<()> {
 
 // Only the input scope is evidence here. No trial, verdict or diagnosis
 // from this report can establish behavior or authorize execution.
-fn scope(report: &Value) -> Result<(Vec<String>, Option<Manifest>)> {
+pub(super) fn scope(report: &Value) -> Result<(Vec<String>, Option<Manifest>)> {
     ensure!(
         report["version"] == 1
             && report["backend"] == "docker"
