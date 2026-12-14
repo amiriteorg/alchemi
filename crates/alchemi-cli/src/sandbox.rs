@@ -287,8 +287,13 @@ impl Runner {
         Ok(bytes)
     }
 
-    pub fn rust_tests(&self, data: &str) -> Result<Vec<u8>> {
-        let (status, bytes) = self.engine.execute(&tempdir()?, data, "rust-tests")?;
+    pub fn rust_tests(&self, data: &str, large_build: bool) -> Result<Vec<u8>> {
+        let stage = if large_build {
+            "rust-tests-large"
+        } else {
+            "rust-tests"
+        };
+        let (status, bytes) = self.engine.execute(&tempdir()?, data, stage)?;
         ensure!(status.success(), "Rust guest unavailable");
         Ok(bytes)
     }

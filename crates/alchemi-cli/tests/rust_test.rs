@@ -386,3 +386,90 @@ fn rust_fixture_limits_count_bytes_and_git_mode() {
         2,
     );
 }
+
+#[test]
+fn rust_large_build_requires_its_own_cargo_plan() {
+    let (dir, head) = fixture("");
+    let root = dir.path();
+    let default = invoke(root, &head, PACKAGE, false, 0);
+    let large = invoke(
+        root,
+        &head,
+        &["--package", "fixture", "--large-build"],
+        false,
+        0,
+    );
+    assert!(default.get("buildProfile").is_none());
+    assert_eq!(large["buildProfile"], "large");
+    assert_eq!(large["inputs"], default["inputs"]);
+    assert_ne!(large["snapshotId"], default["snapshotId"]);
+    invoke(
+        root,
+        &head,
+        &["--standalone", "src/lib.rs", "--large-build"],
+        false,
+        2,
+    );
+    for (flags, other) in [
+        (PACKAGE, &large),
+        (&["--package", "fixture", "--large-build"][..], &default),
+    ] {
+        let mut args = flags.to_vec();
+        args.extend(["--snapshot", other["snapshotId"].as_str().unwrap()]);
+        invoke(root, &head, &args, false, 2);
+    }
+    let no_plan = clean(env!("CARGO_BIN_EXE_alchemi"))
+        .arg("rust-test")
+        .arg(root)
+        .args([
+            "--head",
+            &head,
+            "--package",
+            "fixture",
+            "--large-build",
+            "--sandbox-image",
+            &format!("sha256:{}", "b".repeat(64)),
+            "--docker-socket",
+            "/missing/docker.sock",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(no_plan.status.code(), Some(2));
+    assert!(no_plan.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&no_plan.stderr).contains("--snapshot"));
+}
+
+#[test]
+#[ignore = "runs the approved large Cargo profile in Docker"]
+fn rust_large_build_repeats_passes_and_failures() {
+    for (body, exit, reason) in [
+        (
+            "assert_eq!(std::env::var(\"CARGO_BUILD_JOBS\").unwrap(),\"3\");",
+            0,
+            "repeatedPass",
+        ),
+        ("panic!(\"PRIVATE_FAILURE\");", 1, "testFailure"),
+    ] {
+        let (dir, head) = fixture(&format!("#[test] fn private_case(){{{body}}}"));
+        let root = dir.path();
+        let image = std::env::var("ALCHEMI_RUST_IMAGE").unwrap();
+        let flags = ["--package", "fixture", "--large-build", "--min-tests", "2"];
+        let plan = clean(env!("CARGO_BIN_EXE_alchemi"))
+            .arg("rust-test")
+            .arg(root)
+            .args(["--head", &head, "--plan", "--sandbox-image", &image])
+            .args(flags)
+            .output()
+            .unwrap();
+        assert!(plan.status.success());
+        let plan: Value = serde_json::from_slice(&plan.stdout).unwrap();
+        let mut args = flags.to_vec();
+        args.extend(["--snapshot", plan["snapshotId"].as_str().unwrap()]);
+        let r = invoke(root, &head, &args, true, exit);
+        assert_eq!(r["snapshotId"], plan["snapshotId"]);
+        assert_eq!(r["buildProfile"], "large");
+        assert_eq!(r["reason"], reason);
+        assert_eq!(r["attempts"].as_array().unwrap().len(), 2);
+        assert_eq!(r["attempts"][0], r["attempts"][1]);
+    }
+}

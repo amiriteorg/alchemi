@@ -58,6 +58,10 @@ fn python_guest(source: &str) -> String {
     )
 }
 
+fn rust_stage(stage: &str) -> bool {
+    matches!(stage, "rust-tests" | "rust-tests-large")
+}
+
 fn workspace(stage: &str) -> bool {
     matches!(
         stage,
@@ -136,16 +140,28 @@ impl Docker {
         if self.isolation == Isolation::Microvm {
             command.arg("--runtime=io.containerd.kata.v2");
         }
-        if stage == "rust-tests" {
+        if rust_stage(stage) {
+            command.args(if stage == "rust-tests-large" {
+                [
+                    "--memory=6g",
+                    "--memory-swap=6g",
+                    "--cpus=4",
+                    "--env=CARGO_BUILD_JOBS=3",
+                    "--tmpfs=/build:rw,exec,nosuid,nodev,size=3g,mode=0700,uid=1000,gid=1000",
+                ]
+            } else {
+                [
+                    "--memory=2g",
+                    "--memory-swap=2g",
+                    "--cpus=2",
+                    "--env=CARGO_BUILD_JOBS=2",
+                    "--tmpfs=/build:rw,exec,nosuid,nodev,size=1g,mode=0700,uid=1000,gid=1000",
+                ]
+            });
             command.args([
                 "--pids-limit=128",
-                "--memory=2g",
-                "--memory-swap=2g",
-                "--cpus=2",
-                "--tmpfs=/build:rw,exec,nosuid,nodev,size=1g,mode=0700,uid=1000,gid=1000",
                 "--env=CARGO_TARGET_DIR=/build",
                 "--env=CARGO_NET_OFFLINE=true",
-                "--env=CARGO_BUILD_JOBS=2",
                 "--env=CARGO_INCREMENTAL=0",
                 "--env=CARGO_PROFILE_TEST_DEBUG=0",
             ]);
@@ -198,10 +214,10 @@ impl Docker {
                 "--tmpfs=/work:rw,nosuid,nodev,size=64m,mode=0700,uid=1000,gid=1000",
                 "--tmpfs=/tmp:rw,noexec,nosuid,nodev,size=32m,mode=1777",
                 if analyzer(stage)
+                    || rust_stage(stage)
                     || matches!(
                         stage,
-                        "rust-tests"
-                            | "python"
+                        "python"
                             | "python-tests"
                             | "python-tool-tests"
                             | "python-api"
@@ -220,7 +236,9 @@ impl Docker {
             name if analyzer(name) => {
                 command.args(["-I", "-B", "-c", include_str!("guest/local.py"), name])
             }
-            "rust-tests" => command.args(["-I", "-B", "-c", include_str!("guest/rust.py")]),
+            name if rust_stage(name) => {
+                command.args(["-I", "-B", "-c", include_str!("guest/rust.py")])
+            }
             "render-html" => command.args(["-I", "-B", "-c", include_str!("guest/render.py")]),
             "render-browser" => command.args(["-e", include_str!("guest/browser.cjs"), "render"]),
             "node-api" => command.args(["-e", include_str!("guest/api.cjs")]),
@@ -309,8 +327,9 @@ fn input(data: &str, stage: &str) -> Result<(std::fs::File, u64)> {
     let limit = match stage {
         "build" | "typecheck" | "test" => 0,
         name if workspace(name) => 0,
-        "rust-tests" | "node" | "node-tests" | "python" | "python-tests" | "python-tool-tests"
-        | "browser" | "node-api" | "python-api" | "render-browser" => 65536,
+        name if rust_stage(name) => 65536,
+        "node" | "node-tests" | "python" | "python-tests" | "python-tool-tests" | "browser"
+        | "node-api" | "python-api" | "render-browser" => 65536,
         "render-html" => 8 * 1024 * 1024,
         name if analyzer(name) || uses_xcode(name) => 2 * 1024 * 1024,
         _ => bail!("unsupported stage"),
@@ -319,6 +338,16 @@ fn input(data: &str, stage: &str) -> Result<(std::fs::File, u64)> {
     stdin.write_all(data.as_bytes())?;
     stdin.rewind()?;
     Ok((stdin, limit))
+}
+
+fn docker_deadline(stage: &str) -> Duration {
+    Duration::from_secs(match stage {
+        "rust-tests-large" => 240,
+        "rust-tests" | "render-browser" | "render-html" => 60,
+        name if analyzer(name) || workspace(name) => 60,
+        "python-tool-tests" => 36,
+        _ => 10,
+    })
 }
 
 impl Runner for Docker {
@@ -347,22 +376,7 @@ impl Runner for Docker {
         }
         let mut command = self.stage_command(temp, stage);
         command.stdin(stdin);
-        let result = run(
-            command,
-            Duration::from_secs(
-                if analyzer(stage)
-                    || workspace(stage)
-                    || matches!(stage, "render-browser" | "render-html" | "rust-tests")
-                {
-                    60
-                } else if stage == "python-tool-tests" {
-                    36
-                } else {
-                    10
-                },
-            ),
-            limit,
-        );
+        let result = run(command, docker_deadline(stage), limit);
         if result.is_err()
             && let Ok(id) = fs::read_to_string(temp.path().join(stage))
             && id.len() == 64
@@ -382,10 +396,8 @@ impl Runner for MacVm {
         ensure!(
             !analyzer(stage)
                 && !workspace(stage)
-                && !matches!(
-                    stage,
-                    "browser" | "render-html" | "render-browser" | "rust-tests"
-                ),
+                && !rust_stage(stage)
+                && !matches!(stage, "browser" | "render-html" | "render-browser"),
             "stage requires a Linux guest"
         );
         let (stdin, limit) = input(data, stage)?;
@@ -474,6 +486,7 @@ mod tests {
             "node",
             "node-tests",
             "rust-tests",
+            "rust-tests-large",
             "python",
             "python-tests",
             "python-tool-tests",
@@ -499,7 +512,7 @@ mod tests {
                 "--rm",
                 if stage.starts_with("workspace-") {
                     "--pids-limit=256"
-                } else if stage == "rust-tests" {
+                } else if rust_stage(stage) {
                     "--pids-limit=128"
                 } else if matches!(stage, "browser" | "render-browser") {
                     "--pids-limit=160"
@@ -508,6 +521,8 @@ mod tests {
                 },
                 if stage.starts_with("workspace-") {
                     "--memory=3g"
+                } else if stage == "rust-tests-large" {
+                    "--memory=6g"
                 } else if stage == "rust-tests" {
                     "--memory=2g"
                 } else if stage == "render-browser" {
@@ -517,6 +532,8 @@ mod tests {
                 },
                 if stage.starts_with("workspace-") {
                     "--cpus=3"
+                } else if stage == "rust-tests-large" {
+                    "--cpus=4"
                 } else if matches!(stage, "render-browser" | "rust-tests") {
                     "--cpus=2"
                 } else {
@@ -540,12 +557,22 @@ mod tests {
                 assert!(!script.contains("# insert trusted imports.py"));
                 assert!(args.windows(3).any(|a| a == ["-I", "-B", "-c"]));
             }
-            if stage == "rust-tests" {
+            if rust_stage(stage) {
+                let (seconds, memory, jobs, size) = if stage == "rust-tests-large" {
+                    (240, 6, 3, 3)
+                } else {
+                    (60, 2, 2, 1)
+                };
+                assert_eq!(docker_deadline(stage), Duration::from_secs(seconds));
+                assert_eq!(input("{}", stage).unwrap().1, 65536);
                 assert!(args.contains(&"--env=CARGO_NET_OFFLINE=true"));
                 assert!(args.contains(&"--entrypoint=python3"));
-                assert!(args.contains(
-                    &"--tmpfs=/build:rw,exec,nosuid,nodev,size=1g,mode=0700,uid=1000,gid=1000"
-                ));
+                assert_eq!(*args.last().unwrap(), include_str!("guest/rust.py"));
+                assert!(args.contains(&format!("--env=CARGO_BUILD_JOBS={jobs}").as_str()));
+                assert!(args.contains(&format!("--memory-swap={memory}g").as_str()));
+                assert!(args.contains(&format!(
+                    "--tmpfs=/build:rw,exec,nosuid,nodev,size={size}g,mode=0700,uid=1000,gid=1000"
+                ).as_str()));
             }
             assert!(input("{}", stage).is_ok());
             assert!(!args.iter().any(|a| {

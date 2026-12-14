@@ -53,6 +53,8 @@ pub struct Report {
     pub package: Option<String>,
     pub standalone: Option<String>,
     pub min_tests: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub build_profile: Option<&'static str>,
     pub inputs: Vec<String>,
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub fixtures: std::collections::BTreeMap<String, String>,
