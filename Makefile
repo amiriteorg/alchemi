@@ -160,6 +160,11 @@ check-suggestions: build-mcp
 	"$(CARGO)" test --locked -p alchemi-cli --test suggestions -- --ignored --test-threads=1
 	node --test packages/alchemi-mcp/test/suggestions.mjs
 
+.PHONY: check-quarantine
+check-quarantine:
+	"$(CARGO)" test --locked -p alchemi-core quarantine
+	"$(CARGO)" test --locked -p alchemi-cli --test quarantine -- --include-ignored --test-threads=1
+
 .PHONY: check-triage
 check-triage: build-mcp
 	"$(CARGO)" test --locked -p alchemi-core triage

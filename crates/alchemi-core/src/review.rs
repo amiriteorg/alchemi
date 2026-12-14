@@ -7,8 +7,8 @@ use serde::Serialize;
 
 /// One native collection. The optional digest identifies the set of failing
 /// tests without disclosing names, assertion text or values.
-#[derive(Serialize, PartialEq, Eq, Clone)]
-#[serde(rename_all = "camelCase")]
+#[derive(Serialize, serde::Deserialize, PartialEq, Eq, Clone)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Trial {
     pub suite_id: String,
     pub collected: u32,

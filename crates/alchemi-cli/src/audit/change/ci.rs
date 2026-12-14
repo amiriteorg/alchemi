@@ -32,6 +32,9 @@ pub struct Args {
     /// New directory outside the reviewed checkout. Parent must exist.
     #[arg(long)]
     output: PathBuf,
+    /// Read trusted native-test tracking notes outside the checkout.
+    #[arg(long, requires = "spec", conflicts_with = "nightly")]
+    quarantine: Option<PathBuf>,
     #[command(flatten)]
     runtime: Runtime,
 }
@@ -188,6 +191,12 @@ fn destination(path: &Path, root: &Path) -> Result<PathBuf> {
 pub fn run(args: Args) -> Result<ExitCode> {
     let output = destination(&args.output, &args.path)?;
     let scope = if args.nightly { "Nightly" } else { "Review" };
+    let mut gate = args
+        .quarantine
+        .as_deref()
+        .map(|dir| super::quarantine::Gate::open(&args.path, dir, &output))
+        .transpose()?;
+    let root = args.path.clone();
     let (report, code) = super::evaluate(
         super::Args {
             path: args.path,
@@ -198,6 +207,7 @@ pub fn run(args: Args) -> Result<ExitCode> {
             format: Format::Json,
         },
         args.nightly,
+        gate.as_mut(),
     )?;
     let review = if args.nightly {
         let mut inventory = serde_json::to_value(&report)?;
@@ -211,14 +221,30 @@ pub fn run(args: Args) -> Result<ExitCode> {
         let run = alchemi_core::strengthen::digest(std::str::from_utf8(&review)?);
         writeln!(summary, "\nCI run ID (SHA-256 of review.json) · `{run}`")?;
     }
-    let files = [
+    let mut files = vec![];
+    let mut exit = code;
+    if let Some(gate) = gate {
+        let (decision, result) = gate.decision(&root, code)?;
+        exit = result;
+        if decision["excluded"] == true {
+            writeln!(
+                summary,
+                "\n**alchemi-quarantined** · One native test flipped on retry. Raw exit {code}, gate exit {exit}. Tracking note `{}`.",
+                decision["noteId"].as_str().context("missing note")?
+            )?;
+        } else {
+            writeln!(summary, "\nQuarantine · No exclusions. Gate exit {exit}.")?;
+        }
+        files.push(("quarantine.json", serde_json::to_vec_pretty(&decision)?));
+    }
+    files.extend([
         (
             "review.sarif",
             serde_json::to_vec_pretty(&sarif(&report, scope))?,
         ),
         ("digest.md", summary.into_bytes()),
         ("review.json", review),
-    ];
+    ]);
     ensure!(
         files.iter().all(|(_, v)| v.len() <= 16 * 1024 * 1024),
         "CI artifact exceeds 16 MiB"
@@ -232,5 +258,8 @@ pub fn run(args: Args) -> Result<ExitCode> {
         report.verdict,
         report.findings.len()
     );
-    Ok(ExitCode::from(code))
+    if exit != code {
+        println!("alchemi-quarantined · raw exit {code} · gate exit {exit}");
+    }
+    Ok(ExitCode::from(exit))
 }

@@ -27,6 +27,9 @@ impl PythonTests {
 
 #[derive(Serialize)]
 pub struct TestSuite {
+    /// Local evidence only when CI requested per-failure identity.
+    #[serde(skip)]
+    pub failure_id: Option<String>,
     pub framework: &'static str,
     #[serde(rename = "minTests", skip_serializing_if = "Option::is_none")]
     pub min_tests: Option<u32>,

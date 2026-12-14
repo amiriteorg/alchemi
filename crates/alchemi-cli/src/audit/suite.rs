@@ -30,6 +30,7 @@ impl Reply {
             .checked_sub(self.failed)?
             .checked_sub(self.skipped)?;
         Some(TestSuite {
+            failure_id: None,
             framework,
             min_tests,
             id: self.id,
@@ -66,6 +67,21 @@ pub(super) fn replay(
 }
 
 fn trial(bytes: &[u8], label: &'static str, min: Option<u32>) -> Option<Trial> {
+    let suite = identified(bytes, label, min)?;
+    Some(observation(&suite))
+}
+
+pub(super) fn observation(suite: &TestSuite) -> Trial {
+    Trial {
+        suite_id: suite.id.clone(),
+        collected: suite.collected,
+        failed: suite.failed,
+        skipped: suite.skipped,
+        failure_id: suite.failure_id.clone(),
+    }
+}
+
+fn identified(bytes: &[u8], label: &'static str, min: Option<u32>) -> Option<TestSuite> {
     let mut json = alchemi_adapters::openapi::unique_json(std::str::from_utf8(bytes).ok()?).ok()?;
     let failure_id = json
         .as_object_mut()?
@@ -73,7 +89,7 @@ fn trial(bytes: &[u8], label: &'static str, min: Option<u32>) -> Option<Trial> {
         .map(serde_json::from_value::<String>)
         .transpose()
         .ok()?;
-    let suite = serde_json::from_value::<Reply>(json)
+    let mut suite = serde_json::from_value::<Reply>(json)
         .ok()?
         .validate(label, min)?;
     if min.is_some_and(|n| suite.collected < n || suite.collected > 10000)
@@ -84,13 +100,24 @@ fn trial(bytes: &[u8], label: &'static str, min: Option<u32>) -> Option<Trial> {
     {
         return None;
     }
-    Some(Trial {
-        suite_id: suite.id,
-        collected: suite.collected,
-        failed: suite.failed,
-        skipped: suite.skipped,
-        failure_id,
-    })
+    suite.failure_id = failure_id;
+    Some(suite)
+}
+
+fn collection(
+    bytes: &[u8],
+    label: &'static str,
+    min: Option<u32>,
+    capture: bool,
+) -> Option<TestSuite> {
+    if capture {
+        return identified(bytes, label, min);
+    }
+    let reply = serde_json::from_slice::<Reply>(bytes).ok()?;
+    if min.is_some() && reply.collected > 10000 {
+        return None;
+    }
+    reply.validate(label, min)
 }
 
 pub(super) fn check(
@@ -105,12 +132,14 @@ pub(super) fn check(
         suite: None,
     };
     let Some(runner) = runner else { return check };
-    let data = serde_json::json!({"files":files,"framework":framework});
+    let mut data = serde_json::json!({"files":files,"framework":framework});
+    if runner.capture_failure_ids {
+        data["replay"] = true.into();
+    }
     let suite = runner
         .python_suite(&data.to_string())
         .ok()
-        .and_then(|bytes| serde_json::from_slice::<Reply>(&bytes).ok())
-        .and_then(|reply| reply.validate(framework.label(), None));
+        .and_then(|bytes| collection(&bytes, framework.label(), None, runner.capture_failure_ids));
     let Some(suite) = suite else {
         check.evidence = "No valid Python test results. Check discovery, imports, the pinned image and the runner deadline.";
         return check;
@@ -142,13 +171,18 @@ pub(super) fn node(min_tests: u32, files: &BTreeMap<&str, &str>, runner: Option<
         suite: None,
     };
     let Some(runner) = runner else { return check };
-    let data = serde_json::json!({"files":files});
-    let suite = runner
-        .node_suite(&data.to_string())
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<Reply>(&bytes).ok())
-        .filter(|reply| reply.collected <= 10000)
-        .and_then(|reply| reply.validate("node:test", Some(min_tests)));
+    let mut data = serde_json::json!({"files":files});
+    if runner.capture_failure_ids {
+        data["replay"] = true.into();
+    }
+    let suite = runner.node_suite(&data.to_string()).ok().and_then(|bytes| {
+        collection(
+            &bytes,
+            "node:test",
+            Some(min_tests),
+            runner.capture_failure_ids,
+        )
+    });
     let Some(suite) = suite else {
         check.evidence = "Incomplete Node collection. Check for empty files, duplicate names, skipped suites, import failures or an unsupported runner.";
         return check;

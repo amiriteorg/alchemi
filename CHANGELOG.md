@@ -2,6 +2,9 @@
 
 ## 0.1.0 (unreleased)
 
+- Track a repeatedly flaky native test with `alchemi quarantine` and
+  opt in to CI rechecks with `--quarantine`. The raw review stays visible
+  and a separate JSON artifact records any gate exception.
 - Reproduce a failed CI outcome locally with `alchemi triage` and opt-in
   `alchemi_triage_ci` over MCP. Nonzero CI runs with isolated comparisons
   now include the SHA-256 of `review.json` in the Markdown summary.

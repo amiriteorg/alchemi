@@ -2,6 +2,7 @@
 mod base;
 pub mod bisect;
 pub mod ci;
+pub mod quarantine;
 mod replay;
 pub mod triage;
 
@@ -43,7 +44,7 @@ pub struct Args {
 }
 
 #[derive(clap::Args)]
-struct Runtime {
+pub(crate) struct Runtime {
     /// Also run both snapshots against this independent JSON contract.
     #[arg(long,requires_all=["sandbox_image","docker_socket"])]
     spec: Option<PathBuf>,
@@ -421,7 +422,7 @@ fn print(r: &Report, format: Format) -> Result<()> {
 
 pub fn run(args: Args) -> Result<ExitCode> {
     let format = args.format;
-    let (report, code) = evaluate(args, false)?;
+    let (report, code) = evaluate(args, false, None)?;
     print(&report, format)?;
     Ok(ExitCode::from(code))
 }
@@ -469,7 +470,11 @@ fn load_project(
     Ok(project)
 }
 
-fn evaluate(args: Args, nightly: bool) -> Result<(Report, u8)> {
+fn evaluate(
+    args: Args,
+    nightly: bool,
+    gate: Option<&mut quarantine::Gate>,
+) -> Result<(Report, u8)> {
     let root = args
         .path
         .canonicalize()
@@ -492,7 +497,14 @@ fn evaluate(args: Args, nightly: bool) -> Result<(Report, u8)> {
         target.clone()
     };
     let defaults = Budgets::default();
-    let project = load_project(&root, args.runtime, head.is_some())?;
+    let mut project = load_project(&root, args.runtime, head.is_some())?;
+    if gate.is_some() {
+        let p = project.as_mut().context("quarantine requires a contract")?;
+        p.runner
+            .as_mut()
+            .context("missing runner")?
+            .capture_failure_ids = true;
+    }
     let mut rules = base::policy(&root, &id)?;
     // Build metadata and Rust sources inform static review only. Never stage
     // these extra inputs in runtime, challenge or repair snapshots.
@@ -530,8 +542,9 @@ fn evaluate(args: Args, nightly: bool) -> Result<(Report, u8)> {
     report.head_commit = head;
     report.target_commit = args.merge_base.then(|| target.clone());
     if let Some(p) = project {
+        let committed = report.head_commit.is_some();
         let check_inputs = || -> Result<()> {
-            if report.head_commit.is_some() {
+            if committed {
                 let loaded = spec::load(
                     &root,
                     p.spec_path.as_deref(),
@@ -549,13 +562,14 @@ fn evaluate(args: Args, nightly: bool) -> Result<(Report, u8)> {
             }
             Ok(())
         };
-        let evaluate = |files: &Files| -> Result<Run> {
+        let evaluate = |files: &Files| -> Result<_> {
             let audit = p.evaluate(files, None, vec![], vec![])?;
             check_inputs()?;
-            Ok(Run::from_audit(&audit))
+            Ok(audit)
         };
-        let original = evaluate(&before)?;
-        let current = evaluate(&after)?;
+        let original = Run::from_audit(&evaluate(&before)?);
+        let audit = evaluate(&after)?;
+        let current = Run::from_audit(&audit);
         report.baseline_id = original.snapshot_id.clone();
         report.snapshot_id = current.snapshot_id.clone();
         let pair = Comparison::new(p.runner.as_ref().unwrap().image.clone(), original, current);
@@ -564,6 +578,11 @@ fn evaluate(args: Args, nightly: bool) -> Result<(Report, u8)> {
             check_inputs()?;
         }
         report.comparison = Some(pair.with_replay(replay));
+        if let Some(gate) = gate {
+            report.decide();
+            gate.observe(&p, &report, &before, &after, audit.test_suite())?;
+            check_inputs()?;
+        }
     }
     ensure!(
         base::resolve(&root, &args.base)? == target
