@@ -2,6 +2,10 @@
 
 ## 0.1.0 (unreleased)
 
+- Diagnose missing tools in failed nightly npm checks using two clean
+  guests. Surface the evidence in the digest and agent inbox while
+  preserving the original failure and exit code.
+
 - Show scheduled test results in the MCP inbox for the exact reviewed
   commit. Distinguish case failures from project check failures and
   withhold stale results without losing static feedback.

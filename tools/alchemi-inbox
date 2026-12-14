@@ -51,6 +51,8 @@ def validate_tests(data):
     if data["kind"] != "contract":
         raise ValueError("Invalid contract report")
     if data["behavior"] == "unverified":
+        if "missingTools" in data:
+            raise ValueError("Unexpected tool evidence")
         if data["head"] is not None or data["stage"] not in (
                 "running", "configuration", "contract", "inventory", "review", "evidence"):
             raise ValueError("Invalid incomplete report")
@@ -67,6 +69,14 @@ def validate_tests(data):
         if (not isinstance(labels, list) or len(labels) != min(12, count)
                 or not all(re.fullmatch(r"[A-Za-z0-9_. -]{1,128}", label) for label in labels)):
             raise ValueError("Invalid outcome labels")
+    if "missingTools" in data:
+        tools = data["missingTools"]
+        if not isinstance(tools, dict) or not tools or not all(
+                stage in ("build", "typecheck", "test") and "project " + stage in data["failures"]
+                and "project " + stage not in data["passed"]
+                and tool in ("bun", "eslint", "jest", "pnpm", "tsc", "tsx", "vite", "vitest")
+                for stage, tool in tools.items()):
+            raise ValueError("Invalid tool evidence")
 
 
 def main():
@@ -127,7 +137,13 @@ def main():
                     print("Failed ·", label)
                 for label in data["passed"]:
                     print("Passed ·", label)
-                if data["failed"]:
+                for stage, tool in data.get("missingTools", {}).items():
+                    print(f"Project {stage} · {tool} was absent from PATH in two clean guests.")
+                scripts = sum(label in ("project build", "project test", "project typecheck")
+                              for label in data["failures"])
+                if scripts:
+                    print("Check the pinned image and dependencies before retrying the project scripts.")
+                if data["failed"] > scripts:
                     print("Reproduce the failed contract cases in isolation before editing. Rerun both attempts after the fix.")
         return 2 if warnings else 3 if data["behavior"] == "failed" else 0
     if not a.json:

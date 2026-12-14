@@ -51,8 +51,17 @@ export function outcomes(report) {
   const failed=items.filter(([,v])=>v==="failed");
   const behavior=failed.length?"failed":"passed";
   requireValid(behavior===report.behavior);
+  const {missingTools}=report;
+  if (missingTools!==undefined) {
+    requireValid(missingTools && typeof missingTools==="object" && !Array.isArray(missingTools) &&
+      Object.keys(missingTools).length>0 && Object.entries(missingTools).every(([stage,tool])=>
+        ["build","typecheck","test"].includes(stage) && b.checks[stage]==="failed" &&
+        ["bun","eslint","jest","pnpm","tsc","tsx","vite","vitest"].includes(tool)));
+    // Keep the associated stage visible even if more than twelve checks failed.
+    failed.sort(([a],[b])=>Number(b.startsWith("project "))-Number(a.startsWith("project ")));
+  }
   const labels=entries=>entries.slice(0,12).map(([k])=>/^[A-Za-z0-9_. -]{1,128}$/.test(k)?k:"other");
-  return {behavior,total:items.length,failed:failed.length,failures:labels(failed),
+  return {behavior,total:items.length,failed:failed.length,failures:labels(failed),...(missingTools && {missingTools}),
     passed:labels(items.filter(([,v])=>v==="passed"))};
 }
 

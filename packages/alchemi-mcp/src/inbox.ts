@@ -59,16 +59,19 @@ export function readBrief(root:string, file:string, repo:string):Brief {
 
 const digest=z.string().regex(/^[a-f0-9]{64}$/);
 const labels=z.array(z.string().regex(/^[a-zA-Z0-9_. -]{1,128}$/)).max(12);
+const tool=z.enum(["bun","eslint","jest","pnpm","tsc","tsx","vite","vitest"]);
+const missingTools=z.strictObject({build:tool.optional(),test:tool.optional(),typecheck:tool.optional()});
 const record=z.strictObject({
   version:z.literal(1),kind:z.literal("contract"),repository:projectName,id:count.positive(),head:sha,
   generatedAt:z.iso.datetime(),reviewedAt:z.iso.datetime(),contractSha256:digest,
   image:z.string().regex(/^sha256:[a-f0-9]{64}$/),behavior:z.enum(["passed","failed"]),
   total:count.positive(),failed:count,failures:labels,passed:labels,
+  missingTools:missingTools.optional(),
   checkoutChecked:z.boolean().optional(),warnings:z.array(z.string()).optional(),
 });
 const scheduled=z.strictObject({
   ...record.pick({head:true,generatedAt:true,reviewedAt:true,contractSha256:true,image:true,
-    behavior:true,total:true,failed:true}).shape,
+    behavior:true,total:true,failed:true,missingTools:true}).shape,
   failedCases:labels,failedProjectChecks:labels,passed:labels,
   unlistedFailures:count,unlistedPasses:count,nextSteps:z.array(z.string()).max(3),
 });
@@ -88,13 +91,17 @@ function readScheduled(root:string,file:string,b:Brief) {
   if (new Set(named).size!==named.length) throw Error("Duplicate outcome");
   const failedCases=c.failures.filter(k=>caseName.test(k));
   const failedProjectChecks=c.failures.filter(k=>projectCheck.test(k));
+  if (c.missingTools && (!Object.keys(c.missingTools).length ||
+      Object.keys(c.missingTools).some(stage=>!failedProjectChecks.includes("project "+stage))))
+    throw Error("Inconsistent tool evidence");
   const passed=c.passed.filter(k=>caseName.test(k)||projectCheck.test(k));
   const unlistedFailures=failed-failedCases.length-failedProjectChecks.length;
   const nextSteps=[];
-  if (failedProjectChecks.length) nextSteps.push("Check the sandbox toolchain and dependencies. Reproduce the project check in isolation before attributing the failure to source code.");
+  if (c.missingTools) nextSteps.push("Two clean guests lacked the listed tools on PATH. Provision the pinned toolchain and dependencies, then repeat the project checks in isolation.");
+  else if (failedProjectChecks.length) nextSteps.push("Check the sandbox toolchain and dependencies. Reproduce the project check in isolation before attributing the failure to source code.");
   if (failedCases.length) nextSteps.push("Reproduce the failed cases with the pinned contract and image. Keep the expected answers fixed and rerun both attempts after the change.");
   if (unlistedFailures) nextSteps.push("Repeat the pinned nightly review to inspect unlisted failures.");
-  return scheduled.parse({head,generatedAt,reviewedAt,contractSha256,image,behavior,total,failed,
+  return scheduled.parse({head,generatedAt,reviewedAt,contractSha256,image,behavior,total,failed,missingTools:c.missingTools,
     failedCases,failedProjectChecks,passed,unlistedFailures,unlistedPasses:total-failed-passed.length,nextSteps});
 }
 

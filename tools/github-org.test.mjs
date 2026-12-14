@@ -605,3 +605,36 @@ test("scheduled store failure reaches the test inbox independently of static adv
     assert.deepEqual(JSON.parse(reply.stdout).failures,result.failures);
     assert.doesNotMatch(reply.stdout,/cart.mjs|fixture-only|Orders below/);
   });
+
+test("nightly tool evidence requires matching failed scripts and preserves all failure counts",t=>{
+  const f=scheduled(t);
+  const snapshotId="a".repeat(64);
+  const cases=Object.fromEntries(Array.from({length:14},(_,i)=>["A case "+(i+1),"failed"]));
+  const run={snapshotId,outcomes:cases,checks:{typecheck:"failed",build:"passed"}};
+  const result=missingTools=>outcomes({snapshotId,baselineId:snapshotId,behavior:"failed",missingTools,
+    comparison:{baseline:run,current:run,suiteChanged:false}});
+  const summary=result({typecheck:"tsc"});
+  assert.equal(summary.total,16);
+  assert.equal(summary.failed,15);
+  assert.equal(summary.failures.length,12);
+  assert.equal(summary.failures[0],"project typecheck");
+  assert.deepEqual(summary.missingTools,{typecheck:"tsc"});
+  for (const invalid of [{typecheck:"private"},{build:"vite"},{test:"vitest"},{},[]]) {
+    assert.throws(()=>result(invalid));
+  }
+  const path=join(f.parent,".local/share/alchemi-tests/sample");
+  mkdirSync(path,{recursive:true});
+  const generatedAt=new Date().toISOString();
+  const record={version:1,kind:"contract",repository:"sample/store",id:1,head:"a".repeat(40),
+    image:"sha256:"+"b".repeat(64),contractSha256:"c".repeat(64),generatedAt,reviewedAt:generatedAt,
+    ...summary,total:2,failed:1,failures:["project typecheck"]};
+  writeFileSync(f.file,JSON.stringify(record));
+  assert.equal(f.inbox().status,3);
+  const text=spawnSync("tools/alchemi-inbox",["--repo","sample/store","--tests"],
+    {env:{PATH:env.PATH,HOME:f.parent},encoding:"utf8"});
+  assert.equal(text.status,3);
+  assert.match(text.stdout,/tsc was absent from PATH in two clean guests/);
+  assert.doesNotMatch(text.stdout,/failed contract cases/);
+  writeFileSync(f.file,JSON.stringify({...record,missingTools:{build:"vite"}}));
+  assert.equal(f.inbox().status,1);
+});

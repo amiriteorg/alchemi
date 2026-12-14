@@ -250,6 +250,18 @@ It shows up to 12 passing and 12 failing labels. Agents without SSH can
 read an exported lowercase `NAME.json` with `--tests --directory DIR`.
 The original inbox still reports static findings separately.
 
+When a Node project script fails twice, look for `missingTools` in the
+scheduled result or nightly `review.json`. For example,
+`{"test":"vitest","typecheck":"tsc"}` means both commands were missing
+from PATH in two independent clean guests each. The failed checks still
+count. Review the pinned image and workspace dependencies, then repeat
+the checks in isolation before changing project code.
+
+Alchemi recognizes direct invocations of `bun`, `eslint`, `jest`, `pnpm`,
+`tsc`, `tsx`, `vite` and `vitest`. An absent diagnostic leaves the cause
+unknown. Controls can add up to six guests to a failed nightly run.
+See [how the controls work](docs/decisions/0071-nightly-tools.md).
+
 ### Review a GitHub organization
 
 Use Node 22+, Git and a trusted Alchemi clone on macOS or Linux. Run
