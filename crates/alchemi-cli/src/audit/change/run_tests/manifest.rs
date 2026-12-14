@@ -125,6 +125,59 @@ impl Manifest {
 mod tests {
     use super::*;
     #[test]
+    fn path_boundaries_separate_tools_from_data() {
+        let path = format!("{}bin/run", "é/".repeat(168));
+        assert_eq!(path.len(), 511);
+        assert!(tool_path(&format!("{path}x")));
+        assert!(!tool_path(&format!("{path}xx")));
+        assert!(data_path("test.txt", false));
+        assert!(!data_path("sample.svg", false));
+        assert!(data_path("sample.svg", true));
+        for file in ["bin/tool", "program.sh", "Cargo.toml", ".hidden/data.json"] {
+            assert!(!data_path(file, true));
+        }
+    }
+
+    #[test]
+    fn each_pin_has_one_role_and_a_canonical_digest() {
+        use serde_json::json;
+        let pin = "a".repeat(64);
+        let mut m = json!({"version":1,"pythonPaths":["tests"],"fixtures":{}});
+        let valid = |m: &serde_json::Value| Manifest::read(m.to_string().as_bytes()).is_ok();
+        for digest in ["0".repeat(63), "g".repeat(64), "0".repeat(65)] {
+            m["imageTools"] = json!({"run.sh":digest});
+            assert!(!valid(&m));
+        }
+        m["imageTools"] = json!({"run.sh":pin});
+        m["fixtures"] = json!({"run.sh":pin});
+        assert!(!valid(&m));
+        m["fixtures"] = json!({});
+        m["shellSources"] = json!({"run.sh":pin});
+        assert!(!valid(&m));
+        m["shellSources"] = json!({});
+        for i in 0..32 {
+            m["shellSources"][format!("{i}.sh")] = json!(pin);
+        }
+        assert!(valid(&m));
+        m["shellSources"]["one_more.sh"] = json!(pin);
+        assert!(!valid(&m));
+    }
+
+    #[test]
+    fn manifest_budget_and_overlapping_python_sources() {
+        let data = r#"{"version":1,"pythonPaths":["src","src/main.py"],"fixtures":{}}"#;
+        let exact = format!("{data}{}", " ".repeat(262144 - data.len()));
+        let m = Manifest::read(exact.as_bytes()).unwrap();
+        let oversized = format!("{exact}  ");
+        let mut reader = oversized.as_bytes();
+        assert!(Manifest::read(&mut reader).is_err());
+        // Consume only one excess byte to detect an oversized stream.
+        assert_eq!(reader, b" ");
+        let files = BTreeMap::from([("src/main.py", "pass")]);
+        assert!(m.select(&files).is_err());
+    }
+
+    #[test]
     fn image_tools_have_distinct_paths_and_share_the_pin_budget() {
         use serde_json::json;
         let pin = "a".repeat(64);
