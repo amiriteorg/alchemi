@@ -391,3 +391,132 @@ fn measured_budget_and_structured_results_gate_the_verdict() {
     assert!(cases[1]["medianMs"].as_f64().unwrap() > 1.0);
     assert!(!data.to_string().contains("PRIVATE_INPUT"));
 }
+
+fn import_contract() -> Value {
+    json!({
+        "version":1,
+        "nodeImports":{"@shop/math":"packages/math.mjs","@shop/constants":"packages/constants.cjs"},
+        "requirements":[{"id":"SUM","title":"Add the offset","cases":[
+            {"module":"app.mjs","export":"total","args":[40],"expect":42}
+        ]}]
+    })
+}
+
+#[test]
+fn node_imports_require_an_external_node_function_contract_and_exact_paths() {
+    let dir = tempdir().unwrap();
+    let root = dir.path().join("repo");
+    fs::create_dir(&root).unwrap();
+    let local = root.join("alchemi.audit.json");
+    fs::write(&local, import_contract().to_string()).unwrap();
+    for flags in [vec![], vec!["--spec", local.to_str().unwrap()]] {
+        assert!(run(&root, &flags, 2).stdout.is_empty());
+    }
+    let spec = dir.path().join("operator.json");
+    let flags = ["--spec", spec.to_str().unwrap()];
+    let reject = |input: Value| {
+        fs::write(&spec, input.to_string()).unwrap();
+        let out = run(&root, &flags, 2);
+        assert!(out.stdout.is_empty());
+        assert!(!String::from_utf8_lossy(&out.stderr).contains("PRIVATE_INPUT"));
+    };
+    for name in [
+        "fs",
+        "node:fs",
+        "@scope",
+        "@/a",
+        "@shop/a/b",
+        "@shop/..",
+        "@shop/Bad",
+        "@shop/node_modules",
+    ] {
+        let mut input = import_contract();
+        input["nodeImports"] = json!({(name):"PRIVATE_INPUT.js"});
+        reject(input);
+    }
+    for path in [
+        "../x.ts",
+        "/app.js",
+        "a//x.js",
+        ".hidden/x.mjs",
+        "node_modules/x.js",
+        "dist/x.js",
+        "app.d.ts",
+        "package.json",
+        "x.js?raw",
+    ] {
+        let mut input = import_contract();
+        input["nodeImports"] = json!({"@shop/math":path});
+        reject(input);
+    }
+    let mut python = import_contract();
+    python["runtime"] = json!("python");
+    python["requirements"][0]["cases"][0]["module"] = json!("app.py");
+    reject(python);
+    let mut empty = import_contract();
+    empty["requirements"] = json!([]);
+    reject(empty);
+    let mut many = import_contract();
+    many["nodeImports"] = (0..33)
+        .map(|i| (format!("@shop/p{i}"), json!("app.js")))
+        .collect::<serde_json::Map<_, _>>()
+        .into();
+    reject(many);
+    fs::write(&spec, import_contract().to_string()).unwrap();
+    let a = audit(&root, &flags, 2);
+    let mut changed = import_contract();
+    changed["nodeImports"]["@shop/math"] = json!("packages/other.mjs");
+    fs::write(&spec, changed.to_string()).unwrap();
+    let b = audit(&root, &flags, 2);
+    assert_ne!(a["snapshotId"], b["snapshotId"]);
+}
+
+#[test]
+#[ignore = "runs module resolution in a local Node container"]
+fn node_imports_resolve_staged_sources_and_keep_missing_targets_unverified() {
+    let dir = tempdir().unwrap();
+    let root = dir.path().join("repo");
+    fs::create_dir_all(root.join("packages")).unwrap();
+    fs::write(root.join("app.mjs"), "export {total} from '@shop/math';").unwrap();
+    fs::write(
+        root.join("packages/math.mjs"),
+        "import offset from '@shop/constants'; export const total = n => n + offset;",
+    )
+    .unwrap();
+    let constants = root.join("packages/constants.cjs");
+    fs::write(&constants, "module.exports = 2;").unwrap();
+    let spec = dir.path().join("operator.json");
+    let mut flags = runtime(false);
+    flags.extend(["--spec".into(), spec.to_str().unwrap().into()]);
+    let args: Vec<_> = flags.iter().map(String::as_str).collect();
+    let mut contract = import_contract();
+    let imports = contract
+        .as_object_mut()
+        .unwrap()
+        .remove("nodeImports")
+        .unwrap();
+    fs::write(&spec, contract.to_string()).unwrap();
+    assert_eq!(audit(&root, &args, 1)["summary"]["failed"], 1);
+    contract["nodeImports"] = imports;
+    fs::write(&spec, contract.to_string()).unwrap();
+    let report = audit(&root, &args, 0);
+    assert_eq!(report["summary"]["passed"], 1);
+    assert!(!report.to_string().contains("@shop/math"));
+    fs::write(
+        root.join("app.mjs"),
+        "import {createRequire} from 'node:module';\n\
+         const load = createRequire(import.meta.url);\n\
+         export const total = n => n + load('@shop/constants');",
+    )
+    .unwrap();
+    assert_eq!(audit(&root, &args, 0)["summary"]["passed"], 1);
+    fs::write(&constants, "module.exports = 3;").unwrap();
+    assert_eq!(
+        audit(&root, &args, 1)["requirements"][0]["cases"][0]["samples"],
+        1
+    );
+    fs::remove_file(constants).unwrap();
+    let absent = audit(&root, &args, 2);
+    assert_eq!(absent["requirements"][0]["status"], "unverified");
+    assert!(!root.join("node_modules").exists());
+}

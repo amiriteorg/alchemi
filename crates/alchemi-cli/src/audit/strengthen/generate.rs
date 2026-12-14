@@ -221,9 +221,11 @@ fn record(
     );
     let files = execute::runtime_files(&project.spec, &base)?;
     let data = json!({"module":file,"export":"record","files":files,"args":[],"samples":1});
-    let bytes = runner
-        .example(project.spec.runtime, &data.to_string())?
-        .context("cannot record regression example")?;
+    let bytes = match subject {
+        Subject::Function(_) => execute::Call::new(&project.spec, data)?.run(runner)?,
+        Subject::Http(_) => runner.example(project.spec.runtime, &data.to_string())?,
+    }
+    .context("cannot record regression example")?;
     experiment.check_fresh()?;
     let result: execute::Reply = serde_json::from_slice(&bytes)
         .ok()

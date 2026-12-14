@@ -169,6 +169,17 @@ pub(super) fn load_checked(
         None
     };
     validate(&contract)?;
+    if !contract.node_imports.is_empty() {
+        let path = spec.context("nodeImports requires an external --spec")?;
+        ensure!(
+            path.is_absolute() && !path.canonicalize()?.starts_with(root),
+            "keep nodeImports in an absolute --spec outside the project"
+        );
+        ensure!(
+            contract.requirements.iter().any(|r| !r.cases.is_empty()),
+            "nodeImports requires function cases"
+        );
+    }
     super::table::check_conflicts(&contract)?;
     Ok(Loaded {
         spec: contract,
@@ -316,6 +327,7 @@ fn extract(text: &str) -> Contract {
         runtime: Runtime::Node,
         python_tests: None,
         node_tests: None,
+        node_imports: Default::default(),
         requirements,
         budgets: Default::default(),
     }
@@ -328,7 +340,46 @@ pub(super) fn valid_id(id: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c))
 }
 
+fn valid_node_import(name: &str, path: &str) -> bool {
+    let component = |s: &str| {
+        !s.is_empty()
+            && !s.starts_with('.')
+            && s != "node_modules"
+            && s.bytes()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || b"-_.".contains(&c))
+    };
+    name.len() <= 214
+        && name
+            .strip_prefix('@')
+            .and_then(|s| s.split_once('/'))
+            .is_some_and(|(scope, package)| component(scope) && component(package))
+        && path.len() <= 512
+        && sources::valid_relative_path(path)
+        && path
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"@_./-".contains(&c))
+        && !path.split('/').any(|p| {
+            p.starts_with('.') || matches!(p, "node_modules" | "target" | "dist" | "coverage")
+        })
+        && [".ts", ".mts", ".cts", ".js", ".mjs", ".cjs"]
+            .iter()
+            .any(|ext| path.ends_with(ext))
+        && ![".d.ts", ".d.mts", ".d.cts"]
+            .iter()
+            .any(|ext| path.ends_with(ext))
+}
+
 pub(super) fn validate(contract: &Contract) -> Result<()> {
+    ensure!(
+        contract.node_imports.is_empty()
+            || (contract.runtime == Runtime::Node
+                && contract.node_imports.len() <= 32
+                && contract
+                    .node_imports
+                    .iter()
+                    .all(|(name, path)| valid_node_import(name, path))),
+        "nodeImports requires up to 32 scoped Node packages mapped to source files"
+    );
     ensure!(
         contract.python_tests.is_none() || contract.runtime == Runtime::Python,
         "pythonTests requires the Python runtime"

@@ -135,10 +135,10 @@ impl Side {
         let data = json!({
             "files":files, "module":call.seed.module, "export":call.seed.export,
             "args":call.args, "samples":1, "checkInputs":call.seed.preserve_args
-        })
-        .to_string();
+        });
+        let request = execute::Call::new(&project.spec, data)?;
         let run = || -> Result<Option<(Observation, Value, Vec<usize>)>> {
-            let Some(bytes) = runner.example(project.spec.runtime, &data)? else {
+            let Some(bytes) = request.run(runner)? else {
                 return Ok(None);
             };
             let mut reply: execute::Reply = serde_json::from_slice(&bytes)
@@ -366,13 +366,8 @@ fn compare(
                 let Some(config) = &call.seed.scaling else {
                     continue;
                 };
-                let [reference, candidate] = scaling::measure_sides(
-                    contract.runtime,
-                    call.seed,
-                    config,
-                    [&left, &right],
-                    runner,
-                );
+                let [reference, candidate] =
+                    scaling::measure_sides(contract, call.seed, config, [&left, &right], runner);
                 workloads.push(Workload {
                     trial: i + 1,
                     reference,

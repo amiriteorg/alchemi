@@ -416,6 +416,9 @@ exit 2. Repeated failures exit 3. See [ADR 0082](docs/decisions/0082-pr-contract
 
 #### Run workspace tests offline
 
+Workspace metadata applies to npm scripts. For an independent function
+case that imports a sibling package, [map the package to its source](#resolve-workspace-imports-in-function-cases).
+
 If a project needs dependencies or nested package files, prepare a
 local Docker image for its reviewed manifests and frozen lockfile.
 Keep dependencies in `/node_modules` so they remain available from the
@@ -1730,6 +1733,41 @@ The audit intentionally exits **1**. The project build and tests pass. Finding `
 ![The build and tests passed, but the $50 order cost $55. The expanded requirement shows the failing input boundary alongside the passing case.](assets/parcel-audit.png)
 
 </details>
+
+### Resolve workspace imports in function cases
+
+If a function imports a sibling package by name, map its exact name to
+the source file you want to test. Add `nodeImports` to an operator-owned
+contract outside the project. For example, when `src/cart.mjs` imports
+`@shop/shipping`, save this as `$HOME/contracts/shop.json`.
+
+```json
+{
+  "version": 1,
+  "nodeImports": {"@shop/shipping": "packages/shipping/src/index.mjs"},
+  "requirements": [{
+    "id": "SHIPPING",
+    "title": "Orders qualify for free shipping at 50",
+    "cases": [{"module": "src/cart.mjs", "export": "total", "args": [50], "expect": 50}]
+  }]
+}
+```
+
+```sh
+alchemi audit /path/to/shop --spec "$HOME/contracts/shop.json" \
+  --docker-socket "$ALCHEMI_DOCKER_SOCKET" --sandbox-image "$ALCHEMI_SANDBOX_IMAGE"
+```
+
+Use a trusted Node 24 image or another runtime with synchronous module
+hooks and support for the selected source. Every target must already
+be in the snapshot. A missing file leaves the call unverified. Up to 32
+scoped names are supported. Subpaths and other imports keep normal Node
+resolution. A passing case covers the mapped source. Check the real
+package exports separately with [workspace tests](#run-workspace-tests-offline).
+
+The same contract works with [scheduled checks](#schedule-contract-tests).
+Review and pin its new digest. Keep the existing workspace plan if the
+npm inputs are unchanged. See [ADR 0109](docs/decisions/0109-node-imports.md).
 
 ### Check README promises
 

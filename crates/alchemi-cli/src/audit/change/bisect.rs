@@ -113,7 +113,7 @@ impl<'a> Target<'a> {
         let mut suite = None;
         let signal = match *self {
             Self::Case(case, inputs) => {
-                let result = execute::observe(contract.runtime, case, selected, Some(runner));
+                let result = execute::observe(contract, case, selected, Some(runner));
                 if result.samples == 0 || result.status == Status::Unverified {
                     Unverified
                 } else if inputs {
