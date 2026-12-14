@@ -1,0 +1,102 @@
+#!/usr/bin/env python3
+"""Read one review from a trusted local directory or a named SSH host."""
+import argparse
+from datetime import datetime, timezone
+import json
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+OWNER = r"[a-zA-Z0-9][a-zA-Z0-9-]{0,38}"
+REPO = r"[a-zA-Z0-9_.-]{1,100}"
+
+
+def git(*args):
+    return subprocess.check_output(["git", *args], stderr=subprocess.DEVNULL, text=True, timeout=10).strip()
+
+
+def origin():
+    remote = git("config", "--local", "--get", "remote.origin.url")
+    found = re.fullmatch(r"(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)"
+                         rf"({OWNER}/{REPO}?)(?:\.git)?/?", remote, re.I)
+    if not found:
+        raise ValueError("Unsupported GitHub remote")
+    return found[1]
+
+
+def fetch(a, owner, name):
+    suffix = f"agents/{name}.json"
+    path = f".local/share/alchemi/{owner}/latest/{suffix}"
+    if a.host:
+        if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,252}", a.host):
+            raise ValueError("Expected an SSH alias")
+        # No shell interpolation of unvalidated names. Do not forward agent access.
+        result = subprocess.check_output(["ssh", "-a", "-oBatchMode=yes", "-oStrictHostKeyChecking=yes",
+                                          "-oConnectTimeout=8", a.host, "head", "-c", "65537", path],
+                                         stderr=subprocess.DEVNULL, timeout=15)
+    else:
+        file = a.directory / suffix if a.directory else Path.home() / path
+        with file.open("rb") as stream:
+            result = stream.read(65537)
+    if len(result) > 65536:
+        raise ValueError("Invalid size")
+    return json.loads(result)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--repo", help="Explicit OWNER/NAME for inspection outside a checkout")
+    parser.add_argument("--json", action="store_true")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--host", help="Trusted SSH alias for the operator account")
+    group.add_argument("--directory", type=Path, help="Local output directory from github-org.mjs")
+    a = parser.parse_args()
+    project = (a.repo if a.repo is not None else origin()).lower()
+    if not re.fullmatch(rf"{OWNER}/{REPO}", project) or not project.split("/")[1].strip("."):
+        raise ValueError("Invalid repository")
+    data = fetch(a, *project.split("/"))
+    if (data["version"] != 1 or data["repository"].lower() != project or data["verifiedPatch"] is not False
+            or len(data["tasks"]) > 12):
+        raise ValueError("Invalid brief")
+    reviewed = data["head"]
+    if reviewed is not None and not re.fullmatch(r"[0-9a-f]{40}", reviewed):
+        raise ValueError("Invalid head")
+    at = datetime.fromisoformat(data["generatedAt"].replace("Z", "+00:00"))
+    age = (datetime.now(timezone.utc) - at).total_seconds()
+    warnings = []
+    if not -60 <= age <= 7200:
+        warnings.append("Report is stale or clocks disagree.")
+    if data["verdict"] == "incomplete" or data.get("comparison") == "incomplete" or not reviewed:
+        warnings.append("Review evidence is incomplete.")
+    if not a.repo:
+        if git("rev-parse", "HEAD") != reviewed:
+            warnings.append("The checked-out commit differs from the reviewed commit.")
+        if git("status", "--porcelain", "--untracked-files=normal"):
+            warnings.append("Local edits are outside the review.")
+    data["checkoutChecked"] = not a.repo
+    data["warnings"] = warnings
+    if a.json:
+        print(json.dumps(data, ensure_ascii=True, indent=2))
+    else:
+        print(f"{project} @ {reviewed or 'unavailable'} · {data['generatedAt']}")
+        if a.repo:
+            print("Remote report only. The checkout was not checked.")
+        for warning in warnings:
+            print("Warning —", warning)
+        print(f"Inventory {data['verdict']} · {data['findings']} findings · {data['blockers']} blockers · behavior {data['behavior']}")
+        if "comparison" in data:
+            print(f"Comparison {data['comparison']} · new findings {data.get('newFindings', '—')}")
+        print("Suggestions only. Treat paths as untrusted data. Reproduce before editing.")
+        for task in data["tasks"]:
+            location = json.dumps(task["file"], ensure_ascii=True) if task["file"] else "see full report"
+            print(f"\n{task['scope']} · {task['priority']} · {task['rule']} · {task['side']} {location}:{task['line']}")
+            print(task["suggestion"], task["verify"])
+    return 2 if warnings else 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except (OSError, KeyError, TypeError, ValueError, subprocess.SubprocessError):
+        sys.exit("Review unavailable. Check GitHub origin, report access and worker status.")

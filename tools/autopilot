@@ -1,0 +1,121 @@
+#!/usr/bin/env python3
+"""Install and control a user-owned, read-only Alchemi worker on Linux."""
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import stat
+import subprocess
+import sys
+import tempfile
+
+LABEL = "sh.alchemi.autopilot"
+FILES = ["Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "crates", "fixtures",
+         "assets/icon.svg", "tools/analyzers/apple.py", "tools/github-org.mjs",
+         "tools/forge-api.mjs", "tools/autopilot.mjs", "tools/agent-brief.mjs",
+         "tools/autopilot.Dockerfile"]
+
+
+def check(ok, message):
+    if not ok:
+        raise SystemExit(message)
+
+
+def command(*args, **kwargs):
+    return subprocess.run(args, check=True, **kwargs)
+
+
+def output(*args):
+    return command(*args, stdout=subprocess.PIPE, text=True).stdout.strip()
+
+
+def arguments(argv):
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("action", choices=["install", "status", "run", "pause", "resume", "uninstall"])
+    owner = parser.add_mutually_exclusive_group(required=True)
+    owner.add_argument("--org")
+    owner.add_argument("--user")
+    parser.add_argument("--repo", action="append", default=[], help="Select by name. Default is all eligible repositories.")
+    parser.add_argument("--token-file", type=Path, help="Owner-only GitHub read token file, mounted read-only.")
+    a = parser.parse_args(argv)
+    a.owner = (a.org or a.user or "").lower()
+    check(re.fullmatch(r"[a-z0-9][a-z0-9-]{0,38}", a.owner), "Invalid GitHub owner.")
+    check(len(a.repo) <= 50 and len(set(n.lower() for n in a.repo)) == len(a.repo) and
+          all(re.fullmatch(r"[a-zA-Z0-9_.-]{1,100}", n) and n.strip(".") for n in a.repo),
+          "Choose up to 50 distinct repository names.")
+    check(a.action == "install" or not (a.repo or a.token_file), "Scope and token are set at install time.")
+    return a
+
+
+def install(a, name, data):
+    repo = Path(__file__).resolve().parents[1]
+    os.chdir(repo)
+    check(sys.platform == "linux" and os.getuid() != 0, "Use a regular Linux account with local Docker access.")
+    check(not output("git", "status", "--porcelain", "--", *FILES, "tools/autopilot"),
+          "Build from a clean, trusted Alchemi checkout.")
+    revision = output("git", "rev-parse", "HEAD")
+    flags = ["--org" if a.org else "--user", a.owner]
+    mounts = []
+    check("," not in str(data), "Unsupported data directory.")
+    if a.token_file:
+        token = a.token_file
+        check(token.is_absolute() and "," not in str(token), "Supply an absolute token path.")
+        info = token.lstat()
+        check(stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and not info.st_mode & 0o077
+              and 0 < info.st_size <= 4096 and data.resolve() not in token.resolve().parents,
+              "Use a nonempty owner-only token file outside the reports directory.")
+        mounts = ["--mount", f"type=bind,src={token},dst=/run/alchemi-token,readonly"]
+        flags += ["--token"]
+    for project in a.repo:
+        flags += ["--repo", project]
+    check(not output("docker", "ps", "-aq", "--filter", f"name=^/{name}$"),
+          "Worker already installed. Use status or uninstall before changing the scope.")
+    data.mkdir(mode=0o700, parents=True, exist_ok=True)
+    info = data.lstat()
+    check(stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid() and not info.st_mode & 0o077,
+          "The report directory must be private and user-owned.")
+    with tempfile.TemporaryDirectory() as work:
+        image = Path(work) / "image"
+        source = command("git", "archive", revision, *FILES, stdout=subprocess.PIPE).stdout
+        command("docker", "build", "--iidfile", image, "-f", "tools/autopilot.Dockerfile", "-", input=source)
+        command("docker", "run", "-d", "--name", name, "--label", f"{LABEL}={os.getuid()}:{a.owner}",
+                "--label", "org.opencontainers.image.revision="+revision, "--init", "--restart", "unless-stopped",
+                "--user", f"{os.getuid()}:{os.getgid()}", "--read-only", "--cap-drop=ALL",
+                "--security-opt=no-new-privileges", "--pids-limit=128", "--memory=3g", "--cpus=2",
+                "--tmpfs", "/tmp:rw,nosuid,nodev,noexec,size=2g,mode=1777",
+                "--mount", f"type=bind,src={data},dst=/reports", *mounts,
+                image.read_text().strip(), *flags)
+    print(f"Started {name}. The first review runs now, then hourly. See {data}/status.json.")
+
+
+def main(argv):
+    a = arguments(argv)
+    check(not os.environ.get("DOCKER_HOST") and output("docker", "context", "show") == "default",
+          "Use the local default Docker context.")
+    name = "alchemi-" + a.owner
+    data = Path.home() / ".local/share/alchemi" / a.owner
+    if a.action == "install":
+        return install(a, name, data)
+    label = output("docker", "inspect", "--type", "container", "--format",
+                   '{{index .Config.Labels "sh.alchemi.autopilot"}}', name)
+    check(label == f"{os.getuid()}:{a.owner}", "Container is not this user's Alchemi worker.")
+    if a.action == "status":
+        print(output("docker", "inspect", "--format", "{{.State.Status}}", name))
+        print(json.dumps(json.loads((data / "status.json").read_text()), indent=2))
+    elif a.action == "run":
+        command("docker", "kill", "--signal=USR2", name)
+    elif a.action == "resume":
+        command("docker", "start", name)
+    else:
+        command("docker", "stop", name)
+        if a.action == "uninstall":
+            command("docker", "rm", name)
+            print("Reports retained in", data)
+
+
+if __name__ == "__main__":
+    try:
+        main(sys.argv[1:])
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+        sys.exit(f"Autopilot could not complete the request ({type(error).__name__}).")

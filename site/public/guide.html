@@ -113,12 +113,15 @@ cat shipping-fix.patch</code></pre>
         </section>
         <section id="github">
           <h2>GitHub setup</h2>
-          <p>Try a read-only organization scan before installing a workflow. From your built Alchemi clone with Node 22+, list the public repositories and review one default-branch commit.</p>
-          <pre><code>node tools/github-org.mjs --org amiriteorg --list
-reports=$(mktemp -d)
-node tools/github-org.mjs --org amiriteorg --repo alchemi --output "$reports/first"
-cat "$reports/first/digest.md"</code></pre>
-          <p>The Alchemi repo includes intentional findings for the scanner. Look for the focused test from step 1. Substitute your organization and repeat <code>--repo NAME</code> to compare projects. The digest ranks checks by blockers and reach. See <a href="https://github.com/amiriteorg/alchemi#review-a-github-organization">organization setup</a> for private repositories and isolated tests.</p>
+          <p>Autopilot checks default branches every hour on your own Linux server. Use a regular account with Git, Python 3.9+ and local Docker access. From the Alchemi clone, substitute your organization or use <code>--user YOUR_LOGIN</code> for a personal account.</p>
+          <pre><code>./tools/autopilot install --org amiriteorg
+./tools/autopilot status --org amiriteorg
+cat ~/.local/share/alchemi/amiriteorg/latest/digest.md</code></pre>
+          <p>Add <code>--repo NAME</code> to start with one project. Public repositories need no token. The first run builds an inventory. Later runs also show what changed. The worker never runs project scripts or writes to GitHub. See <a href="https://github.com/amiriteorg/alchemi#install-autopilot">private access and controls</a> or <a href="https://github.com/amiriteorg/alchemi#review-a-github-organization">run isolated tests</a>.</p>
+          <h3>Give your agent the findings</h3>
+          <p><a href="https://github.com/amiriteorg/alchemi#give-agents-a-brief">Install the reader</a> on the agent machine. In the project checkout, use your trusted SSH alias for the server. Omit <code>--host YOUR_SERVER</code> on the server itself.</p>
+          <pre><code>alchemi-inbox --host YOUR_SERVER --json</code></pre>
+          <p>Put that command in your agent instructions for task start and PR review. Check the commit and warnings first. Ask the agent to reproduce the highest priority issue, write a failing test and show it passing after the fix. Each suggestion still needs that proof.</p>
           <h3>Review every pull request</h3>
           <ol>
             <li>Start with one repository. Review the <a href="https://github.com/amiriteorg/alchemi/blob/main/packages/alchemi-action/example.yml">example workflow</a> and its pinned commits. Copy it to <code>.github/workflows/alchemi.yml</code> on a branch.</li>

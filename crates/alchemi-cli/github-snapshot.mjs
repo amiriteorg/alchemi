@@ -25,9 +25,10 @@ export function run(command, args, settings, timeout) {
   });
 }
 
-export async function inspect({repository, head, output, runtime, env}, execute = run) {
+export async function inspect({repository, head, base, output, runtime, env}, execute = run) {
+  const commit = id => typeof id==="string" && /^(?!0{40}$)[a-f0-9]{40}$/.test(id);
   if (!/^[a-z0-9-]+\/[a-z0-9_.-]+$/i.test(repository) || /^\.+$/.test(repository.split("/")[1]) ||
-      !/^[a-f0-9]{40}$/.test(head)) throw Error("Invalid snapshot");
+      !commit(head) || (base!==undefined && !commit(base))) throw Error("Invalid snapshot");
   const cwd = mkdtempSync(join(tmpdir(), "alchemi-org-"));
   const clean = {
     PATH:env.PATH, GIT_CONFIG_GLOBAL:"/dev/null", GIT_CONFIG_NOSYSTEM:"1",
@@ -43,15 +44,25 @@ export async function inspect({repository, head, output, runtime, env}, execute 
       auth.GIT_CONFIG_KEY_0 = "http.https://github.com/.extraHeader";
       auth.GIT_CONFIG_VALUE_0 = "Authorization: Basic " + basic;
     }
-    const fetch = ["-c","http.followRedirects=false","-c","fetch.fsckObjects=true",
+    const fetch = id => execute("git", ["-c","http.followRedirects=false","-c","fetch.fsckObjects=true",
       "fetch","--depth=1","--no-tags","--no-recurse-submodules","--no-write-fetch-head",
-      "https://github.com/" + repository + ".git", head];
-    if (await execute("git", fetch, {cwd,env:auth}, 120000) !== 0) return {error:"download"};
-    const args = ["ci", cwd, "--nightly", "--head", head, "--output", output];
-    if (runtime) args.push("--spec", runtime.spec, "--sandbox-image", runtime.image,
-      "--docker-socket", runtime.socket);
-    const code = await execute(binary, args, {cwd,env:clean}, runtime ? 900000 : 120000);
-    return {code};
+      "https://github.com/" + repository + ".git", id], {cwd,env:auth}, 120000);
+    if (await fetch(head) !== 0) return {error:"download"};
+    const review = (scope,dir) => {
+      const args = ["ci", cwd, ...scope, "--head", head, "--output", dir];
+      if (runtime) args.push("--spec", runtime.spec, "--sandbox-image", runtime.image,
+        "--docker-socket", runtime.socket);
+      return execute(binary, args, {cwd,env:clean}, runtime ? 900000 : 120000);
+    };
+    const code = await review(["--nightly"],output);
+    if (!base || base===head || ![0,1].includes(code)) return {code};
+    // Keep the head inventory even when the previous commit is no longer available.
+    try {
+      if (await fetch(base)!==0) return {code,changeError:"base-download"};
+      return {code,changeCode:await review(["--base",base],join(output,"changes"))};
+    } catch {
+      return {code,changeError:"comparison"};
+    }
   } finally {
     rmSync(cwd, {recursive:true,force:true});
   }

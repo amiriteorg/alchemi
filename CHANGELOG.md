@@ -2,6 +2,10 @@
 
 ## 0.1.0 (unreleased)
 
+- Run hourly read-only reviews of a GitHub account or organization on
+  Linux. Compare against previous commit pins and give coding agents a
+  short list of findings, proposed fixes and checks tied to their checkout.
+
 - Fix false parse errors on TypeScript tagged templates with type arguments
   such as `rows<Row[]>` followed by a template literal. Scans and indexing
   keep the original locations of findings and calls.

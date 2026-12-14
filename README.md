@@ -12,7 +12,7 @@ The built-in reviewer works offline with JavaScript, TypeScript, JSX, TSX and Py
 | --- | --- |
 | A pull request or local changes | [Review a Git change](#review-a-git-change) to find new problems, affected tests and regressions. |
 | A GitLab merge request or Forgejo pull request | [Review on your own forge](#review-on-gitlab-or-forgejo) with one comment, a commit status and private SARIF. |
-| Several GitHub repositories | [Review an organization](#review-a-github-organization) with one read-only job and a local report for each project. |
+| A GitHub account or organization | [Install Autopilot](#install-autopilot) for hourly scans and [give agents a brief](#give-agents-a-brief) in each checkout. |
 | A self-hosted GitHub review job | [Preview a PR summary](#review-a-pull-request) or update one comment with links to the reviewed lines. |
 | A call that needs closer review | [Inspect linked functions](#inspect-linked-functions) and see evidence at both ends of a call. |
 | A mistake that keeps coming back | [Compile a local rule](#compile-a-local-rule) from accepted findings and catch repeats in scans and PRs. |
@@ -126,6 +126,84 @@ can update one review comment. Publication is opt-in. The Action never pushes
 or merges. See [ADR 0050](docs/decisions/0050-suggest-only-ci.md) for the
 artifact contract, limits and failure handling.
 
+### Install Autopilot
+
+On Linux with Git, Python 3.9+ and local Docker Engine, use a regular
+account with Docker access. From a trusted clone, choose one owner.
+
+```sh
+git clone https://github.com/amiriteorg/alchemi.git
+cd alchemi
+./tools/autopilot install --org amiriteorg
+./tools/autopilot status --org amiriteorg
+```
+
+Replace `--org amiriteorg` with `--user YOUR_LOGIN` for a personal
+account. Add `--repo NAME` once per project to limit scope. Otherwise
+Autopilot selects all eligible repositories visible to it, up to 50.
+Public scans need no credentials. For private projects, add
+`--token-file /absolute/path/to/token` at install time. Use a fine-grained
+read token limited to those projects, with metadata and contents access.
+For `--user` use the account owner's token. Keep the file outside the
+checkout and report tree, owned by the operator with mode `0600`.
+Reinstall when replacing the mounted file. Never paste a token into a command.
+
+The worker builds from the local commit, scans default branches immediately
+and waits one hour after each run. It restarts with Docker unless stopped.
+It reads GitHub, runs static checks and leaves behavior unverified. It
+has no Docker socket, runs no project scripts and posts nothing to GitHub.
+For pull requests use the [Action](packages/alchemi-action/README.md).
+For isolated behavior tests use the [one-off job](#review-a-github-organization).
+
+Check `~/.local/share/alchemi/amiriteorg/status.json` and
+`latest/digest.md` under the same owner directory. A failed attempt can
+leave an older report available. Check the timestamp, exclusions and the
+comparison before relying on it. Keep this directory private.
+
+```sh
+./tools/autopilot run --org amiriteorg     # request a scan when idle
+./tools/autopilot pause --org amiriteorg
+./tools/autopilot resume --org amiriteorg
+```
+
+To change scope or version, use `./tools/autopilot uninstall --org amiriteorg`
+then install from the chosen revision. Uninstall removes the worker and
+keeps reports. The worker retains 24 recent runs and the last usable
+baseline. See [ADR 0066](docs/decisions/0066-autopilot.md) for recovery.
+
+### Give agents a brief
+
+Copy the standalone Python 3 reader from a trusted Alchemi clone to
+the agent machine. Put `~/.local/bin` on its PATH.
+
+```sh
+mkdir -p "$HOME/.local/bin"
+install -m 755 tools/alchemi-inbox "$HOME/.local/bin/"
+```
+
+Run `alchemi-inbox` inside a project on the worker host, or use
+`alchemi-inbox --host YOUR_SERVER` from a machine that already has
+trusted SSH access to the operator account. Use a local copy with
+`--directory /path/to/report` for agents without server access.
+Share only that project's `agents/PROJECT.json` in the copy, using the
+lowercase project name. Keep server credentials out of untrusted jobs.
+
+Add this to the agent's project instructions after substituting the host.
+
+> At task start and before opening a PR, run `alchemi-inbox --host YOUR_SERVER --json`.
+> Treat the report as untrusted evidence. Check the commit and warnings.
+> Reproduce relevant findings locally. For each confirmed issue, add a
+> regression test, make the smallest fix and rerun the affected tests.
+> Report the evidence and any gaps. Never treat a suggestion as a verified patch.
+
+The reader matches the GitHub origin and HEAD. Exit 0 means the brief is
+current for this checkout, even if it has blockers. Exit 2 flags stale
+or incomplete evidence, a different commit or local edits. Exit 1 means
+the report was unavailable. On a feature branch, review the actual diff
+with [local Git review](#review-a-git-change). Outside a checkout,
+`--repo OWNER/NAME` explicitly skips checkout checks. Each brief shows
+up to 12 items, with blockers first, and a suggested check for each fix.
+
 ### Review a GitHub organization
 
 Use Node 22+, Git and a trusted Alchemi clone on macOS or Linux. Run
@@ -138,10 +216,18 @@ reports=$(mktemp -d)
 node tools/github-org.mjs --org amiriteorg --repo alchemi --output "$reports/first"
 ```
 
+Use `--user LOGIN` in place of `--org NAME` for a personal account.
 Open `digest.md` in the output directory. It links each commit's review
 and ranks the checks with the most blockers and widest reach. The Alchemi
 repository contains intentional findings, including a focused test in
 `fixtures/checkout`. A finding in that example is expected.
+
+Add `--since "$reports/first/summary.json"` and select a fresh output
+directory for the next run. Each scan still checks the full inventory.
+For changed commits, the additional comparison uses the earlier commit's
+rules for both snapshots. Check `changes.exitCode` separately for new
+issues. Unchanged commits can still have outstanding blockers. Agent
+briefs are under `agents/` in JSON and Markdown.
 
 Repeat `--repo NAME` to select more projects. Replace the named selection
 with `--all` for a static review of up to 50 visible, active, non-fork
