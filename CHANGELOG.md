@@ -2,6 +2,10 @@
 
 ## 0.1.0 (unreleased)
 
+- Selected Python tests can read pinned plugin descriptors, JavaScript
+  scanner fixtures and a local `skills` link in Docker. Agents can inspect
+  the results. Only the operator can repeat this run.
+
 - `run-tests --generated-helpers` lets one committed Python test file
   create temporary executable programs in an offline Docker guest.
   Agents can read these results without gaining permission to rerun them.

@@ -210,7 +210,36 @@ def pytest_results(pytest, target, async_plugin):
     return stats.names, stats.failed, stats.skipped - stats.failed
 
 
+def package_input(path, content):
+    if len(content.encode()) > 65536 or len(str(path).encode()) > 512:
+        return False
+
+    def visible(parts):
+        return all(not p.startswith(".") and p not in ("target", "node_modules", "dist", "coverage")
+                   for p in parts)
+
+    if path == Path("skills"):
+        parts = content.split("/")
+        return (len(parts) == 2 and parts[1] == "skills" and parts[0] != "skills"
+                and visible(parts) and bool(parts[0]) and content.isascii()
+                and all(c.isalnum() or c in "-_" for c in parts[0]))
+    if path.name.endswith(".js"):
+        return visible(path.parts) and any(
+            p == "fixtures" or p.endswith("-fixtures") for p in path.parent.parts)
+    for suffix in ((".claude-plugin", "plugin.json"), (".claude-plugin", "marketplace.json"),
+                   (".codex-plugin", "plugin.json"), (".agents", "plugins", "marketplace.json")):
+        if path.parts[-len(suffix):] == suffix:
+            return visible(path.parts[:-len(suffix)]) and isinstance(json.loads(content), dict)
+    return False
+
+
 request = json.load(sys.stdin)
+package_files = request.get("packageFiles", {})
+if package_files and (not request.get("target") or not request.get("pythonPaths")
+                      or not request.get("diagnose") or request.get("original")
+                      or len(package_files) > 32):
+    sys.exit(125)
+staged_package = {}
 helpers = request.get("generatedHelpers", False)
 if helpers:
     import tempfile
@@ -235,7 +264,15 @@ for filename, content in request["files"].items():
     path = Path(filename)
     if not path.resolve().is_relative_to("/work"):
         sys.exit(125)
-    if filename in image_tools:
+    if filename in package_files:
+        if (path.is_absolute() or str(path) != filename or not package_input(path, content)
+                or filename in shell_sources or filename in image_tools):
+            sys.exit(125)
+        staged_package[filename] = fixtures[filename] = hashlib.sha256(content.encode()).hexdigest()
+        if filename == "skills":
+            # Never write through the link. Create it only after staging all files.
+            continue
+    elif filename in image_tools:
         checksum = hashlib.sha256(content.encode()).hexdigest()
         tool = Path("/opt/alchemi/tools", checksum)
         if (image_tools[filename] != checksum or tool.resolve() != tool
@@ -248,7 +285,7 @@ for filename, content in request["files"].items():
         path.symlink_to(tool)
         staged_tools[filename] = fixtures[filename] = checksum
         continue
-    if path.suffix == ".py":
+    elif path.suffix == ".py":
         paths.append(path)
     elif filename in shell_sources and (path.suffix == ".sh" or (
         path.parent.name == "hooks" and path.name in ("pre-commit", "pre-push")
@@ -269,8 +306,15 @@ for filename, content in request["files"].items():
     with path.open("x", encoding="utf-8") as output:
         output.write(content)
 
-if staged_shell != shell_sources or staged_tools != image_tools:
+if staged_shell != shell_sources or staged_tools != image_tools or staged_package != package_files:
     sys.exit(125)
+if "skills" in staged_package:
+    directory = Path(request["files"]["skills"])
+    if (directory.resolve() != Path("/work") / directory or not directory.is_dir()
+            or not any(Path(p).parent.parent == directory and Path(p).name == "SKILL.md"
+                       for p in fixtures)):
+        sys.exit(125)
+    Path("skills").symlink_to(directory, target_is_directory=True)
 
 channel = os.dup(1)
 with open(os.devnull, "w") as sink:
@@ -321,6 +365,8 @@ if "target" in request:
     if "pythonPaths" in request:
         material.extend(["input-manifest/v1", *request["pythonPaths"], ""])
         material.extend(sorted(str(path) for path in paths))
+    if staged_package:
+        material.extend(["package-files/v1", *sorted(staged_package)])
     if staged_shell:
         material.append("shell-sources/v1")
     if staged_tools:

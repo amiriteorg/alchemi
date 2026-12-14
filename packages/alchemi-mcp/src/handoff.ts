@@ -65,6 +65,7 @@ export function selectionDrift(h:Handoff,review:z.infer<typeof inputReview>) {
   const pin=h.entry.selection;
   const delta=z.strictObject({changed:positive,total:positive.max(512),baselineCommit:commitId}).parse(pin?.inputChanges);
   const groups=[review.fixtures,review.shellSources,review.imageTools];
+  if (review.packageFiles) groups.push(review.packageFiles);
   const changed=groups.reduce((n,g)=>n+g.changed+g.missing+g.invalid,0);
   const total=changed+groups.reduce((n,g)=>n+g.matched,0);
   if (pin?.behavior!=="unverified" || pin.receiptSha256 || review.matches ||

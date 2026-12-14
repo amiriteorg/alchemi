@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import { commitId } from "./bisect.js";
@@ -62,8 +63,18 @@ const probePins=z.record(visiblePath.refine(p=>Buffer.byteLength(p)<=512 && data
 const transition=z.strictObject({nowPassing:count,nowFailing:count,stillFailing:count}).nullable();
 const imageTools=z.record(visiblePath.refine(p=>Buffer.byteLength(p)<=512 &&
   /(?:^|\/)(?:bin\/[A-Za-z0-9_-]+|[A-Za-z0-9_-]+\.sh)$/.test(p)),hash).optional();
+const descriptors=[".claude-plugin/plugin.json",".claude-plugin/marketplace.json",
+  ".codex-plugin/plugin.json",".agents/plugins/marketplace.json"];
+function packagePath(p:string) {
+  if (Buffer.byteLength(p)>512) return false;
+  if (p==="skills") return true;
+  if (p.endsWith(".js")) return visiblePath.safeParse(p).success &&
+    p.split("/").some(part=>part==="fixtures" || part.endsWith("-fixtures"));
+  return descriptors.some(d=>p===d || (p.endsWith("/"+d) && visiblePath.safeParse(p.slice(0,-d.length-1)).success));
+}
+const packageFiles=z.record(path.refine(packagePath),hash).optional();
 const selected = z.strictObject({
-  imageTools,
+  imageTools, packageFiles,
   generatedHelpers:z.literal(true).optional(),
   fixtureProbe:groupSchema.extend({fixtures:probePins,changes:z.array(transition).min(1).max(64)}).optional(),
   testReplay:replayScope.extend({control:groupSchema.optional(),original:groupSchema.optional(),
@@ -93,8 +104,13 @@ function validFile(f:File, min:number, probing=false) {
   return f.status===(a.skipped || a.collected<min ? "unverified" : a.failed ? "failed" : "passed");
 }
 
+const inputGroups=["fixtures","shellSources","imageTools","packageFiles"] as const;
+function inputPaths(r:Selected) {
+  return inputGroups.flatMap(group=>Object.keys(r[group]??{}));
+}
+
 function consistentInputs(r:Selected) {
-  const staged=new Set([...r.tests.map(f=>f.test),...Object.keys(r.fixtures),...Object.keys(r.shellSources??{}),...Object.keys(r.imageTools??{})]);
+  const staged=new Set([...r.tests.map(f=>f.test),...inputPaths(r)]);
   return r.tests.every(({diagnostics:d})=>{
     if (!!d.lines!==(!!r.failureLines && d.state==="repeated")) return false;
     if (d.lines) {
@@ -146,7 +162,7 @@ function probeVerdict(r:Selected) {
   const probe=r.fixtureProbe!;
   const pins=Object.keys(probe.fixtures);
   if (!r.pythonPaths || r.testReplay || !pins.length || pins.length>32 ||
-      pins.length+Object.keys(r.fixtures).length+Object.keys(r.shellSources??{}).length+Object.keys(r.imageTools??{}).length>512 ||
+      pins.length+Object.keys(r.fixtures).length+Object.keys(r.shellSources??{}).length+Object.keys(r.imageTools??{}).length+Object.keys(r.packageFiles??{}).length>512 ||
       pins.some(p=>Object.hasOwn(r.fixtures,p)) || probe.selectionId===r.selectionId ||
       probe.tests.length!==r.tests.length || probe.changes.length!==r.tests.length ||
       !consistentInputs({...r,fixtures:{...r.fixtures,...probe.fixtures},tests:probe.tests}))
@@ -207,6 +223,15 @@ export function parseSelected(data:unknown,approved?:Selected) {
   planInput.parse({paths:r.tests.map(f=>f.test)});
   const scripts=Object.keys(r.shellSources??{});
   const tools=Object.keys(r.imageTools??{});
+  const packages=Object.keys(r.packageFiles??{});
+  if (r.packageFiles && (r.backend!=="docker" || !r.pythonPaths || r.testReplay ||
+      !packages.length || packages.length>32 ||
+      packages.some(p=>scripts.includes(p) || tools.includes(p) || Object.hasOwn(r.fixtures,p)) ||
+      (packages.includes("skills") && !Object.keys(r.fixtures).some(p=>
+        /^[A-Za-z0-9_-]+\/skills\/[^/]+\/SKILL\.md$/.test(p) && !p.startsWith("skills/") &&
+        visiblePath.safeParse(p).success &&
+        createHash("sha256").update(p.split("/")[0]+"/skills").digest("hex")===r.packageFiles?.skills))))
+    throw Error("Invalid package inputs");
   if (approved && r.fixtureProbe) throw Error("Cannot combine fixture and original test comparisons");
   const overall=r.fixtureProbe ? probeVerdict(r) : replayVerdict(r,approved);
   if (overall!==r.status || !consistentInputs(r) || !r.tests.every(f=>validFile(f,r.minTests,!!r.fixtureProbe || !!r.testReplay?.caseChanges)) ||
@@ -215,9 +240,9 @@ export function parseSelected(data:unknown,approved?:Selected) {
       (r.imageTools && (r.tests.length>4 || r.backend!=="docker" || !r.pythonPaths || !tools.length || tools.length>8 ||
         tools.some(p=>scripts.includes(p) || Object.hasOwn(r.fixtures,p)))) ||
       (r.shellSources && (!r.pythonPaths || !scripts.length || scripts.length>32)) ||
-      Object.keys(r.fixtures).some(p=>shellSource(p) || (p.endsWith(".env") && !versionFile(p)) ||
-        (versionFile(p) && (!r.pythonPaths || !visiblePath.safeParse(p).success))) ||
-      Object.keys(r.fixtures).length+scripts.length+tools.length>(r.pythonPaths ? 512 : 32) ||
+      Object.keys(r.fixtures).some(p=>!visiblePath.safeParse(p).success || !dataFile(p) ||
+        (versionFile(p) && !r.pythonPaths)) ||
+      Object.keys(r.fixtures).length+scripts.length+tools.length+packages.length>(r.pythonPaths ? 512 : 32) ||
       (r.pythonPaths && new Set(r.pythonPaths).size!==r.pythonPaths.length)) throw Error("Invalid test evidence");
   return r;
 }
@@ -229,7 +254,7 @@ export function readSelected(root:string, report:string, digest:string) {
 const pinCounts = z.strictObject({matched:count,changed:count,missing:count,invalid:count});
 export const inputReview = z.strictObject({
   version:z.literal(1), headCommit:commitId, baseCommit:commitId, reportSha256:hash,
-  fixtures:pinCounts, shellSources:pinCounts, imageTools:pinCounts,
+  fixtures:pinCounts, shellSources:pinCounts, imageTools:pinCounts, packageFiles:pinCounts.optional(),
   matches:z.boolean(), behavior:z.literal("unverified"), verifiedPatch:z.literal(false),
 });
 
@@ -239,8 +264,11 @@ export function checkInputReview(raw:unknown,code:number,head:string,pin:string,
       review.headCommit!==head || review.baseCommit!==approved.headCommit ||
       review.reportSha256!==pin || code!==(review.matches?0:1)) throw Error("Different review scope");
   let total=0, differences=0;
-  for (const group of ["fixtures","shellSources","imageTools"] as const) {
-    const {matched,changed,missing,invalid}=review[group];
+  if (!!review.packageFiles!==!!approved.packageFiles) throw Error("Different package inputs");
+  for (const group of inputGroups) {
+    const counts=review[group];
+    if (!counts) continue;
+    const {matched,changed,missing,invalid}=counts;
     const expected=Object.keys(approved[group]??{}).length;
     if (matched+changed+missing+invalid!==expected) throw Error("Incomplete pin review");
     total+=expected;
@@ -254,6 +282,7 @@ export function checkInputReview(raw:unknown,code:number,head:string,pin:string,
 type ReplayMode=boolean|"cases";
 
 export function replaySelected(root:string, r:Selected, head:string, snapshot:string, socket:string, originals:ReplayMode=false) {
+  if (r.packageFiles) throw Error("Package inputs require an explicit operator run");
   if (r.generatedHelpers) throw Error("Generated helpers require an explicit operator run");
   const args = ["run-tests",root,"--head",head,"--snapshot-id",snapshot,"--diagnose",
     "--framework",r.framework,"--min-tests",String(r.minTests),"--sandbox-image",r.image,
@@ -282,6 +311,7 @@ export function replaySelected(root:string, r:Selected, head:string, snapshot:st
 export function checkedReplay(data:unknown,code:number,base:Selected,head:string,snapshot:string,test?:string,originals:ReplayMode=false) {
   if (test!==undefined && originals) throw Error("Original tests require the full selection");
   const r=parseSelected(data,originals?base:undefined);
+  if (base.packageFiles || r.packageFiles) throw Error("Unexpected package replay");
   if (base.generatedHelpers || r.generatedHelpers) throw Error("Unexpected generated helper replay");
   if ((originals==="cases")!==!!r.testReplay?.caseChanges) throw Error("Unexpected case comparison mode");
   const scope=({testReplay,fixtureProbe,selectionId,headCommit,snapshotId,status,tests,...rest}:Selected)=>
@@ -308,7 +338,7 @@ function repeatedCounts(group?:z.infer<typeof groupSchema>) {
     passed:collected-failed-skipped};
 }
 export const selectedSummary=z.strictObject({
-  imageTools,
+  imageTools, packageFiles,
   generatedHelpers:z.literal(true).optional(),
   fixtureProbe:z.strictObject({fixtures:probePins,baselineStatus:status,expanded:totals}).optional(),
   testReplay:replayScope.extend({
@@ -406,13 +436,14 @@ export function summarizeSelected(r:Selected, digest:string, candidate:string|nu
   });
   return selectedSummary.parse({
     ...(r.imageTools && {imageTools:r.imageTools}),
+    ...(r.packageFiles && {packageFiles:r.packageFiles}),
     ...(r.generatedHelpers && {generatedHelpers:true}),
     ...(r.fixtureProbe && {fixtureProbe:{fixtures:r.fixtureProbe.fixtures,baselineStatus:aggregate(r.tests),
       expanded:repeatedCounts(r.fixtureProbe)}}),
     ...(scope && {testReplay:{...scope,currentStatus:aggregate(r.tests),
       control:repeatedCounts(r.testReplay?.control),original:repeatedCounts(r.testReplay?.original)}}),
     reportSha256:digest,baselineCommit:base?.headCommit??r.headCommit,headCommit:r.headCommit,
-    snapshotId:r.snapshotId,selectionId:r.selectionId,candidate:r.generatedHelpers?null:candidate,status:r.status,
+    snapshotId:r.snapshotId,selectionId:r.selectionId,candidate:(r.generatedHelpers || r.packageFiles) ? null : candidate,status:r.status,
     reportFiles:base?.tests.length??files.length,partial:!!base && base.tests.length!==files.length,
     scope:"selected-python",verifiedPatch:false,observedFiles,collected,passed:collected-failed-skipped,
     failed,skipped,files,
