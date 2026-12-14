@@ -541,7 +541,36 @@ and incomplete runs cannot earn a pass. A repeated original failure can
 still fail a run where the edited tests pass. Review changed fixture
 pins privately and approve new inputs only after inspecting them.
 
-For detailed file and failure locations, use the [scheduled selection
+##### Diagnose Python failures from an agent handoff
+
+For the location of each repeated failure, start with an approved
+`run-tests --diagnose --failure-lines` report. The batch can also compare
+individual cases against the approved assertions. This costs two more
+guest runs per file when test inputs are unchanged. Both modes keep the
+test image and inputs pinned.
+
+```sh
+node tools/autopilot-batch.mjs --plan /private/projects.json \
+  --sha256 "$APPROVED_PLAN_SHA256" --directory /private/batch \
+  --docker-socket /var/run/docker.sock --handoffs --py-suites --compare-cases
+```
+
+Read the project copy with `alchemi-inbox --handoff /private/shop-review`.
+For JSON, add `--json`. In the operator queue, add `--file-review` to
+the reader above for the same per-file diagnostics.
+
+1. Check `selected.caseChanges`. One newly failing case and one recovery
+   can leave the total unchanged. On the same commit, these counts measure
+   repeatability. Incomparable files contribute no transitions.
+2. Open `selected.triage` for repeated failure categories, suggestions
+   and line counts when available. `current.commit` locates the current
+   test. `original.commit` locates the approved test that ran against the
+   proposed implementation. Line counts cannot identify which cases changed.
+3. Reproduce the failure with the original assertions. After a fix, run
+   the complete selection again and check for skipped or missing cases.
+
+See [offline triage](docs/decisions/0132-agent-test-triage.md) for privacy
+and limits. For a live agent session, use the [scheduled selection
 MCP setup](#schedule-selected-python-tests) with `selected/NAME.json` as
 `--inbox-selected` and the separately approved report and digest. Keep
 the Docker socket on the operator host. See [ADR 0130](docs/decisions/0130-batch-python-suites.md)

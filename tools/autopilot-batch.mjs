@@ -29,12 +29,14 @@ function configuration(args) {
   const s={type:"string"};
   const {tokens,values:v}=parseArgs({args,tokens:true,options:{plan:s,sha256:s,directory:s,
     "docker-socket":s,"file-review":{type:"boolean"},"embedded-python":{type:"boolean"},
-    handoffs:{type:"boolean"},"py-suites":{type:"boolean"}}});
+    handoffs:{type:"boolean"},"py-suites":{type:"boolean"},"compare-cases":{type:"boolean"}}});
   const embedded=v["embedded-python"];
   const files=v["file-review"] || v.handoffs;
   requirePlan(!embedded || files);
   const suites=!!v["py-suites"];
-  const count=4+[embedded,v["file-review"],v.handoffs,suites].filter(Boolean).length;
+  const compareCases=!!v["compare-cases"];
+  requirePlan(!compareCases || suites);
+  const count=4+[embedded,v["file-review"],v.handoffs,suites,compareCases].filter(Boolean).length;
   requirePlan(tokens.length===count && Object.keys(v).length===count && isAbsolute(v.plan) &&
     isAbsolute(v.directory) && isAbsolute(v["docker-socket"]) && digest(v.sha256));
   const file=privateFile(v.plan);
@@ -71,7 +73,7 @@ function configuration(args) {
   }
   requirePlan(suites===plan.projects.some(p=>p.selection));
   const scope=settings([...ownerArgs,...plan.projects.flatMap(p=>["--repo",p.name])]);
-  return {owner,ownerArgs,scope,ids,embedded,suites,projects:plan.projects,dir:v.directory,socket:v["docker-socket"],planSha256:v.sha256,files,handoffs:v.handoffs};
+  return {owner,ownerArgs,scope,ids,embedded,suites,compareCases,projects:plan.projects,dir:v.directory,socket:v["docker-socket"],planSha256:v.sha256,files,handoffs:v.handoffs};
 }
 
 function job(p,owner,socket) {
@@ -234,10 +236,11 @@ async function selectedSuite(p,config,home,analyze,brief) {
     }
   }});
   const result=await checkProject(["--repo",repository,"--id",String(p.id),"--selection",report,
-    "--sha256",sha256,"--sandbox-image",image,"--docker-socket",config.socket,"--replay-original"],home,inspectSuite);
+    "--sha256",sha256,"--sandbox-image",image,"--docker-socket",config.socket,config.compareCases?"--compare-cases":"--replay-original"],home,inspectSuite);
   if (drift && result.stage==="tests") return {summary:{behavior:"unverified",inputChanges:drift}};
   requirePlan(result.repository===repository && result.id===p.id && result.head===brief.head &&
-    result.briefAt===brief.generatedAt && result.approvalSha256===sha256 && result.replayOriginal===true);
+    result.briefAt===brief.generatedAt && result.approvalSha256===sha256 && result.replayOriginal===true &&
+    !!result.compareCases===config.compareCases);
   const path=join(home,".local/share/alchemi-selected",config.owner,p.name+".json");
   const receipt=privateFile(path);
   requirePlan(receipt?.isFile() && receipt.size<=2*1024*1024);
@@ -246,7 +249,7 @@ async function selectedSuite(p,config,home,analyze,brief) {
   requirePlan(bytes.equals(Buffer.from(JSON.stringify(record)+"\n")) && run.image===image &&
     isDeepStrictEqual({...summary,files:run.tests.length,changedTestFiles:changedTests.length},result));
   return {record,summary:{behavior:result.behavior,approvalSha256:sha256,receiptSha256:hash(bytes),
-    files:result.files,changedTestFiles:result.changedTestFiles}};
+    ...(config.compareCases && {compareCases:true}),files:result.files,changedTestFiles:result.changedTestFiles}};
 }
 
 async function collect(config,home,request,analyze,head) {

@@ -2171,6 +2171,8 @@ test("selected Python batch requires explicit approval and never reads selection
   f.projects[0].selection=selection;
   await assert.rejects(batch(f.flags(),never),/plan/i);
   await assert.rejects(batch([...flags(),"--py-suites"],never),/plan/i);
+  await assert.rejects(batch([...f.flags(),"--compare-cases"],never),/plan/i);
+  await assert.rejects(batch([...flags(),"--compare-cases","--compare-cases"],never),/plan/i);
   for(const bad of [{report:"relative"},{sha256:"bad"},{image:"latest"},{cmd:"extra"}]){
     f.projects[0].selection={...selection,...bad};
     await assert.rejects(batch(flags(),never),/plan/i);
@@ -2204,13 +2206,13 @@ test("selected Python batch keeps contracts independent and replays weakened tes
     const head=f.commits.get(1);
     const cli=(...args)=>execFileSync(resolve("target/release/alchemi"),args,{encoding:"utf8"});
     const plan=JSON.parse(cli("test-plan",dir,"--head",head,"--focus",test));
-    const bytes=cli("run-tests",dir,"--test",test,"--head",head,"--diagnose","--framework","unittest",
+    const bytes=cli("run-tests",dir,"--test",test,"--head",head,"--diagnose","--failure-lines","--framework","unittest",
       "--fixture","sample.txt="+createHash("sha256").update("approved").digest("hex"),
       "--snapshot-id",plan.snapshotId,"--sandbox-image",image,"--docker-socket",process.env.ALCHEMI_DOCKER_SOCKET);
     const report=join(f.parent,"approved.json");
     writeFileSync(report,bytes,{mode:0o600});
     f.projects[0].selection={report,image,sha256:createHash("sha256").update(bytes).digest("hex")};
-    const run=()=>f.run(undefined,undefined,[...f.flags(),"--handoffs","--py-suites"]);
+    const run=(...extra)=>f.run(undefined,undefined,[...f.flags(),"--handoffs","--py-suites",...extra]);
     const contract=await run();
     assert.equal(contract.exitCode,1,JSON.stringify(contract));
     assert.equal(contract.repositories[0].selection.behavior,"passed");
@@ -2269,11 +2271,19 @@ test("selected Python batch keeps contracts independent and replays weakened tes
     assert.equal(missing.tests.behavior,"passed");
     assert(!missing.selected);
     f.change(1,test,source.replace("price, 3","price, 4"));
-    const weakened=await run();
+    const weakened=await run("--compare-cases");
     assert.equal(weakened.exitCode,1,JSON.stringify(weakened));
     const replay=JSON.parse(read().stdout).repositories[0];
     assert.equal(replay.selected.passed,1);
     assert.equal(replay.selected.original.failed,1);
+    assert.deepEqual(replay.selected.caseChanges,{nowFailing:1,nowPassing:0,stillFailing:0,comparedFiles:1,incomparableFiles:0});
+    const [diagnosis]=replay.selected.triage;
+    assert.equal(diagnosis.test,test);
+    assert.equal(diagnosis.current.commit,f.commits.get(1));
+    assert.equal(diagnosis.original.commit,head);
+    assert.equal(diagnosis.original.failures[0].kind,"assertion");
+    assert.deepEqual(diagnosis.original.failures[0].lines,[{line:4,count:1}]);
+    assert.deepEqual(diagnosis.current.failures,[]);
     assert.equal(replay.selected.behavior,"failed");
     assert.equal(replay.selected.changedTestFiles,1);
     assert.equal(replay.action.reason,"selected-failure");
@@ -2302,3 +2312,95 @@ test("selected Python batch keeps contracts independent and replays weakened tes
     assert(!existsSync(path));
     assert.equal(JSON.parse(read().stdout).repositories[0].tests.behavior,"passed");
   });
+
+test("selected Python triage distinguishes exchanged failures and withholds unsafe evidence",t=>{
+  const q=queueFixture(t);
+  q.add("store");
+  mkdirSync(join(q.dir,"metadata"));
+  mkdirSync(join(q.dir,"selected"));
+  const file="tests/test_price.py";
+  const sample=(id,lines)=>{
+    const trial={suiteId:"7".repeat(64),collected:4,failed:2,skipped:0,failureId:id.repeat(64)};
+    return {test:file,status:"failed",first:trial,second:structuredClone(trial),
+      diagnostics:{state:"repeated",failures:{assertion:2},next:["PRIVATE_RUNNER_TEXT"],
+        lines:lines.map(line=>({kind:"assertion",line,count:1}))}};
+  };
+  const delta={nowFailing:1,nowPassing:1,stillFailing:1};
+  const replay={baseCommit:"b".repeat(40),baseSnapshotId:"6".repeat(64),files:[],
+    control:{selectionId:"8".repeat(64),tests:[sample("1",[3,5])]},caseChanges:[delta]};
+  const report={version:1,headCommit:q.head,diagnose:true,failureLines:true,backend:"docker",
+    snapshotId:"5".repeat(64),selectionId:"4".repeat(64),status:"failed",minTests:1,
+    tests:[sample("2",[5,8])],testReplay:replay};
+  const record={version:1,repository:"sample/store",head:q.head,id:1,kind:"selection",code:1,behavior:"failed",
+    reviewedAt:q.time,generatedAt:q.time,briefAt:q.time,approvalSha256:"3".repeat(64),
+    replayOriginal:true,compareCases:true,report,changedTests:[]};
+  const publish=update=>{
+    const value=structuredClone(record);
+    update(value);
+    const raw=JSON.stringify(value)+"\n";
+    writeFileSync(join(q.dir,"selected/store.json"),raw);
+    const selection={behavior:value.behavior,approvalSha256:value.approvalSha256,files:1,changedTestFiles:0,
+      compareCases:true,receiptSha256:createHash("sha256").update(raw).digest("hex")};
+    const row={repository:"sample/store",id:1,head:q.head,selection};
+    writeFileSync(join(q.dir,"metadata/summary.json"),JSON.stringify({version:1,generatedAt:q.time,repositories:[row]}));
+  };
+  publish(()=>{});
+  const flags=["--tests","--py-suites"];
+  const [plain]=q.read(3,...flags);
+  assert.deepEqual(plain.selected.caseChanges,{...delta,comparedFiles:1,incomparableFiles:0});
+  assert.equal(plain.selected.triage,undefined);
+  assert.doesNotMatch(q.run(...flags).stdout,/test_price|PRIVATE/);
+  // This fixture intentionally omits the independent static file export.
+  const detailed=()=>q.read(2,...flags,"--file-review")[0];
+  const row=detailed();
+  assert.equal(row.action.reason,"selected-failure");
+  const [detail]=row.selected.triage;
+  assert.equal(detail.test,file);
+  assert.deepEqual(detail.caseChange,delta);
+  assert.deepEqual(detail.current.failures[0].lines,[{line:5,count:1},{line:8,count:1}]);
+  assert.match(detail.current.failures[0].suggestion,/contract/);
+  const text=q.run(...flags,"--file-review").stdout;
+  assert.match(text,/1 newly failing/);
+  assert.match(text,/test_price\.py/);
+  assert.doesNotMatch(text,/PRIVATE/);
+  publish(r=>{r.report.testReplay.caseChanges=[null];r.report.status=r.behavior="unverified";r.code=2;});
+  const unknown=detailed().selected;
+  assert.equal(unknown.caseChanges.incomparableFiles,1);
+  assert.equal(unknown.triage[0].caseChange,null);
+  assert.match(q.run(...flags,"--file-review").stdout,/Cases incomparable/);
+  publish(r=>{
+    r.report.status=r.behavior="unverified";
+    r.code=2;
+    r.report.tests[0].diagnostics={state:"incomplete",failures:{},next:["PRIVATE"]};
+    r.report.tests[0].second=null;
+    r.report.tests[0].status="unverified";
+    r.report.testReplay.caseChanges=[null];
+  });
+  const uncertain=detailed().selected;
+  assert.equal(uncertain.observedFiles,0);
+  assert.deepEqual(uncertain.triage[0].current.failures,[]);
+  assert.equal(uncertain.triage[0].current.skipped,null);
+  for (const edit of [
+    r=>{r.report.testReplay.caseChanges=[null];},
+    r=>{r.report.testReplay.caseChanges[0].nowPassing=0;},
+    r=>{r.report.testReplay.control.tests[0].status="unverified";
+        r.report.testReplay.control.tests[0].first.skipped=r.report.testReplay.control.tests[0].second.skipped=1;},
+    r=>{r.report.tests[0].second.skipped=false;},
+    r=>{r.report.testReplay.caseChanges[0].nowFailing=true;},
+    r=>{r.report.testReplay.caseChanges[0].extra="PRIVATE";},
+    r=>{r.report.testReplay.control.tests[0].second.suiteId="c".repeat(64);},
+    r=>{r.report.testReplay.control.tests[0].test="other.py";},
+    r=>{r.report.testReplay.control.tests[0].first.failureId=r.report.testReplay.control.tests[0].second.failureId="2".repeat(64);},
+    r=>{r.report.tests[0].diagnostics.lines[0].line=0;},
+    r=>{r.report.tests[0].diagnostics.lines[0].count=3;},
+    r=>{r.report.tests[0].diagnostics.failures={PRIVATE:2};},
+    r=>{r.report.tests[0].test="../PRIVATE.py";},
+    r=>{delete r.compareCases;},
+  ]){
+    publish(edit);
+    const bad=detailed();
+    assert.equal(bad.selected,undefined);
+    assert.ok(bad.warnings.includes("selection-unavailable"));
+    assert.equal(bad.tests.behavior,"passed");
+  }
+});
