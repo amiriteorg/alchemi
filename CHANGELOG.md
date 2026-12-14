@@ -2,6 +2,10 @@
 
 ## 0.1.0 (unreleased)
 
+- Add `--pull-repo NAME` to Autopilot and one-off GitHub scans to
+  review open PRs and drafts with private per-PR agent briefs. Check
+  the target branch and PR tips again before publishing local results.
+
 - Let a coding agent compare a focused commit with the inbox's original
   browser failure through the opt-in `alchemi_verify_page_fix` tool.
   Pin the plan before execution with `alchemi render --plan-sha256`.
