@@ -36,7 +36,7 @@ type Brief = z.infer<typeof source>;
 
 // Only operator files outside the checkout. Read one bounded descriptor even
 // if the scheduler rotates its latest symlink during the request.
-function readExternal(root:string, file:string, expectedDigest?:string, limit=65536):unknown {
+export function readExternal(root:string, file:string, expectedDigest?:string, limit=65536, compact=false):unknown {
   if (!lstatSync(file).isFile()) throw Error("Expected a regular file");
   const path = realpathSync(file);
   const rel = relative(realpathSync(root), path);
@@ -50,7 +50,10 @@ function readExternal(root:string, file:string, expectedDigest?:string, limit=65
       throw Error("Incomplete brief");
     if (expectedDigest !== undefined && createHash("sha256").update(bytes).digest("hex") !== expectedDigest)
       throw Error("Unexpected report digest");
-    return JSON.parse(bytes.toString("utf8"));
+    const data:unknown = JSON.parse(bytes.toString("utf8"));
+    // A compact Rust report has no duplicate keys or ambiguous UTF-8.
+    if (compact && !bytes.equals(Buffer.from(JSON.stringify(data)+"\n"))) throw Error("Invalid compact report");
+    return data;
   } finally { closeSync(fd); }
 }
 

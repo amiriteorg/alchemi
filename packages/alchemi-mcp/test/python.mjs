@@ -1,3 +1,5 @@
+import { setup, file, binary, sha } from "./selected-fixture.mjs";
+import { spawnSync } from "node:child_process";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -72,4 +74,42 @@ test("an agent can challenge and verify Python changes only against the audited 
   assert.equal(consistentRepair(repair,0,failure.snapshotId,image,unifiedDiff,wrong.id),false);
   suite.passed = 0;
   assert.equal(consistentChecks(audit),false);
+});
+
+test("recheck the exact selected files on a committed candidate with pinned YAML", async t=>{
+  const {root,headCommit,snapshotId,commit,connect}=setup(t);
+  const image=process.env.ALCHEMI_PYTHON_IMAGE;
+  const socket=process.env.ALCHEMI_DOCKER_SOCKET;
+  const manifest={version:1,pythonPaths:["mathlib.py","tests"],fixtures:{"sample.yaml":sha("count: 2\n")}};
+  const result=spawnSync(binary,["run-tests",root,"--framework","unittest","--diagnose","--input-manifest",
+    "--head",headCommit,"--snapshot-id",snapshotId,"--test",file,"--test","tests/test_other.py","--sandbox-image",image,"--docker-socket",socket],
+    {input:JSON.stringify(manifest),encoding:"utf8"});
+  assert.equal(result.status,1,result.stderr);
+  const candidate=commit(2);
+  writeFileSync(join(root,"mathlib.py"),"raise Exception('PRIVATE_DIRTY')\n");
+  const runtime=["--test-image",image,"--test-docker-socket",socket];
+  const {call,digest}=await connect(result.stdout,[...runtime,"--test-candidate",candidate]);
+  const name="alchemi_recheck_tests";
+  const args={candidate,reportSha256:digest};
+  const before=await call("alchemi_test_results");
+  assert.equal(before.structuredContent.candidate,candidate);
+  assert.deepEqual(before.structuredContent.files[0].failures,{assertion:1});
+  for (const bad of [{...args,candidate:headCommit},{...args,reportSha256:"f".repeat(64)},
+      {...args,test:"tests/unlisted.py"},{...args,tests:["test_other.py"]}]) assert.equal((await call(name,bad)).isError,true);
+  const after=await call(name,args);
+  assert.ok(!after.isError,JSON.stringify(after.content));
+  assert.equal(after.structuredContent.headCommit,candidate);
+  assert.equal(after.structuredContent.status,"passed");
+  assert.equal(after.structuredContent.files[0].change,"nowPassing");
+  assert.equal(after.structuredContent.verifiedPatch,false);
+  assert.equal(after.structuredContent.partial,false);
+  const one=await call(name,{...args,test:"tests/test_other.py"});
+  assert.ok(!one.isError,JSON.stringify(one.content));
+  assert.equal(one.structuredContent.reportFiles,2);
+  assert.equal(one.structuredContent.partial,true);
+  assert.deepEqual(one.structuredContent.files.map(f=>f.change),["unchanged"]);
+  writeFileSync(join(root,"sample.yaml"),"count: 3\n");
+  const changed=commit(2);
+  const stale=await connect(result.stdout,[...runtime,"--test-candidate",changed]);
+  assert.equal((await stale.call(name,{...args,candidate:changed})).isError,true);
 });
