@@ -10,6 +10,9 @@ MIT OR Apache-2.0. Reviewers, work tracker, supported platform matrix and privac
 ## Repository map and invariants
 
 - `crates/alchemi-core` owns the report types, fingerprinting and configuration.
+- [ADR 0122](docs/decisions/0122-generated-files.md) covers Python generators.
+  Run the 0121 suites with the Python image and `ALCHEMI_GENERATOR_MCP=1`
+  plus `make check-python`. Never stage reference files or return their hashes.
 - [ADR 0121](docs/decisions/0121-command-comparison.md) covers command
   comparisons. Run the 0119 and 0120 suites with `ALCHEMI_COMMAND_MCP=1`
   and `make check-render check-render-mcp`. Compare the entire Git tree.

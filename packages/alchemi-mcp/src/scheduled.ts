@@ -83,7 +83,8 @@ export function readScheduledCommand(root:string,b:Brief,file:string,approval:st
   const run=checkedCommand(r.report,r.code,plan);
   if (r.id!==id || run.behavior!==r.behavior) throw Error("Mismatched command job");
   return commandSummary.parse({headCommit:run.headCommit,snapshotId:run.snapshotId,approvalSha256:digest,
-    reviewedAt:r.reviewedAt,generatedAt:r.generatedAt,cases:run.cases,behavior:run.behavior,verifiedPatch:false});
+    reviewedAt:r.reviewedAt,generatedAt:r.generatedAt,cases:run.cases,behavior:run.behavior,
+    ...(run.version===2 && {generatedFiles:run.generatedFiles}),verifiedPatch:false});
 }
 
 // The caller has already reconstructed the approved Rust plan from local Git.

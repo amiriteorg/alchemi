@@ -2,6 +2,10 @@
 
 ## 0.1.0 (unreleased)
 
+- `command-test` v2 checks a Python generator against committed files in
+  two fresh guests. Autopilot and MCP report counts of missing, unexpected
+  and changed outputs for the reviewed commit and any proposed fix.
+
 - `command-test --candidate` replays a private contract against two commits.
   It reports which examples recovered, still fail or regressed. Agents can
   read a pinned comparison alongside the original Autopilot result.

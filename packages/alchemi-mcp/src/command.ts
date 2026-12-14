@@ -5,26 +5,29 @@ import {z} from "zod";
 
 const digest=z.string().regex(/^[a-f0-9]{64}$/);
 const commit=z.string().regex(/^(?!0{40}$)[a-f0-9]{40}$/);
-const fields=["exitCode","stdout","stderr"] as const;
+const fields=["exitCode","stdout","stderr","generatedFiles"] as const;
+const count=z.number().int().min(0).max(1024);
+const drift=z.strictObject({missing:count,changed:count,unexpected:count});
 const behavior=z.enum(["passed","failed","unverified"]);
 const item=z.strictObject({
   id:z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/),
   behavior,reason:z.enum(["plan","match","mismatch","inconsistent","incomplete"]),
-  completed:z.number().int().min(0).max(2),mismatches:z.array(z.enum(fields)).max(3),
+  completed:z.number().int().min(0).max(2),mismatches:z.array(z.enum(fields)).max(4),drift:drift.optional(),
 });
 const cases=z.array(item).min(1).max(16);
-const report=z.strictObject({
-  version:z.literal(1),headCommit:commit,snapshotId:digest,image:z.string().regex(/^sha256:[a-f0-9]{64}$/),
-  inputs:z.array(z.string().max(1023).regex(/^[a-zA-Z0-9_.\/-]+\.(?:js|ts|mjs|cjs)$/)).min(1).max(17),
-  cases,behavior,
-});
+const common={headCommit:commit,snapshotId:digest,image:z.string().regex(/^sha256:[a-f0-9]{64}$/),cases,behavior};
+const modules=(suffix:RegExp)=>z.array(z.string().max(1023).regex(suffix)).min(1).max(17);
+const report=z.discriminatedUnion("version",[
+  z.strictObject({...common,version:z.literal(1),inputs:modules(/^[a-zA-Z0-9_.\/-]+\.(?:js|ts|mjs|cjs)$/)}),
+  z.strictObject({...common,version:z.literal(2),inputs:modules(/^[a-zA-Z0-9_.\/-]+\.py$/),generatedFiles:count.positive()}),
+]);
 export type CommandPlan=z.infer<typeof report>;
 
 export function commandPlan(raw:unknown) {
   const plan=report.parse(raw);
   if (plan.behavior!=="unverified" || new Set(plan.inputs).size!==plan.inputs.length ||
       new Set(plan.cases.map(c=>c.id)).size!==plan.cases.length ||
-      plan.cases.some(c=>c.behavior!=="unverified" || c.reason!=="plan" || c.completed || c.mismatches.length))
+      plan.cases.some(c=>c.behavior!=="unverified" || c.reason!=="plan" || c.completed || c.drift || c.mismatches.length))
     throw Error("Expected an unexecuted command plan");
   return plan;
 }
@@ -42,6 +45,11 @@ function validatedRun(raw:unknown,plan:CommandPlan) {
   }))};
   if (!isDeepStrictEqual(projected,plan)) throw Error("Command selection changed");
   for (const c of run.cases) {
+    const d=c.drift;
+    if (c.mismatches.includes("generatedFiles")!==Boolean(d) ||
+        (d && (plan.version!==2 || !(d.missing+d.changed+d.unexpected) ||
+          d.missing+d.changed>plan.generatedFiles || plan.generatedFiles-d.missing+d.unexpected>1024)))
+      throw Error("Inconsistent generator drift");
     const expected=c.reason==="mismatch"?"failed":c.reason==="match"?"passed":"unverified";
     if (c.reason==="plan" || c.behavior!==expected || (c.reason==="incomplete")!==(c.completed<2) ||
         (c.reason==="mismatch")!==(c.mismatches.length>0) ||
@@ -62,7 +70,7 @@ const comparisonFields={
   outcome:z.enum(["resolved","regressed","stillFailing","baselinePassed","incomplete"]),
   verifiedPatch:z.literal(false),
 };
-const pair=z.strictObject({version:z.literal(1),original:report,candidate:report,...comparisonFields});
+const pair=z.strictObject({version:z.union([z.literal(1),z.literal(2)]),original:report,candidate:report,...comparisonFields});
 export const commandComparison=z.strictObject({
   ...comparisonFields,candidateCommit:commit,candidateSnapshotId:digest,
   candidateBehavior:behavior,cases,
@@ -71,13 +79,15 @@ export const commandComparison=z.strictObject({
 export const commandSummary=z.strictObject({
   headCommit:commit,snapshotId:digest,approvalSha256:digest,
   reviewedAt:z.iso.datetime(),generatedAt:z.iso.datetime(),
-  cases,behavior,verifiedPatch:z.literal(false),comparison:commandComparison.optional(),
+  cases,behavior,generatedFiles:count.positive().optional(),verifiedPatch:z.literal(false),comparison:commandComparison.optional(),
 });
 
 export function commandAdvice(c:z.infer<typeof item>) {
   if (c.reason==="incomplete") return "Check the image, command timeout and output limits. Collect two complete observations.";
   if (c.reason==="inconsistent") return "Check nondeterministic ordering, timing and generated values across clean runs.";
   const advice={
+    generatedFiles:c.drift?
+      `Regenerate in a clean guest and compare the file set (${c.drift.missing} missing, ${c.drift.changed} changed, ${c.drift.unexpected} unexpected). Check the generator and its inputs before updating references.`:"",
     exitCode:"Check argument handling and exit paths.",
     stdout:"Check result values, ordering and final newlines on stdout.",
     stderr:"Check diagnostic routing and unexpected warnings on stderr.",
@@ -86,9 +96,9 @@ export function commandAdvice(c:z.infer<typeof item>) {
 }
 
 // Same length-prefixed UTF-8 bytes as alchemi_core::fingerprint.
-function pairId(original:string,candidate:string) {
+function pairId(version:number,original:string,candidate:string) {
   const hash=createHash("sha256");
-  for (const value of ["node-command-comparison/v1",original,candidate]) {
+  for (const value of [version===2?"python-generator-comparison/v2":"node-command-comparison/v1",original,candidate]) {
     const length=Buffer.alloc(8);
     length.writeBigUInt64BE(BigInt(Buffer.byteLength(value)));
     hash.update(length).update(value);
@@ -100,10 +110,10 @@ export function summarizeComparison(raw:unknown,plan:CommandPlan,scheduled:z.inf
   const {original,candidate,version,...fields}=pair.parse(raw);
   validatedRun(original,plan);
   validatedRun(candidate,{...plan,headCommit:candidate.headCommit,snapshotId:candidate.snapshotId});
-  if (original.headCommit!==scheduled.headCommit || original.snapshotId!==scheduled.snapshotId ||
+  if (version!==plan.version || original.headCommit!==scheduled.headCommit || original.snapshotId!==scheduled.snapshotId ||
       original.behavior!==scheduled.behavior || !isDeepStrictEqual(original.cases,scheduled.cases) ||
       candidate.headCommit===original.headCommit || candidate.snapshotId===original.snapshotId ||
-      fields.changedFiles>original.inputs.length || fields.snapshotId!==pairId(original.snapshotId,candidate.snapshotId))
+      fields.changedFiles>original.inputs.length || fields.snapshotId!==pairId(version,original.snapshotId,candidate.snapshotId))
     throw Error("Command comparison does not match the reviewed run");
 
   const changes={resolved:[] as string[],regressed:[] as string[],stillFailing:[] as string[],unverified:[] as string[]};
