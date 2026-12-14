@@ -1112,6 +1112,46 @@ runner issue, repeat with the same image and omit only `--pytest-asyncio`.
 Compare the snapshot, test paths and per-file `suiteId` before attributing
 any changes to the setting. See [async test evidence](docs/decisions/0094-pytest-asyncio.md).
 
+#### Pin a larger set of inputs
+
+When the tests need a model file or an icon directory, prepare a JSON
+manifest outside the checkout. List each data file and its approved
+SHA-256 digest. For example, the digest below matches the two bytes
+`{}` with no trailing newline.
+
+```json
+{
+  "version": 1,
+  "pythonPaths": ["src", "tests/conftest.py", "tests/test_model.py"],
+  "fixtures": {
+    "examples/model.json": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+  }
+}
+```
+
+From the project directory, set `MANIFEST` to that reviewed file and
+use a trusted image containing the test dependencies.
+
+```sh
+head=$(git rev-parse HEAD)
+snapshot=$(alchemi test-plan . --head "$head" --focus tests/test_model.py | jq -er .snapshotId)
+alchemi run-tests . --head "$head" --snapshot-id "$snapshot" \
+  --test tests/test_model.py --framework pytest --python-root src \
+  --sandbox-image "$ALCHEMI_PYTEST_IMAGE" --docker-socket "$ALCHEMI_DOCKER_SOCKET" \
+  --input-manifest < "$MANIFEST"
+```
+
+Only listed Python files and directories enter the guest. Include test
+helpers and setup files. Each path must match, and each requested test
+must be included. Compare collection IDs and outcomes with a control
+before drawing conclusions about a smaller source selection.
+
+The manifest supports up to 512 pinned UTF-8 files, including SVG, up
+to 2 MiB each. The combined 1,000-file and 8 MiB limits still apply.
+Use either this option or `--fixture`. Both require `--head`.
+Never accept a candidate's own manifest as approval or supply secrets.
+See [manifest validation and evidence](docs/decisions/0095-test-input-manifests.md).
+
 ## Trace a test path
 
 Find which tests depend on an implementation before editing it. The CLI

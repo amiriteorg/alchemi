@@ -1,4 +1,5 @@
 //! Repeat an explicit selection. This cannot satisfy a full-suite or repair gate.
+mod manifest;
 use super::super::{execute, suite};
 use super::{base, trace};
 use crate::{
@@ -13,6 +14,7 @@ use alchemi_core::{
     strengthen::digest,
 };
 use anyhow::{Context, Result, ensure};
+use manifest::Manifest;
 use std::{
     collections::{BTreeMap, BTreeSet},
     io::{self, Write},
@@ -44,6 +46,9 @@ pub struct Args {
     /// Include a committed data file as PATH=SHA256. Requires --head.
     #[arg(long, requires = "head")]
     fixture: Vec<String>,
+    /// Read a v1 JSON manifest of Python paths and fixture hashes from stdin.
+    #[arg(long, requires = "head", conflicts_with = "fixture")]
+    input_manifest: bool,
     /// Minimum number of collected tests in each file.
     #[arg(long, default_value_t=1, value_parser=clap::value_parser!(u32).range(1..=1_000_000))]
     min_tests: u32,
@@ -56,28 +61,36 @@ pub struct Args {
 }
 
 // Never read data files from the checkout or allow Git pathspec expansion.
-fn fixtures(root: &Path, head: Option<&str>, requested: &[String]) -> Result<super::Files> {
-    if requested.is_empty() {
-        return Ok(super::Files::new());
-    }
+fn fixtures(
+    root: &Path,
+    head: Option<&str>,
+    requested: &[String],
+    manifest: Option<&Manifest>,
+) -> Result<super::Files> {
     ensure!(requested.len() <= 32, "too many test fixtures");
     let mut pins = BTreeMap::new();
     for pair in requested {
         let (path, hash) = pair
             .rsplit_once('=')
             .context("expected fixture PATH=SHA256")?;
+        ensure!(pins.insert(path, hash).is_none(), "repeated fixture pin");
+    }
+    if let Some(m) = manifest {
+        pins.extend(m.fixtures.iter().map(|(p, h)| (p.as_str(), h.as_str())));
+    }
+    if pins.is_empty() {
+        return Ok(super::Files::new());
+    }
+    for (&path, &hash) in &pins {
         ensure!(
-            sources::valid_relative_path(path)
-                && !path.split('/').any(|p| p.starts_with('.')
-                    || matches!(p, "node_modules" | "target" | "dist" | "coverage"))
-                && matches!(
+            manifest::allowed(path)
+                && (matches!(
                     path.rsplit_once('.'),
                     Some((_, "txt" | "json" | "csv" | "order"))
-                )
+                ) || (manifest.is_some() && path.ends_with(".svg")))
                 && !alchemi_graph::build::metadata(path)
                 && hash.len() == 64
-                && hash.bytes().all(|c| c.is_ascii_hexdigit())
-                && pins.insert(path, hash).is_none(),
+                && hash.bytes().all(|c| c.is_ascii_hexdigit()),
             "invalid or repeated fixture pin"
         );
     }
@@ -96,7 +109,12 @@ fn fixtures(root: &Path, head: Option<&str>, requested: &[String]) -> Result<sup
             blobs.push((path, oid));
         }
     }
-    let files = base::read_blobs(root, blobs, 256 * 1024)?;
+    let limit = if manifest.is_some() {
+        2 * 1024 * 1024
+    } else {
+        256 * 1024
+    };
+    let files = base::read_blobs(root, blobs, limit)?;
     ensure!(
         files.len() == pins.len()
             && files
@@ -147,8 +165,20 @@ pub fn run(args: Args) -> Result<ExitCode> {
         args.snapshot_id == inspect::identity(&input),
         "snapshot changed, plan tests again"
     );
-    let data_files = fixtures(&root, head_commit.as_deref(), &args.fixture)?;
-    let mut files = execute::select_runtime(Runtime::Python, &input, true)?;
+    let manifest = args
+        .input_manifest
+        .then(|| Manifest::read(io::stdin().lock()))
+        .transpose()?;
+    let data_files = fixtures(
+        &root,
+        head_commit.as_deref(),
+        &args.fixture,
+        manifest.as_ref(),
+    )?;
+    let mut files = execute::select_runtime(Runtime::Python, &input, manifest.is_none())?;
+    if let Some(m) = &manifest {
+        files = m.select(&files)?;
+    }
     let selected: BTreeSet<_> = args.test.iter().map(String::as_str).collect();
     ensure!(
         (1..=64).contains(&selected.len())
@@ -180,8 +210,17 @@ pub fn run(args: Args) -> Result<ExitCode> {
         pins.insert(name.clone(), hash);
         files.insert(name.as_str(), body.as_str());
     }
-    // Pins always contribute pairs. A single extra field binds both digests
-    // to the requested mode without changing the existing default protocol.
+    // Older guests cannot return the digest for a scoped selection. Bind
+    // both the operator's paths and the Python files actually staged.
+    if let Some(m) = &manifest {
+        binding.push_str("\0input-manifest/v1\0");
+        binding.push_str(&m.python_paths.join("\0"));
+        binding.push('\0');
+        for name in files.keys().filter(|name| name.ends_with(".py")) {
+            binding.push('\0');
+            binding.push_str(name);
+        }
+    }
     if args.pytest_asyncio {
         binding.push_str("\0pytest-asyncio/auto/function/v1");
     }
@@ -211,6 +250,8 @@ pub fn run(args: Args) -> Result<ExitCode> {
         python_root: &'a str,
         #[serde(skip_serializing_if = "std::ops::Not::not")]
         pytest_asyncio: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        python_paths: Option<&'a [String]>,
         replay: bool,
     }
     for target in selected {
@@ -220,6 +261,7 @@ pub fn run(args: Args) -> Result<ExitCode> {
             target,
             python_root: import_root,
             pytest_asyncio: args.pytest_asyncio,
+            python_paths: manifest.as_ref().map(|m| m.python_paths.as_slice()),
             replay: true,
         })?;
         let selection = digest(&format!(
@@ -252,6 +294,7 @@ pub fn run(args: Args) -> Result<ExitCode> {
         snapshot_id: args.snapshot_id,
         selection_id,
         fixtures: pins,
+        python_paths: manifest.map(|m| m.python_paths),
         backend: match args.sandbox_backend {
             Backend::Docker => "docker",
             Backend::Rootless => "rootless",

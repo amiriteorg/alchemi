@@ -116,7 +116,10 @@ for filename, content in request["files"].items():
         sys.exit(125)
     if path.suffix == ".py":
         paths.append(path)
-    elif "target" in request and path.suffix in (".txt", ".json", ".csv", ".order"):
+    elif "target" in request and (
+        path.suffix in (".txt", ".json", ".csv", ".order")
+        or ("pythonPaths" in request and path.suffix == ".svg")
+    ):
         fixtures[filename] = hashlib.sha256(content.encode()).hexdigest()
     else:
         sys.exit(125)
@@ -144,7 +147,6 @@ if "target" in request:
     selected = Path(request["target"])
     if selected not in paths or not request.get("replay") or "added" in request:
         sys.exit(125)
-    paths = [selected]
     target = selected.resolve()
     root = request.get("pythonRoot", "")
     if root:
@@ -155,6 +157,10 @@ if "target" in request:
     material = [request["framework"], root, str(selected)]
     for path, checksum in sorted(fixtures.items()):
         material.extend([path, checksum])
+    if "pythonPaths" in request:
+        material.extend(["input-manifest/v1", *request["pythonPaths"], ""])
+        material.extend(sorted(str(path) for path in paths))
+    paths = [selected]
     if async_plugin:
         material.append("pytest-asyncio/auto/function/v1")
     selection = hashlib.sha256("\0".join(material).encode()).hexdigest()
