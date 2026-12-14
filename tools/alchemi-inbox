@@ -696,6 +696,177 @@ def file_review(options, hashes, row, brief, receipt):
     return summary, next((t for _, _, t in ranked if t), None)
 
 
+# Rebuild guidance locally. Never render receipt prose, tracebacks, guest
+# filenames or case identities. Locations refer only to the selected test.
+PYTHON_FAILURES = {
+    "assertion": "Reproduce the smallest failing input and check the expected result against the contract.",
+    "missingFile": "Check committed fixtures and required guest executables before changing any pins.",
+    "permission": "Check launcher permissions and writable guest paths. Keep isolation enabled.",
+    "import": "Check the Python import root, selected helpers and guest dependencies.",
+    "timeout": "Check deadlines and external service assumptions in the offline guest.",
+    "process": "Repeat the child process with the same offline tools and inputs.",
+    "multiple": "Review setup, subtests and teardown independently.",
+    "other": "Reproduce the failing case in isolation with the same revision and dependencies.",
+}
+
+
+def python_failure_details(test, commit, locations):
+    diag = test["diagnostics"]
+    failures, lines = diag["failures"], diag.get("lines", [])
+    repeated = diag["state"] == "repeated"
+    if (not isinstance(failures, dict) or set(failures) - PYTHON_FAILURES.keys()
+            or not all(positive(n) for n in failures.values())
+            or sum(failures.values()) != (test["first"]["failed"] if repeated else 0)
+            or ("lines" in diag) != (locations and repeated) or not isinstance(lines, list) or len(lines) > 16):
+        raise ValueError("Invalid Python failure evidence")
+    by_kind = {kind: [] for kind in failures}
+    remaining = failures.copy()
+    previous = 0
+    for item in lines:
+        kind, line, count = item["kind"], item["line"], item["count"]
+        if (set(item) != {"kind", "line", "count"} or not positive(line)
+                or not previous <= line <= 2097152 or not positive(count) or count > remaining[kind]
+                or (by_kind[kind] and by_kind[kind][-1]["line"] == line)):
+            raise ValueError("Inconsistent Python failure location")
+        remaining[kind] -= count
+        by_kind[kind].append(dict(line=line, count=count))
+        previous = line
+    return dict(commit=commit, state=diag["state"],
+                skipped=test["first"]["skipped"] if repeated else None,
+                failures=[dict(kind=k, cases=n, lines=by_kind[k], suggestion=PYTHON_FAILURES[k])
+                          for k, n in sorted(failures.items(), key=lambda pair: (-pair[1], pair[0]))])
+
+
+def case_totals(control, target, changes, minimum):
+    # The runner compares private case identities against the original
+    # assertions. Never infer transitions from two aggregate failure counts.
+    totals = dict(nowFailing=0, nowPassing=0, stillFailing=0)
+    compared = 0
+    if not isinstance(changes, list) or len(changes) != len(target):
+        raise ValueError("Missing case comparisons")
+    for before, after, delta in zip(control, target, changes):
+        if delta is None:
+            continue
+        a, b = before["first"], after["first"]
+        if (not isinstance(delta, dict) or delta.keys() != totals.keys()
+                or any(type(n) is not int or n < 0 for n in delta.values())
+                or any(t["diagnostics"]["state"] != "repeated" for t in (before, after))
+                or any(a[k] != b[k] for k in ("suiteId", "collected", "skipped"))
+                or a["collected"] < minimum
+                or a["failed"] != delta["stillFailing"] + delta["nowPassing"]
+                or b["failed"] != delta["stillFailing"] + delta["nowFailing"]
+                or a["failed"] + delta["nowFailing"] + a["skipped"] > a["collected"]
+                or (a.get("failureId") == b.get("failureId")) != (not delta["nowPassing"] and not delta["nowFailing"])):
+            raise ValueError("Invalid case comparison")
+        for key in totals:
+            totals[key] += delta[key]
+        compared += 1
+    return dict(comparedFiles=compared, incomparableFiles=len(target) - compared, **totals)
+
+
+def test_triage(result, record, pin, show_files):
+    report = record["report"]
+    tests, replay = report["tests"], report["testReplay"]
+    cases = "caseChanges" in replay
+    names = [t["test"] for t in tests]
+    changed = record["changedTests"]
+    files = replay["files"]
+    if (type(report["version"]) is not int or report["version"] != 1
+            or not all(isinstance(p, str) for p in names)
+            or report["diagnose"] is not True or type(report.get("failureLines", False)) is not bool
+            or len(set(names)) != len(names)
+            or any(not p.endswith(".py") or len(p) > 4096 or "\\" in p or ":" in p or not p.isprintable()
+                   or any(not part or part.startswith(".") for part in p.split("/")) for p in names)
+            or changed != [p for p in names if p in changed] or any(p not in files for p in changed)
+            or (files and replay["baseCommit"] == record["head"])
+            or any(r.get("compareCases", False) is not cases for r in (record, pin))
+            or ("control" in replay) != (bool(files) or cases)):
+        raise ValueError("Unexpected comparison scope")
+    locations = report.get("failureLines", False)
+    original = replay.get("original", {}).get("tests")
+    control = None
+    if "control" in replay:
+        control = replay["control"]["tests"]
+        if not isinstance(control, list) or [t["test"] for t in control] != names:
+            raise ValueError("Unexpected comparison control")
+        repeated_counts(control, report["minTests"])
+        for test in control:
+            python_failure_details(test, replay["baseCommit"], locations)
+        if cases:
+            totals = case_totals(control, original or tests, replay["caseChanges"], report["minTests"])
+            if totals["incomparableFiles"] and (report["status"] != "unverified" or result["behavior"] != "unverified"):
+                raise ValueError("Incomplete case comparison")
+            result["caseChanges"] = totals
+
+    # Check the raw verdict separately from the stricter scheduled gate.
+    outcomes = tests + (original or [])
+    incomplete = any(t["status"] == "unverified" for t in outcomes)
+    if control:
+        incomplete |= any(c["status"] == "unverified" or t["status"] == "unverified"
+                          or any(c["first"][k] != t["first"][k] for k in ("suiteId", "collected"))
+                          for group in (tests, original or []) for c, t in zip(control, group))
+    if cases and result["caseChanges"]["incomparableFiles"]:
+        incomplete = True
+    failed = any(t["status"] == "failed" for t in outcomes)
+    expected = "unverified" if incomplete else "failed" if failed else "passed"
+    if report["status"] != expected:
+        raise ValueError("Contradictory suite result")
+
+    details = []
+    for i, test in enumerate(tests):
+        current = python_failure_details(test, record["head"], locations)
+        item = dict(test=test["test"] if valid_file(test["test"]) else None, current=current)
+        if original:
+            item["original"] = python_failure_details(original[i], replay["baseCommit"], locations)
+        if cases:
+            item["caseChange"] = replay["caseChanges"][i]
+        if (test["status"] != "passed" or (original and original[i]["status"] != "passed")
+                or (cases and (item["caseChange"] is None or any(item["caseChange"].values())))):
+            details.append(item)
+    if show_files and details:
+        # Lead with newly failing cases, then failures against original tests.
+        result["triage"] = sorted(details, key=lambda x: (
+            -(x.get("caseChange") or {}).get("nowFailing", 0),
+            not x.get("original", {}).get("failures"), not x["current"]["failures"]))
+
+
+def print_triage(suite, head):
+    if "caseChanges" in suite:
+        c = suite["caseChanges"]
+        base = suite["baselineCommit"]
+        label = "Same commit" if head == base else f"Approved tests · {base[:12]} → {head[:12]}"
+        print(f"    {label} · {c['comparedFiles']}/{suite['files']} files comparable · "
+              f"{c['nowFailing']} newly failing · {c['stillFailing']} still failing · {c['nowPassing']} recovered")
+    for item in suite.get("triage", []):
+        name = json.dumps(item["test"]) if item["test"] else "Path withheld"
+        print(f"    {name}")
+        if "caseChange" in item:
+            delta = item["caseChange"]
+            if delta is None:
+                print("      Cases incomparable · Check collection, skipped cases and repeatability.")
+            elif suite["files"] > 1:
+                print(f"      {delta['nowFailing']} newly failing · {delta['stillFailing']} still failing · "
+                      f"{delta['nowPassing']} recovered")
+        for scope in ("original", "current"):
+            if scope not in item:
+                continue
+            detail = item[scope]
+            label = "Approved test" if scope == "original" else "Current test"
+            print(f"      {label} · {detail['commit'][:12]} · {detail['state']}")
+            for failure in detail["failures"]:
+                lines = ", ".join(str(x["line"]) for x in failure["lines"])
+                noun = "case" if failure["cases"] == 1 else "cases"
+                where = ""
+                if lines:
+                    where = (" · line " if len(failure["lines"]) == 1 else " · lines ") + lines
+                print(f"        {failure['kind']} · {failure['cases']} {noun}{where}")
+                print("        " + failure["suggestion"])
+            if detail["state"] != "repeated":
+                print("        Check test discovery and repeat in fresh guests before diagnosing failures.")
+            if detail["skipped"]:
+                print(f"        {detail['skipped']} skipped · Check skip conditions and guest prerequisites.")
+
+
 def repeated_counts(tests, minimum):
     # Count a test once, only when both guest observations agreed.
     counts = dict(observedFiles=0, collected=0, failed=0, skipped=0)
@@ -705,6 +876,11 @@ def repeated_counts(tests, minimum):
             continue
         trial = test["first"]
         if (state != "repeated" or not trial or trial != test["second"]
+                or not re.fullmatch(r"[a-f0-9]{64}", trial["suiteId"])
+                or ("failureId" in trial) != bool(trial["failed"])
+                or (trial["failed"] and (not re.fullmatch(r"[a-f0-9]{64}", trial["failureId"])
+                    or (trial["suiteId"] == trial["failureId"]) != (trial["failed"] == trial["collected"])))
+                or any(type(test["second"][k]) is not int for k in ("collected", "failed", "skipped"))
                 or any(type(trial[k]) is not int or not 0 <= trial[k] <= 1000000
                        for k in ("collected", "failed", "skipped"))
                 or trial["failed"] + trial["skipped"] > trial["collected"]):
@@ -772,6 +948,7 @@ def selected_tests(options, row, now):
         if [t["test"] for t in original] != [t["test"] for t in tests]:
             raise ValueError("Unexpected original tests")
         result["original"] = repeated_counts(original, report["minTests"])
+    test_triage(result, record, pin, options.file_review)
     if behavior == "passed" and (report["status"] != "passed" or replay["files"] or record["changedTests"]
                                  or result["failed"] or result["skipped"] or not result["collected"]
                                  or result["observedFiles"] != len(tests) or any(t["status"] != "passed" for t in tests)):
@@ -794,7 +971,9 @@ def queue_action(row):
     if selected.get("behavior") == "failed":
         if selected.get("original", {}).get("failed"):
             return 0, "selected-failure", "Reproduce the original failing assertions before accepting changes to the tests."
-        return 0, "selected-failure", "Inspect the failing Python files in alchemi_inbox and rerun them in isolation."
+        if selected.get("caseChanges", {}).get("nowFailing"):
+            return 0, "selected-failure", "Reproduce newly failing cases with the approved assertions, even when other cases recovered."
+        return 0, "selected-failure", "Reproduce the failing Python files in isolation and repeat the approved suite twice."
     if review.get("blockers") or review.get("comparison") == "blocked":
         return 1, "blocker", (task["suggestion"] if task and task["priority"] == "blocker"
                               else "Inspect the full review for blockers before editing.")
@@ -804,6 +983,8 @@ def queue_action(row):
         if "inputChanges" in selected:
             return 2, "selection-inputs", "Review the changed Python suite inputs privately before approving new pins."
         if "selection-unverified" in row["warnings"]:
+            if selected.get("failed") or selected.get("original", {}).get("failed"):
+                return 2, "check-selection", "Investigate repeated Python failures. Resolve skipped or incomplete cases before accepting a pass."
             return 2, "check-selection", "Check Python failures, skips, collection and changed test inputs against the approved run."
         if "selection-unavailable" in row["warnings"]:
             return 2, "refresh-selection", "Repeat the approved Python selection for the same scan and commit."
@@ -987,6 +1168,7 @@ def print_queue(a, rows, now):
                     if counts:
                         print(f"    {label} · {counts['observedFiles']}/{suite['files']} files repeated · "
                               f"{counts['passed']} passed · {counts['failed']} failed · {counts['skipped']} skipped")
+                print_triage(suite, row["head"])
             if "workspaceDrift" in row:
                 drift = row["workspaceDrift"]
                 print(f"  {drift['changed']} of {drift['total']} workspace inputs changed")

@@ -2,6 +2,11 @@
 
 ## 0.1.0 (unreleased)
 
+- Private agent handoffs now show repeated Python failures, locations
+  and suggested checks for current and approved tests. Add
+  `--compare-cases` to a `--py-suites` batch to count newly failing,
+  recovered and persistent cases even when totals stay flat.
+
 - `alchemi test-input-review` finds changed, missing and invalid pins
   before rerunning a Python suite. Operators can request differing paths.
   Agents can call `alchemi_test_inputs` for counts at the inbox commit.
