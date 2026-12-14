@@ -153,6 +153,43 @@ test("reject unsafe paths, wrong owners, missing commits and forged proof withou
   assert.equal((await call(unsafe)).isError,true);
 });
 
+test("scheduled PR evidence belongs to one brief even when commits coincide",async t=>{
+  const f=setup(t),file=f.file+".tests";
+  const pull={number:14,id:91,repositoryId:12,draft:true,target:"f".repeat(40),newBlockers:0};
+  const base="b".repeat(40),stamp=f.data.generatedAt;
+  const data={...f.data,pull,base,comparison:"no-new-findings",newFindings:0};
+  const record={version:1,kind:"contract",repository:"Sample/Shop",id:12,head:f.head,
+    generatedAt:stamp,reviewedAt:stamp,image:"sha256:"+"a".repeat(64),contractSha256:"b".repeat(64),
+    behavior:"passed",total:1,failed:0,failures:[],passed:["PRICE case 1"]};
+  const save=(change={})=>writeFileSync(file,JSON.stringify({...record,pull,base,briefAt:stamp,...change}));
+  f.save(data);
+  save();
+  const client=await f.start([...f.flags,"--inbox-tests",file]);
+  const read=async()=> (await call(client)).structuredContent;
+  const first=await read();
+  assert.equal(first.scheduled.behavior,"passed");
+  assert.deepEqual(first.pull,pull);
+  assert.equal(first.behavior,"unverified");
+  assert.equal(first.verifiedPatch,false);
+  for (const change of [{pull:undefined,base:undefined,briefAt:undefined},{id:13},{warnings:["PRIVATE"]},
+    {base:pull.target},{briefAt:"2001-01-01T00:00:00Z"},{reviewedAt:"2001-01-01T00:00:00Z"},
+    ...[{id:92},{repositoryId:13},{number:15},{target:base},{draft:false}].map(v=>({pull:{...pull,...v}}))]) {
+    save(change);
+    const rejected=await read();
+    assert.deepEqual(rejected.warnings,["tests-unavailable"]);
+    assert.equal(rejected.scheduled,undefined);
+    assert.deepEqual(rejected.pull,pull);
+    assert(!JSON.stringify(rejected).includes("PRIVATE"));
+  }
+  save();
+  f.save({...data,generatedAt:new Date(Date.parse(stamp)+1).toISOString()});
+  assert.equal((await read()).scheduled,undefined);
+  f.save();
+  assert.equal((await read()).scheduled,undefined);
+  save({pull:undefined});
+  assert.equal((await read()).scheduled,undefined);
+});
+
 test("scheduled outcomes stay bound to the reviewed commit and never verify local edits",async t=>{
   const f=setup(t);
   const file=f.file+".tests";

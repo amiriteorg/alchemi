@@ -338,6 +338,33 @@ Alchemi recognizes direct invocations of `bun`, `eslint`, `jest`, `pnpm`,
 unknown. Controls can add up to six guests to a failed nightly run.
 See [how the controls work](docs/decisions/0071-nightly-tools.md).
 
+#### Test a reviewed pull request
+
+Enable [PR scans](#review-open-pull-requests) for the public project.
+Copy the contract job above and add `--pr 56` to its command. Choose
+a PR number explicitly. This job follows the head recorded in each
+completed scan for that PR, including new pushes and drafts. Run it
+only on an isolated worker suitable for untrusted code. The optional
+workspace pins below still apply. Generated-page plans are separate.
+
+After a scan and test run, read both reports in the PR checkout.
+
+```sh
+alchemi-inbox --host YOUR_SERVER --pr 56
+alchemi-inbox --host YOUR_SERVER --pr 56 --tests --json
+```
+
+Add `--target SHA` to both commands to compare the observed target
+with a known commit. Check the current PR head and target on GitHub
+before acting. A passing result covers the selected checks at that
+head. It says nothing about a future merge or uncommitted edits.
+
+For `--directory DIR`, copy the matching `pulls/inbox/PROJECT/pr-56.json`
+from the latest scan and `pulls/tests/PROJECT/pr-56.json` from
+`~/.local/share/alchemi-tests/OWNER/` under DIR, preserving both paths.
+A missing or mismatched pair exits 1. Incomplete runs and warnings
+exit 2. Repeated failures exit 3. See [ADR 0082](docs/decisions/0082-pr-contracts.md).
+
 #### Run workspace tests offline
 
 If a project needs dependencies or nested package files, prepare a
@@ -2957,6 +2984,11 @@ the static brief. Use the same repository in both exports.
 umask 077
 alchemi-inbox --host YOUR_SERVER --repo example/shop --tests --json > "$dir/shop.tests.json"
 ```
+
+For a [PR contract](#test-a-reviewed-pull-request), supply the PR brief
+to `--inbox` and its matching test record to `--inbox-tests`. Add
+`--pr NUMBER` to both export commands. A new scan needs fresh results
+even when the commit is unchanged.
 
 Exit 3 means the export contains repeated failures. Read it even when
 the shell reports a nonzero exit. Refresh both files after each scan.
