@@ -157,11 +157,24 @@ pub fn analyze(
     }
     let mut evidence = BTreeMap::new();
     for (&file, marks) in &annotations {
+        // Citations identify a declaration by file, symbol and line. Two
+        // types can each have an identically named method on the same line.
+        let mut unique = BTreeMap::new();
+        if marks.iter().any(|m| m.kind == Kind::Sleep) {
+            for site in &files[file].symbols {
+                unique
+                    .entry((&site.name, site.line))
+                    .and_modify(|v| *v = false)
+                    .or_insert(true);
+            }
+        }
         for mark in marks {
             let call = &files[file].calls[mark.call];
             let pass = match mark.kind {
                 Kind::Io => Pass::Efficiency,
-                Kind::Sleep => Pass::Apple,
+                Kind::Sleep if unique.get(&(&mark.owner, mark.definition)) == Some(&true) => {
+                    Pass::Apple
+                }
                 Kind::Forward if call.target.is_some() && call.name != mark.owner => {
                     Pass::Simplification
                 }
@@ -212,7 +225,16 @@ pub fn analyze(
                 next.line
             };
             let (rule, category, title, proof, impact) = pass.description();
-            let key = fingerprint([rule, file, &mark.owner, &target.file, &call.name]);
+            let symbol = match &call.swift_receiver {
+                Some(receiver) => format!("{receiver}.{}", call.name),
+                None => call.name.clone(),
+            };
+            let promotable = Config::valid_route_guard(&call.name)
+                && call
+                    .swift_receiver
+                    .as_deref()
+                    .is_none_or(Config::valid_route_guard);
+            let key = fingerprint([rule, file, &mark.owner, &target.file, &symbol]);
             let key = if pass == Pass::Security {
                 fingerprint([
                     key.as_str(),
@@ -244,7 +266,7 @@ pub fn analyze(
                     },
                     Citation {
                         file: target.file.clone(),
-                        symbol: call.name.clone(),
+                        symbol,
                         line,
                         definition_line: target.line,
                     },
@@ -268,7 +290,7 @@ pub fn analyze(
                     impact,
                     patch: None,
                     dependency: None,
-                    promotable_to_rule: Some(Config::valid_route_guard(&call.name)),
+                    promotable_to_rule: Some(promotable),
                 },
             });
         }

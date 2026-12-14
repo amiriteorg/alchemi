@@ -2,6 +2,11 @@
 
 ## 0.1.0 (unreleased)
 
+- Link Swift calls such as `Size.area()` to static methods and simple
+  extensions. Trace tests, inspect main actor calls and preview a local
+  rule for the qualified name. Existing bare-call rules keep their scope.
+  Refresh Swift index rows once when upgrading.
+
 - Trace Swift calls across directories in explicit XcodeGen unit-test targets.
   The index refreshes older Swift rows and marks eligible top-level declarations
   with `swiftModule`. Test paths remain static candidates.

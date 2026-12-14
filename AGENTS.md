@@ -53,6 +53,10 @@ MIT OR Apache-2.0. Reviewers, work tracker, supported platform matrix and privac
   Run `cargo test --locked -p alchemi-cli --test swift_build`, `make check-macos-vm` with
   the trusted test binary and `make check-swift-build` on a provisioned Mac. Keep project
   builds in the disposable VM. Never send compiler prose or declaration names to the host.
+- [ADR 0090](docs/decisions/0090-swift-static-methods.md) covers Swift
+  static calls. Run the 0089 and 0052 suites and the adapter `swift_static`
+  test. Keep bare and qualified rule matches distinct and require unique
+  method citations. Only type-check the synthetic fixture on the host.
 - [ADR 0089](docs/decisions/0089-xcodegen-test-links.md) covers XcodeGen
   unit-test membership. Run the 0086 suites and the graph XcodeGen tests.
   Keep manifests out of execution snapshots and refresh old Swift cache rows.

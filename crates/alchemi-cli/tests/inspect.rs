@@ -350,3 +350,40 @@ fn xcodegen_apple_review_needs_the_target_source() {
     assert_eq!(finding["pass"], "apple");
     assert_eq!(finding["citations"][1]["file"], "Lib/Worker.swift");
 }
+
+#[test]
+fn swift_static_main_actor_evidence_is_bound_to_the_exact_method() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let worker = root.join("Worker.swift");
+    let hot = "enum Slow { static func work() { Thread.sleep(forTimeInterval: 0.1) } }";
+    let cold = "enum Quick { static func work() {} }";
+    fs::write(&worker, format!("{cold}\n{hot}")).unwrap();
+    fs::write(
+        root.join("View.swift"),
+        "@MainActor\nfunc update() {\n Quick.work()\n Slow.work()\n}",
+    )
+    .unwrap();
+    let report = run(root, &["inspect"], 1);
+    let issues = report["findings"].as_array().unwrap();
+    assert_eq!(issues.len(), 1);
+    assert_eq!(issues[0]["location"]["startLine"], 4);
+    assert_eq!(
+        issues[0]["citations"][1],
+        json!({"file":"Worker.swift","symbol":"Slow.work","definitionLine":2,"line":2})
+    );
+    fs::write(
+        &worker,
+        format!("{cold}\n{hot}\nextension Slow {{ static func work(_ i: Int) {{}} }}"),
+    )
+    .unwrap();
+    run(root, &["inspect"], 0);
+    // Name and line alone cannot distinguish the two method bodies here.
+    fs::write(&worker, format!("{cold}; {hot}")).unwrap();
+    fs::write(
+        root.join("View.swift"),
+        "@MainActor\nfunc update() { Quick.work() }",
+    )
+    .unwrap();
+    run(root, &["inspect"], 0);
+}

@@ -691,3 +691,58 @@ fn xcodegen_relinks_cached_calls_and_upgrades_legacy_swift_rows() {
     assert_eq!(gone["impact"]["tests"], json!([]));
     assert_eq!(gone["snapshotId"], initial["snapshotId"]);
 }
+
+#[test]
+fn swift_static_cached_receivers_relink_after_type_and_method_changes() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let cache = tempdir().unwrap();
+    let test = "ServiceTests.swift";
+    let file = "Service.swift";
+    let source = "func testService() { Service.load() }";
+    fs::write(root.join(test), source).unwrap();
+    fs::write(root.join(file), "enum Service {\n static func load() {}\n}").unwrap();
+    let index = || run(root, cache.path(), &["--focus", file], true);
+    let linked = index();
+    assert_eq!(linked["impact"]["tests"], json!([test]));
+    let call = &linked["files"][test]["calls"][0];
+    assert_eq!(call["swiftReceiver"], "Service");
+    assert_eq!(call["direct"], false);
+    assert_eq!(call["target"], json!({"file":file,"line":2}));
+    let conn = Connection::open(db(cache.path())).unwrap();
+    let digest = format!(
+        "swift-scope-v1:{}",
+        alchemi_core::source_sha256(source.as_bytes())
+    );
+    let mut stale = linked["files"][test].clone();
+    let old = stale["calls"][0].as_object_mut().unwrap();
+    old.remove("swiftReceiver");
+    old.remove("target");
+    let facts = stale.to_string();
+    let checksum = alchemi_core::fingerprint([test, &digest, &facts]);
+    conn.execute(
+        "UPDATE files SET digest=?1,facts=?2,checksum=?3 WHERE path=?4",
+        rusqlite::params![digest, facts, checksum, test],
+    )
+    .unwrap();
+    drop(conn);
+    let upgraded = index();
+    assert_eq!(upgraded["parsed"], 1);
+    assert_eq!(upgraded["files"], linked["files"]);
+    assert_eq!(upgraded["snapshotId"], linked["snapshotId"]);
+    assert_eq!(index()["parsed"], 0);
+    for declaration in [
+        "enum Service {}",
+        "extension Service { static func load(_ x: Int) {} }",
+    ] {
+        let conflicting = root.join("Other.swift");
+        fs::write(&conflicting, declaration).unwrap();
+        let ambiguous = index();
+        assert_eq!(ambiguous["parsed"], 1);
+        assert_eq!(ambiguous["impact"]["tests"], json!([]));
+        fs::remove_file(conflicting).unwrap();
+        let restored = index();
+        assert_eq!(restored["parsed"], 0);
+        assert_eq!(restored["files"], linked["files"]);
+    }
+}

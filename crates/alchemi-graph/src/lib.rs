@@ -23,7 +23,25 @@ pub struct Facts {
 }
 
 #[derive(Serialize, Deserialize)]
+pub struct SwiftMethod {
+    pub owner: String,
+    pub visible: bool,
+}
+
+#[derive(Serialize, Deserialize)]
 pub struct Site {
+    #[serde(
+        default,
+        rename = "swiftType",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub swift_type: bool,
+    #[serde(
+        default,
+        rename = "swiftMethod",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub swift_method: Option<SwiftMethod>,
     #[serde(
         default,
         rename = "swiftModule",
@@ -44,6 +62,12 @@ pub struct Import {
 
 #[derive(Serialize, Deserialize)]
 pub struct Call {
+    #[serde(
+        default,
+        rename = "swiftReceiver",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub swift_receiver: Option<String>,
     pub name: String,
     pub line: usize,
     pub direct: bool,
@@ -91,6 +115,48 @@ fn directory(path: &str) -> &str {
     path.rsplit_once('/').map_or("", |p| p.0)
 }
 
+type Symbols = BTreeMap<String, Option<Target>>;
+
+#[derive(Default)]
+struct Names {
+    symbols: Symbols,
+    types: BTreeSet<String>,
+    methods: BTreeMap<String, Symbols>,
+}
+
+impl Names {
+    fn insert(&mut self, file: &str, site: &Site, module: bool) {
+        let target = || Target {
+            file: file.to_owned(),
+            line: site.line,
+        };
+        self.symbols
+            .entry(site.name.clone())
+            .and_modify(|v| *v = None)
+            .or_insert_with(|| (!module || site.swift_module).then(target));
+        if site.swift_type && site.swift_module {
+            self.types.insert(site.name.clone());
+        }
+        if let Some(method) = &site.swift_method {
+            self.methods
+                .entry(method.owner.clone())
+                .or_default()
+                .entry(site.name.clone())
+                .and_modify(|v| *v = None)
+                .or_insert_with(|| method.visible.then(target));
+        }
+    }
+
+    fn method(&self, receiver: &str, name: &str) -> Option<Target> {
+        // Require a unique local type even for methods introduced by an extension.
+        if !self.types.contains(receiver) {
+            return None;
+        }
+        self.symbols.get(receiver)?.as_ref()?;
+        self.methods.get(receiver)?.get(name)?.clone()
+    }
+}
+
 // Resolve again against *all* current paths even when the importing file was reused.
 // A target is a candidate only. Do not select among overloaded or ambiguous definitions.
 pub fn link(files: &mut Files) -> Result<(), &'static str> {
@@ -103,7 +169,6 @@ pub fn link_with_build(files: &mut Files, build: &build::Build) -> Result<(), &'
         .filter(|p| !build::metadata(p))
         .cloned()
         .collect();
-    type Names = BTreeMap<String, Option<Target>>;
     let mut defs = BTreeMap::<String, Names>::new();
     let mut targets = BTreeMap::<usize, Names>::new();
     let mut swift_bytes = 64 * 1024 * 1024usize;
@@ -116,31 +181,18 @@ pub fn link_with_build(files: &mut Files, build: &build::Build) -> Result<(), &'
         };
         for site in &facts.symbols {
             for owner in owners {
+                let extra = site
+                    .swift_method
+                    .as_ref()
+                    .map_or(0, |m| m.owner.len() + file.len() + site.name.len() + 128);
                 swift_bytes = swift_bytes
-                    .checked_sub(file.len() + site.name.len() + 128)
+                    .checked_sub(file.len() + site.name.len() + extra + 128)
                     .ok_or("too many XcodeGen symbol candidates")?;
-                targets
-                    .entry(*owner)
-                    .or_default()
-                    .entry(site.name.clone())
-                    .and_modify(|v| *v = None)
-                    .or_insert_with(|| {
-                        site.swift_module.then(|| Target {
-                            file: file.clone(),
-                            line: site.line,
-                        })
-                    });
+                targets.entry(*owner).or_default().insert(file, site, true);
             }
             defs.entry(scope.to_owned())
                 .or_default()
-                .entry(site.name.clone())
-                .and_modify(|v| *v = None)
-                .or_insert_with(|| {
-                    Some(Target {
-                        file: file.clone(),
-                        line: site.line,
-                    })
-                });
+                .insert(file, site, false);
         }
     }
     let mut budget = 5_000_000usize;
@@ -161,26 +213,34 @@ pub fn link_with_build(files: &mut Files, build: &build::Build) -> Result<(), &'
             .filter_map(|i| i.target.as_ref())
             .collect();
         let owners = build.swift.owners(file);
+        let scope = if swift && owners.is_empty() {
+            directory(file)
+        } else {
+            file.as_str()
+        };
+        let local = defs.get(scope);
+        let unit = match owners {
+            [] => local,
+            [owner] => targets.get(owner),
+            _ => None,
+        };
         for call in &mut facts.calls {
             call.target = None;
             if !call.direct {
+                if swift && let Some(receiver) = &call.swift_receiver {
+                    call.target = unit.and_then(|names| names.method(receiver, &call.name));
+                }
                 continue;
             }
-            let scope = if swift && owners.is_empty() {
-                directory(file)
-            } else {
-                file.as_str()
-            };
-            if let Some(local) = defs.get(scope).and_then(|names| names.get(&call.name)) {
-                call.target = local.clone();
+            if let Some(found) = local.and_then(|names| names.symbols.get(&call.name)) {
+                call.target = found.clone();
                 continue;
             }
             // A shared source may be called in several bundles, but cannot
             // bridge their distinct sets of definitions in a single graph.
-            if let [owner] = owners {
-                call.target = targets
-                    .get(owner)
-                    .and_then(|names| names.get(&call.name))
+            if !owners.is_empty() {
+                call.target = unit
+                    .and_then(|names| names.symbols.get(&call.name))
                     .cloned()
                     .flatten();
                 continue;
@@ -188,9 +248,10 @@ pub fn link_with_build(files: &mut Files, build: &build::Build) -> Result<(), &'
             budget = budget
                 .checked_sub(modules.len())
                 .ok_or("too many candidate call edges")?;
-            let mut candidates = modules
-                .iter()
-                .filter_map(|module| defs.get(*module).and_then(|names| names.get(&call.name)));
+            let mut candidates = modules.iter().filter_map(|module| {
+                defs.get(*module)
+                    .and_then(|names| names.symbols.get(&call.name))
+            });
             if let Some(Some(target)) = candidates.next()
                 && candidates.next().is_none()
             {

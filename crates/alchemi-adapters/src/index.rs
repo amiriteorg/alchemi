@@ -1,4 +1,5 @@
 //! Extract named syntax sites only. No raw arguments, source bodies or route paths.
+mod swift;
 use super::{grammar, python, review, visit};
 use alchemi_graph::{Call, Facts, Import, Route, Site};
 use anyhow::{Context, Result, ensure};
@@ -47,23 +48,6 @@ pub(super) fn definition(n: Node, src: &str) -> Option<String> {
     identifier(n.child_by_field_name("name")?, src)
 }
 
-fn swift_module_site(node: Node, source: &str) -> bool {
-    matches!(node.kind(), "class_declaration" | "function_declaration")
-        && node
-            .parent()
-            .is_some_and(|parent| parent.kind() == "source_file")
-        && node
-            .child_by_field_name("declaration_kind")
-            .is_none_or(|k| k.kind() != "extension")
-        && !node.named_children(&mut node.walk()).any(|child| {
-            child.kind() == "modifiers"
-                && child.named_children(&mut child.walk()).any(|m| {
-                    m.kind() == "visibility_modifier"
-                        && matches!(&source[m.byte_range()], "private" | "fileprivate")
-                })
-        })
-}
-
 fn caller(mut n: Node, src: &str) -> Option<String> {
     for _ in 0..64 {
         n = n.parent()?;
@@ -107,7 +91,13 @@ fn route(n: Node, callee: Node, method: &str, src: &str) -> Option<Route> {
     })
 }
 
-fn call(n: Node, swift: bool, src: &str, out: &mut Facts) -> Option<()> {
+fn call(
+    n: Node,
+    swift: bool,
+    src: &str,
+    out: &mut Facts,
+    shadows: &std::collections::BTreeSet<&str>,
+) -> Option<()> {
     let callee = if swift {
         n.named_child(0)?
     } else {
@@ -140,6 +130,11 @@ fn call(n: Node, swift: bool, src: &str, out: &mut Facts) -> Option<()> {
         name,
         line: n.start_position().row + 1,
         direct,
+        swift_receiver: if swift {
+            swift::receiver(callee, src, shadows)
+        } else {
+            None
+        },
         caller: caller(n, src),
         target: None,
     });
@@ -178,6 +173,11 @@ impl Indexer {
         let tree = super::parse_source(&mut self.0, file, source)?;
         let python = file.ends_with(".py");
         let swift = file.ends_with(".swift");
+        let shadows = if swift {
+            swift::shadows(tree.root_node(), source)
+        } else {
+            Default::default()
+        };
         let mut out = Facts::default();
         let mut remaining = 2 * 1024 * 1024;
         let mut search = None;
@@ -201,12 +201,18 @@ impl Indexer {
                 out.symbols.push(Site {
                     name,
                     line,
-                    swift_module: swift && swift_module_site(node, source),
+                    swift_module: swift && swift::module_site(node, source),
+                    swift_type: swift && node.kind() == "class_declaration",
+                    swift_method: if swift {
+                        swift::method(node, source)
+                    } else {
+                        None
+                    },
                 });
             }
             if matches!(node.kind(), "call" | "call_expression") {
                 let routes = out.routes.len();
-                if call(node, swift, source, &mut out).is_some() {
+                if call(node, swift, source, &mut out, &shadows).is_some() {
                     observe(node, &mut out, routes);
                 }
             }

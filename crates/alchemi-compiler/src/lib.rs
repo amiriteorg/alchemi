@@ -33,6 +33,7 @@ enum Shape {
     LoopCall,
     ForwardArgument,
     MainActorCall,
+    MainActorStaticCall,
     MissingGuard,
 }
 
@@ -78,7 +79,16 @@ impl Pattern {
         use Language::*;
         use Shape::*;
         let s = &self.symbol;
-        ensure!(Config::valid_route_guard(s), "unsupported symbol");
+        let valid = if self.shape == MainActorStaticCall {
+            s.split_once('.').is_some_and(|(owner, method)| {
+                owner.starts_with(char::is_uppercase)
+                    && Config::valid_route_guard(owner)
+                    && Config::valid_route_guard(method)
+            })
+        } else {
+            Config::valid_route_guard(s)
+        };
+        ensure!(valid, "unsupported symbol");
         ensure!(
             self.guard.is_some() == (self.shape == MissingGuard),
             "unexpected guard"
@@ -100,7 +110,7 @@ impl Pattern {
                 format!("def demo(x):\n    return {s}(x)\n"),
                 format!("def demo(x):\n    return {s}(x + 1)\n"),
             ),
-            (Swift, MainActorCall) => (
+            (Swift, MainActorCall | MainActorStaticCall) => (
                 format!("@MainActor\nfunc demo() {{ {s}() }}\n"),
                 format!("func demo() {{ {s}() }}\n"),
             ),
@@ -152,6 +162,9 @@ pub fn compile(
     let shape = match finding.rule_id.as_str() {
         "alchemi.graph.loop-io" => Shape::LoopCall,
         "alchemi.graph.forwarding-chain" => Shape::ForwardArgument,
+        "alchemi.graph.main-actor-sleep" if first.symbol.contains('.') => {
+            Shape::MainActorStaticCall
+        }
         "alchemi.graph.main-actor-sleep" => Shape::MainActorCall,
         "alchemi.graph.route-guard" => Shape::MissingGuard,
         _ => bail!("unsupported finding"),
@@ -277,6 +290,7 @@ impl Matcher {
         let mut counts = BTreeMap::new();
         let mut out = vec![];
         for m in marks {
+            let call = &facts.calls[m.call];
             let (shape, category, title, impact) = match m.kind {
                 Kind::Loop => (
                     Shape::LoopCall,
@@ -291,7 +305,11 @@ impl Matcher {
                     "Check API compatibility before removing a layer.",
                 ),
                 Kind::MainActor => (
-                    Shape::MainActorCall,
+                    if call.swift_receiver.is_some() {
+                        Shape::MainActorStaticCall
+                    } else {
+                        Shape::MainActorCall
+                    },
                     Category::Concurrency,
                     "Review a main actor call",
                     "Check the helper for blocking work on the main actor.",
@@ -304,12 +322,14 @@ impl Matcher {
                 ),
                 _ => continue,
             };
-            let call = &facts.calls[m.call];
-            let Some(rule) = self
-                .rules
-                .get(&(lang, shape))
-                .and_then(|r| r.get(&call.name))
-            else {
+            let qualified;
+            let symbol = if let Some(owner) = &call.swift_receiver {
+                qualified = format!("{owner}.{}", call.name);
+                &qualified
+            } else {
+                &call.name
+            };
+            let Some(rule) = self.rules.get(&(lang, shape)).and_then(|r| r.get(symbol)) else {
                 continue;
             };
             let key = fingerprint([rule, file, &m.owner]);

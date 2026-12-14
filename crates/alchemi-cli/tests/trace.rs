@@ -420,3 +420,18 @@ fn xcodegen_rejects_ambiguous_nonlocal_and_nonmodule_sites() {
     fs::write(root.join("Lib/Second.swift"), "func sum() {}").unwrap();
     check(0);
 }
+
+#[test]
+fn swift_static_calls_keep_the_receiver_and_exact_source() {
+    let root = fixture("swift-static");
+    let file = "Specs/GeometryTests.swift";
+    let focus = "Math/Size.swift";
+    let result = trace(&root, focus, &["--test", file], true);
+    assert_eq!(
+        result["tests"],
+        json!([{"test":file,"steps":[
+            {"file":file,"line":5,"kind":"swiftCall","target":focus}
+        ]}])
+    );
+    assert_eq!(trace(&root, "Math/Radius.swift", &[], true)["total"], 0);
+}
