@@ -69,6 +69,12 @@ pub struct Spec<T> {
         skip_serializing_if = "Option::is_none"
     )]
     pub node_tests: Option<NodeTests>,
+    #[serde(
+        default,
+        rename = "nodeImports",
+        skip_serializing_if = "std::collections::BTreeMap::is_empty"
+    )]
+    pub node_imports: std::collections::BTreeMap<String, String>,
     pub requirements: Vec<Requirement<T>>,
     #[serde(default)]
     pub budgets: Budgets,

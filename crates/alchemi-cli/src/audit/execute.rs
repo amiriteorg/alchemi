@@ -3,7 +3,7 @@ use crate::sandbox::Runner;
 use alchemi_core::audit::{
     Case, Check, Claim, ErrorCheck, ErrorClass, InputCheck, Observation, Runtime, Status,
 };
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -82,12 +82,61 @@ pub(super) fn matches_value(a: &Value, b: &Value) -> bool {
     }
 }
 
-pub(super) fn observe(
+// Function calls share the same bindings across audits, comparisons and probes.
+// The receipt distinguishes a supporting guest from one that ignored the map.
+pub(super) struct Call {
     runtime: Runtime,
+    data: String,
+    receipt: Option<String>,
+}
+
+impl Call {
+    pub(super) fn new(spec: &Contract, mut request: Value) -> Result<Self> {
+        let receipt = if spec.node_imports.is_empty() {
+            None
+        } else {
+            ensure!(
+                spec.node_imports
+                    .values()
+                    .all(|path| request["files"].get(path).is_some_and(Value::is_string)),
+                "nodeImports target absent from source snapshot"
+            );
+            request["nodeImports"] = json!(spec.node_imports);
+            let digest = alchemi_core::strengthen::digest(&request["nodeImports"].to_string());
+            Some(format!("node-imports/v1:{digest}\n"))
+        };
+        Ok(Self {
+            runtime: spec.runtime,
+            data: request.to_string(),
+            receipt,
+        })
+    }
+
+    pub(super) fn run(&self, runner: &Runner) -> Result<Option<Vec<u8>>> {
+        runner
+            .example(self.runtime, &self.data)?
+            .map(|bytes| self.decode(bytes))
+            .transpose()
+    }
+
+    fn decode(&self, bytes: Vec<u8>) -> Result<Vec<u8>> {
+        match &self.receipt {
+            None => Ok(bytes),
+            Some(prefix) => bytes
+                .strip_prefix(prefix.as_bytes())
+                .map(<[u8]>::to_vec)
+                .context("missing Node import receipt"),
+        }
+    }
+}
+
+pub(super) fn observe(
+    spec: &Contract,
     case: &Case<Value>,
     files: &BTreeMap<&str, &str>,
     runner: Option<&Runner>,
 ) -> Observation {
+    let runtime = spec.runtime;
     let mut result = Observation {
         error_check: case.expect_error.map(|expected| ErrorCheck {
             expected,
@@ -119,7 +168,11 @@ pub(super) fn observe(
     let samples = if case.max_median_ms.is_some() { 5 } else { 1 };
     let request = json!({"files":files,"module":case.module,"export":case.export,"args":case.args,"samples":samples,"checkInputs":case.preserve_args});
     let unavailable = "No valid evidence. Check the image, socket, time limit and result size.";
-    let mut reply = match runner.example(runtime, &request.to_string()) {
+    let Ok(call) = Call::new(spec, request) else {
+        result.evidence = "A nodeImports target is absent from the source snapshot. Check paths and ignore rules.".into();
+        return result;
+    };
+    let mut reply = match call.run(runner) {
         Ok(Some(bytes)) => serde_json::from_slice::<Reply>(&bytes).ok(),
         Ok(None) => {
             result.status = Status::Failed;
@@ -230,7 +283,7 @@ pub(super) fn observe(
             "Median {median:.3} ms exceeds {limit} ms. Profile this call with the same input."
         );
     } else if let Some(config) = &case.scaling {
-        let scale = super::scaling::measure(runtime, case, config, files, runner);
+        let scale = super::scaling::measure(spec, case, config, files, runner);
         result.status = scale.status;
         result.output_mismatch = !scale.mismatch_sizes.is_empty();
         result.evidence = scale.evidence();
@@ -386,7 +439,7 @@ pub fn run(
             .iter()
             .enumerate()
             .map(|(i, case)| {
-                let mut obs = observe(spec.runtime, case, &files, runner);
+                let mut obs = observe(spec, case, &files, runner);
                 if let Some(cell) = req.table.as_ref().and_then(|t| t.coverage.cell(i + 1))
                     && obs.output_mismatch
                 {
@@ -444,6 +497,31 @@ pub fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn node_imports_require_the_guest_to_acknowledge_the_exact_mapping() {
+        let mut spec: Contract = serde_json::from_value(json!({
+            "version":1,"requirements":[], "nodeImports":{"@shop/math":"math.js"}
+        }))
+        .unwrap();
+        let data = json!({"files":{"math.js":"","alt.js":""}});
+        let call = Call::new(&spec, data.clone()).unwrap();
+        assert!(call.decode(b"{}".to_vec()).is_err());
+        let reply = format!("{}{{}}", call.receipt.as_ref().unwrap()).into_bytes();
+        assert_eq!(call.decode(reply.clone()).unwrap(), b"{}");
+        spec.node_imports
+            .insert("@shop/math".into(), "alt.js".into());
+        assert!(
+            Call::new(&spec, data.clone())
+                .unwrap()
+                .decode(reply)
+                .is_err()
+        );
+        spec.node_imports.clear();
+        let ordinary = Call::new(&spec, data.clone()).unwrap();
+        assert_eq!(ordinary.data, data.to_string());
+        assert_eq!(ordinary.decode(b"{}".to_vec()).unwrap(), b"{}");
+    }
 
     #[test]
     fn checked_replies_require_a_complete_ordered_set_of_mutable_positions() {

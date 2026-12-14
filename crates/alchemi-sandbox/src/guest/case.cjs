@@ -8,13 +8,29 @@ for (const [file, text] of Object.entries(files)) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, text, { flag: "wx" });
 }
+const imports = request.nodeImports;
+if (imports && (typeof require("node:module").registerHooks !== "function" ||
+    !Object.values(imports).every(file => Object.hasOwn(files, file)))) process.exit(125);
+
 async function invoke() {
   const fs = require("node:fs");
   const { pathToFileURL } = require("node:url");
   const { isDeepStrictEqual } = require("node:util");
-  const { module: file, export: key, args, samples, batches, order, checkInputs } = JSON.parse(fs.readFileSync(0, "utf8"));
+  const { module: file, export: key, args, samples, batches, order, checkInputs, nodeImports } = JSON.parse(fs.readFileSync(0, "utf8"));
   const { isNativeError } = require("node:util").types;
   const classes = new Map([[RangeError.prototype, "RangeError"], [TypeError.prototype, "TypeError"]]);
+  if (nodeImports) {
+    const { registerHooks } = require("node:module");
+    registerHooks({
+      resolve(specifier, context, nextResolve) {
+        if (context.parentURL?.startsWith("file:///work/") && Object.hasOwn(nodeImports, specifier)) {
+          // Both require() and import accept absolute filesystem paths.
+          return nextResolve("/work/" + nodeImports[specifier], context);
+        }
+        return nextResolve(specifier, context);
+      }
+    });
+  }
   const mod = await import(pathToFileURL(file));
   const fn = Object.hasOwn(mod, key) ? mod[key] : mod.default?.[key];
   if (typeof fn !== "function" || /^class\b/.test(Function.prototype.toString.call(fn))) throw Error();
@@ -53,4 +69,8 @@ const child = spawnSync(process.execPath, ["-e", "(" + invoke.toString() + ")().
 });
 if (child.error) process.exit(125);
 if (child.status !== 0) process.exit(20);
+if (imports) {
+  const digest = require("node:crypto").createHash("sha256").update(JSON.stringify(imports)).digest("hex");
+  fs.writeFileSync(1, "node-imports/v1:" + digest + "\n");
+}
 fs.writeFileSync(1, child.output[3]);

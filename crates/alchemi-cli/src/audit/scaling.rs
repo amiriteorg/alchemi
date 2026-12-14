@@ -1,8 +1,11 @@
 //! Generate bounded workloads locally. The containers get arguments and order only.
-use super::execute::{Reply, matches_value};
+use super::{
+    execute::{Call, Reply, matches_value},
+    spec::Contract,
+};
 use crate::sandbox::Runner;
 use alchemi_core::{
-    audit::{Case, Runtime, Status},
+    audit::{Case, Status},
     scaling::{Input, LEVELS, Measurement, RUNS, Reason, Run, SAMPLES, Scaling, WARMUPS},
 };
 use anyhow::{Result, ensure};
@@ -84,20 +87,20 @@ fn schedule(reverse: bool) -> Vec<usize> {
 }
 
 pub(super) fn measure(
-    runtime: Runtime,
+    spec: &Contract,
     case: &Case<Value>,
     config: &Scaling<Value>,
     files: &BTreeMap<&str, &str>,
     runner: &Runner,
 ) -> Measurement {
-    let [result] = measure_sides(runtime, case, config, [files], runner);
+    let [result] = measure_sides(spec, case, config, [files], runner);
     result
 }
 
 // Reverse project order as well as workload order on the second pass.
 // Each request contains files from just one side of the comparison.
 pub(super) fn measure_sides<const N: usize>(
-    runtime: Runtime,
+    spec: &Contract,
     case: &Case<Value>,
     config: &Scaling<Value>,
     sides: [&BTreeMap<&str, &str>; N],
@@ -116,7 +119,7 @@ pub(super) fn measure_sides<const N: usize>(
             let files = sides[index];
             let request = json!({"files":files,"module":case.module,"export":case.export,
             "checkInputs":case.preserve_args,"batches":inputs,"order":order,"samples":order.len()});
-            let reply = match runner.example(runtime, &request.to_string()) {
+            let reply = match Call::new(spec, request).and_then(|call| call.run(runner)) {
                 Ok(Some(bytes)) => serde_json::from_slice::<Reply>(&bytes).ok(),
                 Ok(None) => {
                     result.reason = Reason::CallFailed;

@@ -2,6 +2,10 @@
 
 ## 0.1.0 (unreleased)
 
+- External Node function contracts can map scoped package names to staged
+  source files with `nodeImports`. The mapping works without installing
+  packages or copying workspace metadata into acceptance checks.
+
 - Compare a candidate with its reviewed baseline using `--compare-cases`
   during Python test replay. Autopilot and MCP can show recovered,
   newly failing and persistent failures even when the totals stay equal.
