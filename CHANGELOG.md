@@ -2,6 +2,11 @@
 
 ## 0.1.0 (unreleased)
 
+- Add `--py-challenges` to an approved Python batch to send missed
+  assertions to project agents. The private inbox shows the affected
+  implementation line, example positions and a suggested test. A changed
+  commit requires a fresh approval before another challenge.
+
 - `alchemi test-challenge` checks whether a passing Python test selection
   catches a wrong answer on an independent contract example. Each trial
   identifies the implementation line and affected examples without

@@ -2404,3 +2404,150 @@ test("selected Python triage distinguishes exchanged failures and withholds unsa
     assert.equal(bad.tests.behavior,"passed");
   }
 });
+
+test("batch challenges require an explicit operator target and execution flag",async t=>{
+  const f=batchFixture(t);
+  const {batch}=await import("./autopilot-batch.mjs");
+  const project=f.projects[0],args=()=>[...f.flags(),"--py-suites","--py-challenges"];
+  let network=0;
+  const never=()=>{ network++; throw Error("unexpected request"); };
+  project.challenge={at:"price.py:2",limit:1};
+  await assert.rejects(batch(args(),never),/plan/i);
+  project.selection={report:join(f.parent,"suite.json"),sha256:"c".repeat(64),image:"sha256:"+"c".repeat(64)};
+  await assert.rejects(batch([...f.flags(),"--py-suites"],never),/plan/i);
+  await assert.rejects(batch([...args(),"--py-challenges"],never),/plan/i);
+  for (const bad of [{limit:0},{limit:7},{limit:true},{at:"../price.py:2"},{at:"price.py:0"},
+    {at:"test.js:4"},{command:"test"},{image:"latest"}]) {
+    project.challenge={limit:1,at:"price.py:2",...bad};
+    await assert.rejects(batch(args(),never),/plan/i);
+  }
+  delete project.challenge;
+  await assert.rejects(batch(args(),never),/plan/i);
+  assert.equal(network,0);
+  f.commit(1);
+  project.challenge={limit:1};
+  project.sha256="0".repeat(64);
+  const result=await f.run(undefined,undefined,args());
+  assert.equal(result.exitCode,2);
+  assert.deepEqual(result.repositories[0].challenge,{status:"unverified"});
+  assert(!existsSync(join(f.latest,"challenges/store.json")));
+});
+
+test("private challenge receipts distinguish missed answers, detected changes and stale approvals",
+  {skip:process.env.ALCHEMI_ORG_RUNTIME!=="1" || !process.env.ALCHEMI_PYTHON_IMAGE},async t=>{
+    const f=batchFixture(t);
+    f.commit(1);
+    const dir=join(f.parent,"1"), image=process.env.ALCHEMI_PYTHON_IMAGE;
+    const read=handoffCheckout(f,1,"store");
+    const test="test_price.py",project=f.projects[0];
+    const contract=join(f.parent,"contract.json"),report=join(f.parent,"approval.json");
+    const digest=bytes=>createHash("sha256").update(bytes).digest("hex");
+    const cli=(...args)=>execFileSync(resolve("target/release/alchemi"),args,{encoding:"utf8"});
+    f.change(1,"price.py","def free(x):\n    return x >= 50\n");
+    const body=x=>"import unittest\nfrom price import free\nclass Test(unittest.TestCase):\n    def test_free(self): self.assertTrue(free("+x+"))\n";
+    f.change(1,test,body(51));
+    function examples(x) {
+      const spec=JSON.stringify({version:1,runtime:"python",requirements:[{id:"BOUNDARY",title:"Private threshold",
+        cases:[{module:"price.py",export:"free",args:[x],expect:true}]}]});
+      writeFileSync(contract,spec,{mode:0o600});
+      Object.assign(project,{contract,sha256:digest(spec),image,challenge:{at:"price.py:2",limit:1}});
+    }
+    function approve() {
+      const head=f.commits.get(1);
+      const plan=JSON.parse(cli("test-plan",dir,"--head",head,"--focus",test));
+      const bytes=cli("run-tests",dir,"--test",test,"--head",head,"--diagnose","--framework","unittest",
+        "--snapshot-id",plan.snapshotId,"--sandbox-image",image,"--docker-socket",process.env.ALCHEMI_DOCKER_SOCKET);
+      writeFileSync(report,bytes,{mode:0o600});
+      project.selection={report,image,sha256:digest(bytes)};
+    }
+    const run=(...options)=>f.run(undefined,undefined,[...f.flags(),"--handoffs","--py-suites","--py-challenges",...options]);
+    examples(50);
+    approve();
+    const missed=await run("--compare-cases");
+    assert.equal(missed.exitCode,1,JSON.stringify(missed));
+    assert.equal(missed.repositories[0].challenge.status,"gap");
+    const handoff=read();
+    assert.equal(handoff.status,3,handoff.stderr);
+    const [row]=JSON.parse(handoff.stdout).repositories;
+    assert.equal(row.selected.behavior,"passed");
+    assert.equal(row.tests.behavior,"passed");
+    assert.equal(row.action.reason,"test-gap");
+    assert.equal(row.challenge.gaps,1);
+    const [gap]=row.challenge.trials;
+    assert.equal(gap.file,"price.py");
+    assert.equal(gap.line,2);
+    assert.deepEqual(gap.witnesses,[{requirement:1,case:1}]);
+    assert.match(gap.suggestion,/boundary/);
+    assert.deepEqual(row,JSON.parse(f.inbox("--file-review","--py-suites").stdout).repositories[0]);
+    assert.doesNotMatch(handoff.stdout,/Private threshold|return x|approval.json|contract.json|assertTrue/);
+    const scoped=join(f.latest,"handoffs/1"),path=join(scoped,"challenges/store.json");
+    const text=spawnSync(resolve("tools/alchemi-inbox"),["--handoff",scoped],{cwd:dir,encoding:"utf8"});
+    assert.equal(text.status,3,text.stderr);
+    assert.match(text.stdout,/price\.py:2/);
+    assert.match(text.stdout,/requirement 1.*case 1/i);
+    assert.equal(statSync(path).mode&0o077,0);
+    const meta=join(scoped,"metadata/summary.json");
+    const result=json(path),summary=json(meta);
+    const invalid=()=>{
+      const bad=read();
+      assert.equal(bad.status,2,bad.stderr);
+      const [retained]=JSON.parse(bad.stdout).repositories;
+      assert(!retained.challenge);
+      assert.equal(retained.selected.behavior,"passed");
+      assert.equal(retained.tests.behavior,"passed");
+      assert.doesNotMatch(bad.stdout,/untrusted/);
+    };
+    writeFileSync(path,"{}");
+    invalid();
+    for (const edit of [
+      r=>r.report.headCommit="e".repeat(40),
+      r=>r.report.selectionId="a".repeat(64),
+      r=>r.report.image="sha256:"+"a".repeat(64),
+      r=>r.report.specSha256="a".repeat(64),
+      r=>r.report.reportSha256="b".repeat(64),
+      r=>r.report.summary.gaps=0,
+      r=>r.report.baseline.collected++,
+      r=>r.report.trials[0].witnesses=[],
+      r=>r.report.trials[0].witnesses[0].case=true,
+      r=>r.report.trials[0].file="../untrusted.py",
+      r=>r.report.trials[0].testAttemptsPerFile=1,
+      r=>r.report.trials[0].kind="untrusted",
+      r=>r.report.verifiedPatch=true,
+      r=>r.selectionSha256="f".repeat(64),
+    ]) {
+      const changed=structuredClone(result);
+      edit(changed);
+      const bytes=JSON.stringify(changed)+"\n";
+      summary.repositories[0].challenge.receiptSha256=digest(bytes);
+      writeFileSync(meta,JSON.stringify(summary));
+      writeFileSync(path,bytes);
+      invalid();
+    }
+    examples(51);
+    assert.equal((await run()).exitCode,2);
+    const incomplete=read();
+    assert.equal(incomplete.status,2);
+    assert.equal(JSON.parse(incomplete.stdout).repositories[0].challenge.unverified,1);
+    examples(50);
+    f.change(1,test,body(50));
+    assert.equal((await run()).exitCode,2);
+    assert(!existsSync(path));
+    const stale=JSON.parse(read().stdout).repositories[0];
+    assert(!stale.challenge);
+    assert(stale.warnings.includes("challenge-behind"));
+    approve();
+    const caught=await run();
+    assert.equal(caught.exitCode,0,JSON.stringify(caught));
+    const next=read();
+    assert.equal(next.status,0,next.stderr);
+    const [strong]=JSON.parse(next.stdout).repositories;
+    assert.equal(strong.challenge.detected,1);
+    assert.equal(strong.challenge.trials[0].id,gap.id);
+    assert.notEqual(strong.action?.reason,"test-gap");
+    examples(49);
+    assert.equal((await run()).exitCode,2);
+    const failed=JSON.parse(read().stdout).repositories[0];
+    assert.equal(failed.action.reason,"test-failure");
+    assert(!failed.challenge);
+    assert.equal(failed.selected.behavior,"passed");
+  });
