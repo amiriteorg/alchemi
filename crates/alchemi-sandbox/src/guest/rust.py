@@ -3,6 +3,7 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import stat
 import subprocess
 import sys
 import tomllib
@@ -98,10 +99,31 @@ def execute(exe, cwd, names):
     return results
 
 
+def marker_exists(path):
+    try:
+        mode = path.lstat().st_mode
+    except FileNotFoundError:
+        return False
+    require(stat.S_ISDIR(mode))
+    return True
+
+
+def return_markers(count):
+    require(type(count) is int and 1 <= count <= 128)
+    outcomes = []
+    for index in range(count):
+        early, body = (marker_exists(Path(f"/tmp/alchemi-{kind}-{index}"))
+                       for kind in ("return", "body"))
+        require(early != body)
+        outcomes.append(early)
+    return outcomes
+
+
 def main():
     stage = "buildUnavailable"
     try:
-        artifacts = build(json.load(sys.stdin))
+        request = json.load(sys.stdin)
+        artifacts = build(request)
         stage = "collectionUnavailable"
         require(artifacts)
         suites = {}
@@ -118,9 +140,12 @@ def main():
             outcomes.append([key, statuses])
             totals.extend(statuses.values())
         signature = hashlib.sha256(json.dumps(outcomes, sort_keys=True).encode()).hexdigest()
-        return dict(stage="complete", harnesses=len(artifacts), passed=totals.count("ok"),
-                    failed=totals.count("FAILED"), ignored=totals.count("ignored"),
-                    signature=signature)
+        result = dict(stage="complete", harnesses=len(artifacts), passed=totals.count("ok"),
+                      failed=totals.count("FAILED"), ignored=totals.count("ignored"),
+                      signature=signature)
+        if "returnProbe" in request:
+            result["returns"] = return_markers(request["returnProbe"])
+        return result
     except Exception:
         return dict(stage=stage)
 

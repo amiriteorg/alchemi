@@ -2,6 +2,10 @@
 
 ## 0.1.0 (unreleased)
 
+- `rust-test --probe-returns FILE` checks whether native Rust tests
+  reported success by exiting at their opening guard. Confirmed early
+  returns and incomplete probes leave behavior unverified.
+
 - `rust-test --package` supports a fixed `--large-build` budget for
   cold builds. Execution in this mode requires the matching snapshot ID.
   Standard plans, limits and reports stay unchanged.
