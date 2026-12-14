@@ -15,9 +15,25 @@ fn name(node: Node, source: &str) -> String {
     source[n.byte_range()].split_whitespace().collect()
 }
 
-pub(super) fn imports(node: Node, source: &str, out: &mut Vec<String>, remaining: &mut usize) {
+pub(super) fn imports(
+    node: Node,
+    source: &str,
+    out: &mut Vec<String>,
+    remaining: &mut usize,
+    search: &Option<(std::ops::Range<usize>, String)>,
+) {
+    let root = search
+        .as_ref()
+        .filter(|(span, _)| span.contains(&node.start_byte()));
     // Limit expansion of a shared module prefix across a long list of imported names.
     let mut push = |value: String| {
+        let value = if let Some((_, dir)) = root
+            && !value.starts_with('.')
+        {
+            format!("root:{dir}:{value}")
+        } else {
+            value
+        };
         if let Some(size) = remaining.checked_sub(value.len() + 1) {
             *remaining = size;
             out.push(value);
@@ -66,15 +82,18 @@ impl PythonSyntax {
     pub fn review(&mut self, file: &str, source: &str, max_lines: Option<usize>) -> Result<Review> {
         let mut review = Review::default();
         let mut remaining = 2 * 1024 * 1024;
+        let mut search = None;
         self.inspect(source, |node| {
             if node.kind() == "module" {
-                for (name, line) in file_imports(node, source, &mut remaining) {
+                let links = file_imports(node, source, &mut remaining);
+                search = links.search;
+                for (name, line) in links.files {
                     review.imports.push(name);
                     review.import_lines.push(line);
                 }
             }
             if matches!(node.kind(), "import_statement" | "import_from_statement") {
-                imports(node, source, &mut review.imports, &mut remaining);
+                imports(node, source, &mut review.imports, &mut remaining, &search);
                 review
                     .import_lines
                     .resize(review.imports.len(), node.start_position().row + 1);

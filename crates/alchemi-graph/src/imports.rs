@@ -184,13 +184,14 @@ impl Graph {
 
 // Resolve dotted imports against the snapshot only. Never invoke Python's import machinery.
 pub fn resolve_python(file: &str, import: &str, known: &BTreeSet<String>) -> Option<String> {
-    if let Some(path) = import.strip_prefix("file:") {
-        if path.starts_with('/') || !path.ends_with(".py") {
-            return None;
-        }
-        let target = relative(file, path)?;
-        return known.contains(&target).then_some(target);
-    }
+    crate::python::Projects::default().resolve(file, import, known)
+}
+
+pub(super) fn relative_python(
+    file: &str,
+    import: &str,
+    known: &BTreeSet<String>,
+) -> Option<String> {
     let levels = import.bytes().take_while(|&b| b == b'.').count();
     let mut parts = vec![];
     if levels > 0 {

@@ -815,6 +815,8 @@ mod snapshot_tests {
             "pkg/src/main.rs",
             "Cargo.toml",
             "pkg/Cargo.toml",
+            "pyproject.toml",
+            "pkg/pyproject.toml",
             "pkg/tsconfig.json",
             "pkg/package.json",
         ] {

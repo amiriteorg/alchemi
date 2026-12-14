@@ -9,7 +9,7 @@ type Sources = BTreeMap<String, String>;
 pub fn metadata(path: &str) -> bool {
     matches!(
         path.rsplit('/').next(),
-        Some("tsconfig.json" | "Cargo.toml" | "package.json")
+        Some("tsconfig.json" | "Cargo.toml" | "package.json" | "pyproject.toml")
     )
 }
 
@@ -252,6 +252,7 @@ struct Binary {
 
 #[derive(Default)]
 pub struct Build {
+    python: crate::python::Projects,
     workspace: crate::workspace::Workspace,
     outputs: BTreeMap<String, Option<String>>,
     cargo: BTreeMap<String, Cargo>,
@@ -280,6 +281,10 @@ impl Build {
                 continue;
             }
             let dir = prefix(path);
+            if path.ends_with("pyproject.toml") {
+                build.python.add(dir, text);
+                continue;
+            }
             if path.ends_with("Cargo.toml") {
                 let cargo: Cargo = toml::from_str(text).unwrap_or_default();
                 if cargo.bin.len() > 256
@@ -338,7 +343,7 @@ impl Build {
 
     pub fn resolve(&self, file: &str, name: &str, known: &BTreeSet<String>) -> Option<String> {
         if file.ends_with(".py") {
-            return imports::resolve_python(file, name, known);
+            return self.python.resolve(file, name, known);
         }
         if file.ends_with(".rs") {
             return self.rust(file, name, known);

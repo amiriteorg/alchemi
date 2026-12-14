@@ -1358,3 +1358,41 @@ fn workspace_links_require_local_dependencies_and_follow_manifest_changes() {
     assert_eq!(r["findings"][0]["rule"], "change.missing-module");
     assert_eq!(r["findings"][0]["file"], "apps/ui/sub.test.ts");
 }
+
+#[test]
+fn python_roots_reevaluate_each_snapshot_and_report_lost_packages() {
+    let dir = project(&[
+        (
+            "pyproject.toml",
+            include_str!("../../../fixtures/python-roots/pyproject.toml"),
+        ),
+        ("src/shop/rates.py", "def tax(): return 4\n"),
+        (
+            "tests/test_rates.py",
+            include_str!("../../../fixtures/python-roots/tests/test_rates.py"),
+        ),
+        ("bench/cart/items.py", "def count(): return 2\n"),
+        (
+            "bench/tests/test_items.py",
+            include_str!("../../../fixtures/python-roots/bench/tests/test_items.py"),
+        ),
+    ]);
+    let p = dir.path();
+    fs::write(p.join("bench/cart/items.py"), "def count(): return 3\n").unwrap();
+    let r = review(p, &[], 0);
+    assert_eq!(
+        r["impact"]["tests"],
+        serde_json::json!(["bench/tests/test_items.py"])
+    );
+    fs::write(p.join("pyproject.toml"), "").unwrap();
+    let r = review(p, &[], 1);
+    assert!(
+        r["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["rule"] == "change.missing-module"
+                && f["file"] == "tests/test_rates.py"
+                && f["line"] == 1)
+    );
+}

@@ -2,6 +2,10 @@
 
 ## 0.1.0 (unreleased)
 
+- Find Python tests through explicit Hatch wheel package directories and
+  literal module-level `sys.path.insert` calls. Refresh older Python index
+  entries on the next run. Static links leave behavior unverified.
+
 - Find a shortest static path from each candidate test to a source file
   with `alchemi trace-tests . --focus FILE` or `alchemi_trace_tests`
   over MCP. The CLI can also read a local commit with `--head REV`.
