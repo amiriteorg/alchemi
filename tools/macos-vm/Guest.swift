@@ -71,7 +71,9 @@ import Foundation
     case .python, .pythonAPI, .pythonTests:
       let name = stage == .python ? "case.py" : stage == .pythonAPI ? "api.py" : "suite.py"
       process.executableURL = URL(fileURLWithPath: "/opt/alchemi/bin/python3")
-      process.arguments = ["-I", "-B", "-c", try source(name)]
+      let program = try source(name).replacingOccurrences(
+        of: "# insert trusted imports.py", with: source("imports.py"))
+      process.arguments = ["-I", "-B", "-c", program]
     }
     let input = URL(fileURLWithPath: "/private/tmp/alchemi-input")
     try request.body.write(to: input, options: .withoutOverwriting)

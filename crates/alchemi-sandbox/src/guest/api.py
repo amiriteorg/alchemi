@@ -8,19 +8,14 @@ import subprocess
 import sys
 import time
 
-SERVICE = """
-import importlib
+SERVICE = r"""
+# insert trusted imports.py
 import os
-from pathlib import Path
-import sys
 from wsgiref.simple_server import make_server
 
 filename, key, ready = sys.argv[1:]
 sys.path.insert(0, "/work")
-target = Path(filename)
-module = importlib.import_module(".".join(target.with_suffix("").parts))
-if Path(module.__file__).resolve() != target.resolve():
-    sys.exit(125)
+module = load_project(Path(filename))
 app = getattr(module, key)
 if not callable(app):
     sys.exit(125)

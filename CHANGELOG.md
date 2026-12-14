@@ -2,6 +2,10 @@
 
 ## 0.1.0 (unreleased)
 
+- Run Python contracts, WSGI handlers and unittest files under names
+  such as `site`, `http` and `json` that can collide with interpreter
+  modules. Check the loaded file against the requested path.
+
 - Start agent sessions with `alchemi_next` to see up to five actions from
   the local comparison, Autopilot and scheduled checks. Each action includes
   a verification step. Stale briefs request a refresh.

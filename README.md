@@ -2218,7 +2218,14 @@ docker build -t alchemi-pytest:local - < tools/pytest.Dockerfile
 export ALCHEMI_PYTEST_IMAGE="$(docker image inspect --format '{{.Id}}' alchemi-pytest:local)"
 ```
 
-Only Python source files go to these containers. Use root-importable modules.
+Use paths relative to the project root for Python modules. A contract can
+target `site/models/planetary.py` even when Python has already loaded
+its own `site`. For a [name collision](docs/decisions/0105-python-module-collisions.md),
+function calls, WSGI handlers and unittest use a private package for the
+staged target. Use relative imports for siblings. Absolute imports keep
+their normal Python meaning. A different file cannot satisfy the check.
+
+Only Python source files go to these contract containers.
 Unittest looks for `test*.py` and `*_test.py`. Pytest uses its default discovery
 patterns with third-party plugin autoload disabled. Check the collected count.
 Empty, skipped and interrupted suites cannot pass. Reports include counts and
