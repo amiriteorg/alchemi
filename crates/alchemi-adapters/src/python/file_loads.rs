@@ -258,3 +258,7 @@ pub(crate) fn extract(root: Node, src: &str, remaining: &mut usize) -> Links {
 
 #[cfg(test)]
 mod tests;
+
+pub(super) fn explicit_directory(node: Node, source: &str) -> Option<String> {
+    path(node, source, &BTreeMap::new())
+}

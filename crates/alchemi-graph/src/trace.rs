@@ -10,6 +10,26 @@ pub fn candidate(file: &str) -> bool {
     imports::test_candidate(file) || file.ends_with("Tests.swift")
 }
 
+/// Keep subprocess hints outside Facts. The argument directory must supply
+/// the target itself, with no ambiguity from other known search roots.
+pub fn embedded_target(
+    build: &crate::build::Build,
+    known: &BTreeSet<String>,
+    test: &str,
+    directory: &str,
+    module: &str,
+) -> Option<String> {
+    let dir = imports::relative(test, directory)?;
+    let target = build.resolve(test, &format!("root:{directory}:{module}"), known)?;
+    let path = module.replace('.', "/");
+    let stem = if dir.is_empty() {
+        path
+    } else {
+        format!("{dir}/{path}")
+    };
+    matches!(target.strip_prefix(&stem), Some(".py" | "/__init__.py")).then_some(target)
+}
+
 fn edges(files: &Files, by_target: bool) -> BTreeMap<&str, Vec<Step<'_>>> {
     let mut edges = BTreeMap::<&str, Vec<Step<'_>>>::new();
     for (file, facts) in files {

@@ -38,6 +38,24 @@ pub struct Report<'a> {
     pub total: usize,
     pub truncated: bool,
     pub tests: Vec<TestPath<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub embedded_python: Option<EmbeddedPython<'a>>,
+}
+
+#[derive(Serialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(rename_all = "camelCase")]
+pub struct EmbeddedSite<'a> {
+    pub test: &'a str,
+    pub call_line: usize,
+    pub launch_line: usize,
+    pub import_line: usize,
+}
+
+#[derive(Serialize)]
+pub struct EmbeddedPython<'a> {
+    pub total: usize,
+    pub truncated: bool,
+    pub sites: Vec<EmbeddedSite<'a>>,
 }
 
 #[derive(Serialize)]

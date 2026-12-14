@@ -584,6 +584,8 @@ def file_review(options, hashes, row, brief, receipt):
             if task["rule"] == "testing.no-import" and counts["passed"]:
                 task["suggestion"] = "Direct examples passed. Check for external test harnesses and remaining gaps."
                 task["verify"] = "Exercise a distinct boundary or failure. Passing examples do not establish branch coverage."
+            if task["rule"] == "testing.no-import" and file.endswith(".py"):
+                task["suggestion"] += " Try alchemi_trace_tests with embeddedPython enabled to locate subprocess imports."
             if task["rule"] == "quality.empty-catch" and gap:
                 task["suggestion"] = "Check for an intended fallback and tests in external harnesses before editing."
                 task["verify"] = "Trigger the failure. Assert the fallback and confirm unexpected errors remain visible."
