@@ -1235,6 +1235,44 @@ This supports 1–128 direct opening `if` or `let … else` guards in native
 statement. It requires the standard library. The test process can affect
 the markers. Treat this as diagnostic evidence. See [ADR 0113](docs/decisions/0113-rust-returns.md).
 
+#### Give agents Rust results
+
+Save the original stdout of `rust-test` in a private file outside the
+checkout. This can be a plan or a completed run, including exit 1 or 2
+with a report. Review the commit, input list, image, minimum and any
+guard lines. Record the SHA-256 of those exact bytes. Keep the final
+newline. Add these arguments to the [MCP server](#use-with-a-coding-agent).
+
+```json
+["--rust-report", "/private/reports/shop-rust.json",
+ "--rust-report-sha256", "APPROVED_SHA256"]
+```
+
+Ask the agent to call `alchemi_rust_results`. It reconstructs the plan
+from the local Git commit and runs no tests. Read `behavior` and `reason`
+first. For example, a device test can count as a pass in `observed`
+while `probe.returnedEarly` points to a guard that skipped the assertions.
+The package stays unverified. See `nextStep` for what to check.
+
+When using [Autopilot](#bring-autopilot-into-an-agent-session), the
+matching fresh brief also gets a `rust` section in `alchemi_inbox` and
+a verdict in `alchemi_next`. A changed report or a different commit gives
+`rust-unavailable`. Scheduled contract results remain independent.
+
+To let the agent repeat that exact snapshot, explicitly add both options
+on a trusted worker prepared for isolated builds.
+
+```json
+["--rust-image", "sha256:APPROVED_IMAGE_ID",
+ "--rust-docker-socket", "/var/run/docker.sock"]
+```
+
+Pass `approvalSha256` and `snapshotId` from the read to
+`alchemi_recheck_rust`. Allow time for two fresh guests, or four with
+a return probe. The tool returns the new observations without replacing
+the approved file. Approve a new plan for a different commit. Neither
+tool verifies local edits or a repair. See [ADR 0115](docs/decisions/0115-rust-agent-results.md).
+
 #### Larger Cargo builds
 
 If a cold build exhausts the standard guest, check the worker has enough

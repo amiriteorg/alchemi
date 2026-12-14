@@ -9,7 +9,7 @@ type Selection=z.infer<typeof scheduledSelection>;
 const count=z.number().int().nonnegative();
 const status=z.enum(["passed","failed","unverified"]);
 const action=z.strictObject({
-  source:z.enum(["evidence","working","autopilot","contract","render","selected","original","fixtureProbe"]),
+  source:z.enum(["evidence","working","autopilot","contract","render","selected","original","fixtureProbe","rust"]),
   priority:z.enum(["blocker","investigate","review"]),
   reason:z.string(),suggestion:z.string(),verify:z.string(),
   file:z.string().optional(),line:count.positive().optional(),side:z.enum(["base","head"]).optional(),
@@ -27,7 +27,7 @@ export const nextReport=inboxReport.pick({
   focus:nextInput.shape.focus.unwrap(),
   snapshotId:inboxReport.shape.working.shape.snapshotId,
   changedFiles:count,reviewedFindings:count,workingFindings:count,
-  contract:status.optional(),render:status.optional(),selected:status.optional(),
+  rust:status.optional(),contract:status.optional(),render:status.optional(),selected:status.optional(),
   originalCommit:inboxReport.shape.reviewedCommit.optional(),
   actions:z.array(action).max(5),omittedActions:count,
 });
@@ -133,6 +133,16 @@ export function prioritize(r:Inbox, selection:Selection|undefined, focus:z.infer
         });
       }
     }
+    if (r.rust && r.rust.behavior!=="passed") {
+      const {reason,nextStep,observed,probe}=r.rust;
+      const line=probe?.returnedEarly[0];
+      add(reason==="testFailure" || line?Rank.Regression:Rank.Evidence,{
+        source:"rust",priority:"investigate",reason,suggestion:nextStep,
+        ...(line && probe?{file:probe.file,line,side:"head",cases:probe.returnedEarly.length}:
+          reason==="testFailure"?{cases:observed?.failed}:{}),
+        verify:"Repeat the approved Rust snapshot in fresh guests and check the verdict and any early returns.",
+      });
+    }
     if (scheduled?.behavior==="failed") {
       add(Rank.Regression,{source:"contract",priority:"investigate",reason:"failedChecks",cases:scheduled.failed,
         suggestion:scheduled.nextSteps.join(" "),
@@ -151,7 +161,7 @@ export function prioritize(r:Inbox, selection:Selection|undefined, focus:z.infer
     repository,reviewedCommit,previousCommit,pull,generatedAt,warnings,behavior,verifiedPatch,
     focus,snapshotId:working.snapshotId,changedFiles:working.changedFiles,
     reviewedFindings:autopilot.findings,workingFindings:working.findings,
-    ...(!stale && {contract:scheduled?.behavior,render:rendered?.status,selected:selection?.behavior,
+    ...(!stale && {rust:r.rust?.behavior,contract:scheduled?.behavior,render:rendered?.status,selected:selection?.behavior,
       originalCommit:selection?.results.testReplay?.baseCommit}),
     actions:queue.slice(0,5).map(x=>x.action),omittedActions:Math.max(0,queue.length-5),
   });

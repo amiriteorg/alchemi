@@ -10,6 +10,10 @@ MIT OR Apache-2.0. Reviewers, work tracker, supported platform matrix and privac
 ## Repository map and invariants
 
 - `crates/alchemi-core` owns the report types, fingerprinting and configuration.
+- [ADR 0115](docs/decisions/0115-rust-agent-results.md) covers Rust
+  evidence in MCP. Run the 0113 and 0104 suites with `ALCHEMI_RUST_MCP=1`
+  and the Rust image for the MCP tests. Reconstruct the approved plan
+  before every read or recheck. Keep execution opt-in and snapshot-bound.
 - [ADR 0114](docs/decisions/0114-workspace-drift.md) covers changed workspace
   inputs. Run the 0064 and 0104 suites plus the CLI review tests. Keep
   diagnostics tied to the attempted scan. Never refresh pins automatically.

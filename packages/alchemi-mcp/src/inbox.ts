@@ -5,6 +5,7 @@ import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, realpat
 import { isAbsolute, relative, sep } from "node:path";
 import { z } from "zod";
 import { item, selectTasks } from "../../../tools/agent-brief.mjs";
+import {rustSummary} from "./rust.js";
 import { reviewReport } from "./review.js";
 
 const sha = z.string().regex(/^(?!0{40}$)[a-f0-9]{40}$/);
@@ -36,7 +37,7 @@ export type Brief = z.infer<typeof source>;
 
 // Only operator files outside the checkout. Read one bounded descriptor even
 // if the scheduler rotates its latest symlink during the request.
-export function readExternal(root:string, file:string, expectedDigest?:string, limit=65536, compact=false):unknown {
+export function readExternal(root:string, file:string, expectedDigest?:string, limit=65536, compact:boolean|"pretty"=false):unknown {
   if (!lstatSync(file).isFile()) throw Error("Expected a regular file");
   const path = realpathSync(file);
   const rel = relative(realpathSync(root), path);
@@ -51,8 +52,8 @@ export function readExternal(root:string, file:string, expectedDigest?:string, l
     if (expectedDigest !== undefined && createHash("sha256").update(bytes).digest("hex") !== expectedDigest)
       throw Error("Unexpected report digest");
     const data:unknown = JSON.parse(bytes.toString("utf8"));
-    // A compact Rust report has no duplicate keys or ambiguous UTF-8.
-    if (compact && !bytes.equals(Buffer.from(JSON.stringify(data)+"\n"))) throw Error("Invalid compact report");
+    // Require the original CLI encoding, without duplicate keys or ambiguous UTF-8.
+    if (compact && !bytes.equals(Buffer.from(JSON.stringify(data,null,compact==="pretty"?2:0)+"\n"))) throw Error("Invalid report encoding");
     return data;
   } finally { closeSync(fd); }
 }
@@ -173,8 +174,9 @@ export const inboxReport = z.strictObject({
   pull:pull.optional(),
   repository:projectName, reviewedCommit:sha, previousCommit:sha.nullable(), generatedAt:z.iso.datetime(),
   warnings:z.array(z.enum(["stale","clock-skew","incomplete-brief","working-changes","incomplete-review",
-    "tests-unavailable","tests-stale","render-unavailable","selected-unavailable"])),
+    "tests-unavailable","tests-stale","render-unavailable","selected-unavailable","rust-unavailable"])),
   rendered:renderSummary.optional(),
+  rust:rustSummary.optional(),
   scheduled:scheduled.optional(),
   workspaceDrift:driftSummary.optional(),
   autopilot:z.strictObject({
