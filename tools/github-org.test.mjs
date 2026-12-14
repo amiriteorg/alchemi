@@ -2160,3 +2160,145 @@ test("project handoff carries isolated failures and hints, then refreshes on the
     assert.equal(JSON.parse(passed.stdout).repositories[0].tests.behavior,"passed");
     assert.equal(json(join(dir,"metadata/summary.json")).exitCode,0);
   });
+
+test("selected Python batch requires explicit approval and never reads selections from a checkout",async t=>{
+  const f=batchFixture(t);
+  const {batch}=await import("./autopilot-batch.mjs");
+  const never=()=>{throw Error("unexpected request")};
+  const flags=()=>[...f.flags(),"--py-suites"];
+  await assert.rejects(batch(flags(),never),/plan/i);
+  const selection={report:join(f.parent,"suite.json"),sha256:"c".repeat(64),image:"sha256:"+"c".repeat(64)};
+  f.projects[0].selection=selection;
+  await assert.rejects(batch(f.flags(),never),/plan/i);
+  await assert.rejects(batch([...flags(),"--py-suites"],never),/plan/i);
+  for(const bad of [{report:"relative"},{sha256:"bad"},{image:"latest"},{cmd:"extra"}]){
+    f.projects[0].selection={...selection,...bad};
+    await assert.rejects(batch(flags(),never),/plan/i);
+  }
+  f.projects[0].selection=selection;
+  f.projects[0].sha256="0".repeat(64);
+  f.commit(1);
+  const result=await f.run(undefined,input=>{
+    assert(!input.runtime && !input.selected);
+    return f.analyze(input);
+  },flags());
+  assert.equal(result.exitCode,2);
+  assert.equal(result.repositories[0].selection.behavior,"unverified");
+  assert(!existsSync(join(f.latest,"selected/store.json")));
+  const queue=f.inbox("--py-suites");
+  assert.equal(queue.status,2,queue.stderr);
+  assert(JSON.parse(queue.stdout).repositories[0].warnings.includes("selection-unavailable"));
+});
+
+test("selected Python batch keeps contracts independent and replays weakened tests in fresh guests",
+  {skip:process.env.ALCHEMI_ORG_RUNTIME!=="1" || !process.env.ALCHEMI_PYTHON_IMAGE},async t=>{
+    const f=batchFixture(t);
+    f.commit(1,"audit-store");
+    const dir=join(f.parent,"1"), image=process.env.ALCHEMI_PYTHON_IMAGE;
+    const read=handoffCheckout(f,1,"store");
+    const test="test_value.py";
+    const source="import unittest\nfrom value import price\nclass Test(unittest.TestCase):\n    def test_price(self): self.assertEqual(price, 3)\n";
+    f.change(1,"value.py","price = 3");
+    f.change(1,"sample.txt","approved");
+    f.change(1,test,source);
+    const head=f.commits.get(1);
+    const cli=(...args)=>execFileSync(resolve("target/release/alchemi"),args,{encoding:"utf8"});
+    const plan=JSON.parse(cli("test-plan",dir,"--head",head,"--focus",test));
+    const bytes=cli("run-tests",dir,"--test",test,"--head",head,"--diagnose","--framework","unittest",
+      "--fixture","sample.txt="+createHash("sha256").update("approved").digest("hex"),
+      "--snapshot-id",plan.snapshotId,"--sandbox-image",image,"--docker-socket",process.env.ALCHEMI_DOCKER_SOCKET);
+    const report=join(f.parent,"approved.json");
+    writeFileSync(report,bytes,{mode:0o600});
+    f.projects[0].selection={report,image,sha256:createHash("sha256").update(bytes).digest("hex")};
+    const run=()=>f.run(undefined,undefined,[...f.flags(),"--handoffs","--py-suites"]);
+    const contract=await run();
+    assert.equal(contract.exitCode,1,JSON.stringify(contract));
+    assert.equal(contract.repositories[0].selection.behavior,"passed");
+    const failed=JSON.parse(read().stdout).repositories[0];
+    assert.equal(failed.action.reason,"test-failure");
+    assert.equal(failed.selected.passed,1);
+    const meta=join(f.latest,"metadata/summary.json");
+    const valid=json(meta);
+    const selected=join(f.latest,"selected/store.json");
+    const original=json(selected);
+    for (const edit of [
+      r=>{r.briefAt="2020-03-04T00:00:00.000Z";},
+      r=>{r.id++;},
+      r=>{r.report.tests[0].second.skipped=1;},
+      r=>{r.report.minTests=100;},
+      r=>{r.report.headCommit="e".repeat(40);},
+    ]) {
+      const current=structuredClone(original);
+      edit(current);
+      const data=JSON.stringify(current)+"\n";
+      valid.repositories[0].selection.receiptSha256=createHash("sha256").update(data).digest("hex");
+      writeFileSync(meta,JSON.stringify(valid));
+      writeFileSync(selected,data);
+      const bad=f.inbox("--py-suites");
+      assert.equal(bad.status,2,bad.stderr);
+      const [retained]=JSON.parse(bad.stdout).repositories;
+      assert.equal(retained.action.reason,"test-failure");
+      assert(!retained.selected);
+    }
+    rmSync(meta);
+    const absent=f.inbox("--py-suites");
+    assert.equal(absent.status,2,absent.stderr);
+    assert.equal(JSON.parse(absent.stdout).repositories[0].action.reason,"test-failure");
+    const file=join(dir,"src/postage.mjs");
+    f.change(1,"src/postage.mjs",readFileSync(file,"utf8").replace("> 50",">= 50"));
+    f.change(1,"value.py","price = 4");
+    const regression=await run();
+    assert.equal(regression.exitCode,1,JSON.stringify(regression));
+    assert.equal(regression.repositories[0].behavior,"passed");
+    assert.equal(regression.repositories[0].selection.behavior,"failed");
+    const broken=read();
+    assert.equal(broken.status,3,broken.stderr);
+    const [row]=JSON.parse(broken.stdout).repositories;
+    assert.equal(row.action.reason,"selected-failure");
+    assert.equal(row.selected.failed,1);
+    assert.deepEqual(row,JSON.parse(f.inbox("--file-review","--py-suites").stdout).repositories[0]);
+    assert.doesNotMatch(broken.stdout,/test_price|approved.json|fixture-only/);
+    const path=join(f.latest,"handoffs/1/selected/store.json");
+    assert.deepEqual(readFileSync(path),readFileSync(join(f.latest,"selected/store.json")));
+    assert.equal(statSync(path).mode&0o077,0);
+    writeFileSync(path,readFileSync(path,"utf8")+" ");
+    const tampered=read();
+    assert.equal(tampered.status,2);
+    const [missing]=JSON.parse(tampered.stdout).repositories;
+    assert.deepEqual(missing.warnings,["selection-unavailable"]);
+    assert.equal(missing.tests.behavior,"passed");
+    assert(!missing.selected);
+    f.change(1,test,source.replace("price, 3","price, 4"));
+    const weakened=await run();
+    assert.equal(weakened.exitCode,1,JSON.stringify(weakened));
+    const replay=JSON.parse(read().stdout).repositories[0];
+    assert.equal(replay.selected.passed,1);
+    assert.equal(replay.selected.original.failed,1);
+    assert.equal(replay.selected.behavior,"failed");
+    assert.equal(replay.selected.changedTestFiles,1);
+    assert.equal(replay.action.reason,"selected-failure");
+    f.change(1,"value.py","price = 3");
+    f.change(1,test,source+"\n");
+    const drift=await run();
+    assert.equal(drift.exitCode,2);
+    assert.equal(drift.repositories[0].selection.behavior,"unverified");
+    const stale=read();
+    assert.equal(stale.status,2);
+    assert.deepEqual(JSON.parse(stale.stdout).repositories[0].warnings,["selection-unverified"]);
+    f.change(1,test,source);
+    assert.equal((await run()).exitCode,0);
+    assert.equal(read().status,0);
+    f.change(1,"sample.txt","revised");
+    assert.equal((await run()).exitCode,2);
+    const changed=read();
+    assert.equal(changed.status,2);
+    const [diagnostic]=JSON.parse(changed.stdout).repositories;
+    assert.equal(diagnostic.action.reason,"selection-inputs");
+    assert.deepEqual(diagnostic.selected.inputChanges,{changed:1,total:1,baselineCommit:head});
+    assert.equal(diagnostic.tests.behavior,"passed");
+    assert.doesNotMatch(changed.stdout,/sample.txt|revised/);
+    writeFileSync(report,bytes+" ");
+    assert.equal((await run()).exitCode,2);
+    assert(!existsSync(path));
+    assert.equal(JSON.parse(read().stdout).repositories[0].tests.behavior,"passed");
+  });

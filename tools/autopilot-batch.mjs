@@ -6,7 +6,7 @@ import {lstatSync,mkdirSync,mkdtempSync,readFileSync,readlinkSync,rmSync,rmdirSy
 import {tmpdir} from "node:os";
 import {isAbsolute,join,resolve} from "node:path";
 import {fileURLToPath} from "node:url";
-import {parseArgs} from "node:util";
+import {isDeepStrictEqual,parseArgs} from "node:util";
 import {cycle,settings} from "./autopilot.mjs";
 import {checkProject} from "./autopilot-checks.mjs";
 import {evidence,organization} from "./github-org.mjs";
@@ -28,11 +28,13 @@ function fields(value,names) {
 function configuration(args) {
   const s={type:"string"};
   const {tokens,values:v}=parseArgs({args,tokens:true,options:{plan:s,sha256:s,directory:s,
-    "docker-socket":s,"file-review":{type:"boolean"},"embedded-python":{type:"boolean"},handoffs:{type:"boolean"}}});
+    "docker-socket":s,"file-review":{type:"boolean"},"embedded-python":{type:"boolean"},
+    handoffs:{type:"boolean"},"py-suites":{type:"boolean"}}});
   const embedded=v["embedded-python"];
   const files=v["file-review"] || v.handoffs;
   requirePlan(!embedded || files);
-  const count=4+[embedded,v["file-review"],v.handoffs].filter(Boolean).length;
+  const suites=!!v["py-suites"];
+  const count=4+[embedded,v["file-review"],v.handoffs,suites].filter(Boolean).length;
   requirePlan(tokens.length===count && Object.keys(v).length===count && isAbsolute(v.plan) &&
     isAbsolute(v.directory) && isAbsolute(v["docker-socket"]) && digest(v.sha256));
   const file=privateFile(v.plan);
@@ -47,6 +49,13 @@ function configuration(args) {
   const ids=new Map(),seen=new Set();
   for (const p of plan.projects) {
     const keys=["name","id","contract","sha256","image"];
+    if (p?.selection!==undefined) {
+      const a=p.selection;
+      requirePlan(suites && fields(a,["report","sha256","image"]) &&
+        typeof a.report==="string" && isAbsolute(a.report) && digest(a.sha256) &&
+        typeof a.image==="string" && /^sha256:[a-f0-9]{64}$/.test(a.image));
+      keys.push("selection");
+    }
     if (p?.workspace!==undefined) {
       requirePlan(typeof p.workspace==="string" && isAbsolute(p.workspace) && digest(p.workspaceSha256));
       keys.push("workspace","workspaceSha256");
@@ -60,8 +69,9 @@ function configuration(args) {
     ids.set(p.name,p.id);
     seen.add(p.id);
   }
+  requirePlan(suites===plan.projects.some(p=>p.selection));
   const scope=settings([...ownerArgs,...plan.projects.flatMap(p=>["--repo",p.name])]);
-  return {owner,ownerArgs,scope,ids,embedded,projects:plan.projects,dir:v.directory,socket:v["docker-socket"],planSha256:v.sha256,files,handoffs:v.handoffs};
+  return {owner,ownerArgs,scope,ids,embedded,suites,projects:plan.projects,dir:v.directory,socket:v["docker-socket"],planSha256:v.sha256,files,handoffs:v.handoffs};
 }
 
 function job(p,owner,socket) {
@@ -190,6 +200,55 @@ function details(report,p,result,embedded) {
   }
 }
 
+// A failed run can have several causes. Report changed pins independently,
+// never infer a cause from stderr or change the approved set of inputs.
+function changedInputs({cwd,env},approved,head) {
+  const paths=["fixtures","shellSources","imageTools"].flatMap(k=>Object.keys(approved[k]??{}));
+  if (!paths.length || approved.headCommit===head) return;
+  const diff=execFileSync("git",["diff","--no-ext-diff","--no-textconv","--no-renames","--name-only","-z",
+    approved.headCommit,head,"--",...paths.map(p=>":(literal)"+p)],{
+    cwd,env,encoding:"utf8",stdio:["ignore","pipe","ignore"],maxBuffer:1024*1024,timeout:20000,killSignal:"SIGKILL",
+  });
+  const names=new Set(diff.split("\0"));
+  const changed=paths.filter(path=>names.has(path)).length;
+  if (changed) return {changed,total:paths.length,baselineCommit:approved.headCommit};
+}
+
+// Reuse the trusted scheduled runner. Neither a static hint nor a contract
+// may select test files, the approval baseline or the Python image.
+async function selectedSuite(p,config,home,analyze,brief) {
+  const {report,sha256,image}=p.selection;
+  const repository=config.owner+"/"+p.name;
+  const stat=privateFile(report);
+  requirePlan(stat?.isFile() && stat.size<=1024*1024);
+  const {approve}=await import("./scheduled-selection.mjs");
+  const approved=approve(readFileSync(report),sha256,image);
+  requirePlan(!approved.fixtureProbe);
+  let drift;
+  const inspectSuite=input=>analyze({...input,selected:context=>{
+    try { return input.selected(context); }
+    catch (error) {
+      if (input.head===brief.head && input.base===approved.headCommit)
+        drift=changedInputs(context,approved,input.head);
+      throw error;
+    }
+  }});
+  const result=await checkProject(["--repo",repository,"--id",String(p.id),"--selection",report,
+    "--sha256",sha256,"--sandbox-image",image,"--docker-socket",config.socket,"--replay-original"],home,inspectSuite);
+  if (drift && result.stage==="tests") return {summary:{behavior:"unverified",inputChanges:drift}};
+  requirePlan(result.repository===repository && result.id===p.id && result.head===brief.head &&
+    result.briefAt===brief.generatedAt && result.approvalSha256===sha256 && result.replayOriginal===true);
+  const path=join(home,".local/share/alchemi-selected",config.owner,p.name+".json");
+  const receipt=privateFile(path);
+  requirePlan(receipt?.isFile() && receipt.size<=2*1024*1024);
+  const bytes=readFileSync(path),record=JSON.parse(bytes);
+  const {report:run,changedTests,code,...summary}=record;
+  requirePlan(bytes.equals(Buffer.from(JSON.stringify(record)+"\n")) && run.image===image &&
+    isDeepStrictEqual({...summary,files:run.tests.length,changedTestFiles:changedTests.length},result));
+  return {record,summary:{behavior:result.behavior,approvalSha256:sha256,receiptSha256:hash(bytes),
+    files:result.files,changedTestFiles:result.changedTestFiles}};
+}
+
 async function collect(config,home,request,analyze,head) {
   const {owner,scope,ids,projects,socket}=config;
   const root=join(home,".local/share/alchemi",owner);
@@ -207,6 +266,10 @@ async function collect(config,home,request,analyze,head) {
       const tests=await checkProject(job(p,owner,socket),home,analyze);
       const result={brief,tests};
       results.set(p.name,result);
+      if (p.selection) {
+        try { result.selected=await selectedSuite(p,config,home,analyze,brief); }
+        catch { /* An incomplete suite must not discard the separate contract. */ }
+      }
       if (config.files && tests.behavior!=="unverified") details(report,p,result,config.embedded);
     } catch { /* Leave this project unavailable and continue the other jobs. */ }
   }
@@ -221,11 +284,13 @@ function prepare(output,config) {
   mkdirSync(join(output,"agents"),{mode:0o700});
   if (config.files) mkdirSync(join(output,"files"),{mode:0o700});
   if (config.embedded) mkdirSync(join(output,"hints"),{mode:0o700});
+  if (config.suites) mkdirSync(join(output,"selected"),{mode:0o700});
   mkdirSync(join(output,"metadata"),{mode:0o700});
 }
 
 function status(rows) {
-  return rows.some(r=>r.reason)?2:rows.some(r=>r.behavior==="failed" || r.verdict==="blocked")?1:0;
+  if (rows.some(r=>r.reason || r.selection?.behavior==="unverified")) return 2;
+  return rows.some(r=>r.behavior==="failed" || r.selection?.behavior==="failed" || r.verdict==="blocked")?1:0;
 }
 
 function publish(config,{results,tips}) {
@@ -256,6 +321,7 @@ function publish(config,{results,tips}) {
     const repository=owner+"/"+p.name;
     const tip=tips.get(p.name),result=results.get(p.name);
     const row={repository,id:p.id,head:tip?.head??null,behavior:"unverified"};
+    if (p.selection) row.selection={behavior:"unverified"};
     const incomplete=reason=>({...row,reason});
     if (!tip?.head) {
       heads[repository]={id:p.id,unavailable:true};
@@ -269,6 +335,10 @@ function publish(config,{results,tips}) {
     if (!(age>=-60000 && age<=7200000)) return incomplete("stale");
     row.verdict=brief.verdict;
     deliver("agents",brief);
+    if (result.selected) {
+      if (result.selected.record) deliver("selected",result.selected.record);
+      row.selection=result.selected.summary;
+    }
     if (tests.behavior!=="unverified" && (tests.head!==tip.head || tests.id!==p.id)) return incomplete("evidence");
     deliver("",tests);
     if (tests.behavior==="unverified") return incomplete(tests.workspaceDrift?"workspace-drift":tests.stage);

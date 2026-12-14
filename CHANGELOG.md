@@ -2,6 +2,10 @@
 
 ## 0.1.0 (unreleased)
 
+- Use `--py-suites` on the batch job and operator queue to run pinned
+  Python tests alongside contracts. Handoffs show the separate verdict,
+  repeated counts, changed inputs and original assertion results.
+
 - `--handoffs` on the batch job exports a private review per project.
   Run `alchemi-inbox --handoff /absolute/path` from the matching GitHub
   checkout for prioritized findings, test results and suggested checks.
