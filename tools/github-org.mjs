@@ -196,7 +196,10 @@ async function review(v, repo, root, get, analyze, env, pin, reports, pullHead) 
     }
     stage = "revision";
     if (pullHead) row.head=pullHead;
-    else {
+    else if (v.publicHead) {
+      row.head=await v.publicHead(repository.toLowerCase());
+      check(typeof row.head==="string" && hex.test(row.head),"Missing public commit.");
+    } else {
       const {data:commits} = await get("/repositories/"+repo.id+"/commits?per_page=1");
       check(Array.isArray(commits) && commits.length===1 && typeof commits[0].sha==="string" &&
         hex.test(commits[0].sha), "Missing commit.");
@@ -278,7 +281,7 @@ function markdown(summary) {
   return lines.join("\n");
 }
 
-export async function organization(args,env,request=fetch,analyze=inspect) {
+export async function organization(args,env,request=fetch,analyze=inspect,publicBatch) {
   const v = options(args);
   check((env.ALCHEMI_PAUSED ?? "false")==="false", "Organization reviews are paused.");
   check(env.ALCHEMI_GITHUB_TOKEN === undefined || /^\S+$/.test(env.ALCHEMI_GITHUB_TOKEN),
@@ -287,6 +290,14 @@ export async function organization(args,env,request=fetch,analyze=inspect) {
   const get = github(request, env.ALCHEMI_GITHUB_TOKEN);
   const owner = v.org ? {org:v.org} : {user:v.user};
   const known = await inventory(v, get, !!env.ALCHEMI_GITHUB_TOKEN);
+  if (publicBatch) {
+    check(!v.all && !v.list && !v["pull-repo"].length && !v.contracts && !env.ALCHEMI_GITHUB_TOKEN,
+      "Batch discovery requires a named, anonymous static review.");
+    v.publicHead=publicBatch.head;
+    for (const [key,repo] of known) {
+      if (repo.private || publicBatch.ids.get(key)!==repo.id) known.delete(key);
+    }
+  }
   const visible = [...known.values()];
   if (v.list) return {code:0,text:JSON.stringify({version:1,...owner,visible},null,2)};
   const targets = v.all ? visible.filter(r=>!r.excluded) :

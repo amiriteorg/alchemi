@@ -263,6 +263,9 @@ alchemi-inbox --queue --github --host YOUR_SERVER --tests \
   --repo example/web --repo example/api --json
 ```
 
+For an inventory and contract run without a separate worker, use the
+[batch job](#scan-and-test-several-projects-together).
+
 The reader asks GitHub for each public repository ID and default-branch
 commit without credentials. It sends only repository names and IDs.
 Remove `--json` for a short text view. The first row is the highest
@@ -384,6 +387,78 @@ Alchemi recognizes direct invocations of `bun`, `eslint`, `jest`, `pnpm`,
 `tsc`, `tsx`, `vite` and `vitest`. An absent diagnostic leaves the cause
 unknown. Controls can add up to six guests to a failed nightly run.
 See [how the controls work](docs/decisions/0071-nightly-tools.md).
+
+#### Scan and test several projects together
+
+Use the one-shot batch job to refresh **1–20 public repositories** for
+one GitHub organization or account. It runs on a trusted host with the
+release CLI, Git, Node 22+, Python 3 and local Docker Engine. No GitHub
+token, webhook, installed worker or project workflow is required. Each
+project needs an approved contract and a provisioned offline image.
+
+1. Get the IDs with `node tools/github-org.mjs --org example --list`.
+   Use `--user` for a personal account.
+2. Save the following plan outside all checkouts with mode `0600`.
+   Replace the placeholders and repeat the project object for each
+   repository. Use `user` in place of `org` for a personal account.
+   Review the exact contract bytes and image ID as described above.
+   For a pinned workspace add both `workspace` (absolute plan path)
+   and `workspaceSha256` (approved digest) to that project.
+
+```json
+{
+  "version": 1,
+  "org": "example",
+  "projects": [
+    {
+      "name": "shop",
+      "id": 123456,
+      "contract": "/private/shop.json",
+      "sha256": "APPROVED_CONTRACT_SHA256",
+      "image": "sha256:LOCAL_IMAGE_ID"
+    }
+  ]
+}
+```
+
+3. Review the plan and record its SHA-256 once. Substitute that digest
+   in this script. Keep the output directory private and separate from
+   both the plans and the regular Autopilot worker.
+
+```sh
+#!/bin/sh
+set -eu
+cd "$HOME/alchemi"
+exec node tools/autopilot-batch.mjs \
+  --plan /private/projects.json --sha256 APPROVED_PLAN_SHA256 \
+  --docker-socket /var/run/docker.sock --directory /private/batch
+```
+
+Run it once, then schedule the same script with your user scheduler.
+For example, `*/15 * * * * /bin/sh /private/check-projects.sh` runs every
+15 minutes. Allow time for the previous job to finish. Each run scans
+and tests every selected project again. The job checks the owner listing
+twice and uses Git to sample each default branch before and after the
+checks. A moved branch loses its old results. A failed lookup stays
+visible as a warning. Stop the schedule or set `ALCHEMI_PAUSED=true`
+to prevent new runs.
+
+The job exits 0 for passing checks without static blockers, 1 for a
+failed contract or static blocker and 2 for incomplete evidence or
+startup errors. Monitor that exit and the time and `planSha256` in
+`latest/metadata/summary.json`. Static review findings can remain on exit 0.
+The [agent queue](#choose-the-next-project) has its own exit codes.
+
+```sh
+reports=$(cd -P /private/batch/latest && pwd -P) || exit 2
+tools/alchemi-inbox --queue --directory "$reports" \
+  --heads "$reports/metadata/heads.json" --tests --json
+```
+
+This reads the last sampled tips. Before editing, check the project
+checkout against its brief. Give individual agents access only to their
+own brief and receipt. See [ADR 0125](docs/decisions/0125-contract-batch.md)
+for retention, interrupted runs and rollback.
 
 #### Schedule Node command tests
 

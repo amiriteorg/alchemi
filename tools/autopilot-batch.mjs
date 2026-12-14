@@ -1,0 +1,200 @@
+// Operator-only, one-shot public project checks. Never ship this job or
+// give access to its plans or Docker socket in the static worker.
+import {execFileSync} from "node:child_process";
+import {createHash,randomUUID} from "node:crypto";
+import {lstatSync,mkdirSync,mkdtempSync,readFileSync,readlinkSync,rmSync,rmdirSync,symlinkSync,unlinkSync,writeFileSync} from "node:fs";
+import {tmpdir} from "node:os";
+import {isAbsolute,join,resolve} from "node:path";
+import {fileURLToPath} from "node:url";
+import {parseArgs} from "node:util";
+import {cycle,settings} from "./autopilot.mjs";
+import {checkProject} from "./autopilot-checks.mjs";
+import {organization} from "./github-org.mjs";
+
+const digest=value=>typeof value==="string" && /^[a-f0-9]{64}$/.test(value);
+const privateFile=path=>{
+  const stat=lstatSync(path);
+  if (stat.uid===process.getuid() && !(stat.mode & 0o077)) return stat;
+};
+function requirePlan(ok) {
+  if (!ok) throw Error("Invalid batch plan or arguments");
+}
+function fields(value,names) {
+  return value && Object.keys(value).length===names.length && names.every(k=>Object.hasOwn(value,k));
+}
+
+function configuration(args) {
+  const s={type:"string"};
+  const {tokens,values:v}=parseArgs({args,tokens:true,options:{plan:s,sha256:s,directory:s,"docker-socket":s}});
+  requirePlan(tokens.length===4 && Object.keys(v).length===4 && isAbsolute(v.plan) &&
+    isAbsolute(v.directory) && isAbsolute(v["docker-socket"]) && digest(v.sha256));
+  const file=privateFile(v.plan);
+  requirePlan(file && file.isFile() && file.size>0 && file.size<=65536);
+  const bytes=readFileSync(v.plan);
+  requirePlan(createHash("sha256").update(bytes).digest("hex")===v.sha256);
+  const plan=JSON.parse(bytes);
+  const kind=Object.hasOwn(plan,"org")?"org":"user";
+  requirePlan(fields(plan,["version",kind,"projects"]) && plan.version===1 &&
+    typeof plan[kind]==="string" && Array.isArray(plan.projects) && plan.projects.length>=1 && plan.projects.length<=20);
+  const owner=plan[kind].toLowerCase(),ownerArgs=["--"+kind,owner];
+  const ids=new Map(),seen=new Set();
+  for (const p of plan.projects) {
+    const keys=["name","id","contract","sha256","image"];
+    if (p?.workspace!==undefined) {
+      requirePlan(typeof p.workspace==="string" && isAbsolute(p.workspace) && digest(p.workspaceSha256));
+      keys.push("workspace","workspaceSha256");
+    }
+    requirePlan(fields(p,keys) && typeof p.name==="string" && /^[a-z0-9_.-]{1,100}$/i.test(p.name) &&
+      !/^\.+$/.test(p.name) && Number.isSafeInteger(p.id) && p.id>0 && !seen.has(p.id) &&
+      typeof p.contract==="string" && isAbsolute(p.contract) && digest(p.sha256) &&
+      typeof p.image==="string" && /^sha256:[a-f0-9]{64}$/.test(p.image));
+    p.name=p.name.toLowerCase();
+    requirePlan(!ids.has(p.name));
+    ids.set(p.name,p.id);
+    seen.add(p.id);
+  }
+  const scope=settings([...ownerArgs,...plan.projects.flatMap(p=>["--repo",p.name])]);
+  return {owner,ownerArgs,scope,ids,projects:plan.projects,dir:v.directory,socket:v["docker-socket"],planSha256:v.sha256};
+}
+
+function job(p,owner,socket) {
+  const args=["--repo",owner+"/"+p.name,"--id",String(p.id),"--contract",p.contract,"--sha256",p.sha256,
+    "--sandbox-image",p.image,"--docker-socket",socket];
+  if (p.workspace) args.push("--workspace",p.workspace,"--workspace-sha256",p.workspaceSha256);
+  return args;
+}
+
+const save=(path,data)=>writeFileSync(path,JSON.stringify(data)+"\n",{flag:"wx",mode:0o600});
+
+// Only allow an existing pointer created by this command. During a run (or
+// after interruption) no consumer should see the previous run as current.
+function invalidate(latest) {
+  const entry=lstatSync(latest,{throwIfNoEntry:false});
+  if (!entry) return;
+  if (!entry.isSymbolicLink() || !/^batch-[0-9a-f-]{36}$/.test(readlinkSync(latest))) throw Error("Unexpected output");
+  unlinkSync(latest);
+}
+
+// Use Git for HEAD so the public API budget covers the whole owner.
+// Run outside a checkout, without credentials or inherited Git settings.
+export function publicHead(repository,cwd,execute=execFileSync) {
+  requirePlan(/^[a-z0-9][a-z0-9-]{0,38}\/(?!\.+$)[a-z0-9_.-]{1,100}$/.test(repository));
+  const stdout=execute("git",["-c","http.followRedirects=false","-c","credential.helper=",
+    "ls-remote","--exit-code","--","https://github.com/"+repository+".git","HEAD"],{
+    cwd,encoding:"utf8",stdio:["ignore","pipe","ignore"],maxBuffer:1024,timeout:20000,killSignal:"SIGKILL",
+    env:{PATH:process.env.PATH,GIT_CONFIG_GLOBAL:"/dev/null",GIT_CONFIG_NOSYSTEM:"1",
+      GIT_TERMINAL_PROMPT:"0",GIT_ALLOW_PROTOCOL:"https",GIT_CEILING_DIRECTORIES:cwd},
+  });
+  const match=/^([a-f0-9]{40})\tHEAD\n$/.exec(stdout);
+  if (!match || match[1]==="0".repeat(40)) throw Error("Invalid Git HEAD");
+  return match[1];
+}
+
+async function publicTips(config,request,head) {
+  const {owner,ownerArgs,ids}=config;
+  const {text}=await organization([...ownerArgs,"--list"],{PATH:process.env.PATH},request);
+  const known=new Map(JSON.parse(text).visible.map(r=>[r.name.toLowerCase(),r]));
+  const tips=new Map();
+  for (const [name,id] of ids) {
+    const repo=known.get(name);
+    if (!repo || repo.id!==id || repo.private || repo.excluded) {
+      tips.set(name,{reason:"identity"});
+      continue;
+    }
+    try { tips.set(name,{head:await head(owner+"/"+name)}); }
+    catch { tips.set(name,{reason:"head-unavailable"}); }
+  }
+  return tips;
+}
+
+async function collect(config,home,request,analyze,head) {
+  const {owner,scope,ids,projects,socket}=config;
+  const root=join(home,".local/share/alchemi",owner);
+  mkdirSync(root,{recursive:true,mode:0o700});
+  const scan=await cycle(root,scope,(args,env)=>organization(args,env,request,analyze,{ids,head}),()=>{});
+  const results=new Map();
+  if (!scan.report) return {results,tips:new Map()};
+  const report=join(root,scan.report);
+  for (const p of projects) {
+    try {
+      const brief=JSON.parse(readFileSync(join(report,"agents",p.name+".json"),"utf8"));
+      // checkProject independently rechecks the ID, scan pointer, input
+      // digests and evidence. Do not select any job arguments from a report.
+      const tests=await checkProject(job(p,owner,socket),home,analyze);
+      results.set(p.name,{brief,tests});
+    } catch { /* Leave this project unavailable and continue the other jobs. */ }
+  }
+  let tips;
+  try { tips=await publicTips(config,request,head); }
+  catch { tips=new Map(); }
+  return {results,tips};
+}
+
+function publish(config,{results,tips}) {
+  const {owner,projects,dir,planSha256}=config;
+  const name="batch-"+randomUUID(),output=join(dir,name);
+  mkdirSync(output,{mode:0o700});
+  mkdirSync(join(output,"agents"),{mode:0o700});
+  const metadata=join(output,"metadata");
+  mkdirSync(metadata,{mode:0o700});
+  const heads={};
+  const now=Date.now();
+  const repositories=projects.map(p=>{
+    const repository=owner+"/"+p.name;
+    const tip=tips.get(p.name),result=results.get(p.name);
+    const row={repository,id:p.id,head:tip?.head??null,behavior:"unverified"};
+    const incomplete=reason=>({...row,reason});
+    if (!tip?.head) {
+      heads[repository]={id:p.id,unavailable:true};
+      return incomplete(tip?.reason??"head-unavailable");
+    }
+    heads[repository]={id:p.id,head:tip.head};
+    if (!result?.brief.head || result.brief.verdict==="incomplete") return incomplete("inventory");
+    const {brief,tests}=result;
+    if (brief.head!==tip.head) return incomplete("head-changed");
+    const age=now-Date.parse(brief.generatedAt);
+    if (!(age>=-60000 && age<=7200000)) return incomplete("stale");
+    row.verdict=brief.verdict;
+    save(join(output,"agents",p.name+".json"),brief);
+    if (tests.behavior!=="unverified" && (tests.head!==tip.head || tests.id!==p.id)) return incomplete("evidence");
+    save(join(output,p.name+".json"),tests);
+    if (tests.behavior==="unverified") return incomplete(tests.workspaceDrift?"workspace-drift":tests.stage);
+    return {...row,behavior:tests.behavior,total:tests.total,failed:tests.failed};
+  });
+  // Pin files must represent the entire operator selection.
+  save(join(metadata,"heads.json"),heads);
+  const exitCode=repositories.some(r=>r.reason)?2:repositories.some(r=>r.behavior==="failed" || r.verdict==="blocked")?1:0;
+  const summary={version:1,planSha256,generatedAt:new Date(now).toISOString(),repositories,exitCode};
+  save(join(metadata,"summary.json"),summary);
+  symlinkSync(name,join(dir,"latest"));
+  return summary;
+}
+
+export async function batch(args,request=fetch,analyze,head) {
+  requirePlan((process.env.ALCHEMI_PAUSED??"false")==="false");
+  const config=configuration(args);
+  const {dir}=config;
+  mkdirSync(dir,{recursive:true,mode:0o700});
+  if (!privateFile(dir)?.isDirectory()) throw Error("Expected private directory");
+  const lock=join(dir,".batch-lock");
+  mkdirSync(lock,{mode:0o700});
+  try {
+    invalidate(join(dir,"latest"));
+    const home=mkdtempSync(join(tmpdir(),"alchemi-batch-"));
+    try {
+      return publish(config,await collect(config,home,request,analyze,head??(repo=>publicHead(repo,home))));
+    } finally { rmSync(home,{recursive:true,force:true}); }
+  } finally { rmdirSync(lock); }
+}
+
+if (process.argv[1] && resolve(process.argv[1])===fileURLToPath(import.meta.url)) {
+  process.umask(0o077);
+  try {
+    const result=await batch(process.argv.slice(2));
+    console.log(JSON.stringify(result));
+    process.exitCode=result.exitCode;
+  } catch {
+    console.error("Could not run batch. Check the operator plan, approval, private directory and job lock.");
+    process.exitCode=2;
+  }
+}

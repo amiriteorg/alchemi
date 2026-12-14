@@ -2,6 +2,10 @@
 
 ## 0.1.0 (unreleased)
 
+- `tools/autopilot-batch.mjs` scans and tests up to 20 public projects
+  with one operator plan. The queue retains unavailable projects as
+  warnings and withholds results when a branch moves during testing.
+
 - `alchemi-inbox --queue` ranks default-branch work across projects.
   Check public GitHub tips or supply offline pins. Old test results
   stay out of an agent's queue when a branch advances.
