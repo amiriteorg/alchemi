@@ -141,6 +141,12 @@ test("scheduled outcomes stay bound to the reviewed commit and never verify loca
   assert.deepEqual(c.failedProjectChecks,["project typecheck"]);
   assert.match(c.nextSteps[0],/toolchain/);
   assert.equal(c.nextSteps.length,2);
+  save({missingTools:{typecheck:"tsc"}});
+  const diagnosed=(await call(client)).structuredContent.scheduled;
+  assert.deepEqual(diagnosed.missingTools,{typecheck:"tsc"});
+  assert.match(diagnosed.nextSteps[0],/two clean guests/i);
+  assert.deepEqual(diagnosed.failedCases,c.failedCases);
+  assert.equal(diagnosed.behavior,"failed");
   assert.equal((await call(client,{tests:file})).isError,true);
   writeFileSync(f.testFile,"import './price.js'; test.only('example',run);\n");
   save({behavior:"passed",failed:0,failures:[],total:2});
@@ -159,6 +165,7 @@ test("scheduled outcomes stay bound to the reviewed commit and never verify loca
   assert(stale.warnings.includes("tests-stale"));
   assert.equal(stale.scheduled,undefined);
   for (const change of [{repository:"other/shop"},{head:"b".repeat(40)},{failed:3},
+    {missingTools:{typecheck:"PRIVATE"}},{missingTools:{test:"vitest"}},{missingTools:{}},
     {behavior:"passed"},{failures:["PRICE case 1","PRICE case 1"]},{head:null,behavior:"unverified"},
     {image:"latest"},{source:"PRIVATE"},{contractSha256:"invalid"},{reviewedAt:"2099-01-01T00:00:00Z"}]) {
     save(change);

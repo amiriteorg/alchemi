@@ -5,6 +5,7 @@ pub mod ci;
 pub mod fix;
 pub mod quarantine;
 mod replay;
+mod tools;
 pub mod triage;
 
 use super::{Files, Format, Project, Selection, graph, render, review, spec, validate_spec_path};
@@ -323,6 +324,7 @@ fn compare(
         findings,
         existing,
         resolved,
+        missing_tools: BTreeMap::new(),
         comparison: None,
     })
 }
@@ -574,6 +576,16 @@ fn evaluate(
         report.baseline_id = original.snapshot_id.clone();
         report.snapshot_id = current.snapshot_id.clone();
         let pair = Comparison::new(p.runner.as_ref().unwrap().image.clone(), original, current);
+        if nightly
+            && p.spec.runtime == alchemi_core::audit::Runtime::Node
+            && let Some(manifest) = after.get("package.json")
+            && let Some(runner) = p.runner.as_ref()
+        {
+            report.missing_tools = tools::diagnose(manifest, &pair, |stage, data| {
+                matches!(runner.npm(data, stage), Ok(true))
+            });
+            check_inputs()?;
+        }
         let replay = replay::run(&p, &pair, &before, &after, &report.impact.changed)?;
         if replay.is_some() {
             check_inputs()?;

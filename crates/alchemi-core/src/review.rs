@@ -161,6 +161,9 @@ pub struct Report {
     pub unparsed: Vec<String>,
     pub existing: usize,
     pub resolved: usize,
+    /// Direct npm script tools absent in two independent nightly controls.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub missing_tools: std::collections::BTreeMap<&'static str, &'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub comparison: Option<Comparison>,
 }

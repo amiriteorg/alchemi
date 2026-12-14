@@ -135,6 +135,9 @@ fn digest(report: &Report, scope: &str) -> String {
         }
         if scope == "Nightly" {
             text.push_str("\nBoth runs used the same commit.\n");
+            for (stage, tool) in &report.missing_tools {
+                writeln!(text, "\nFailed npm `{stage}` · `{tool}` was absent from PATH in two clean guests. Check the pinned image and dependencies before retrying.").unwrap();
+            }
         }
     } else {
         text.push_str("\nStatic review only. No project tests ran.\n");

@@ -1015,3 +1015,54 @@ fn replay_survives_committed_ci_and_the_offline_report() {
         serde_json::json!([])
     );
 }
+
+#[test]
+#[ignore = "uses the pinned stock Node image"]
+fn nightly_checks_tool_availability_without_excusing_failed_scripts() {
+    let dir = project(&[
+        (
+            "package.json",
+            r#"{"scripts":{"test":"vitest run PRIVATE_ARGS","typecheck":"tsc --noEmit","build":"node -e 'process.exit(127)'"}}"#,
+        ),
+        ("price.mjs", "export const total = n => n + 1;"),
+    ]);
+    let tmp = tempfile::tempdir().unwrap();
+    let spec = tmp.path().join("contract.json");
+    fs::write(&spec, r#"{"version":1,"requirements":[{"id":"PRICE","title":"Simple price","cases":[{"module":"price.mjs","export":"total","args":[1],"expect":2}]}]}"#).unwrap();
+    let output = tmp.path().join("report");
+    let result = command(dir.path(), env!("CARGO_BIN_EXE_alchemi"))
+        .args(["ci", "--nightly", "--spec"])
+        .arg(spec)
+        .arg("--output")
+        .arg(&output)
+        .arg("--sandbox-image")
+        .arg(std::env::var("ALCHEMI_SANDBOX_IMAGE").unwrap())
+        .arg("--docker-socket")
+        .arg(std::env::var("ALCHEMI_DOCKER_SOCKET").unwrap())
+        .output()
+        .unwrap();
+    assert_eq!(
+        result.status.code(),
+        Some(1),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let bytes = fs::read_to_string(output.join("review.json")).unwrap();
+    let report: Value = serde_json::from_str(&bytes).unwrap();
+    assert_eq!(report["verdict"], "blocked");
+    for side in ["baseline", "current"] {
+        let run = &report["comparison"][side];
+        assert_eq!(run["outcomes"]["PRICE case 1"], "passed");
+        assert_eq!(
+            run["checks"],
+            serde_json::json!({"test":"failed","typecheck":"failed","build":"failed"})
+        );
+    }
+    assert_eq!(
+        report["missingTools"],
+        serde_json::json!({"test":"vitest","typecheck":"tsc"})
+    );
+    let digest = fs::read_to_string(output.join("digest.md")).unwrap();
+    assert!(digest.contains("vitest") && digest.contains("tsc"));
+    assert!(!digest.contains("PRIVATE_") && !bytes.contains("PRIVATE_"));
+}
