@@ -59,7 +59,7 @@ pub(super) fn merge_base(root: &Path, target: &str, head: &str) -> Result<String
     resolve(root, bases.trim())
 }
 
-fn listing(root: &Path, args: &[&str]) -> Result<String> {
+pub(super) fn listing(root: &Path, args: &[&str]) -> Result<String> {
     let mut index = git(root).args(args).stdout(Stdio::piped()).spawn()?;
     let mut bytes = Vec::new();
     let result = index

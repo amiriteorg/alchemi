@@ -2,6 +2,7 @@
 mod base;
 pub mod bisect;
 pub mod ci;
+pub mod fix;
 pub mod quarantine;
 mod replay;
 pub mod triage;

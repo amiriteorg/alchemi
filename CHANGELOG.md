@@ -2,6 +2,9 @@
 
 ## 0.1.0 (unreleased)
 
+- Verify a repair at a pinned commit with `alchemi fix`. The optional
+  GitHub adapter can create a separate branch or stacked PR after proof.
+  Inspect, pause and resume delivery with `alchemi autopilot`.
 - Track a repeatedly flaky native test with `alchemi quarantine` and
   opt in to CI rechecks with `--quarantine`. The raw review stays visible
   and a separate JSON artifact records any gate exception.

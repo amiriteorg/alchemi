@@ -3,6 +3,7 @@ mod analyzers;
 mod app_store;
 mod arena;
 mod audit;
+mod autopilot;
 mod index;
 mod init;
 mod inspect;
@@ -56,6 +57,10 @@ enum Command {
         #[arg(long)]
         dry_run: bool,
     },
+    /// Inspect, pause or resume GitHub fix delivery in a trusted operator directory.
+    Autopilot(autopilot::Args),
+    /// Prove a repair for one failed outcome at an exact commit. No remote writes.
+    Fix(audit::change::fix::Args),
     /// Track, list or release an independently reproduced flaky native test.
     #[command(subcommand)]
     Quarantine(audit::change::quarantine::Command),
@@ -138,6 +143,8 @@ fn run() -> Result<ExitCode> {
             init::run(&path, dry_run)?;
             Ok(ExitCode::SUCCESS)
         }
+        Command::Autopilot(args) => autopilot::run(args),
+        Command::Fix(args) => audit::change::fix::run(args),
         Command::Quarantine(cmd) => audit::change::quarantine::run(cmd),
         Command::Triage(args) => audit::change::triage::run(args),
         Command::Bisect(args) => audit::change::bisect::run(args),
