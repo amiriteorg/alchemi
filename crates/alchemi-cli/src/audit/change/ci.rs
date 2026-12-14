@@ -206,12 +206,17 @@ pub fn run(args: Args) -> Result<ExitCode> {
     } else {
         serde_json::to_vec_pretty(&report)?
     };
+    let mut summary = digest(&report, scope);
+    if report.comparison.is_some() && code != 0 {
+        let run = alchemi_core::strengthen::digest(std::str::from_utf8(&review)?);
+        writeln!(summary, "\nCI run ID (SHA-256 of review.json) · `{run}`")?;
+    }
     let files = [
         (
             "review.sarif",
             serde_json::to_vec_pretty(&sarif(&report, scope))?,
         ),
-        ("digest.md", digest(&report, scope).into_bytes()),
+        ("digest.md", summary.into_bytes()),
         ("review.json", review),
     ];
     ensure!(

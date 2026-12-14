@@ -2,6 +2,9 @@
 
 ## 0.1.0 (unreleased)
 
+- Reproduce a failed CI outcome locally with `alchemi triage` and opt-in
+  `alchemi_triage_ci` over MCP. Nonzero CI runs with isolated comparisons
+  now include the SHA-256 of `review.json` in the Markdown summary.
 - Find the earliest repeatable failure across up to 32 local first-parent
   steps with `alchemi bisect` or the opt-in `alchemi_bisect` MCP tool.
   Check a single contract outcome or a configured Node or Python suite.

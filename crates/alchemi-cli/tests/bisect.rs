@@ -1,60 +1,13 @@
+mod history;
+use history::{command, commit, git, project};
 use serde_json::Value;
-use std::{fs, path::Path, process::Command};
+use std::{fs, path::Path};
 
 const PRICE: &str = include_str!("../../../fixtures/bisect/contract.json");
 const GOOD: &str = include_str!("../../../fixtures/test-replay/base/price.mjs");
 const BAD: &str = include_str!("../../../fixtures/test-replay/change/price.mjs");
 const TEST: &str = include_str!("../../../fixtures/test-replay/base/test/price.test.mjs");
 const NODE: &str = "ALCHEMI_SANDBOX_IMAGE";
-
-fn command(root: &Path, tool: &str) -> Command {
-    let mut c = Command::new(tool);
-    c.current_dir(root);
-    for (name, _) in std::env::vars_os() {
-        if name.to_string_lossy().starts_with("GIT_") {
-            c.env_remove(name);
-        }
-    }
-    c
-}
-
-fn git(root: &Path, args: &[&str]) -> String {
-    let result = command(root, "git").args(args).output().unwrap();
-    assert!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
-    String::from_utf8(result.stdout).unwrap().trim().to_owned()
-}
-
-fn project(spec: &str) -> tempfile::TempDir {
-    let dir = tempfile::tempdir().unwrap();
-    fs::write(dir.path().join("contract.json"), spec).unwrap();
-    git(dir.path(), &["init", "-q", "repo"]);
-    dir
-}
-
-fn commit(p: &Path, file: &str, content: &str) -> String {
-    fs::write(p.join(file), content).unwrap();
-    git(p, &["add", "."]);
-    git(
-        p,
-        &[
-            "-c",
-            "user.name=Tests",
-            "-c",
-            "user.email=test@example.invalid",
-            "-c",
-            "commit.gpgSign=false",
-            "commit",
-            "--allow-empty",
-            "-qm",
-            "PRIVATE_MESSAGE",
-        ],
-    );
-    git(p, &["rev-parse", "HEAD"])
-}
 
 fn bisect(p: &Path, good: &str, key: &str, image: Option<&str>, code: i32) -> Value {
     let (image, socket) = if let Some(var) = image {

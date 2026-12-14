@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { api, usage, appStoreReport, consistentAppStore } from "./app-store.js";
+import { consistentTriage, runId, triageReport } from "./triage.js";
 import { bisectReport, commitId, consistentBisect, testKey } from "./bisect.js";
 import { consistentReview, reviewReport } from "./review.js";
 import { consistentDependencies } from "./dependency.js";
@@ -22,6 +23,7 @@ import { apiOutcomes, tableOutcomes, auditReport, consistentChecks, consistentOp
 const { values } = parseArgs({
   options: { root: { type: "string" }, binary: { type: "string" },
     "compare-against": { type: "string" }, "compare-api": { type: "boolean" }, "compare-performance": { type: "boolean" },
+    "triage-run": { type: "string" }, "triage-report": { type: "string" }, "triage-spec": { type: "string" },
     "bisect-good": { type: "string" }, "bisect-bad": { type: "string" }, "bisect-spec": { type: "string" },
     "review-base": { type: "string" }, "review-spec": { type: "string" },
     "app-store-artifact": { type: "string" },
@@ -85,6 +87,14 @@ if ((artifact !== undefined && (!isAbsolute(artifact) || !/\.(ipa|app)$/.test(ar
     (!artifact && (requiredUsage.length || requiredApis.length || requireManifest)) ||
     !requiredUsage.every(key => usage.safeParse(key).success) || !requiredApis.every(key => api.safeParse(key).success)) {
   console.error("Supply an absolute --app-store-artifact and valid iOS usage and API checks.");
+  process.exit(2);
+}
+
+const triageRun = values["triage-run"], triagePath = values["triage-report"], triageSpec = values["triage-spec"];
+if ([triageRun, triagePath, triageSpec].some(v => v !== undefined) &&
+    (!runId.safeParse(triageRun).success || !triagePath || !isAbsolute(triagePath) ||
+     !triageSpec || !isAbsolute(triageSpec) || !sandboxEnabled)) {
+  console.error("Supply --triage-run with the SHA-256 digest, absolute --triage-report and --triage-spec, image and socket.");
   process.exit(2);
 }
 
@@ -286,6 +296,7 @@ type Request =
   | { operation: "appStore" }
   | { operation: "ruleCandidates"; guard?: string | undefined }
   | { operation: "promote"; snapshotId:string; findingIds:string[]; guard?: string | undefined; postmortem?:string | undefined }
+  | { operation: "triage"; test: string }
   | { operation: "bisect"; test: string }
   | { operation: "review" }
   | { operation: "explore"; page: string | undefined }
@@ -317,6 +328,11 @@ function invocation(input: Request) {
         ...input.findingIds.flatMap(id=>["--accept",id])];
       if(input.postmortem)args.push("--postmortem="+input.postmortem);
       return {args,timeout:60_000,allowReport:false};
+    }
+    case "triage": {
+      if (!triageRun || !triagePath || !triageSpec) throw new ToolError("Triage disabled.");
+      return { args: ["triage", root, "--run", triageRun, "--report", triagePath, "--test=" + input.test,
+        "--spec", triageSpec, ...runtimeArgs], timeout: 6 * 3 * 15_000, allowReport: true };
     }
     case "bisect": {
       if (!good || !bad || !bisectSpec) throw new ToolError("Bisect disabled.");
@@ -429,6 +445,22 @@ if (artifact) server.registerTool("alchemi_app_store_check", {
   }
   return success(report);
 }));
+
+if (triageRun && triagePath && triageSpec && sandboxImage) server.registerTool("alchemi_triage_ci", {
+  description: "Reproduce a failed or unverified check in the pinned local CI report. " +
+    "Supply the operator's run digest and a test key such as PRICE case 1 or node:test. Leaves CI gates unchanged.",
+  annotations: { ...annotations, readOnlyHint: false },
+  inputSchema: z.strictObject({runId, test: testKey}), outputSchema: triageReport,
+}, async (input, {signal}) => {
+  if (input.runId !== triageRun) return failure("Unknown CI run. Use the operator's pinned digest.");
+  return request({operation: "triage", test: input.test}, signal, (raw, code) => {
+    const report = triageReport.parse(raw);
+    if (!consistentTriage(report, code, input.test, triageRun, sandboxImage)) {
+      return failure("Inconsistent CI triage. Check the Alchemi binary.");
+    }
+    return success(report);
+  });
+});
 
 if (good && bad && bisectSpec && sandboxImage) server.registerTool("alchemi_bisect", {
   description: "Locate the earliest repeatable failure in the configured first-parent range. " +

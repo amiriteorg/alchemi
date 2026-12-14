@@ -6,7 +6,7 @@ export const commitId = z.string().regex(/^[a-f0-9]{40}([a-f0-9]{24})?$/);
 export const testKey = z.string().max(100).regex(
   /^(?:node:test|unittest|pytest|[a-zA-Z0-9._-]{1,64} (?:case [1-9]\d*(?: inputs)?|api [1-9]\d* step [1-9]\d*|journey [1-9]\d*))$/,
 );
-const attempt = z.strictObject({
+export const attempt = z.strictObject({
   signal: z.enum(["passed", "output-mismatch", "error-mismatch", "input-mutation", "performance",
     "response-mismatch", "journey-mismatch", "test-failures", "unverified"]),
   suite: trial.optional(),
@@ -25,7 +25,7 @@ export const bisectReport = z.strictObject({
 type Attempt = z.infer<typeof attempt>;
 type Report = z.infer<typeof bisectReport>;
 
-function validAttempt({signal, suite}: Attempt, key: string): boolean {
+export function validAttempt({signal, suite}: Attempt, key: string): boolean {
   if (!key.includes(" ")) {
     if (!suite) return signal === "unverified";
     if (!consistentTrial(suite, key === "node:test") || (key === "node:test" && !suite.collected)) return false;
