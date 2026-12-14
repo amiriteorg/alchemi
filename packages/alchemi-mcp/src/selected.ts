@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import { commitId } from "./bisect.js";
 import { readExternal } from "./inbox.js";
-import { consistentTrial, trial } from "./review.js";
+import { consistentTrial, testInput, trial } from "./review.js";
 import { path, planInput } from "./trace.js";
 
 const hash = z.string().regex(/^[a-f0-9]{64}$/);
@@ -43,7 +43,14 @@ const file = z.strictObject({
   test:path.refine(p=>p.endsWith(".py")), status, diagnostics,
   first:trial.nullable(), second:trial.nullable(),
 });
+const tests=z.array(file).min(1).max(64);
+const groupSchema=z.strictObject({selectionId:hash,tests});
+const replayScope=z.strictObject({
+  baseCommit:commitId,baseSnapshotId:hash,
+  files:z.array(visiblePath.refine(p=>testInput(p,false))).max(256),
+});
 const selected = z.strictObject({
+  testReplay:replayScope.extend({control:groupSchema.optional(),original:groupSchema.optional()}).optional(),
   version:z.literal(1), headCommit:commitId, snapshotId:hash, selectionId:hash, diagnose:z.literal(true),
   diagnoseInputs:z.literal(true).optional(),
   backend:z.enum(["docker","rootless","microvm","macos-vm"]), image:testImage,
@@ -51,7 +58,7 @@ const selected = z.strictObject({
   minTests:count.positive().max(1_000_000), pythonRoot:path.optional(),
   pythonPaths:z.array(path).min(1).max(512).optional(), fixtures:z.record(path,hash),
   shellSources:z.record(visiblePath.refine(p=>p.endsWith(".sh")),hash).optional(),
-  tests:z.array(file).min(1).max(64), status,
+  tests, status,
 });
 export type Selected = z.infer<typeof selected>;
 type File = z.infer<typeof file>;
@@ -86,12 +93,51 @@ function consistentInputs(r:Selected) {
   });
 }
 
-export function parseSelected(data:unknown) {
+function aggregate(files:File[]) {
+  return files.some(f=>f.status==="unverified") ? "unverified" :
+    files.some(f=>f.status==="failed") ? "failed" : "passed";
+}
+
+// The approved report supplies the original selection, never an agent argument.
+function replayVerdict(r:Selected,approved?:Selected) {
+  const proof=r.testReplay;
+  if (!proof && !approved) return aggregate(r.tests);
+  if (!proof || !approved || proof.baseCommit!==approved.headCommit ||
+      proof.baseSnapshotId!==approved.snapshotId || r.selectionId===approved.selectionId)
+    throw Error("Invalid original test scope");
+  const {files,control,original}=proof;
+  if (!files.length && !control && !original) return aggregate(r.tests);
+  if (!files.length || !control || !original || approved.snapshotId===r.snapshotId ||
+      control.selectionId!==approved.selectionId || new Set([r.selectionId,control.selectionId,original.selectionId]).size!==3 ||
+      files.reduce((n,p)=>n+Buffer.byteLength(p),0)>65536 ||
+      files.some((p,i)=> (i>0 && Buffer.compare(Buffer.from(files[i-1]!),Buffer.from(p))>=0) ||
+        (r.pythonPaths && !r.pythonPaths.some(root=>p===root || p.startsWith(root+"/")))))
+    throw Error("Invalid original test evidence");
+  for (const g of [control,original]) {
+    if (g.tests.length!==r.tests.length || !consistentInputs({...r,tests:g.tests}) ||
+        !g.tests.every((f,i)=>f.test===r.tests[i]!.test && validFile(f,r.minTests)))
+      throw Error("Inconsistent original test group");
+  }
+  for (const [i,c] of control.tests.entries()) {
+    const pinned=approved.tests[i];
+    if (!pinned || pinned.test!==c.test || !isDeepStrictEqual(pinned.first,c.first) ||
+        !isDeepStrictEqual(pinned.second,c.second) || pinned.status!==c.status ||
+        pinned.diagnostics.state!==c.diagnostics.state ||
+        !isDeepStrictEqual(pinned.diagnostics.failures,c.diagnostics.failures) ||
+        !isDeepStrictEqual(pinned.diagnostics.missingInputs,c.diagnostics.missingInputs))
+      throw Error("Original control did not reproduce");
+  }
+  if (control.tests.some((f,i)=>f.status==="unverified" ||
+      [original.tests[i]!,r.tests[i]!].some(t=>t.status==="unverified" ||
+        t.first?.suiteId!==f.first?.suiteId || t.first?.collected!==f.first?.collected))) return "unverified";
+  return aggregate([...r.tests,...original.tests]);
+}
+
+export function parseSelected(data:unknown,approved?:Selected) {
   const r = selected.parse(data);
   planInput.parse({paths:r.tests.map(f=>f.test)});
   const scripts=Object.keys(r.shellSources??{});
-  const overall = r.tests.some(f=>f.status==="unverified") ? "unverified" :
-    r.tests.some(f=>f.status==="failed") ? "failed" : "passed";
+  const overall=replayVerdict(r,approved);
   if (overall!==r.status || !consistentInputs(r) || !r.tests.every(f=>validFile(f,r.minTests)) ||
       (r.pytestAsyncio && r.framework!=="pytest") ||
       (r.shellSources && (!r.pythonPaths || !scripts.length || scripts.length>32)) ||
@@ -105,10 +151,11 @@ export function readSelected(root:string, report:string, digest:string) {
   return parseSelected(readExternal(root,report,digest,1024*1024,true));
 }
 
-export function replaySelected(root:string, r:Selected, head:string, snapshot:string, socket:string) {
+export function replaySelected(root:string, r:Selected, head:string, snapshot:string, socket:string, originals=false) {
   const args = ["run-tests",root,"--head",head,"--snapshot-id",snapshot,"--diagnose",
     "--framework",r.framework,"--min-tests",String(r.minTests),"--sandbox-image",r.image,
     "--docker-socket",socket,...r.tests.map(f=>"--test="+f.test)];
+  if (originals) args.push("--replay-from",r.headCommit,"--replay-snapshot-id",r.snapshotId);
   if (r.diagnoseInputs) args.push("--diagnose-inputs");
   if (r.pythonRoot) args.push("--python-root="+r.pythonRoot);
   if (r.pytestAsyncio) args.push("--pytest-asyncio");
@@ -119,16 +166,17 @@ export function replaySelected(root:string, r:Selected, head:string, snapshot:st
   } else {
     for (const [file,pin] of Object.entries(r.fixtures)) args.push("--fixture="+file+"="+pin);
   }
-  return {args,stdin,timeout:60_000+30_000*r.tests.length,allowReport:true};
+  return {args,stdin,timeout:60_000+(originals?90_000:30_000)*r.tests.length,allowReport:true};
 }
 
-export function checkedReplay(data:unknown,code:number,base:Selected,head:string,snapshot:string,test?:string) {
-  const r=parseSelected(data);
-  const scope=({selectionId,headCommit,snapshotId,status,tests,...rest}:Selected)=>
+export function checkedReplay(data:unknown,code:number,base:Selected,head:string,snapshot:string,test?:string,originals=false) {
+  if (test!==undefined && originals) throw Error("Original tests require the full selection");
+  const r=parseSelected(data,originals?base:undefined);
+  const scope=({testReplay,selectionId,headCommit,snapshotId,status,tests,...rest}:Selected)=>
     ({...rest,tests:tests.map(f=>f.test)});
   const expected=scope(base);
   if (test!==undefined) expected.tests=expected.tests.filter(path=>path===test);
-  const sameSelection=base.snapshotId===snapshot && expected.tests.length===base.tests.length &&
+  const sameSelection=!originals && base.snapshotId===snapshot && expected.tests.length===base.tests.length &&
     (!base.diagnoseInputs || base.headCommit===head);
   if (r.headCommit!==head || r.snapshotId!==snapshot || !isDeepStrictEqual(expected,scope(r)) ||
       sameSelection!==(r.selectionId===base.selectionId) ||
@@ -137,13 +185,26 @@ export function checkedReplay(data:unknown,code:number,base:Selected,head:string
 }
 
 const change=z.enum(["baseline","unchanged","nowPassing","nowFailing","differentFailures","collectionChanged","unverified"]);
+const totals=z.strictObject({status,observedFiles:count,collected:count,passed:count,failed:count,skipped:count});
+function repeatedCounts(group?:z.infer<typeof groupSchema>) {
+  if (!group) return undefined;
+  const repeated=group.tests.filter(f=>f.diagnostics.state==="repeated");
+  const sum=(key:"collected"|"failed"|"skipped")=>repeated.reduce((n,f)=>n+f.first![key],0);
+  const collected=sum("collected"),failed=sum("failed"),skipped=sum("skipped");
+  return {status:aggregate(group.tests),observedFiles:repeated.length,collected,failed,skipped,
+    passed:collected-failed-skipped};
+}
 export const selectedSummary=z.strictObject({
+  testReplay:replayScope.extend({
+    currentStatus:status,control:totals.optional(),original:totals.optional(),
+  }).optional(),
   reportSha256:hash, baselineCommit:commitId, headCommit:commitId, snapshotId:hash, selectionId:hash,
   candidate:commitId.nullable(), status, scope:z.literal("selected-python"), verifiedPatch:z.literal(false),
   reportFiles:count, partial:z.boolean(), observedFiles:count, collected:count, passed:count, failed:count, skipped:count,
   files:z.array(z.strictObject({
     test:path,status,state,change,failures,missingInputs,next:z.array(z.string()),
     observation:trial.nullable(),
+    original:z.strictObject({control:trial.nullable(),observation:trial.nullable(),status,failures,change}).optional(),
   })),
 });
 
@@ -161,10 +222,10 @@ function compare(f:File, old?:File):z.infer<typeof change> {
 
 export function summarizeSelected(r:Selected, digest:string, candidate:string|null, base?:Selected) {
   let observedFiles=0, collected=0, failed=0, skipped=0;
-  const files=r.tests.map(f=>{
+  const files=r.tests.map((f,i)=>{
     const {test,status,diagnostics:{state,failures,missingInputs}}=f;
     const observation=state==="repeated" ? f.first : null;
-    const change=compare(f,base?.tests.find(old=>old.test===test));
+    let change=compare(f,base?.tests.find(old=>old.test===test));
     const next:string[]=[];
     if (change==="collectionChanged") next.push("Review changed test identities before comparing outcomes.");
     if (!observation) next.push("Recheck collection and guest availability in fresh isolated runs.");
@@ -178,9 +239,31 @@ export function summarizeSelected(r:Selected, digest:string, candidate:string|nu
       for (const kind of Object.keys(failures) as (keyof typeof actions)[]) next.push(actions[kind]);
       for (const kind of new Set(missingInputs?.map(m=>m.kind))) next.push(inputActions[kind]);
     }
+    const control=r.testReplay?.control?.tests[i], replay=r.testReplay?.original?.tests[i];
+    if (control && replay) {
+      const original={
+        control:control.diagnostics.state==="repeated"?control.first:null,
+        observation:replay.diagnostics.state==="repeated"?replay.first:null,
+        status:replay.status,failures:replay.diagnostics.failures,change:compare(replay,control),
+      };
+      if (original.change==="collectionChanged" || original.change==="unverified" ||
+          change==="collectionChanged" || change==="unverified") {
+        change="unverified";
+        next.unshift("Check original test identities, skips and repeatability before comparing the change.");
+      } else if (replay.status==="failed") {
+        change=original.change;
+        next.unshift("Original tests failed twice on the proposed code. Check whether the expected behavior changed before proposing a fix.");
+      }
+      return {test,status,state,change,failures,next,observation,missingInputs,original};
+    }
     return {test,status,state,change,failures,next,observation,...(missingInputs && {missingInputs})};
   });
+  const scope=r.testReplay && replayScope.parse({
+    baseCommit:r.testReplay.baseCommit,baseSnapshotId:r.testReplay.baseSnapshotId,files:r.testReplay.files,
+  });
   return selectedSummary.parse({
+    ...(scope && {testReplay:{...scope,currentStatus:aggregate(r.tests),
+      control:repeatedCounts(r.testReplay?.control),original:repeatedCounts(r.testReplay?.original)}}),
     reportSha256:digest,baselineCommit:base?.headCommit??r.headCommit,headCommit:r.headCommit,
     snapshotId:r.snapshotId,selectionId:r.selectionId,candidate,status:r.status,
     reportFiles:base?.tests.length??files.length,partial:!!base && base.tests.length!==files.length,

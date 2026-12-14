@@ -203,4 +203,29 @@ test("Autopilot compares a fixed candidate and withholds a pass if its test chan
   assert.equal(check.results.files[0].change,"unverified");
   assert.deepEqual(check.changedTests,[file]);
   assert.equal(check.behavior,"unverified");
+
+  const replay=await f.check(acquire,[...f.args,"--replay-original"]);
+  assert.equal(replay.behavior,"failed",JSON.stringify(replay));
+  const evidence=await read();
+  assert.equal(evidence.behavior,"failed");
+  assert.equal(evidence.results.status,"failed");
+  assert.deepEqual(evidence.results.testReplay.files,[file]);
+  assert.equal(evidence.results.testReplay.currentStatus,"passed");
+  assert.equal(evidence.results.testReplay.control.failed,1);
+  assert.equal(evidence.results.testReplay.original.failed,1);
+  const [detail]=evidence.results.files;
+  assert.equal(detail.status,"passed");
+  assert.equal(detail.original.status,"failed");
+  assert.deepEqual(detail.original.failures,{assertion:1});
+  assert.equal(detail.original.observation.failed,1);
+  assert.notEqual(detail.change,"nowPassing");
+
+  const agent=await fixture.connect(source,["--test-image",image,"--test-docker-socket",socket,
+    "--test-candidate",weakened,"--test-replay-original"]);
+  const args={candidate:weakened,reportSha256:agent.digest};
+  assert.equal((await agent.call("alchemi_recheck_tests",{...args,test:file})).isError,true);
+  const retry=await agent.call("alchemi_recheck_tests",args);
+  assert.equal(retry.structuredContent.status,"failed");
+  assert.deepEqual(retry.structuredContent.files[0].original,detail.original);
+  assert.equal(retry.structuredContent.verifiedPatch,false);
 });

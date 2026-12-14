@@ -21,6 +21,7 @@ const receipt=z.strictObject({
   id:z.number().int().positive(),head:commitId,base:commitId.optional(),pull:pull.optional(),
   briefAt:z.iso.datetime(),reviewedAt:z.iso.datetime(),generatedAt:z.iso.datetime(),
   approvalSha256:z.string().regex(/^[a-f0-9]{64}$/),changedTests:changed,behavior,
+  replayOriginal:z.literal(true).optional(),
   code:z.number().int().min(0).max(2),report:z.unknown(),
 });
 export const scheduledSelection=z.strictObject({
@@ -34,16 +35,25 @@ export function compareSelection(report:Selected,approved:Selected,digest:string
   if (!isDeepStrictEqual(changedTests,known.filter(test=>changedTests.includes(test))) ||
       (report.headCommit===approved.headCommit && changedTests.length)) throw Error("Invalid test changes");
   const results=summarizeSelected(report,digest,null,approved);
+  if (report.testReplay && changedTests.some(p=>!report.testReplay!.files.includes(p)))
+    throw Error("Missing changed test from replay");
   for (const file of results.files) {
     if (changedTests.includes(file.test)) {
+      // A repeated failure against the approved assertions can disprove a fix.
+      // Keep changed tests ineligible for a scheduled pass even if both versions pass.
+      if (file.original?.status==="failed" && report.status==="failed") continue;
       file.change="unverified";
-      file.next.unshift("Review changes to the test itself and rerun the original assertions independently.");
+      file.next.unshift(file.original
+        ? "Review the changed test against the intended behavior before approving a new baseline."
+        : "Review changes to the test itself and rerun the original assertions independently.");
     }
   }
   // A candidate can delete an assertion without changing the collected test IDs.
   const comparable=results.files.every(f=>
     f.change!=="collectionChanged" && f.change!=="unverified");
-  return {results,behavior:comparable ? results.status : "unverified" as const};
+  const disproved=report.status==="failed" && results.files.some(f=>f.original?.status==="failed");
+  const changedInputs=!!report.testReplay?.files.length;
+  return {results,behavior:disproved || (comparable && !changedInputs) ? results.status : "unverified" as const};
 }
 
 export async function readScheduledSelection(root:string,file:string,b:Brief,approved:Selected,
@@ -60,7 +70,7 @@ export async function readScheduledSelection(root:string,file:string,b:Brief,app
   const saved=await snapshotFor(approved,approved.headCommit);
   if (saved!==approved.snapshotId) throw Error("Wrong baseline");
   const snapshot=r.head===approved.headCommit?saved:await snapshotFor(approved,r.head);
-  const run=checkedReplay(r.report,r.code,approved,r.head,snapshot);
+  const run=checkedReplay(r.report,r.code,approved,r.head,snapshot,undefined,r.replayOriginal);
   const result=compareSelection(run,approved,digest,r.changedTests);
   if (result.behavior!==r.behavior) throw Error("Invalid selection outcome");
   return scheduledSelection.parse({...result,changedTests:r.changedTests,generatedAt:r.generatedAt,reviewedAt:r.reviewedAt});

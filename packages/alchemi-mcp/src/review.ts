@@ -18,7 +18,7 @@ const replay=z.strictObject({
 
 // Mirror the runtime subset and test paths used by change/replay.rs.
 // Refuse a missing replay even if removing it would leave two passing suites.
-function testInput(file:string,node:boolean):boolean {
+export function testInput(file:string,node:boolean):boolean {
   const parts=file.split("/"), name=parts.at(-1)!;
   if (parts.some(p=>p.startsWith(".")) ||
       !(node ? /\.(?:[cm]?[jt]s|[jt]sx)$/.test(name) : name.endsWith(".py"))) return false;

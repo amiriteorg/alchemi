@@ -509,3 +509,181 @@ class Prices(unittest.TestCase):
         );
     }
 }
+
+#[test]
+#[ignore = "uses the pinned Python and pytest images"]
+fn original_assertions_survive_edited_tests_and_helpers() {
+    let tmp = tempfile::tempdir().unwrap();
+    let p = tmp.path();
+    let git = |args: &[&str]| {
+        let mut cmd = Command::new("git");
+        for (k, _) in std::env::vars_os() {
+            if k.to_string_lossy().starts_with("GIT_") {
+                cmd.env_remove(k);
+            }
+        }
+        let out = cmd.current_dir(p).args(args).output().unwrap();
+        assert!(out.status.success());
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    };
+    let commit = || {
+        git(&["add", "."]);
+        git(&[
+            "-c",
+            "user.name=Tests",
+            "-c",
+            "user.email=test@example.invalid",
+            "-c",
+            "commit.gpgSign=false",
+            "commit",
+            "-qm",
+            "fixture",
+        ]);
+        let sha = git(&["rev-parse", "HEAD"]);
+        let snapshot = invoke(
+            p,
+            "test-plan",
+            &["--head", &sha, "--focus", "test_price.py"],
+            0,
+        )["snapshotId"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        (sha, snapshot)
+    };
+    git(&["init", "-q"]);
+    fs::create_dir(p.join("tests")).unwrap();
+    fs::write(p.join("tests/__init__.py"), "").unwrap();
+    fs::write(p.join("tests/helper.py"), "expected=7\n").unwrap();
+    fs::write(p.join("price.py"), "value=7\n").unwrap();
+    let test = "import unittest\nfrom price import value\nfrom tests.helper import expected\nclass Case(unittest.TestCase):\n def test_PRIVATE_price(self): self.assertEqual(value,expected,'PRIVATE_message')\n";
+    fs::write(p.join("test_price.py"), test).unwrap();
+    let (base, id) = commit();
+    fs::write(p.join("price.py"), "value=8\n").unwrap();
+    fs::write(p.join("tests/helper.py"), "expected=8\n").unwrap();
+    let helper = commit();
+    fs::remove_file(p.join("tests/helper.py")).unwrap();
+    fs::write(p.join("tests/__init__.py"), "from . import other\n").unwrap();
+    fs::write(p.join("tests/other.py"), "expected=8\n").unwrap();
+    fs::write(
+        p.join("test_price.py"),
+        test.replace("tests.helper", "tests.other")
+            .replace("value,expected", "value,8"),
+    )
+    .unwrap();
+    let edited = commit();
+    fs::write(p.join("price.py"), "value=7\n").unwrap();
+    fs::write(
+        p.join("test_price.py"),
+        test.replace("tests.helper", "tests.other")
+            .replace("value,expected", "value,7"),
+    )
+    .unwrap();
+    let fixed = commit();
+    fs::write(
+        p.join("test_price.py"),
+        test.replace("tests.helper", "tests.other")
+            .replace("value,expected", "value,7")
+            .replace("test_PRIVATE_price", "test_PRIVATE_changed"),
+    )
+    .unwrap();
+    let renamed = commit();
+    fs::write(p.join("test_price.py"), "raise Exception('PRIVATE_dirty')").unwrap();
+    for fw in ["unittest", "pytest"] {
+        for (revision, expected, code) in [
+            (&helper, "failed", 1),
+            (&edited, "failed", 1),
+            (&fixed, "passed", 0),
+        ] {
+            let args = [
+                "--head",
+                &revision.0,
+                "--diagnose",
+                "--diagnose-inputs",
+                "--replay-from",
+                &base,
+                "--replay-snapshot-id",
+                &id,
+            ];
+            let check =
+                |flags: &[&str], code| run(p, &revision.1, fw, &["test_price.py"], flags, code);
+            let current = check(&args[..4], 0);
+            assert!(current.get("testReplay").is_none());
+            let replay = check(&args, code);
+            assert_eq!(current["tests"], replay["tests"]);
+            assert_ne!(current["selectionId"], replay["selectionId"]);
+            let evidence = &replay["testReplay"];
+            assert_eq!(evidence["baseCommit"], base);
+            assert_eq!(evidence["baseSnapshotId"], id);
+            assert_eq!(evidence["control"]["tests"][0]["status"], "passed");
+            assert_eq!(evidence["original"]["tests"][0]["status"], expected);
+            assert_eq!(
+                evidence["original"]["tests"][0]["first"],
+                evidence["original"]["tests"][0]["second"]
+            );
+            assert_eq!(
+                evidence["original"]["tests"][0]["first"]["suiteId"],
+                current["tests"][0]["first"]["suiteId"]
+            );
+            assert_eq!(replay["status"], expected);
+            if revision == &helper {
+                assert_eq!(evidence["files"], serde_json::json!(["tests/helper.py"]));
+            } else {
+                assert_eq!(
+                    evidence["files"],
+                    serde_json::json!([
+                        "test_price.py",
+                        "tests/__init__.py",
+                        "tests/helper.py",
+                        "tests/other.py"
+                    ])
+                );
+            }
+        }
+    }
+    let replay = |revision: &(String, String), code| {
+        run(
+            p,
+            &revision.1,
+            "unittest",
+            &["test_price.py"],
+            &[
+                "--head",
+                &revision.0,
+                "--diagnose",
+                "--replay-from",
+                &base,
+                "--replay-snapshot-id",
+                &id,
+            ],
+            code,
+        )
+    };
+    let unchanged = replay(&(base.clone(), id.clone()), 0);
+    assert_eq!(unchanged["testReplay"]["files"], serde_json::json!([]));
+    assert!(unchanged["testReplay"].get("control").is_none());
+    let altered = replay(&renamed, 2);
+    assert_eq!(altered["tests"][0]["status"], "passed");
+    assert_eq!(
+        altered["testReplay"]["original"]["tests"][0]["status"],
+        "passed"
+    );
+    assert_eq!(altered["status"], "unverified");
+    let flags = [
+        "--head",
+        &fixed.0,
+        "--diagnose",
+        "--replay-from",
+        &base,
+        "--replay-snapshot-id",
+        &edited.1,
+    ];
+    let stale = run(p, &fixed.1, "unittest", &["test_price.py"], &flags, 2);
+    assert!(stale.get("tests").is_none());
+    assert_eq!(fs::read_to_string(p.join("price.py")).unwrap(), "value=7\n");
+    assert!(
+        fs::read_to_string(p.join("test_price.py"))
+            .unwrap()
+            .contains("PRIVATE_dirty")
+    );
+}

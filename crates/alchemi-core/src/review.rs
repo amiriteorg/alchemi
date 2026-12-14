@@ -309,7 +309,28 @@ pub struct FileRun {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct SelectedTrials {
+    pub selection_id: String,
+    pub tests: Vec<FileRun>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SelectedReplay {
+    pub base_commit: String,
+    pub base_snapshot_id: String,
+    pub files: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub control: Option<SelectedTrials>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub original: Option<SelectedTrials>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SelectedRuns {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub test_replay: Option<SelectedReplay>,
     pub version: u8,
     pub snapshot_id: String,
     pub selection_id: String,

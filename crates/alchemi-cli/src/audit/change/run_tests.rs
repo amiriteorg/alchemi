@@ -2,6 +2,7 @@
 mod diagnostics;
 mod inventory;
 mod manifest;
+mod originals;
 use super::super::{execute, suite};
 use super::{base, trace};
 use crate::{
@@ -58,6 +59,12 @@ pub struct Args {
     /// Match missing-file errors against committed files omitted from the guest.
     #[arg(long, requires_all = ["head", "diagnose"])]
     diagnose_inputs: bool,
+    /// Compare changed test inputs with those in this approved revision.
+    #[arg(long, requires_all = ["head", "diagnose", "replay_snapshot_id"])]
+    replay_from: Option<String>,
+    /// Source snapshot of the approved revision from test-plan.
+    #[arg(long, requires = "replay_from")]
+    replay_snapshot_id: Option<String>,
     /// Minimum number of collected tests in each file.
     #[arg(long, default_value_t=1, value_parser=clap::value_parser!(u32).range(1..=1_000_000))]
     min_tests: u32,
@@ -213,16 +220,72 @@ pub fn run(args: Args) -> Result<ExitCode> {
         .input_manifest
         .then(|| Manifest::read(io::stdin().lock()))
         .transpose()?;
-    let data_files = fixtures(
-        &root,
-        head_commit.as_deref(),
-        &args.fixture,
+    let original = args
+        .replay_from
+        .as_deref()
+        .map(|rev| {
+            originals::load(
+                &root,
+                rev,
+                args.replay_snapshot_id.as_deref().unwrap_or_default(),
+            )
+        })
+        .transpose()?;
+    let mut report = evaluate(
+        &args,
         manifest.as_ref(),
+        &root,
+        head_commit.clone(),
+        &input,
+        false,
     )?;
-    let mut files = execute::select_runtime(Runtime::Python, &input, manifest.is_none())?;
-    if let Some(m) = &manifest {
-        files = m.select(&files)?;
+    if let Some((commit, before)) = original {
+        originals::compare(
+            &args,
+            manifest.as_ref(),
+            &root,
+            &before,
+            &input,
+            commit,
+            &mut report,
+        )?;
     }
+    ensure!(
+        head_commit == resolve()?
+            && (head_commit.is_some() || input == trace::snapshot(&root, None)?),
+        "inputs changed during execution, plan tests again"
+    );
+    let mut out = io::stdout().lock();
+    serde_json::to_writer(&mut out, &report)?;
+    writeln!(out)?;
+    Ok(ExitCode::from(match report.status {
+        Status::Passed => 0,
+        Status::Failed => 1,
+        Status::Unverified => 2,
+    }))
+}
+
+fn python<'a>(
+    input: &'a super::Files,
+    manifest: Option<&Manifest>,
+) -> Result<BTreeMap<&'a str, &'a str>> {
+    let files = execute::select_runtime(Runtime::Python, input, manifest.is_none())?;
+    match manifest {
+        Some(m) => m.select(&files),
+        None => Ok(files),
+    }
+}
+
+fn evaluate(
+    args: &Args,
+    manifest: Option<&Manifest>,
+    root: &Path,
+    head_commit: Option<String>,
+    input: &super::Files,
+    original: bool,
+) -> Result<SelectedRuns> {
+    let data_files = fixtures(root, head_commit.as_deref(), &args.fixture, manifest)?;
+    let mut files = python(input, manifest)?;
     let selected: BTreeSet<_> = args.test.iter().map(String::as_str).collect();
     ensure!(
         (1..=64).contains(&selected.len())
@@ -258,7 +321,7 @@ pub fn run(args: Args) -> Result<ExitCode> {
     }
     // Older guests cannot return the digest for a scoped selection. Bind
     // both the operator's paths and the Python files actually staged.
-    if let Some(m) = &manifest {
+    if let Some(m) = manifest {
         binding.push_str("\0input-manifest/v1\0");
         binding.push_str(&m.python_paths.join("\0"));
         binding.push('\0');
@@ -268,7 +331,6 @@ pub fn run(args: Args) -> Result<ExitCode> {
         }
     }
     let shell_sources = manifest
-        .as_ref()
         .map(|m| &m.shell_sources)
         .filter(|pins| !pins.is_empty());
     if shell_sources.is_some() {
@@ -285,7 +347,7 @@ pub fn run(args: Args) -> Result<ExitCode> {
         let head = head_commit
             .as_deref()
             .context("missing input checks require a commit")?;
-        let index = inventory::Inventory::read(&root, head, &files)?;
+        let index = inventory::Inventory::read(root, head, &files)?;
         binding.push_str("\0missing-inputs/v1\0");
         binding.push_str(head);
         binding.push('\0');
@@ -294,12 +356,21 @@ pub fn run(args: Args) -> Result<ExitCode> {
     } else {
         None
     };
-    let runner = Runner::new(args.sandbox_image, args.docker_socket, args.sandbox_backend)?;
+    if original {
+        binding.push_str("\0original-python/v1\0");
+        binding.push_str(&originals::binding(&files));
+    }
+    let snapshot_id = inspect::identity(input);
+    let runner = Runner::new(
+        args.sandbox_image.clone(),
+        args.docker_socket.clone(),
+        args.sandbox_backend,
+    )?;
     let import_root = args.python_root.as_deref().unwrap_or_default();
     let selection_id = fingerprint(
         [
             "selected-python/v1",
-            &args.snapshot_id,
+            &snapshot_id,
             &binding,
             &runner.identity,
             framework.label(),
@@ -329,6 +400,8 @@ pub fn run(args: Args) -> Result<ExitCode> {
         input_hashes: Option<&'a [String]>,
         #[serde(skip_serializing_if = "Option::is_none")]
         input_commit: Option<&'a str>,
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        original: bool,
         replay: bool,
     }
     for target in selected {
@@ -338,11 +411,12 @@ pub fn run(args: Args) -> Result<ExitCode> {
             target,
             python_root: import_root,
             pytest_asyncio: args.pytest_asyncio,
-            python_paths: manifest.as_ref().map(|m| m.python_paths.as_slice()),
+            python_paths: manifest.map(|m| m.python_paths.as_slice()),
             shell_sources,
             diagnose: args.diagnose,
             input_hashes: inventory.as_ref().map(|i| i.hashes.as_slice()),
             input_commit: head_commit.as_deref().filter(|_| args.diagnose_inputs),
+            original,
             replay: true,
         })?;
         let selection = digest(&format!(
@@ -377,23 +451,19 @@ pub fn run(args: Args) -> Result<ExitCode> {
             diagnostics,
         });
     }
-    ensure!(
-        head_commit == resolve()?
-            && (head_commit.is_some() || input == trace::snapshot(&root, None)?),
-        "inputs changed during execution, plan tests again"
-    );
     let status = if tests.iter().any(|t| t.status == Status::Unverified) {
         Status::Unverified
     } else {
         Status::combine(tests.iter().map(|t| t.status))
     };
-    let report = SelectedRuns {
+    Ok(SelectedRuns {
+        test_replay: None,
         version: 1,
-        snapshot_id: args.snapshot_id,
+        snapshot_id,
         selection_id,
         fixtures: pins,
         shell_sources: shell_sources.cloned().unwrap_or_default(),
-        python_paths: manifest.map(|m| m.python_paths),
+        python_paths: manifest.map(|m| m.python_paths.clone()),
         backend: match args.sandbox_backend {
             Backend::Docker => "docker",
             Backend::Rootless => "rootless",
@@ -405,20 +475,12 @@ pub fn run(args: Args) -> Result<ExitCode> {
         pytest_asyncio: args.pytest_asyncio,
         diagnose: args.diagnose,
         diagnose_inputs: args.diagnose_inputs,
-        python_root: args.python_root,
+        python_root: args.python_root.clone(),
         min_tests: args.min_tests,
         image: runner.image,
         tests,
         status,
-    };
-    let mut out = io::stdout().lock();
-    serde_json::to_writer(&mut out, &report)?;
-    writeln!(out)?;
-    Ok(ExitCode::from(match status {
-        Status::Passed => 0,
-        Status::Failed => 1,
-        Status::Unverified => 2,
-    }))
+    })
 }
 
 #[cfg(test)]

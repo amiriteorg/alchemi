@@ -32,6 +32,7 @@ const { values } = parseArgs({
     "bisect-good": { type: "string" }, "bisect-bad": { type: "string" }, "bisect-spec": { type: "string" },
     "review-base": { type: "string" }, "review-spec": { type: "string" },
     "inbox-selected": { type:"string" }, "inbox": { type: "string" }, "inbox-repo": { type: "string" }, "inbox-tests": { type:"string" },
+    "test-replay-original": { type:"boolean" },
     "test-report": { type:"string" }, "test-report-sha256": { type:"string" },
     "test-candidate": { type:"string" }, "test-image": { type:"string" }, "test-docker-socket": { type:"string" },
     "page-plan": { type:"string" }, "page-docker-socket": { type:"string" },
@@ -93,12 +94,13 @@ const bridgeArgs = ["mcp-request", root, ...runtimeArgs];
 // Selected tests cannot enable execution in the generic audit or patch tools.
 const testReport=values["test-report"], testDigest=values["test-report-sha256"];
 const candidate=values["test-candidate"], testSocket=values["test-docker-socket"], configuredImage=values["test-image"];
-const recheck=[candidate,testSocket,configuredImage].some(v=>v!==undefined);
+const replayOriginal=values["test-replay-original"]===true;
+const recheck=replayOriginal || [candidate,testSocket,configuredImage].some(v=>v!==undefined);
 if ((testReport!==undefined || testDigest!==undefined || recheck) &&
     (!testReport || !isAbsolute(testReport) || !testDigest || !/^[a-f0-9]{64}$/.test(testDigest) ||
      (recheck && (!testSocket || !isAbsolute(testSocket) || !testImage.safeParse(configuredImage).success)) ||
      (candidate!==undefined && !commitId.safeParse(candidate).success))) {
-  console.error("Supply absolute --test-report and --test-report-sha256. Rechecks require --test-image and absolute --test-docker-socket. Optional --test-candidate must be a full commit ID.");
+  console.error("Supply absolute --test-report and --test-report-sha256. Rechecks require --test-image and absolute --test-docker-socket. Optional --test-candidate must be a full commit ID. --test-replay-original requires a runtime.");
   process.exit(2);
 }
 
@@ -377,7 +379,7 @@ function invocation(input: Request): {args:string[]; timeout:number; stdin?:stri
         timeout:60_000, allowReport:false};
     case "selectedRun":
       if (!testSocket) throw new ToolError("Test rechecks disabled.");
-      return replaySelected(root,input.report,input.head,input.snapshot,testSocket);
+      return replaySelected(root,input.report,input.head,input.snapshot,testSocket,replayOriginal);
     case "testPlan":
       return { args: ["test-plan", root, ...input.paths.map(file => "--focus=" + file)],
         timeout: 60_000, allowReport: false };
@@ -647,10 +649,12 @@ if (testReport && testDigest) {
   });
   if (testSocket) server.registerTool("alchemi_recheck_tests", {
     description:"Run the approved Python test selection twice per file in fresh Docker guests. " +
-      "Use reportSha256 and candidate from alchemi_test_results. Optional test repeats one listed file only. No repair proof.",
+      "Use reportSha256 and candidate from alchemi_test_results. No repair proof. " +
+      (replayOriginal ? "Original test replay requires the entire selection." : "Optional test repeats one listed file only."),
     annotations:{...annotations,readOnlyHint:false},
     inputSchema:z.strictObject({reportSha256:id,candidate:commitId,test:traceInput.shape.test}),outputSchema:selectedSummary,
   },async (input,{signal})=>{
+    if (replayOriginal && input.test!==undefined) return failure("Original test replay requires the full selection.");
     if (input.reportSha256!==testDigest) return failure("Unknown report.");
     try {
       const report=await fetchReport(signal);
@@ -661,7 +665,7 @@ if (testReport && testDigest) {
       const selection={...report,tests};
       const snapshot=head===report.headCommit ? report.snapshotId : await snapshotFor(selection,head,signal);
       return request({operation:"selectedRun",report:selection,head,snapshot},signal,(raw,code)=>{
-        const run=checkedReplay(raw,code,report,head,snapshot,input.test);
+        const run=checkedReplay(raw,code,report,head,snapshot,input.test,replayOriginal);
         return success(summarizeSelected(run,testDigest,head,report));
       });
     } catch { return failure("Cannot validate the test report or candidate."); }
