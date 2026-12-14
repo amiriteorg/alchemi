@@ -1,4 +1,5 @@
 mod api;
+pub(crate) mod arena;
 mod browser;
 pub mod challenge;
 pub mod change;

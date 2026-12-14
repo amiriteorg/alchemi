@@ -53,6 +53,10 @@ MIT OR Apache-2.0. Reviewers, work tracker, supported platform matrix and privac
   Run `cargo test --locked -p alchemi-cli --test swift_build`, `make check-macos-vm` with
   the trusted test binary and `make check-swift-build` on a provisioned Mac. Keep project
   builds in the disposable VM. Never send compiler prose or declaration names to the host.
+- [ADR 0065](docs/decisions/0065-arena-repairs.md) covers Arena scoring.
+  Run `make check-arena` with the pinned Node and Python images and local
+  Docker socket, plus the 0045 and repair suites. Keep additional cases out
+  of generation and require the shipping control to fail on replay.
 - [ADR 0064](docs/decisions/0064-github-organization.md) covers read-only organization
   scans. Run `make check-github-org-runtime check-ci check-review check-github-review check-mcp`
   with the documented images. Keep tokens out of the reviewer, skip checkout

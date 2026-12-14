@@ -2,6 +2,9 @@
 
 ## 0.1.0 (unreleased)
 
+- Inspect individual Arena findings with `--observations` and benchmark
+  Node and Python fixes against additional examples with `--repairs`.
+  CI checks all three suites and the recorded measurements.
 - Review selected GitHub repositories or all visible active originals from
   a self-hosted job. Keep per-commit reports local and optionally run a
   trusted acceptance contract twice for each named project.

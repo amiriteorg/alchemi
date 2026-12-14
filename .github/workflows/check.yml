@@ -35,3 +35,19 @@ jobs:
 
       - name: Check suggest-only CI on local Git fixtures with a simulated forge
         run: make check-ci
+
+      - name: Check read-only GitHub organization reviews on local snapshots
+        run: make check-github-org
+
+      - name: Measure Arena and reject static and verified repair regressions
+        env:
+          NODE_PIN: node@sha256:0b019592717d952c939500c73f855a8441f7b6d0b9ad4b4cdcaf086c7de477c4
+          PYTHON_PIN: python@sha256:b47659d21a60135f52f162f9a9234784dcef99bdbaf6cd57c8486bfd0eddb29d
+          ALCHEMI_DOCKER_SOCKET: /var/run/docker.sock
+        run: |
+          docker pull "$NODE_PIN"
+          docker pull "$PYTHON_PIN"
+          ALCHEMI_SANDBOX_IMAGE=$(docker image inspect --format '{{.Id}}' "$NODE_PIN")
+          ALCHEMI_PYTHON_IMAGE=$(docker image inspect --format '{{.Id}}' "$PYTHON_PIN")
+          export ALCHEMI_SANDBOX_IMAGE ALCHEMI_PYTHON_IMAGE
+          make check-arena

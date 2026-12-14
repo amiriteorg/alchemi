@@ -39,3 +39,99 @@ fn embedded_arena_is_independent_of_the_checkout() {
             .contains("PRIVATE_")
     );
 }
+
+fn run(args: &[&str]) -> std::process::Output {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join(".alchemi.toml"), "invalid").unwrap();
+    Command::new(env!("CARGO_BIN_EXE_alchemi"))
+        .current_dir(dir.path())
+        .args(["arena", "run"])
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn observed_locations_are_opt_in_and_match_the_two_static_corpora() {
+    for (flags, count) in [
+        (vec!["--observations"], 13),
+        (vec!["--specialists", "--observations"], 8),
+    ] {
+        let out = run(&flags);
+        assert!(out.status.success());
+        let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+        let hits = report["observations"].as_array().unwrap();
+        assert_eq!(hits.len(), count);
+        for hit in hits {
+            assert_eq!(hit.as_object().unwrap().len(), 3);
+            assert!(hit["line"].as_u64().unwrap() > 0);
+            assert!(hit["file"].is_string());
+            assert!(report["rules"][hit["rule"].as_str().unwrap()].is_object());
+        }
+    }
+    let report: Value = serde_json::from_slice(&run(&[]).stdout).unwrap();
+    assert!(report.get("observations").is_none());
+}
+
+#[test]
+fn incomplete_runner_settings_and_mixed_modes_cannot_produce_a_score() {
+    let image = format!("sha256:{}", "a".repeat(64));
+    let flags = [
+        "--repairs",
+        "--node-image",
+        &image,
+        "--python-image",
+        &image,
+        "--docker-socket",
+        "/missing/docker.sock",
+    ];
+    for invalid in ["--specialists", "--observations"] {
+        let mut both = flags.to_vec();
+        both.push(invalid);
+        let result = run(&both);
+        assert_eq!(result.status.code(), Some(2));
+        assert!(result.stdout.is_empty());
+    }
+    for args in [&flags[..1], &flags[1..], &flags[..5], &flags[..]] {
+        let result = run(args);
+        assert_eq!(result.status.code(), Some(2));
+        assert!(result.stdout.is_empty());
+    }
+}
+
+#[test]
+#[ignore = "requires a Docker socket and pinned Node and Python images"]
+fn generated_fixes_must_survive_an_independent_contract_and_negative_control() {
+    let output = run(&[
+        "--repairs",
+        "--node-image",
+        &std::env::var("ALCHEMI_SANDBOX_IMAGE").unwrap(),
+        "--python-image",
+        &std::env::var("ALCHEMI_PYTHON_IMAGE").unwrap(),
+        "--docker-socket",
+        &std::env::var("ALCHEMI_DOCKER_SOCKET").unwrap(),
+    ]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        report["corpusId"],
+        "dc1e6523ad50c7b5f56378a61977f0b4468de03f24be51803f341ce1694475f7"
+    );
+    assert_eq!(report["summary"]["eligible"], 3);
+    assert_eq!(report["summary"]["verified"], 3);
+    assert_eq!(report["control"], "overfit-rejected");
+    assert_eq!(report["cases"].as_array().unwrap().len(), 3);
+    for row in report["cases"].as_array().unwrap() {
+        assert_eq!(row["verified"], true);
+        assert_eq!(row["patchId"].as_str().unwrap().len(), 64);
+        assert_ne!(row["baselineId"], row["holdoutBaselineId"]);
+    }
+    let text = String::from_utf8(output.stdout).unwrap();
+    for hidden in ["diff --git", "subtotal", "tickets.py", "postage.mjs"] {
+        assert!(!text.contains(hidden));
+    }
+}

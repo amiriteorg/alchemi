@@ -1,4 +1,4 @@
-//! A closed benchmark. No repository reads, candidate execution or remote reporting.
+//! Closed benchmarks. Only explicit repair runs execute embedded projects in guests.
 use alchemi_adapters::{AnalyzerAdapter, WebSyntax};
 use alchemi_core::{Config, fingerprint};
 use anyhow::{Result, ensure};
@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
     io::{self, Write},
+    path::PathBuf,
     process::ExitCode,
     time::Instant,
 };
@@ -18,6 +19,21 @@ pub enum Command {
         /// Check graph passes against labeled sites and paired controls.
         #[arg(long)]
         specialists: bool,
+        /// Include observed rule IDs, embedded filenames and line numbers.
+        #[arg(long, conflicts_with = "repairs")]
+        observations: bool,
+        /// Generate and replay fixes against additional cases in isolated guests.
+        #[arg(long, conflicts_with = "specialists", requires_all = ["node_image", "python_image", "docker_socket"])]
+        repairs: bool,
+        /// Pinned local Node image for repair cases.
+        #[arg(long, requires = "repairs")]
+        node_image: Option<String>,
+        /// Pinned local Python image for repair cases.
+        #[arg(long, requires = "repairs")]
+        python_image: Option<String>,
+        /// Absolute path to a local Docker socket.
+        #[arg(long, requires = "repairs")]
+        docker_socket: Option<PathBuf>,
     },
 }
 
@@ -163,7 +179,22 @@ const GRAPH: &[(&str, &str)] = &[
     ),
 ];
 
-pub fn run(specialists: bool) -> Result<ExitCode> {
+pub fn run(command: Command) -> Result<ExitCode> {
+    let Command::Run {
+        specialists,
+        observations,
+        repairs,
+        node_image,
+        python_image,
+        docker_socket,
+    } = command;
+    if repairs {
+        let (Some(node), Some(python), Some(socket)) = (node_image, python_image, docker_socket)
+        else {
+            anyhow::bail!("repair benchmark requires pinned images and a local socket");
+        };
+        return crate::audit::arena::run(node, python, socket);
+    }
     let config = crate::sources::parse_config(SETTINGS)?;
     let (corpus, cases, labels) = if specialists {
         let labels = [
@@ -225,8 +256,8 @@ pub fn run(specialists: bool) -> Result<ExitCode> {
     }
     elapsed.sort_unstable();
     let percentile = |p: usize| elapsed[(RUNS * p).div_ceil(100) - 1];
-    let (counts, rules, differences) = score(labels, reference);
-    let output = json!({
+    let (counts, rules, differences) = score(labels, reference.clone());
+    let mut output = json!({
         "version":1,"toolVersion":env!("CARGO_PKG_VERSION"),"corpus":corpus,"corpusId":id,
         "host":{"os":std::env::consts::OS,"arch":std::env::consts::ARCH,
             "parallelism":std::thread::available_parallelism().ok().map(|n|n.get())},
@@ -235,6 +266,9 @@ pub fn run(specialists: bool) -> Result<ExitCode> {
         "latencyUs":{"runs":RUNS,"p50":percentile(50),"p95":percentile(95)},
         "differences":differences
     });
+    if observations {
+        output["observations"] = json!(reference);
+    }
     let mut stdout = io::stdout().lock();
     serde_json::to_writer_pretty(&mut stdout, &output)?;
     writeln!(stdout)?;

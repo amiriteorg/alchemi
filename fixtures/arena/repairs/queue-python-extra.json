@@ -1,0 +1,9 @@
+{
+  "id": "EXTRA",
+  "title": "Preserve repeated tickets and handle empty queues",
+  "cases": [
+    {"module":"tickets.py","export":"first","args":[["B","A","B"]],"expect":"A","preserveArgs":true},
+    {"module":"tickets.py","export":"first","args":[[]],"expect":null,"preserveArgs":true},
+    {"module":"tickets.py","export":"first","args":[["A","C"]],"expect":"A","preserveArgs":true}
+  ]
+}
