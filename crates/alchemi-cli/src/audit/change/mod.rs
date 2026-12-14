@@ -290,7 +290,7 @@ fn compare(
         dependents: union(a.dependents, b.dependents),
     };
     for file in &impact.changed {
-        if graph::test_path(file) && !after.contains_key(file) {
+        if (graph::test_path(file) || graph::test_candidate(file)) && !after.contains_key(file) {
             new.push(Issue {
                 dependency: None,
                 end_line: None,

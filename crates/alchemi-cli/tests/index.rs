@@ -38,6 +38,26 @@ fn db(cache: &Path) -> PathBuf {
 }
 
 #[test]
+fn warm_index_follows_end_to_end_and_node_test_imports() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    let cache = tempdir().unwrap();
+    fs::create_dir(root.join("e2e")).unwrap();
+    fs::write(root.join("cart.ts"), "export const count=3;").unwrap();
+    fs::write(root.join("e2e/cart.mjs"), "import '../cart';").unwrap();
+    fs::write(root.join("test-cart.mjs"), "import './cart';").unwrap();
+    fs::write(root.join("cart-test-helper.ts"), "import './cart';").unwrap();
+    run(root, cache.path(), &[], true);
+    let warm = run(root, cache.path(), &["--focus", "cart.ts"], true);
+    assert_eq!(warm["parsed"], 0);
+    assert_eq!(
+        warm["impact"]["tests"],
+        json!(["e2e/cart.mjs", "test-cart.mjs"])
+    );
+    assert_eq!(warm["impact"]["dependents"], json!(["cart-test-helper.ts"]));
+}
+
+#[test]
 fn mixed_graph_is_reusable_and_private() {
     let cache = tempdir().unwrap();
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/graph");

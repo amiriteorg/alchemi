@@ -181,7 +181,7 @@ pub fn impact(files: &Files, mut updated: BTreeSet<String>, changed: BTreeSet<St
     let mut result = Impact::default();
     for path in affected {
         if files.contains_key(&path) {
-            if imports::test_path(&path) || path.ends_with("Tests.swift") {
+            if imports::test_candidate(&path) || path.ends_with("Tests.swift") {
                 result.tests.push(path);
             } else if !changed.contains(&path) {
                 result.dependents.push(path);

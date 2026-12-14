@@ -196,10 +196,11 @@ fn review(
         {
             continue;
         }
+        // Static test hints cannot grant a new size or complexity exception.
         let test = graph::test_path(file);
         let mut module = Module {
             file: file.clone(),
-            test,
+            test: graph::test_candidate(file),
             bytes: text.len(),
             functions: 0,
             imports: vec![],

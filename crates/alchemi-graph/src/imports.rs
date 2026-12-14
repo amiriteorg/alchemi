@@ -17,6 +17,34 @@ pub fn test_path(path: &str) -> bool {
         || name == "conftest.py"
 }
 
+pub fn declaration(path: &str) -> bool {
+    [".d.ts", ".d.mts", ".d.cts"]
+        .iter()
+        .any(|suffix| path.ends_with(suffix))
+}
+
+/// Static impact hints only. These names grant no execution or budget exemption.
+pub fn test_candidate(path: &str) -> bool {
+    if declaration(path) {
+        return false;
+    }
+    if test_path(path) {
+        return true;
+    }
+    let name = path.rsplit('/').next().unwrap_or_default();
+    let Some((stem, "js" | "jsx" | "mjs" | "cjs" | "ts" | "tsx" | "mts" | "cts")) =
+        name.rsplit_once('.')
+    else {
+        return false;
+    };
+    path.split('/').any(|p| p == "e2e")
+        || stem.starts_with("test-")
+        || stem.ends_with("-test")
+        || stem.ends_with("_test")
+        || stem.ends_with(".cy")
+        || stem.ends_with(".e2e")
+}
+
 pub(super) fn relative(file: &str, import: &str) -> Option<String> {
     let mut parts: Vec<_> = file.split('/').collect();
     parts.pop();
@@ -64,10 +92,15 @@ pub fn resolve(file: &str, import: &str, known: &BTreeSet<String>) -> Option<Str
 
 type Edges = BTreeMap<String, Vec<String>>;
 
-pub fn reach(graph: &Edges, mut stack: Vec<String>) -> BTreeSet<String> {
+pub fn reach(graph: &Edges, stack: Vec<String>) -> BTreeSet<String> {
+    walk(graph, stack, |_| true)
+}
+
+fn walk(graph: &Edges, mut stack: Vec<String>, include: impl Fn(&str) -> bool) -> BTreeSet<String> {
     let mut seen = BTreeSet::new();
     while let Some(file) = stack.pop() {
-        if seen.insert(file.clone())
+        if include(&file)
+            && seen.insert(file.clone())
             && let Some(next) = graph.get(&file)
         {
             stack.extend(next.iter().cloned());
@@ -95,9 +128,14 @@ impl Graph {
                 reverse.entry(dep.clone()).or_default().push(m.file.clone());
             }
         }
-        let reached = reach(&forward, tests);
+        // Keep declaration edges for change impact, never as evidence of test reach.
+        let reached = walk(&forward, tests, |file| !declaration(file));
         for m in modules {
-            if !m.test && !m.file.ends_with(".rs") && (python || !m.file.ends_with(".py")) {
+            if !m.test
+                && !declaration(&m.file)
+                && !m.file.ends_with(".rs")
+                && (python || !m.file.ends_with(".py"))
+            {
                 m.reached_by_test = Some(reached.contains(&m.file));
             }
         }
@@ -128,12 +166,12 @@ impl Graph {
         let affected = reach(&self.reverse, seeds);
         let tests = affected
             .iter()
-            .filter(|f| self.forward.contains_key(*f) && test_path(f))
+            .filter(|f| self.forward.contains_key(*f) && test_candidate(f))
             .cloned()
             .collect();
         let dependents = affected
             .difference(&changed)
-            .filter(|f| !test_path(f))
+            .filter(|f| !test_candidate(f))
             .cloned()
             .collect();
         Impact {
@@ -167,6 +205,34 @@ pub fn resolve_python(file: &str, import: &str, known: &BTreeSet<String>) -> Opt
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn static_web_hints_do_not_select_runtime_inputs_or_declarations() {
+        for path in [
+            "e2e/browser.mjs",
+            "src/test-cart.ts",
+            "cart-test.cts",
+            "price_test.jsx",
+            "order.cy.tsx",
+            "app.e2e.js",
+        ] {
+            assert!(test_candidate(path), "{path}");
+            assert!(!test_path(path), "{path}");
+        }
+        for path in [
+            "e2e/tsconfig.json",
+            "e2e/data.py",
+            "e2e/Cargo.toml",
+            "e2e-kit/main.ts",
+            "cart-test-helper.ts",
+            "cart.cy.css",
+            "tests/order.d.ts",
+            "src/cart.d.mts",
+            "test-price.d.cts",
+        ] {
+            assert!(!test_candidate(path), "{path}");
+        }
+    }
+
     #[test]
     fn resolves_relative_modules_packages_and_absolute_python_imports() {
         let known = BTreeSet::from(["shop/__init__.py".to_owned(), "shop/rates.py".to_owned()]);

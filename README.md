@@ -805,6 +805,15 @@ inherited configurations stay unresolved. The index also records literal
 Rust dependencies and Cargo binary links. See [ADR 0055](docs/decisions/0055-build-links.md)
 for supported layouts and limits.
 
+For JavaScript and TypeScript, `impact.tests` includes files under an
+`e2e` directory and names such as `test-cart.mjs`, `cart-test.js`,
+`cart_test.ts`, `cart.cy.ts` and `cart.e2e.tsx`. This list can include
+setup files and helpers. Use it to choose checks to run. TypeScript
+declarations stay in dependency analysis but cannot establish a test
+import path. These hints never start a test runner. Automated repairs
+exclude the new test paths and declaration files. See
+[ADR 0068](docs/decisions/0068-web-test-inputs.md) for examples and limits.
+
 The local SQLite database contains file names, digests, symbol and module
 names, line numbers and call links. Treat it as private. Routes include
 method and handler information without URL strings. No code runs and no
