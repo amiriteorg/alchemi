@@ -58,7 +58,7 @@ pub(super) fn expand(base: &Manifest, pins: &[String]) -> Result<Manifest> {
     Ok(expanded)
 }
 
-fn change(a: &Evaluation, b: &Evaluation, i: usize) -> Option<FixtureChange> {
+pub(super) fn change(a: &Evaluation, b: &Evaluation, i: usize) -> Option<FixtureChange> {
     let first = a.report.tests[i].first.as_ref()?;
     let second = b.report.tests[i].first.as_ref()?;
     let before = a.cases[i].as_ref()?;

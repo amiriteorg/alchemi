@@ -1,6 +1,6 @@
 //! Rebuild selected test inputs in memory. Keep the candidate's implementation.
 use super::super::{Files, replay};
-use super::{Args, Manifest, base, evaluate, inspect, python, trace};
+use super::{Args, Manifest, base, evaluate, inspect, probe, python, trace};
 use alchemi_core::{
     audit::Status,
     fingerprint,
@@ -53,7 +53,7 @@ pub(super) fn compare(
     before: &Files,
     input: &Files,
     commit: String,
-    report: &mut SelectedRuns,
+    candidate: &mut probe::Evaluation,
 ) -> Result<()> {
     let old = python(before, manifest)?;
     let new = python(input, manifest)?;
@@ -73,42 +73,61 @@ pub(super) fn compare(
         files: changed.iter().map(|p| p.to_string()).collect(),
         control: None,
         original: None,
+        case_changes: None,
     };
-    if !changed.is_empty() {
-        let control = evaluate(args, manifest, root, Some(commit.clone()), before, false)?.report;
-        let mut mixed = input.clone();
-        for path in changed {
-            if let Some(&body) = old.get(path) {
-                mixed.insert(path.to_owned(), body.to_owned());
-            } else {
-                mixed.remove(path);
+    if !changed.is_empty() || args.compare_cases {
+        let control = evaluate(args, manifest, root, Some(commit.clone()), before, false)?;
+        // With identical test inputs the candidate already runs the approved assertions.
+        let restored = if changed.is_empty() {
+            None
+        } else {
+            let mut mixed = input.clone();
+            for path in changed {
+                if let Some(&body) = old.get(path) {
+                    mixed.insert(path.to_owned(), body.to_owned());
+                } else {
+                    mixed.remove(path);
+                }
             }
+            Some(evaluate(
+                args,
+                manifest,
+                root,
+                candidate.report.head_commit.clone(),
+                &mixed,
+                true,
+            )?)
+        };
+        let original = restored.as_ref().unwrap_or(candidate);
+        if args.compare_cases {
+            evidence.case_changes = Some(
+                (0..control.report.tests.len())
+                    .map(|i| probe::change(&control, original, i))
+                    .collect(),
+            );
         }
-        let original = evaluate(
-            args,
-            manifest,
-            root,
-            report.head_commit.clone(),
-            &mixed,
-            true,
-        )?
-        .report;
         // A failing control is still useful when checking a proposed bug fix.
         // Never use an altered collection or a skip as a successful comparison.
         let consistent = control
+            .report
             .tests
             .iter()
-            .zip(&original.tests)
-            .zip(&report.tests)
-            .all(|((a, b), c)| comparable(a, b) && comparable(a, c));
-        report.status = if consistent {
-            Status::combine([report.status, original.status].into_iter())
+            .zip(&original.report.tests)
+            .zip(&candidate.report.tests)
+            .all(|((a, b), c)| comparable(a, b) && comparable(a, c))
+            && evidence
+                .case_changes
+                .as_ref()
+                .is_none_or(|v| v.iter().all(Option::is_some));
+        candidate.report.status = if consistent {
+            Status::combine([candidate.report.status, original.report.status].into_iter())
         } else {
             Status::Unverified
         };
-        evidence.control = Some(trials(control));
-        evidence.original = Some(trials(original));
+        evidence.control = Some(trials(control.report));
+        evidence.original = restored.map(|r| trials(r.report));
     }
+    let report = &mut candidate.report;
     ensure!(
         args.replay_from
             .as_deref()
@@ -116,7 +135,11 @@ pub(super) fn compare(
         "original revision changed during execution"
     );
     report.selection_id = fingerprint([
-        "selected-replay/v1",
+        if args.compare_cases {
+            "selected-case-replay/v1"
+        } else {
+            "selected-replay/v1"
+        },
         &report.selection_id,
         &commit,
         &evidence.base_snapshot_id,

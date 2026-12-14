@@ -59,7 +59,16 @@ function testActions(selection:Selection, add:(rank:Rank,a:Action)=>void) {
     const file=f.test;
     const task=(rank:Rank,source:Action["source"],reason:string,suggestion:string,cases?:number)=>
       add(rank,{source,reason,file,priority:"investigate",suggestion,verify:repeat,cases});
-    if (f.original?.observation?.failed) {
+    const cases=f.caseChange;
+    if (cases?.nowFailing)
+      task(Rank.Regression,"original","nowFailing","Reproduce newly failing cases with the approved assertions. Check the implementation even if other tests recovered.",cases.nowFailing);
+    if (cases?.stillFailing)
+      task(Rank.Failure,"original","stillFailing","Reproduce persistent failures on both revisions. Check the original requirements and prerequisites.",cases.stillFailing);
+    if (cases?.nowPassing)
+      task(Rank.Recovery,"original","nowPassing","Confirm the recovered cases against the contract. Check remaining failures and skips independently.",cases.nowPassing);
+    if (cases===null)
+      task(Rank.Evidence,"original","incomparable","Review test collection, skip identities and repeated observations before comparing revisions.");
+    if (f.original?.observation?.failed && !cases) {
       const top=f.original.locations?.lines.toSorted((a,b)=>b.count-a.count)[0];
       add(Rank.Regression,{source:"original",priority:"investigate",reason:"originalFailures",file,
         cases:f.original.observation.failed,...(top && {line:top.line,lineCases:top.count}),

@@ -45,5 +45,5 @@ export function runSelection({binary,cwd,env},approved,head,socket,originals=fal
 export function validateRun({code,report,changedTests},approved,head,digest,originals=false) {
   const verified=checkedReplay(report,code,approved,head,report.snapshotId,undefined,originals);
   const {behavior}=compareSelection(verified,approved,digest,changedTests);
-  return {code,report:verified,changedTests,behavior,...(originals && {replayOriginal:true})};
+  return {code,report:verified,changedTests,behavior,...(originals && {replayOriginal:true}),...(originals==="cases" && {compareCases:true})};
 }

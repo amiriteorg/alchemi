@@ -278,3 +278,40 @@ test("package hooks retain their source role and VERSION needs manifest approval
   assert.throws(()=>missing("hooks/unknown","shellSource"));
   assert.throws(()=>missing("kit/BADVERSION","fixture"));
 });
+
+test("case comparisons require the approved control and reconcile exchanges before ranking",t=>{
+  const {root,report}=setup(t);
+  const a=report.tests[0];
+  const row=trial=>({...a,first:trial,second:trial});
+  const first={...a.first,collected:2,failureId:"6".repeat(64)};
+  const base=parseSelected({...report,tests:[row(first)]});
+  const head="a".repeat(40),snapshot="3".repeat(64);
+  const delta={nowPassing:1,nowFailing:1,stillFailing:0};
+  const proof={baseCommit:base.headCommit,baseSnapshotId:base.snapshotId,files:[],
+    control:{tests:base.tests,selectionId:base.selectionId},caseChanges:[delta]};
+  const candidate={...base,headCommit:head,snapshotId:snapshot,selectionId:"9".repeat(64),
+    tests:[row({...first,failureId:"4".repeat(64)})],testReplay:proof};
+  const check=(patch={},mode="cases")=>checkedReplay({...candidate,testReplay:{...proof,...patch}},
+    1,base,head,snapshot,undefined,mode);
+  const valid=check();
+  const summary=compareSelection(valid,base,"5".repeat(64),[]);
+  assert.equal(summary.behavior,"failed");
+  assert.deepEqual(summary.results.files[0].caseChange,delta);
+  assert.equal(summary.results.verifiedPatch,false);
+  const inbox={repository:"sample/shop",reviewedCommit:head,previousCommit:base.headCommit,
+    generatedAt:new Date().toISOString(),warnings:[],behavior:"unverified",verifiedPatch:false,
+    working:{tasks:[],findings:0,snapshotId:snapshot,changedFiles:0},autopilot:{tasks:[],findings:0}};
+  const ranked=prioritize(inbox,{...summary,changedTests:[]});
+  assert.equal(ranked.actions[0].reason,"nowFailing");
+  assert.equal(ranked.actions[0].cases,1);
+  assert.ok(ranked.actions.some(a=>a.reason==="nowPassing"));
+  assert.ok(replaySelected(root,base,head,snapshot,"/socket","cases").args.includes("--compare-cases"));
+  assert.throws(()=>check({},true));
+  assert.throws(()=>check({caseChanges:undefined,control:undefined}));
+  assert.throws(()=>check({control:undefined}));
+  assert.throws(()=>check({control:{...proof.control,tests:candidate.tests}}));
+  assert.throws(()=>check({files:[a.test]}));
+  for (const caseChanges of [[],[null],[delta,delta],[{...delta,nowPassing:0}],[{...delta,nowFailing:2}],
+    [{nowPassing:0,nowFailing:0,stillFailing:1}],[{...delta,positions:[0]}]])
+    assert.throws(()=>check({caseChanges}));
+});

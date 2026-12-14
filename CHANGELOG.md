@@ -2,6 +2,10 @@
 
 ## 0.1.0 (unreleased)
 
+- Compare a candidate with its reviewed baseline using `--compare-cases`
+  during Python test replay. Autopilot and MCP can show recovered,
+  newly failing and persistent failures even when the totals stay equal.
+
 - Selected Python test manifests accept pinned `VERSION` files and
   packaged `hooks/pre-commit` and `hooks/pre-push` shell sources.
   The guest stages the hooks as plain text without executable permissions.
