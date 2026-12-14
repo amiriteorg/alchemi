@@ -1428,3 +1428,178 @@ test("scheduled Node command checks pin both module commits and the current PR t
     assert.equal(rotated.stage,"evidence");
     assert(!json(file).report);
   });
+
+function queueFixture(t){
+  const dir=mkdtempSync(join(tmpdir(),"alchemi-queue-"));
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  mkdirSync(join(dir,"agents"));
+  const heads=join(dir,"heads.json"),pins={},time=new Date().toISOString();
+  const head="a".repeat(40);
+  function add(name,review={},tests={}) {
+    const repository="sample/"+name;
+    const id=pins[repository]?.id??Object.keys(pins).length+1;
+    pins[repository]={id,head};
+    const task={...item({rule:"testing.no-import",file:"a.ts",line:2},"inventory"),suggestion:"PRIVATE",verify:"PRIVATE"};
+    const brief={version:1,repository,head,base:null,generatedAt:time,verdict:"review",behavior:"unverified",
+      findings:1,blockers:0,verifiedPatch:false,tasks:[task],...review};
+    const receipt={version:1,repository,kind:"contract",id,head,generatedAt:time,reviewedAt:time,contractSha256:"b".repeat(64),
+      image:"sha256:"+"d".repeat(64),behavior:"passed",total:1,failed:0,passed:["TOTAL case 1"],failures:[],...tests};
+    writeFileSync(join(dir,"agents",name+".json"),JSON.stringify(brief));
+    writeFileSync(join(dir,name+".json"),JSON.stringify(receipt));
+    writeFileSync(heads,JSON.stringify(pins));
+  }
+  const run=(...flags)=>spawnSync("tools/alchemi-inbox",["--queue","--heads",heads,"--directory",dir,...flags],{encoding:"utf8"});
+  function read(code,...flags){
+    const result=run("--json",...flags);
+    assert.equal(result.status,code,result.stderr);
+    assert.doesNotMatch(result.stdout,/PRIVATE/);
+    const data=JSON.parse(result.stdout);
+    assert.equal(data.verifiedPatch,false);
+    assert.equal(data.exitCode,code);
+    return data.repositories;
+  }
+  return {dir,heads,head,pins,time,add,read,run};
+}
+
+test("agent queue ranks repeated failures and blockers and withholds outdated results",t=>{
+  const q=queueFixture(t);
+  q.add("review");
+  q.add("passed",{tasks:[],findings:0,verdict:"no-new-findings"});
+  q.add("blocked",{verdict:"blocked",blockers:1,tasks:[item({rule:"testing.skipped",priority:"blocker"},"inventory")]});
+  q.add("failed",{}, {behavior:"failed",failed:1,failures:["TOTAL case 1"],passed:[]});
+  const rows=q.read(3,"--tests");
+  assert.deepEqual(rows.map(x=>x.repository),["sample/failed","sample/blocked","sample/review","sample/passed"]);
+  assert.equal(rows[0].action.reason,"test-failure");
+  assert.equal(rows[1].action.reason,"blocker");
+  assert.equal(rows[2].review.task.suggestion,item({rule:"testing.no-import"},"inventory").suggestion);
+  assert.equal(rows[3].tests.behavior,"passed");
+  assert.equal(rows[3].action,null);
+  assert(q.read(0).every(r=>!r.tests));
+  q.add("old",{head:"b".repeat(40)},{head:"b".repeat(40)});
+  const mixed=q.read(2,"--tests");
+  assert.equal(mixed[0].tests.failed,1);
+  const old=mixed.find(r=>r.repository==="sample/old");
+  assert.equal(old.reviewedCommit,"b".repeat(40));
+  assert.equal(old.head,q.head);
+  assert.equal(old.review,undefined);
+  assert.equal(old.tests,undefined);
+  assert(old.warnings.includes("review-behind"));
+  assert.match(q.run("--tests").stdout,/sample\/failed/);
+});
+
+test("agent queue isolates malformed evidence, checks identity, scope and age, and ignores report prose",t=>{
+  const q=queueFixture(t);
+  q.add("good");
+  q.add("badid",{},{id:999});
+  q.add("foreign",{},{repository:"other/foreign"});
+  q.add("duplicate",{}, {total:2,passed:["X case 1","X case 1"]});
+  q.add("branch",{},{pr:3});
+  q.add("badclock",{}, {reviewedAt:"2001-01-01T00:00:00Z"});
+  q.add("before",{}, {reviewedAt:new Date(Date.parse(q.time)-1000).toISOString()});
+  q.add("extra",{}, {prose:"PRIVATE"});
+  q.add("pin",{},{head:"c".repeat(40)});
+  q.add("old",{generatedAt:"2001-01-01T00:00:00Z"});
+  q.add("pull",{pull:{number:1}});
+  q.add("badcounts",{blockers:2});
+  q.add("wrongtype",{version:true});
+  q.add("unavailable");
+  rmSync(join(q.dir,"agents/unavailable.json"));
+  q.add("incomplete");
+  writeFileSync(join(q.dir,"incomplete.json"),JSON.stringify({version:1,kind:"contract",repository:"sample/incomplete",
+    generatedAt:q.time,head:null,stage:"review",behavior:"unverified"}));
+  const rows=q.read(2,"--tests");
+  assert.equal(rows.length,15);
+  assert.deepEqual(rows.filter(r=>r.tests).map(r=>r.repository),["sample/good"]);
+  for(const name of ["badid","foreign","before","extra","pin","branch","duplicate","badclock","incomplete"]){
+    const row=rows.find(r=>r.repository==="sample/"+name);
+    assert(row.review);
+    assert(row.warnings.length);
+  }
+  assert.equal(rows.find(r=>r.repository==="sample/incomplete").action.reason,"refresh-tests");
+  assert.equal(rows.filter(r=>r.review).length,10);
+  const normal=execFileSync("tools/alchemi-inbox",["--repo","sample/good","--directory",q.dir,"--json"],{encoding:"utf8"});
+  assert.doesNotMatch(normal,/PRIVATE/);
+});
+
+test("agent queue requires explicit, unique and well formed repository targets",t=>{
+  const q=queueFixture(t);
+  q.add("one");
+  assert.equal(q.run("--pr","1").status,2);
+  assert.equal(q.run("--github").status,2);
+  assert.equal(q.run("--render").status,2);
+  const pin=JSON.stringify(q.pins["sample/one"]);
+  writeFileSync(q.heads,'{"sample/one":'+pin+',"sample/one":'+pin+'}');
+  assert.equal(q.run("--json").status,1);
+  assert.equal(q.run("--repo","sample/one").status,2);
+  for(const data of [{},{"sample/one":{id:1,head:"HEAD"}},{"sample/..":{id:1,head:q.head}},
+    {...q.pins,"foreign/other":{id:2,head:q.head}},
+    Object.fromEntries(Array.from({length:21},(_,i)=>["sample/r"+i,{id:i+1,head:q.head}])),
+    {...q.pins,"sample/duplicate":{id:1,head:q.head}},{...q.pins,"sample/ONE":{id:2,head:q.head}}]){
+    writeFileSync(q.heads,JSON.stringify(data));
+    const r=q.run("--json");assert(r.status!==0);assert.equal(r.stdout,"");
+  }
+});
+
+test("agent queue separates workspace drift, missing tools and new changes",t=>{
+  const q=queueFixture(t);
+  const drift={attemptedHead:q.head,changed:2,total:5,workspaceSha256:"b".repeat(64),reviewedAt:q.time};
+  for(const name of ["drift","unrelated"]){
+    q.add(name);
+    const workspaceDrift=name==="drift"?drift:{...drift,attemptedHead:"b".repeat(40)};
+    writeFileSync(join(q.dir,name+".json"),JSON.stringify({version:1,kind:"contract",repository:"sample/"+name,
+      generatedAt:q.time,head:null,stage:"review",behavior:"unverified",workspaceDrift}));
+  }
+  q.add("missing",{}, {behavior:"failed",failed:1,failures:["project build"],passed:[],missingTools:{build:"vite"}});
+  q.add("inventory");
+  q.add("new",{base:"b".repeat(40),comparison:"review",newFindings:1,tasks:[
+    item({rule:"testing.no-import"},"inventory"),item({rule:"change.removed-test"},"new")]});
+  const rows=q.read(2,"--tests");
+  assert.deepEqual(rows.map(r=>r.action.reason),["test-failure","workspace-drift","refresh-tests","review","review"]);
+  assert.deepEqual(rows[0].tests.missingTools,{build:"vite"});
+  assert.deepEqual(rows[1].workspaceDrift,{changed:2,total:5});
+  assert.equal(rows[2].workspaceDrift,undefined);
+  assert.equal(rows[3].review.task.side,"base");
+  assert.equal(rows[3].review.base,"b".repeat(40));
+  assert.match(q.run("--tests").stdout,/Missing vite during build/);
+  assert.equal(rows[3].repository,"sample/new");
+});
+
+test("agent queue resolves only selected public GitHub revisions by numeric ID without credentials",t=>{
+  const q=queueFixture(t);
+  for(const name of ["one","redirect","private","renamed","broken"])q.add(name);
+  const program=`
+import http.client, io, json, runpy, sys
+class Connection:
+    def __init__(self, host, timeout):
+        assert host == "api.github.com" and timeout == 10
+    def request(self, method, path, headers):
+        assert method == "GET" and set(headers) == {"Accept","User-Agent"}
+        self.path = path
+    def getresponse(self):
+        if self.path == "/repositories/1/commits/HEAD":
+            body = b"a"*40
+        elif self.path == "/repositories/5/commits/HEAD":
+            body = b"a"*65
+        else:
+            assert self.path.startswith("/repos/sample/")
+            repo = self.path[7:]
+            # Use invalid IDs for unexpected second requests.
+            body = json.dumps({"full_name": "sample/other" if repo=="sample/renamed" else repo,
+                               "id": 1 if repo=="sample/one" else 5 if repo=="sample/broken" else 7,
+                               "private": repo=="sample/private"}).encode()
+        response = io.BytesIO(body)
+        response.status = 302 if self.path.endswith("/redirect") else 200
+        return response
+    def close(self):
+        pass
+http.client.HTTPSConnection = Connection
+runpy.run_path("tools/alchemi-inbox",run_name="__main__")
+`;
+  const run=spawnSync("python3",["-c",program,"--queue","--github","--directory",q.dir,"--tests","--json",
+    ...Object.keys(q.pins).flatMap(name=>["--repo",name])],{encoding:"utf8"});
+  assert.equal(run.status,2,run.stderr);
+  const result=JSON.parse(run.stdout);
+  assert.equal(result.source,"github");
+  assert.deepEqual(result.repositories.filter(r=>r.tests).map(r=>r.repository),["sample/one"]);
+  assert.equal(result.repositories.filter(r=>r.warnings.includes("head-unavailable")).length,4);
+});
