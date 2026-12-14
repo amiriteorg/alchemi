@@ -262,6 +262,68 @@ before running against an artifact from another system. Both Git commits
 must be available locally. [ADR 0058](docs/decisions/0058-ci-triage.md)
 describes the controls and their limits.
 
+### Prove a fix for a pull request
+
+Use a failed outcome key from `comparison.current.outcomes` in a committed
+review. Supply the full PR head SHA, an independent JSON contract and the
+same [isolated runner](#run-examples). Alchemi reads the Git objects
+directly. Staged and unstaged files stay untouched.
+
+```sh
+alchemi fix "$LOCAL_REPO" --head "$HEAD_SHA" --finding "PRICE case 1" \
+  --spec "$SPEC" --sandbox-image "$ALCHEMI_SANDBOX_IMAGE" \
+  --docker-socket "$ALCHEMI_DOCKER_SOCKET" --format patch
+```
+
+The default JSON report omits source. Use `--format patch` for the
+verified diff or `--patch FILE` to check a proposed edit. The selected
+outcome must fail first. Both complete candidate audits must pass.
+Exit **0** means verified, **1** means rejected and **2** means incomplete
+evidence or invalid input. No patch is emitted on failure.
+
+#### Optional GitHub delivery
+
+Run [the fix adapter](tools/github-fix.mjs) from a trusted Alchemi
+installation with Node 22+ and `make build`. The adapter defaults to a
+local patch preview. Publishing requires an open same-repository GitHub.com
+PR, a native test suite in the contract and explicit operator approval
+through the mode. Use only trusted job metadata. Run the job separately
+from contributor workflows. Set up [restricted credentials and branch
+protections](docs/decisions/0060-verified-fix-delivery.md#delivery)
+before injecting `ALCHEMI_FIX_TOKEN` at runtime.
+
+```sh
+# Use a dedicated, persistent operator directory outside the reviewed checkout.
+state="$HOME/.local/state/alchemi/fixes"
+mkdir -p "$state"
+node "$ALCHEMI_HOME/tools/github-fix.mjs" --mode stacked-pr \
+  --root "$LOCAL_REPO" --repo "$REPOSITORY" --pr "$PR_NUMBER" \
+  --base "$BASE_SHA" --head "$HEAD_SHA" --state "$state" \
+  --finding "PRICE case 1" --spec "$SPEC" \
+  --sandbox-image "$ALCHEMI_SANDBOX_IMAGE" --docker-socket "$ALCHEMI_DOCKER_SOCKET"
+```
+
+Use `branch-commit` to create only a separate branch. Both publishing
+modes send the verified replacement files to the source repository and
+compare the returned tree with the local proof. An existing branch stops
+publication. A human reviews and merges. No existing branch is updated.
+
+Each job reserves one attempt by default. Use `--max-attempts` to reserve
+up to three. The total limit is three per PR across all revisions.
+Inspect the remote before retrying a failed write.
+
+```sh
+alchemi autopilot status --state "$state" --repo "$REPOSITORY" --pr "$PR_NUMBER"
+alchemi autopilot pause --state "$state" --repo "$REPOSITORY"
+alchemi autopilot resume --state "$state" --repo "$REPOSITORY"
+```
+
+Omit selectors to pause every fix job sharing that directory. Use
+`--org OWNER` for a single owner or add `--pr N` to the repository
+selector for one PR. Wider pauses remain effective. Pausing stops new
+requests. In-flight requests can still finish. See
+[ADR 0060](docs/decisions/0060-verified-fix-delivery.md) for limits and rollback.
+
 ### Track a flaky native test
 
 Use a trusted base revision, a contract with `nodeTests` or `pythonTests`,
@@ -3043,6 +3105,7 @@ make check-challenge    # requires Node and browser images, the socket and locke
 make check-strengthen   # requires Node, Python and pytest images, the socket and locked MCP dependencies
 make check-http-compare # requires Node, Python and browser images, the socket and locked MCP dependencies
 make check-compare      # requires Node and Python images, the socket and locked MCP dependencies
+make check-fix          # requires Node 22+, the Node image and local socket
 make check-quarantine   # requires Node, Python and pytest images and the local socket
 make check-triage       # requires Node and Python images, socket and locked MCP dependencies
 make check-bisect       # requires Node, Python, pytest and browser images, socket and locked MCP dependencies

@@ -66,7 +66,7 @@ enum Format {
     Patch,
 }
 
-fn read_patch(path: &Path) -> Result<String> {
+pub(super) fn read_patch(path: &Path) -> Result<String> {
     if path == Path::new("-") {
         let mut input = String::new();
         io::stdin()
@@ -249,15 +249,10 @@ fn suggestions(original: &Files, targets: &BTreeMap<String, Signals>) -> Vec<Fil
     proposals
 }
 
-fn evaluate(project: &Project, original: &Files, files: &Files) -> Result<Audit> {
-    let report = project.evaluate(files, None, Vec::new(), Vec::new())?;
-    project.check_fresh(original)?;
-    Ok(report)
-}
-
 fn check_contributions(
     project: &Project,
     original: &Files,
+    evaluate: &dyn Fn(&Files) -> Result<Audit>,
     selected: &Selection,
     before: &Audit,
     report: &mut Report,
@@ -275,7 +270,7 @@ fn check_contributions(
             "indistinguishable suggestion controls"
         );
         let run = || -> Result<Control> {
-            let audit = evaluate(project, original, &files)?;
+            let audit = evaluate(&files)?;
             Ok(Control::collect(&report.baseline, &audit))
         };
         report.omissions.push(Omission::assess(
@@ -305,13 +300,25 @@ fn check_contributions(
     Ok(false)
 }
 
-fn verify(
+pub(super) struct Policy<'a> {
+    pub finding: Option<&'a str>,
+    pub limit: usize,
+    pub check_inputs: &'a dyn Fn() -> Result<()>,
+}
+
+pub(super) fn verify(
     project: &Project,
     original: &Files,
     submitted: Option<Files>,
     selection: Option<&Selection>,
+    policy: Policy<'_>,
 ) -> Result<(Report, Option<VerifiedRepair>)> {
-    let before = evaluate(project, original, original)?;
+    let audit = |files: &Files| -> Result<Audit> {
+        let result = project.evaluate(files, None, vec![], vec![])?;
+        (policy.check_inputs)()?;
+        Ok(result)
+    };
+    let before = audit(original)?;
     let mut report = Report {
         version: 1,
         image: before.image.clone().context("missing image")?,
@@ -341,6 +348,12 @@ fn verify(
         report.reason = "No failed requirement was reproduced.";
         return Ok((report, None));
     }
+    if let Some(key) = policy.finding
+        && report.baseline.outcomes.get(key) != Some(&Status::Failed)
+    {
+        report.reason = "The selected outcome did not fail.";
+        return Ok((report, None));
+    }
     let allowed = targets(&before, &project.spec, &before);
     let proposals = match submitted {
         Some(changes) => {
@@ -356,12 +369,12 @@ fn verify(
         report.reason =
             "No automatic edit matched the observed failures. Supply a targeted diff with --patch.";
     }
-    for changes in proposals {
+    for changes in proposals.into_iter().take(policy.limit) {
         let diff = edits::canonical(original, &changes)?;
         let mut updated = original.clone();
         let paths = changes.keys().cloned().collect();
         updated.extend(changes);
-        let after = evaluate(project, original, &updated)?;
+        let after = audit(&updated)?;
         let mut attempt = Attempt::compare(&before, &after, &diff, paths);
         let covered = |audit: &Audit, files: &[String]| {
             let relevant = targets(audit, &project.spec, &before);
@@ -371,14 +384,21 @@ fn verify(
             if !covered(&after, &attempt.files) {
                 attempt.reason = "The candidate lost coverage of a changed file.";
             } else {
-                let repeat = evaluate(project, original, &updated)?;
+                let repeat = audit(&updated)?;
                 if !covered(&repeat, &attempt.files) {
                     attempt.confirmation = Some(Run::from_audit(&repeat));
                     attempt.reason = "The confirmation lost coverage of a changed file.";
                 } else if let Some(verified) = attempt.confirm(&before, &repeat, diff) {
                     report.attempts.push(attempt);
                     if let Some(set) = selection.filter(|s| s.items.len() > 1)
-                        && !check_contributions(project, original, set, &before, &mut report)?
+                        && !check_contributions(
+                            project,
+                            original,
+                            &audit,
+                            set,
+                            &before,
+                            &mut report,
+                        )?
                     {
                         return Ok((report, None));
                     }
@@ -586,7 +606,17 @@ pub fn run(args: Args) -> Result<ExitCode> {
         .as_deref()
         .map(|text| edits::parse(text, &original))
         .transpose()?;
-    let (mut report, proof) = verify(&project, &original, submitted, selection.as_ref())?;
+    let (mut report, proof) = verify(
+        &project,
+        &original,
+        submitted,
+        selection.as_ref(),
+        Policy {
+            finding: None,
+            limit: MAX_ATTEMPTS,
+            check_inputs: &|| project.check_fresh(&original),
+        },
+    )?;
     report.submission_id = input
         .as_deref()
         .map(|text| alchemi_core::fingerprint([text]));
