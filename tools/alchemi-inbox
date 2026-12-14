@@ -896,7 +896,93 @@ def repeated_counts(tests, minimum):
     return counts
 
 
-def selected_tests(options, row, now):
+# Suggestions are local. A challenge receipt can only select a known operator.
+CHALLENGE_GUIDANCE = {
+    "boundary": "Test the exact boundary and inputs on both sides.",
+    "equality": "Assert both matching and non-matching inputs.",
+    "logic": "Exercise each condition independently and in combination.",
+    "arithmetic": "Assert the complete result using distinct nonzero operands.",
+}
+
+
+def challenge_trial(t, cases):
+    fields = {"id", "file", "line", "column", "kind", "status", "witnesses", "testAttemptsPerFile"}
+    status, path, witnesses = t["status"], t["file"], t["witnesses"]
+    if (set(t) != fields or not re.fullmatch(r"[a-f0-9]{64}", t["id"])
+            or not re.fullmatch(r"[a-zA-Z0-9._/ -]{1,297}\.py", path)
+            or any(not part or part.startswith(".") or part.strip() != part for part in path.split("/"))
+            or not positive(t["line"]) or not positive(t["column"]) or t["kind"] not in CHALLENGE_GUIDANCE
+            or status not in ("gap", "detected", "unverified")
+            or type(t["testAttemptsPerFile"]) is not int or t["testAttemptsPerFile"] != (2 if witnesses else 0)
+            or (not witnesses and status != "unverified")):
+        raise ValueError("Invalid challenge trial")
+    if witnesses is not None:
+        if not isinstance(witnesses, list) or len(witnesses) > cases:
+            raise ValueError("Invalid example list")
+        previous = (0, 0)
+        for w in witnesses:
+            if (set(w) != {"requirement", "case"} or not all(positive(n) and n <= cases for n in w.values())
+                    or (w["requirement"], w["case"]) <= previous):
+                raise ValueError("Invalid example position")
+            previous = w["requirement"], w["case"]
+    return {**t, "suggestion": CHALLENGE_GUIDANCE[t["kind"]]} if status == "gap" else t
+
+
+def challenge_result(options, entry, row, contract, run, selected):
+    pin = entry["challenge"]
+    name = row["repository"].split("/")[1]
+    raw = read_export(options.directory / "challenges" / (name + ".json"), 131072)
+    if (set(pin) != {"status", "receiptSha256", "selectionId", "limit"}
+            or sha256(raw).hexdigest() != pin["receiptSha256"]
+            or not positive(pin["limit"]) or pin["limit"] > 6):
+        raise ValueError("Invalid challenge scope")
+    record = json.loads(raw, object_pairs_hook=unique_fields)
+    report = record["report"]
+    if (type(record["version"]) is not int or record["version"] != 1
+            or not positive(record["id"]) or any(record[k] != row[k] for k in ("repository", "head", "id"))
+            or record["contractAt"] != row["tests"]["generatedAt"] or row["tests"]["behavior"] != "passed"
+            or record["selectionSha256"] != entry["selection"]["receiptSha256"]
+            or selected["behavior"] != "passed" or selected["baselineCommit"] != row["head"]
+            or type(report["version"]) is not int or report["version"] != 1
+            or report["behavior"] != "unverified" or report["verifiedPatch"] is not False
+            or report["headCommit"] != row["head"] or report["specSha256"] != contract["contractSha256"]
+            or report["reportSha256"] != entry["selection"]["approvalSha256"]
+            or report["image"] != run["image"] or not re.fullmatch(r"sha256:[a-f0-9]{64}", report["image"])
+            or not re.fullmatch(r"[a-f0-9]{64}", report["snapshotId"])
+            or report["snapshotId"] != run["snapshotId"] or run["testReplay"]["baseSnapshotId"] != run["snapshotId"]
+            or not re.fullmatch(r"[a-f0-9]{64}", report["selectionId"]) or report["selectionId"] != pin["selectionId"]
+            or ("control" in run["testReplay"] and run["testReplay"]["control"]["selectionId"] != pin["selectionId"])):
+        raise ValueError("Challenge does not match both controls")
+    base, counts = report["baseline"], report["summary"]
+    if (set(base) != {"attempts", "testFiles", "collected", "contractCases"} or not all(map(positive, base.values()))
+            or base["attempts"] != 2 or base["testFiles"] != selected["files"]
+            or base["collected"] != selected["collected"] or base["contractCases"] > 32
+            or set(counts) != {"available", "sampled", "gaps", "detected", "unverified"}
+            or not positive(counts["available"]) or not isinstance(report["trials"], list)
+            or len(report["trials"]) != min(pin["limit"], counts["available"])):
+        raise ValueError("Invalid challenge sample")
+    trials = [challenge_trial(t, base["contractCases"]) for t in report["trials"]]
+    statuses = [t["status"] for t in trials]
+    expected = {"sampled": len(trials), "gaps": statuses.count("gap"),
+                "unverified": statuses.count("unverified"), "detected": statuses.count("detected")}
+    status = "unverified" if expected["unverified"] else "gap" if expected["gaps"] else "detected"
+    if (len({t["id"] for t in trials}) != len(trials) or status != pin["status"]
+            or any(type(counts[k]) is not int or counts[k] != v for k, v in expected.items())):
+        raise ValueError("Inconsistent challenge outcomes")
+    return {"status": status, **counts, "contractCases": base["contractCases"], "trials": trials}
+
+
+def print_challenge(challenge):
+    print(f"  Test challenge · {challenge['sampled']} of {challenge['available']} sampled · "
+          f"{challenge['gaps']} missed · {challenge['detected']} detected · {challenge['unverified']} unverified")
+    for trial in challenge["trials"]:
+        if trial["status"] == "gap":
+            cases = ", ".join(f"requirement {w['requirement']} case {w['case']}" for w in trial["witnesses"])
+            print(f"    {trial['file']}:{trial['line']}:{trial['column']} · {cases}")
+            print(f"    {trial['suggestion']}")
+
+
+def selected_tests(options, row, now, contract):
     # The operator verified both Git snapshots against the private approval.
     # This offline projection validates the receipt binding, never executes it.
     info = options.summary
@@ -904,6 +990,8 @@ def selected_tests(options, row, now):
     if not positive(entry["id"]) or any(entry[k] != row[k] for k in ("repository", "head", "id")):
         raise ValueError("Different project")
     if "selection" not in entry:
+        if "challenge" in entry:
+            raise ValueError("Missing selected test control")
         return None
     pin = entry["selection"]
     if "inputChanges" in pin:
@@ -956,6 +1044,14 @@ def selected_tests(options, row, now):
     if behavior == "failed" and (report["status"] != "failed" or not (
             result["failed"] or result.get("original", {}).get("failed"))):
         raise ValueError("Missing failure")
+    if "challenge" in entry:
+        try:
+            row["challenge"] = challenge_result(options, entry, row, contract, report, result)
+            if row["challenge"]["unverified"]:
+                row["warnings"].append("challenge-unverified")
+        except READ_ERRORS:
+            moved = (entry["challenge"] == {"status": "unverified"} and replay["baseCommit"] != row["head"])
+            row["warnings"].append("challenge-behind" if moved else "challenge-unavailable")
     return result
 
 
@@ -979,6 +1075,8 @@ def queue_action(row):
                               else "Inspect the full review for blockers before editing.")
     if not review:
         return 2, "refresh-review", "Confirm the current branch tip and run a fresh static review."
+    if row.get("challenge", {}).get("gaps"):
+        return 2, "test-gap", "Add assertions for the missed examples and repeat the same mutations with a fresh test report."
     if row["warnings"]:
         if "inputChanges" in selected:
             return 2, "selection-inputs", "Review the changed Python suite inputs privately before approving new pins."
@@ -988,6 +1086,12 @@ def queue_action(row):
             return 2, "check-selection", "Check Python failures, skips, collection and changed test inputs against the approved run."
         if "selection-unavailable" in row["warnings"]:
             return 2, "refresh-selection", "Repeat the approved Python selection for the same scan and commit."
+        if "challenge-behind" in row["warnings"]:
+            return 2, "refresh-challenge", "Review a passing test report at this commit before challenging the new revision."
+        if "challenge-unverified" in row["warnings"]:
+            return 2, "check-challenge", "Check the example coverage and repeatability of the selected tests."
+        if "challenge-unavailable" in row["warnings"]:
+            return 2, "refresh-challenge", "Check the approved commit and repeat the challenge with both pinned inputs."
         if "python-hints-unavailable" in row["warnings"]:
             return 2, "refresh-python-hints", "Request embedded Python hints from the same batch as the file review."
         if "file-review-unavailable" in row["warnings"]:
@@ -1040,7 +1144,7 @@ def queue_row(project, pin, brief, receipt, hashes, options, now):
             warnings.append("file-review-unavailable")
     if options.py_suites and "review" in row:
         try:
-            selected = selected_tests(options, row, now)
+            selected = selected_tests(options, row, now, receipt)
             if selected:
                 row["selected"] = selected
                 if selected["behavior"] == "unverified":
@@ -1065,7 +1169,7 @@ def handoff(a):
         root = Path(git("rev-parse", "--show-toplevel")).resolve(strict=True)
         if not a.handoff.is_absolute() or a.directory == root or root in a.directory.parents:
             raise ValueError("Expected external handoff")
-        for folder in ("metadata", "agents", "files", "hints", "selected"):
+        for folder in ("metadata", "agents", "files", "hints", "selected", "challenges"):
             if (a.directory / folder).is_symlink():
                 raise ValueError("Unexpected link")
         a.heads = a.directory / "metadata/heads.json"
@@ -1077,7 +1181,10 @@ def handoff(a):
         fields = {"version", "scope", "generatedAt", "embeddedPython", "digests", "repositories", "exitCode"}
         suite = entry["selection"]["behavior"] if "selection" in entry else None
         failed = entry["behavior"] == "failed" or entry.get("verdict") == "blocked" or suite == "failed"
-        status = 2 if "reason" in entry or suite == "unverified" else int(failed)
+        challenge = entry["challenge"]["status"] if "challenge" in entry else None
+        if "challenge" in entry and (suite is None or challenge not in ("gap", "detected", "unverified")):
+            raise ValueError("Unexpected challenge")
+        status = 2 if "reason" in entry or "unverified" in (suite, challenge) else int(failed or challenge == "gap")
         if (not pin or set(summary) != fields
                 or type(summary["version"]) is not int or summary["version"] != 1
                 or summary["scope"] != "handoff" or type(summary["embeddedPython"]) is not bool
@@ -1118,7 +1225,7 @@ def queue(a):
                     or not isinstance(entries, list) or len(entries) != len(pins)
                     or {e["repository"] for e in entries} != {name for name, _ in pins}
                     or not any("selection" in e for e in entries)
-                    or (a.directory / "selected").is_symlink()):
+                    or (a.directory / "selected").is_symlink() or (a.directory / "challenges").is_symlink()):
                 raise ValueError("Missing suite scope")
             a.summary = summary
         except READ_ERRORS:
@@ -1135,6 +1242,7 @@ def queue(a):
 def print_queue(a, rows, now):
     incomplete = any(r["warnings"] for r in rows)
     failed = any(r.get("tests", {}).get("failed") or r.get("selected", {}).get("behavior") == "failed" for r in rows)
+    failed = failed or any(r.get("challenge", {}).get("gaps") for r in rows)
     code = 2 if incomplete else 3 if failed else 0
     if a.json:
         source = {"source": "github" if a.github else "heads"}
@@ -1169,6 +1277,8 @@ def print_queue(a, rows, now):
                         print(f"    {label} · {counts['observedFiles']}/{suite['files']} files repeated · "
                               f"{counts['passed']} passed · {counts['failed']} failed · {counts['skipped']} skipped")
                 print_triage(suite, row["head"])
+            if "challenge" in row:
+                print_challenge(row["challenge"])
             if "workspaceDrift" in row:
                 drift = row["workspaceDrift"]
                 print(f"  {drift['changed']} of {drift['total']} workspace inputs changed")

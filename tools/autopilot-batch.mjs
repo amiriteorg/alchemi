@@ -1,6 +1,6 @@
 // Operator-only, one-shot public project checks. Never ship this job or
 // give access to its plans or Docker socket in the static worker.
-import {execFileSync} from "node:child_process";
+import {execFileSync,spawnSync} from "node:child_process";
 import {createHash,randomUUID} from "node:crypto";
 import {lstatSync,mkdirSync,mkdtempSync,readFileSync,readlinkSync,rmSync,rmdirSync,symlinkSync,unlinkSync,writeFileSync} from "node:fs";
 import {tmpdir} from "node:os";
@@ -29,14 +29,16 @@ function configuration(args) {
   const s={type:"string"};
   const {tokens,values:v}=parseArgs({args,tokens:true,options:{plan:s,sha256:s,directory:s,
     "docker-socket":s,"file-review":{type:"boolean"},"embedded-python":{type:"boolean"},
-    handoffs:{type:"boolean"},"py-suites":{type:"boolean"},"compare-cases":{type:"boolean"}}});
+    handoffs:{type:"boolean"},"py-suites":{type:"boolean"},"compare-cases":{type:"boolean"},
+    "py-challenges":{type:"boolean"}}});
   const embedded=v["embedded-python"];
   const files=v["file-review"] || v.handoffs;
   requirePlan(!embedded || files);
   const suites=!!v["py-suites"];
   const compareCases=!!v["compare-cases"];
-  requirePlan(!compareCases || suites);
-  const count=4+[embedded,v["file-review"],v.handoffs,suites,compareCases].filter(Boolean).length;
+  const challenges=!!v["py-challenges"];
+  requirePlan(suites || !(compareCases || challenges));
+  const count=4+[embedded,v["file-review"],v.handoffs,suites,compareCases,challenges].filter(Boolean).length;
   requirePlan(tokens.length===count && Object.keys(v).length===count && isAbsolute(v.plan) &&
     isAbsolute(v.directory) && isAbsolute(v["docker-socket"]) && digest(v.sha256));
   const file=privateFile(v.plan);
@@ -58,6 +60,15 @@ function configuration(args) {
         typeof a.image==="string" && /^sha256:[a-f0-9]{64}$/.test(a.image));
       keys.push("selection");
     }
+    if (p?.challenge!==undefined) {
+      const c=p.challenge;
+      requirePlan(challenges && p.selection && !p.workspace &&
+        Number.isSafeInteger(c?.limit) && c.limit>=1 && c.limit<=6 &&
+        (fields(c,["limit"]) || (fields(c,["limit","at"]) && typeof c.at==="string" &&
+          /^[a-zA-Z0-9._/ -]{1,297}\.py:[1-9][0-9]{0,8}$/.test(c.at) &&
+          c.at.split("/").every(part=>part && !part.startsWith(".") && part.trim()===part))));
+      keys.push("challenge");
+    }
     if (p?.workspace!==undefined) {
       requirePlan(typeof p.workspace==="string" && isAbsolute(p.workspace) && digest(p.workspaceSha256));
       keys.push("workspace","workspaceSha256");
@@ -72,8 +83,9 @@ function configuration(args) {
     seen.add(p.id);
   }
   requirePlan(suites===plan.projects.some(p=>p.selection));
+  requirePlan(challenges===plan.projects.some(p=>p.challenge));
   const scope=settings([...ownerArgs,...plan.projects.flatMap(p=>["--repo",p.name])]);
-  return {owner,ownerArgs,scope,ids,embedded,suites,compareCases,projects:plan.projects,dir:v.directory,socket:v["docker-socket"],planSha256:v.sha256,files,handoffs:v.handoffs};
+  return {owner,ownerArgs,scope,ids,embedded,suites,compareCases,challenges,projects:plan.projects,dir:v.directory,socket:v["docker-socket"],planSha256:v.sha256,files,handoffs:v.handoffs};
 }
 
 function job(p,owner,socket) {
@@ -248,8 +260,64 @@ async function selectedSuite(p,config,home,analyze,brief) {
   const {report:run,changedTests,code,...summary}=record;
   requirePlan(bytes.equals(Buffer.from(JSON.stringify(record)+"\n")) && run.image===image &&
     isDeepStrictEqual({...summary,files:run.tests.length,changedTestFiles:changedTests.length},result));
-  return {record,summary:{behavior:result.behavior,approvalSha256:sha256,receiptSha256:hash(bytes),
+  return {record,approved,summary:{behavior:result.behavior,approvalSha256:sha256,receiptSha256:hash(bytes),
     ...(config.compareCases && {compareCases:true}),files:result.files,changedTestFiles:result.changedTestFiles}};
+}
+
+// Keep challenge execution behind the same private approvals as both
+// independent controls. Never generate an approval for a newer branch tip.
+async function challengeSuite(p,config,analyze,{brief,tests,selected}) {
+  const {approved,record,summary}=selected;
+  const {repository,head}=record;
+  requirePlan(tests.behavior==="passed" && summary.behavior==="passed" && approved.status==="passed" &&
+    head===approved.headCommit && head===brief.head && head===tests.head && tests.id===p.id &&
+    tests.contractSha256===p.sha256 && tests.repository===repository && !summary.changedTestFiles);
+  const {limit,at}=p.challenge;
+  const {report,sha256,image}=p.selection;
+  const result=await analyze({repository,head,base:head,env:{PATH:process.env.PATH},selected:({binary,cwd,env})=>{
+    const args=["test-challenge",cwd,"--head",head,"--report",report,"--report-sha256",sha256,
+      "--spec",p.contract,"--spec-sha256",p.sha256,"--sandbox-image",image,"--docker-socket",config.socket,
+      "--limit",String(limit)];
+    if (at) args.push("--at="+at);
+    const child=spawnSync(binary,args,{cwd,env,timeout:600000,killSignal:"SIGKILL",
+      maxBuffer:131072,stdio:["ignore","pipe","ignore"]});
+    requirePlan(!child.error && [0,1,2].includes(child.status));
+    return {code:child.status,data:JSON.parse(child.stdout)};
+  }});
+  const {data:r,code}=result;
+  requirePlan(r.version===1 && r.headCommit===head && r.reportSha256===sha256 && r.specSha256===p.sha256 &&
+    r.image===image && r.snapshotId===approved.snapshotId && r.selectionId===approved.selectionId &&
+    r.behavior==="unverified" && r.verifiedPatch===false &&
+    fields(r.summary,["available","sampled","gaps","detected","unverified"]) &&
+    fields(r.baseline,["attempts","collected","testFiles","contractCases"]) && r.baseline.attempts===2 &&
+    r.baseline.testFiles===approved.tests.length &&
+    r.baseline.collected===approved.tests.reduce((sum,t)=>sum+t.first.collected,0) &&
+    Number.isInteger(r.baseline.contractCases) && r.baseline.contractCases>=1 && r.baseline.contractCases<=32);
+  const {available,sampled,gaps,detected,unverified}=r.summary;
+  const count=status=>r.trials.filter(t=>t.status===status).length;
+  requirePlan(Number.isSafeInteger(available) && sampled===Math.min(limit,available) &&
+    Array.isArray(r.trials) && sampled>0 && sampled===r.trials.length &&
+    new Set(r.trials.map(t=>t.id)).size===sampled && gaps+detected+unverified===sampled &&
+    gaps===count("gap") && detected===count("detected") && unverified===count("unverified") &&
+    code===(unverified?2:gaps?1:0));
+  const trials=r.trials.map(t=>{
+    const {id,file,line,column,kind,status,witnesses,testAttemptsPerFile}=t;
+    const site=item(t,"inventory");
+    requirePlan(digest(id) && site.file && site.line && file.endsWith(".py") &&
+      Number.isSafeInteger(column) && column>0 && ["boundary","equality","logic","arithmetic"].includes(kind) &&
+      (!at || file+":"+line===at) && (status==="unverified" || witnesses?.length) &&
+      testAttemptsPerFile===(witnesses?.length?2:0) &&
+      (witnesses===null || (Array.isArray(witnesses) && witnesses.length<=r.baseline.contractCases &&
+        witnesses.every(w=>fields(w,["requirement","case"]) &&
+          Object.values(w).every(n=>Number.isInteger(n) && n>0 && n<=r.baseline.contractCases)))));
+    // The inbox supplies advice from its own operator table.
+    return {id,file,line,column,kind,status,witnesses,testAttemptsPerFile};
+  });
+  const receipt={version:1,repository,id:p.id,head,contractAt:tests.generatedAt,selectionSha256:summary.receiptSha256,
+    report:{version:1,headCommit:head,image,specSha256:p.sha256,reportSha256:sha256,selectionId:r.selectionId,
+      snapshotId:r.snapshotId,baseline:r.baseline,summary:r.summary,trials,behavior:"unverified",verifiedPatch:false}};
+  return {receipt,pin:{status:["detected","gap","unverified"][code],selectionId:approved.selectionId,
+    limit,receiptSha256:hash(JSON.stringify(receipt)+"\n")}};
 }
 
 async function collect(config,home,request,analyze,head) {
@@ -273,6 +341,10 @@ async function collect(config,home,request,analyze,head) {
         try { result.selected=await selectedSuite(p,config,home,analyze,brief); }
         catch { /* An incomplete suite must not discard the separate contract. */ }
       }
+      if (p.challenge && result.selected?.record) {
+        try { result.challenge=await challengeSuite(p,config,analyze,result); }
+        catch { /* Preserve both independent controls if the challenge is unavailable. */ }
+      }
       if (config.files && tests.behavior!=="unverified") details(report,p,result,config.embedded);
     } catch { /* Leave this project unavailable and continue the other jobs. */ }
   }
@@ -288,12 +360,13 @@ function prepare(output,config) {
   if (config.files) mkdirSync(join(output,"files"),{mode:0o700});
   if (config.embedded) mkdirSync(join(output,"hints"),{mode:0o700});
   if (config.suites) mkdirSync(join(output,"selected"),{mode:0o700});
+  if (config.challenges) mkdirSync(join(output,"challenges"),{mode:0o700});
   mkdirSync(join(output,"metadata"),{mode:0o700});
 }
 
 function status(rows) {
-  if (rows.some(r=>r.reason || r.selection?.behavior==="unverified")) return 2;
-  return rows.some(r=>r.behavior==="failed" || r.selection?.behavior==="failed" || r.verdict==="blocked")?1:0;
+  if (rows.some(r=>r.reason || r.selection?.behavior==="unverified" || r.challenge?.status==="unverified")) return 2;
+  return rows.some(r=>r.behavior==="failed" || r.selection?.behavior==="failed" || r.challenge?.status==="gap" || r.verdict==="blocked")?1:0;
 }
 
 function publish(config,{results,tips}) {
@@ -325,6 +398,7 @@ function publish(config,{results,tips}) {
     const tip=tips.get(p.name),result=results.get(p.name);
     const row={repository,id:p.id,head:tip?.head??null,behavior:"unverified"};
     if (p.selection) row.selection={behavior:"unverified"};
+    if (p.challenge) row.challenge={status:"unverified"};
     const incomplete=reason=>({...row,reason});
     if (!tip?.head) {
       heads[repository]={id:p.id,unavailable:true};
@@ -345,6 +419,10 @@ function publish(config,{results,tips}) {
     if (tests.behavior!=="unverified" && (tests.head!==tip.head || tests.id!==p.id)) return incomplete("evidence");
     deliver("",tests);
     if (tests.behavior==="unverified") return incomplete(tests.workspaceDrift?"workspace-drift":tests.stage);
+    if (result.challenge) {
+      deliver("challenges",result.challenge.receipt);
+      row.challenge=result.challenge.pin;
+    }
     const completed={...row,behavior:tests.behavior,total:tests.total,failed:tests.failed};
     if (config.files) {
       if (!result.files) return {...completed,reason:"file-review-unavailable"};

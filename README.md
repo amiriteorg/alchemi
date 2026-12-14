@@ -576,6 +576,50 @@ MCP setup](#schedule-selected-python-tests) with `selected/NAME.json` as
 the Docker socket on the operator host. See [ADR 0130](docs/decisions/0130-batch-python-suites.md)
 for exit codes, rollback and privacy.
 
+##### Send missed assertions to project agents
+
+Use this when a project passes its checks and you want to know whether
+the selected tests catch an incorrect answer. Upgrade `alchemi-inbox`
+first. Add a `challenge` beside the project's `selection` in the private
+plan and review the new plan digest.
+
+```json
+{
+  "challenge": {"at": "price.py:2", "limit": 1}
+}
+```
+
+The example targets the [shipping boundary](#would-these-tests-catch-a-wrong-answer).
+Omit `at` to sample across implementation modules named in the Python
+contract. Choose a limit of 1–6. The operator must supply a passing
+diagnostic report at the same commit. A branch update requires a new
+approval. The job never refreshes that approval itself.
+
+```sh
+node tools/autopilot-batch.mjs --plan /private/projects.json \
+  --sha256 "$APPROVED_PLAN_SHA256" --directory /private/batch \
+  --docker-socket /var/run/docker.sock --handoffs --py-suites --py-challenges
+```
+
+Give the agent only its project's handoff directory. From a matching
+checkout run `alchemi-inbox --handoff /private/shop-review --json`.
+The operator queue reads challenges with `--py-suites`.
+
+1. Look for `test-gap`. Open the file at the line in `challenge.trials`.
+   A gap means the tests missed a deliberate change. The original code
+   may be correct.
+2. Use the one-based requirement and case positions in `witnesses` to
+   find the missed examples in the reviewed contract. If it is private,
+   ask the operator for the intended behavior. Add a regression assertion.
+3. Repeat the approved selection on the new commit. After review, pin the
+   fresh report and rerun the challenge. Check that the **same mutation ID**
+   is now `detected` and the original implementation still passes.
+
+An incomplete run exits 2. Otherwise a confirmed gap exits 1 in the batch
+and 3 in the inbox. A detected sample says nothing about untested changes.
+See [agent challenge handoffs](docs/decisions/0134-agent-challenges.md)
+for limits and rollback.
+
 ##### Rank findings by file
 
 A short brief can miss repeated problems in one module. Add

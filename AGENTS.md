@@ -10,6 +10,10 @@ MIT OR Apache-2.0. Reviewers, work tracker, supported platform matrix and privac
 ## Repository map and invariants
 
 - `crates/alchemi-core` owns the report types, fingerprinting and configuration.
+- [ADR 0134](docs/decisions/0134-agent-challenges.md) covers private
+  test gap handoffs. Run the 0130 and 0133 suites and `make check-github-org`.
+  Preserve both pinned controls, keep challenges opt-in and local, and
+  derive inbox guidance from known operator categories.
 - [ADR 0133](docs/decisions/0133-selected-challenges.md) covers
   `test-challenge`. Run the CLI test_challenge and test_input_review tests,
   `make check-python` and the 0083 suites. Preserve both operator pins,
