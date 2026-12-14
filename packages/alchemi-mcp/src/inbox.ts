@@ -171,17 +171,39 @@ export function readPageApproval(root:string, brief:string, repo:string, render:
   return approvePage(raw,b.head,plan,runtime.python,runtime.browser);
 }
 
+// Independent read-only comparison. A match never supplies a scheduled test result.
+const delta=z.strictObject({added:count.max(1000),missing:count.max(1000),changed:count.max(1000)});
+export const workspaceReview=z.strictObject({
+  version:z.literal(1),headCommit:sha,workspaceSha256:digest,approvedFiles:count.min(2).max(1000),
+  dependencies:delta,config:delta,extras:delta,matches:z.boolean(),
+  behavior:z.literal("unverified"),verifiedPatch:z.literal(false),
+});
+
+export function checkWorkspace(raw:unknown,code:number,head:string,pin:string) {
+  const r=workspaceReview.parse(raw);
+  const sum=(field:keyof z.infer<typeof delta>)=>r.dependencies[field]+r.config[field]+r.extras[field];
+  const changed=sum("changed"),missing=sum("missing"),added=sum("added");
+  if (r.headCommit!==head || r.workspaceSha256!==pin || code!==(r.matches?0:1) ||
+      r.matches!==(changed+missing+added===0) || r.extras.added ||
+      changed+missing>r.approvedFiles || r.approvedFiles-missing+added>1000 ||
+      r.config.changed+r.config.missing+r.extras.changed+r.extras.missing>r.approvedFiles-2)
+    throw Error("Inconsistent workspace review");
+  return r;
+}
+
 export const inboxReport = z.strictObject({
   pull:pull.optional(),
   repository:projectName, reviewedCommit:sha, previousCommit:sha.nullable(), generatedAt:z.iso.datetime(),
   warnings:z.array(z.enum(["stale","clock-skew","incomplete-brief","working-changes","incomplete-review",
     "tests-unavailable","tests-stale","render-unavailable","selected-unavailable","rust-unavailable","rust-approval-required",
+    "workspace-inputs-changed","workspace-review-unavailable",
     "command-unavailable","command-approval-required","command-comparison-unavailable"])),
   rendered:renderSummary.optional(),
   rust:rustSummary.optional(),
   command:commandSummary.optional(),
   scheduled:scheduled.optional(),
   workspaceDrift:driftSummary.optional(),
+  workspaceReview:workspaceReview.optional(),
   autopilot:z.strictObject({
     verdict, findings:count, blockers:count, comparison:comparison.optional(),
     newFindings:count.optional(), tasks:z.array(task).max(12),

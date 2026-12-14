@@ -2,6 +2,10 @@
 
 ## 0.1.0 (unreleased)
 
+- `workspace-review` compares a pinned workspace to a Git commit without
+  running tests. Operators can request private paths. Agents get counts
+  for dependency files, TypeScript configs and extra inputs.
+
 - `command-test` v2 checks a Python generator against committed files in
   two fresh guests. Autopilot and MCP report counts of missing, unexpected
   and changed outputs for the reviewed commit and any proposed fix.

@@ -11,7 +11,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import {checkProject} from "../../../tools/autopilot-checks.mjs";
 import { brief } from "../../../tools/agent-brief.mjs";
-import { readBrief } from "../dist/inbox.js";
+import { checkWorkspace, readBrief } from "../dist/inbox.js";
 
 const server=fileURLToPath(new URL("../dist/server.js",import.meta.url));
 function setup(t,rust=false) {
@@ -1150,3 +1150,84 @@ test("generator drift reaches agent advice and impossible counts are rejected",
     assert.equal(rejected.command.comparison,undefined);
     assert.equal(rejected.command.behavior,"passed");
   });
+
+test("workspace review identifies drift without promoting an incomplete worker or leaking plan paths",async t=>{
+  const f=setup(t),plan=f.file+".workspace",tests=f.file+".tests";
+  const hash=s=>createHash("sha256").update(s).digest("hex");
+  const approve=()=>{
+    const bytes=JSON.stringify({version:1,image:"sha256:"+"b".repeat(64),files:[
+      {path:"package.json",sha256:hash("{}")},{path:"bun.lock",sha256:hash("locked")},
+      {path:"PRIVATE.sql",sha256:hash("PRIVATE_reference")},
+    ]});
+    writeFileSync(plan,bytes);
+    return hash(bytes);
+  };
+  const sha=approve();
+  const commit=()=>{
+    f.git("add",".");
+    f.git("-c","user.name=Tests","-c","user.email=test@example.invalid","-c","commit.gpgSign=false","commit","-qm","workspace");
+    const head=f.git("rev-parse","HEAD");
+    f.save({...f.data,head});
+    return head;
+  };
+  writeFileSync(join(f.root,"package.json"),"{}");
+  writeFileSync(join(f.root,"bun.lock"),"locked");
+  writeFileSync(join(f.root,"PRIVATE.sql"),"PRIVATE_current");
+  const head=commit(),time=f.data.generatedAt;
+  const incomplete={version:1,kind:"contract",repository:"sample/shop",generatedAt:time,stage:"review",
+    behavior:"unverified",head:null};
+  writeFileSync(tests,JSON.stringify(incomplete));
+  const options=[...f.flags,"--inbox-tests",tests,"--workspace-plan",plan];
+  assert.equal(spawnSync(process.execPath,[server,"--root",f.root,...options]).status,2);
+  const client=await f.start([...options,"--workspace-plan-sha256",sha]);
+  const read=async(name="alchemi_inbox")=>{
+    const reply=await client.callTool({name,arguments:{}});
+    assert(!reply.isError,reply.content[0]?.text);
+    assert(!JSON.stringify(reply).includes("PRIVATE"));
+    return reply.structuredContent;
+  };
+  writeFileSync(join(f.root,"PRIVATE.sql"),"PRIVATE_reference");
+  const first=await read();
+  const checked=first.workspaceReview;
+  assert.equal(checked.extras.changed,1);
+  assert.throws(()=>checkWorkspace(checked,0,head,sha));
+  for (const changes of [{matches:true},{approvedFiles:2},{paths:["PRIVATE"]},{headCommit:"a".repeat(40)},
+    {workspaceSha256:"b".repeat(64)},{extras:{added:1,changed:0,missing:0}},
+    {dependencies:{added:0,changed:0,missing:3}},{verifiedPatch:true},{behavior:"passed"}]) {
+    assert.throws(()=>checkWorkspace({...checked,...changes},1,head,sha));
+  }
+  assert.equal(first.workspaceReview.matches,false);
+  assert.equal(first.scheduled,undefined);
+  assert(first.warnings.includes("tests-unavailable"));
+  assert(first.warnings.includes("workspace-inputs-changed"));
+  assert.equal(first.behavior,"unverified");
+  assert.equal(first.verifiedPatch,false);
+  const action=(await read("alchemi_next")).actions[0];
+  assert.equal(action.source,"workspace");
+  assert.match(action.suggestion,/1 extra input\. .*Dependency files match/);
+  const drift={changed:1,total:3,attemptedHead:head,reviewedAt:time,workspaceSha256:sha};
+  writeFileSync(tests,JSON.stringify({...incomplete,workspaceDrift:drift}));
+  assert.equal((await read()).workspaceDrift.changed,1);
+  for(const delta of [{changed:2},{total:4},{workspaceSha256:"a".repeat(64)}]){
+    writeFileSync(tests,JSON.stringify({...incomplete,workspaceDrift:{...drift,...delta}}));
+    const r=await read();
+    assert.equal(r.workspaceReview,undefined);
+    assert(r.warnings.includes("workspace-review-unavailable"));
+    assert(r.workspaceDrift);
+  }
+  writeFileSync(tests,JSON.stringify(incomplete));
+  writeFileSync(plan,"{}");
+  assert((await read()).warnings.includes("workspace-review-unavailable"));
+  approve();
+  f.save({...f.data,head,generatedAt:"2001-01-01T00:00:00Z"});
+  assert.equal((await read()).workspaceReview,undefined);
+  commit();
+  const matching=await read();
+  assert.equal(matching.workspaceReview.matches,true);
+  assert(!matching.warnings.includes("workspace-inputs-changed"));
+  assert(matching.warnings.includes("tests-unavailable"));
+  assert.equal(matching.behavior,"unverified");
+  writeFileSync(join(f.root,"bun.lock"),"changed");
+  commit();
+  assert.match((await read("alchemi_next")).actions[0].suggestion,/rebuild the offline image/);
+});
