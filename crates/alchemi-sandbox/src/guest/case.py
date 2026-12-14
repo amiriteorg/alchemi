@@ -1,7 +1,6 @@
 """Fixed Python entry point inside the disposable sandbox."""
 import asyncio
 import copy
-import importlib
 import inspect
 import json
 import os
@@ -9,6 +8,8 @@ from pathlib import Path
 import signal
 import sys
 import time
+
+# insert trusted imports.py
 
 # Python considers True == 1. A boolean replacing a number changes JSON type.
 def same(before, after):
@@ -54,10 +55,7 @@ with open(os.devnull, "w") as sink:
 signal.alarm(6)
 sys.path.insert(0, "/work")
 try:
-    target = Path(request["module"])
-    module = importlib.import_module(".".join(target.with_suffix("").parts))
-    if Path(module.__file__).resolve() != target.resolve():
-        sys.exit(125)
+    module = load_project(Path(request["module"]))
     function = getattr(module, request["export"])
     raised = None
     values, durations, changed = [], [], []

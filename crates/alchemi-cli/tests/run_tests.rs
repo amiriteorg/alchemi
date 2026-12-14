@@ -759,3 +759,38 @@ class Case(unittest.TestCase):
         assert!(check(&["--diagnose", "--failure-lines"], 2).is_null());
     }
 }
+
+#[test]
+#[ignore = "uses the pinned Python image"]
+fn module_collision_selected_unittest_repeats_the_requested_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let test = "site/test_price.py";
+    fs::create_dir(root.join("site")).unwrap();
+    fs::write(root.join("site/amount.py"), "value = 7\n").unwrap();
+    fs::write(
+        root.join(test),
+        r#"import unittest
+from .amount import value
+class Price(unittest.TestCase):
+    def test_PRIVATE_price(self):
+        self.assertEqual(value, 7)
+"#,
+    )
+    .unwrap();
+    let check = |code| {
+        let plan = invoke(root, "test-plan", &["--focus", test], 0);
+        let id = plan["snapshotId"].as_str().unwrap();
+        let r = run(root, id, "unittest", &[test], &["--diagnose"], code);
+        let row = &r["tests"][0];
+        assert_eq!(row["first"], row["second"]);
+        assert_eq!(row["first"]["collected"], 1);
+        assert_eq!(row["diagnostics"]["state"], "repeated");
+        row["first"].clone()
+    };
+    let good = check(0);
+    fs::write(root.join("site/amount.py"), "value = 8\n").unwrap();
+    let bad = check(1);
+    assert_eq!(bad["suiteId"], good["suiteId"]);
+    assert_eq!(bad["failed"], 1);
+}

@@ -30,6 +30,9 @@ Use matching host and guest builds. Do not start the guest helper on the host.
 2. Inside the guest, install Node with npm and/or Python under
    `/opt/alchemi/bin`. Install any trusted dependencies offline. Copy the
    files from `crates/alchemi-sandbox/src/guest/` into `/opt/alchemi/guest/`.
+   Include `imports.py` alongside `case.py`, `api.py` and `suite.py`.
+   Rebuild the guest helper and refresh the scripts together when upgrading
+   the [Python loader](../../docs/decisions/0105-python-module-collisions.md).
    Install `alchemi-guest` in `/opt/alchemi/bin`. Only the administrator
    should be able to modify those files. Create a dedicated non-admin
    account named `alchemi`. Install [the sample launch daemon](guest.plist)

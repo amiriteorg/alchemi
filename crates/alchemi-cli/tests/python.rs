@@ -243,3 +243,92 @@ fn suite_selection_is_explicit_and_never_accepts_a_command() {
             .any(|issue| issue["rule"] == "testing.python-not-selected")
     );
 }
+
+#[test]
+#[ignore = "uses the pinned Python image"]
+fn module_collision_preserves_relative_imports_and_standard_modules() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    fs::create_dir_all(root.join("site/models")).unwrap();
+    fs::write(root.join("site/models/value.py"), "n = 40\n").unwrap();
+    fs::write(
+        root.join("site/models/part.py"),
+        r#"from .value import n
+import site
+def answer():
+    print("PRIVATE_LOG")
+    assert hasattr(site, "addsitedir")
+    return n + 2
+"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("json.py"),
+        r#"import json
+def answer():
+    return json.loads("42")
+"#,
+    )
+    .unwrap();
+    let spec = json!({"version":1,"runtime":"python","requirements":[
+    {"id":"PART","title":"Load the requested source","cases":[
+        {"module":"site/models/part.py","export":"answer","args":[],"expect":42},
+        {"module":"json.py","export":"answer","args":[],"expect":42}
+    ]}]});
+    fs::write(root.join("alchemi.audit.json"), spec.to_string()).unwrap();
+    let ok = run(&dir, "audit", PY, 0);
+    for case in ok["requirements"][0]["cases"].as_array().unwrap() {
+        assert_eq!(case["status"], "passed");
+    }
+    fs::write(root.join("site/models/value.py"), "n = 41\n").unwrap();
+    let bad = run(&dir, "audit", PY, 1);
+    assert_eq!(bad["requirements"][0]["cases"][0]["status"], "failed");
+    assert_eq!(bad["requirements"][0]["cases"][1]["status"], "passed");
+
+    // A package can win over a same-named .py file. Even when its output
+    // would match, the runtime must withhold proof for the requested file.
+    fs::write(root.join("site/models/value.py"), "n = 40\n").unwrap();
+    fs::create_dir(root.join("json")).unwrap();
+    fs::write(root.join("json/__init__.py"), "def answer(): return 42\n").unwrap();
+    let ambiguous = run(&dir, "audit", PY, 2);
+    assert_eq!(
+        ambiguous["requirements"][0]["cases"][1]["status"],
+        "unverified"
+    );
+}
+
+#[test]
+#[ignore = "uses the pinned Python image"]
+fn module_collision_unittest_preserves_package_state_and_identity() {
+    let dir = project();
+    let package = dir.path().join("site");
+    fs::create_dir(&package).unwrap();
+    fs::write(package.join("__init__.py"), "counter = []\n").unwrap();
+    for (name, n) in [("test_a", 1), ("test_b", 2)] {
+        fs::write(
+            package.join(format!("{name}.py")),
+            format!(
+                r#"import unittest
+from . import counter
+counter.append({n})
+class Test(unittest.TestCase):
+    def test_PRIVATE_same_name(self):
+        self.assertEqual(sorted(counter), [1, 2])
+"#
+            ),
+        )
+        .unwrap();
+    }
+    let first = run(&dir, "audit", PY, 0);
+    let suite = &first["checks"][0]["suite"];
+    assert_eq!(suite["collected"], 4);
+    assert_eq!(suite["passed"], 4);
+    assert_eq!(run(&dir, "audit", PY, 0)["checks"][0]["suite"], *suite);
+    fs::write(
+        package.join("__init__.py"),
+        "raise ImportError('PRIVATE_ERROR')\n",
+    )
+    .unwrap();
+    let failed = run(&dir, "audit", PY, 2);
+    assert_eq!(failed["checks"][0]["status"], "unverified");
+}

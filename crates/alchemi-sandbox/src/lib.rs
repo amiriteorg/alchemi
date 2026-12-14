@@ -49,6 +49,15 @@ pub fn analyzer(stage: &str) -> bool {
     )
 }
 
+// Compose only trusted, embedded programs. The WSGI loader belongs inside
+// its child service, not in the process running the loopback client.
+fn python_guest(source: &str) -> String {
+    source.replace(
+        "# insert trusted imports.py",
+        include_str!("guest/imports.py"),
+    )
+}
+
 fn workspace(stage: &str) -> bool {
     matches!(
         stage,
@@ -191,7 +200,12 @@ impl Docker {
             "render-html" => command.args(["-I", "-B", "-c", include_str!("guest/render.py")]),
             "render-browser" => command.args(["-e", include_str!("guest/browser.cjs"), "render"]),
             "node-api" => command.args(["-e", include_str!("guest/api.cjs")]),
-            "python-api" => command.args(["-I", "-B", "-c", include_str!("guest/api.py")]),
+            "python-api" => command.args([
+                "-I",
+                "-B",
+                "-c",
+                &python_guest(include_str!("guest/api.py")),
+            ]),
             "browser" => command.args(["-e", include_str!("guest/browser.cjs")]),
             "node" => command.args(["-e", include_str!("guest/case.cjs")]),
             // Use a file entry point for node:test. Inheriting the eval
@@ -207,8 +221,18 @@ impl Docker {
                 process.exit(child.status === 0 ? 0 : 125);"#,
                 include_str!("guest/suite.cjs"),
             ]),
-            "python-tests" => command.args(["-I", "-B", "-c", include_str!("guest/suite.py")]),
-            "python" => command.args(["-I", "-B", "-c", include_str!("guest/case.py")]),
+            "python-tests" => command.args([
+                "-I",
+                "-B",
+                "-c",
+                &python_guest(include_str!("guest/suite.py")),
+            ]),
+            "python" => command.args([
+                "-I",
+                "-B",
+                "-c",
+                &python_guest(include_str!("guest/case.py")),
+            ]),
             _ => command.args(["-e", include_str!("guest/sandbox.cjs"), stage]),
         };
         command
@@ -422,6 +446,7 @@ mod tests {
             "node-tests",
             "python",
             "python-tests",
+            "python-api",
             "browser",
             "render-html",
             "render-browser",
@@ -471,6 +496,12 @@ mod tests {
                 args.iter().any(|a| a.starts_with("--tmpfs=/fixtures:")),
                 stage.starts_with("workspace-")
             );
+            if matches!(stage, "python" | "python-tests" | "python-api") {
+                let script = args.last().unwrap();
+                assert_eq!(script.matches("def load_project(target):").count(), 1);
+                assert!(!script.contains("# insert trusted imports.py"));
+                assert!(args.windows(3).any(|a| a == ["-I", "-B", "-c"]));
+            }
             assert!(input("{}", stage).is_ok());
             assert!(!args.iter().any(|a| {
                 ["-v", "--volume", "--mount", "--privileged", "--device"]

@@ -1,12 +1,13 @@
 """Fixed test harness. Return counts, digests and optional fixed failure categories."""
 import hashlib
-import importlib
 import json
 import os
 from pathlib import Path
 import signal
 import sys
 import unittest
+
+# insert trusted imports.py
 
 
 def missing_slot(error):
@@ -72,9 +73,7 @@ def unittest_results(paths, target):
         name = path.stem
         if not (name.startswith("test") or name.endswith("_test")):
             continue
-        module = importlib.import_module(".".join(path.with_suffix("").parts))
-        if Path(module.__file__).resolve() != path.resolve():
-            raise ValueError("unexpected test module")
+        module = load_project(path)
         tests.addTests(loader.loadTestsFromModule(module))
 
     def ids(suite):

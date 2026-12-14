@@ -288,3 +288,35 @@ fn http_regression_test_catches_the_reservation_mutation_after_repair() {
         );
     }
 }
+
+#[test]
+#[ignore = "uses the pinned Python image"]
+fn module_collision_wsgi_loads_only_the_requested_handler() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    fs::create_dir(root.join("http")).unwrap();
+    fs::write(root.join("http/value.py"), "payload = b'null'\n").unwrap();
+    fs::write(
+        root.join("http/app.py"),
+        r#"from .value import payload
+import http.client
+def handler(env, respond):
+    respond('200 OK', [('Content-Type','application/json')])
+    return [payload]
+"#,
+    )
+    .unwrap();
+    let mut s = scenario("/PRIVATE_PATH");
+    s["module"] = json!("http/app.py");
+    spec(root, json!([s]), "python");
+    assert_eq!(
+        audit(root, PYTHON, 0)["requirements"][0]["api"][0]["status"],
+        "passed"
+    );
+    fs::write(root.join("http/value.py"), "payload = b'false'\n").unwrap();
+    let mismatch = audit(root, PYTHON, 1);
+    assert_eq!(
+        mismatch["requirements"][0]["api"][0]["steps"][0]["mismatches"],
+        json!(["json"])
+    );
+}
