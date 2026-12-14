@@ -53,6 +53,10 @@ MIT OR Apache-2.0. Reviewers, work tracker, supported platform matrix and privac
   Run `cargo test --locked -p alchemi-cli --test swift_build`, `make check-macos-vm` with
   the trusted test binary and `make check-swift-build` on a provisioned Mac. Keep project
   builds in the disposable VM. Never send compiler prose or declaration names to the host.
+- [ADR 0091](docs/decisions/0091-contract-python-roots.md) covers Python
+  manifests in contract review. Run the 0087 suites, CLI snapshot tests
+  and `make check-ci check-github-review check-github-org-runtime`.
+  Keep review metadata out of both execution snapshots and replay.
 - [ADR 0090](docs/decisions/0090-swift-static-methods.md) covers Swift
   static calls. Run the 0089 and 0052 suites and the adapter `swift_static`
   test. Keep bare and qualified rule matches distinct and require unique
