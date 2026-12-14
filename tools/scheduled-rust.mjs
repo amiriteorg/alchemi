@@ -1,7 +1,7 @@
 // Trusted worker only. Reconstruct the CLI plan before granting Docker access.
 import {spawnSync} from "node:child_process";
 import {createHash} from "node:crypto";
-import {checkRust,parseRust,rustInvocation} from "../packages/alchemi-mcp/dist/rust.js";
+import {checkRust,parseRust,repeatedBuildOom,rustInvocation} from "../packages/alchemi-mcp/dist/rust.js";
 
 export function approveRust(bytes,digest,image) {
   if (createHash("sha256").update(bytes).digest("hex")!==digest) throw Error("Changed approval");
@@ -28,4 +28,8 @@ export function runRust({binary,cwd,env},approved,socket) {
 export function validateRust(trial,approved) {
   const report=checkRust(trial.report,trial.code,approved,true);
   return {code:trial.code,report,behavior:report.behavior};
+}
+
+export function rustJobSummary(report) {
+  return {reason:report.reason,earlyReturns:report.returnProbe?.returnedEarly.length,buildOom:repeatedBuildOom(report)};
 }

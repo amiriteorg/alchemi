@@ -1,0 +1,47 @@
+"""Simulate guest counters without compiling code or consuming guest memory."""
+import io
+from pathlib import Path
+import runpy
+import unittest
+from unittest.mock import patch
+
+guest = runpy.run_path(str(Path(__file__).parents[1] / "src/guest/rust.py"))
+plain = {"stage": "buildUnavailable"}
+
+
+def sample(events=b"oom 1\noom_kill 2\n", limit=b"2147483648", group=b"0::/\n"):
+    return [group, limit, events]
+
+
+class RustBuildTests(unittest.TestCase):
+    def attempt(self, readings):
+        # Exercise the fixed guest's request handler with no external commands.
+        with patch("sys.stdin", io.StringIO('{"files":{"x.rs":""},"standalone":"x.rs"}')), \
+                patch.object(Path, "open", return_value=io.StringIO()), \
+                patch.object(Path, "mkdir"), patch.object(Path, "read_bytes", side_effect=readings), \
+                patch.dict(guest["main"].__globals__, capture=lambda args: (1, ["PRIVATE oom_kill 1"])):
+            return guest["main"]()
+
+    def test_build_requires_both_increments_at_the_same_limit(self):
+        both = b"high 0\noom_kill 3\noom 2\n"
+        for size in (2048, 6144):
+            limit = str(size << 20).encode()
+            self.assertEqual(self.attempt(sample(limit=limit) + sample(both, limit)),
+                             dict(plain, oomLimitMiB=size))
+        for end in [sample(), sample(b"oom 2\noom_kill 2"), sample(b"oom 1\noom_kill 3"),
+                    sample(both, b"6442450944"), sample(both, b"max"), sample(both, b"1024"),
+                    sample(b"oom 2"), sample(both + b"oom 3"), sample(b"oom -2\noom_kill 3"),
+                    sample(both, group=b"0::/shared\n"), [PermissionError()]]:
+            with self.subTest(end=end):
+                self.assertEqual(self.attempt(sample() + end), plain)
+        self.assertEqual(self.attempt([FileNotFoundError()] + sample(both)), plain)
+
+    def test_success_never_uses_an_oom_diagnosis(self):
+        compile_tests = guest["compile_tests"]
+        with patch.dict(compile_tests.__globals__, capture=lambda args: (0, ["ok"]),
+                        memory_sample=lambda: None):
+            self.assertEqual(compile_tests([]), ["ok"])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1340,6 +1340,32 @@ including build scripts. Alchemi never increases the budget on retry.
 The same offline and test requirements apply. An unavailable build is
 inconclusive. See [ADR 0112](docs/decisions/0112-large-cargo-builds.md).
 
+#### Diagnose a Rust build that ran out of memory
+
+When `rust-test` exits 2, inspect `attempts` before changing the project.
+A build that stopped before collection can now report the guest memory
+limit in MiB. For example, two failed large builds might show
+
+```json
+[
+  {"stage":"buildUnavailable","oomLimitMiB":6144},
+  {"stage":"buildUnavailable","oomLimitMiB":6144}
+]
+```
+
+Each observation requires a local memory limit event and an out-of-memory
+kill during that failed build. The affected process and the cause of the
+compiler failure remain unknown. Missing counters or a terminated runner
+can leave the field absent.
+
+When both builds agree, the scheduled job summary and `alchemi_rust_results`
+include `buildOom` with `limitMiB` and a phase of `original` or `returnProbe`.
+The [agent inbox](#give-agents-rust-results) carries the same evidence.
+For a standard Cargo job, review a separate large plan if the worker has
+capacity. If the large job already hit its limit, measure peak usage in
+isolation and check which dependencies dominate the build. Keep the tests
+unverified until they run twice. See [ADR 0117](docs/decisions/0117-rust-build-memory.md).
+
 #### Include data in a Cargo test
 
 If a test reads a JSON fixture or uses `include_str!` to check a

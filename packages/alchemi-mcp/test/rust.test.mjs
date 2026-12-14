@@ -57,3 +57,28 @@ test("Rust probes require two comparable pairs and an ordered subset of the plan
   const incomplete={...run,reason:"returnProbeIncomplete",returnProbe:{...observed,returnedEarly:[]}};
   assert.equal(checkRust(incomplete,2,base,true).behavior,"unverified");
 });
+
+test("Rust memory evidence requires the pinned limit and two observations in the same build phase",()=>{
+  const plain={stage:"buildUnavailable"},hit={...plain,oomLimitMiB:6144};
+  const failed={...plan,attempts:[hit,hit],reason:"buildUnavailable"};
+  const summary=raw=>summarizeRust(checkRust(raw,2,plan,true),digest,false);
+  const observed=summary(failed);
+  assert.deepEqual(observed.buildOom,{phase:"original",limitMiB:6144});
+  assert.equal(observed.behavior,"unverified");
+  assert.match(observed.nextStep,/6 GiB/);
+  for(const pair of [[plain,hit],[hit,plain],[plain,plain]]) {
+    const single=summary({...failed,attempts:pair});
+    assert.equal(single.buildOom,undefined);
+    assert.doesNotMatch(single.nextStep,/GiB/);
+  }
+  for(const oomLimitMiB of [null,0,2048,6145,"6144",true])
+    assert.throws(()=>summary({...failed,attempts:[hit,{...plain,oomLimitMiB}]}));
+  for(const stage of ["executionUnavailable","collectionUnavailable","runnerUnavailable","complete"])
+    assert.throws(()=>parseRust({...plan,attempts:Array(2).fill({...hit,stage}),reason:stage}));
+  const probe={file:"src/lib.rs",lines:[1],attempts:[hit,hit],returnedEarly:[]};
+  const incomplete={...pass,behavior:"unverified",reason:"returnProbeIncomplete",returnProbe:probe};
+  const report=parseRust(incomplete);
+  assert.deepEqual(summarizeRust(report,digest,false).buildOom,{phase:"returnProbe",limitMiB:6144});
+  assert.throws(()=>parseRust({...incomplete,buildProfile:undefined}));
+  assert.throws(()=>parseRust({...incomplete,returnProbe:{...probe,attempts:[hit]}}));
+});

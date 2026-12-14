@@ -198,7 +198,11 @@ fn rust_test_refuses_ignored_empty_unbuildable_and_falsely_successful_suites() {
         ),
         ("#[test] #[ignore] fn private_case(){}", 2, "ignoredTests"),
         ("fn unrelated(){}", 2, "insufficientTests"),
-        ("compile_error!(\"PRIVATE_ERROR\");", 2, "buildUnavailable"),
+        (
+            "compile_error!(\"PRIVATE_ERROR oom_kill 1 oomLimitMiB 2048\");",
+            2,
+            "buildUnavailable",
+        ),
         (
             "#[test] fn private_case(){ std::process::exit(0); }",
             2,
@@ -209,6 +213,9 @@ fn rust_test_refuses_ignored_empty_unbuildable_and_falsely_successful_suites() {
         let r = invoke(dir.path(), &head, UNIT, true, exit);
         assert_eq!(r["reason"], reason);
         assert_eq!(r["attempts"].as_array().unwrap().len(), 2);
+        for attempt in r["attempts"].as_array().unwrap() {
+            assert!(attempt.get("oomLimitMiB").is_none());
+        }
     }
 }
 

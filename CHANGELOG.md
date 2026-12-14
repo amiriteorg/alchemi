@@ -2,6 +2,10 @@
 
 ## 0.1.0 (unreleased)
 
+- Rust build reports can identify an out-of-memory kill during compilation.
+  Agents receive guidance when two independent builds confirm the same limit.
+  The tests stay unverified.
+
 - Autopilot can repeat approved Rust tests after a branch or PR scan.
   Agents can read the fresh result without Docker access and see when
   the new commit needs approval.

@@ -10,6 +10,10 @@ MIT OR Apache-2.0. Reviewers, work tracker, supported platform matrix and privac
 ## Repository map and invariants
 
 - `crates/alchemi-core` owns the report types, fingerprinting and configuration.
+- [ADR 0117](docs/decisions/0117-rust-build-memory.md) covers Rust build
+  memory observations. Run the 0116 suites and `make check-rust-tests`.
+  Keep memory readings inside the guest. Require two matching observations
+  before offering memory guidance. Never increase resource limits automatically.
 - [ADR 0116](docs/decisions/0116-scheduled-rust.md) covers scheduled Rust
   checks. Run the 0115 and 0100 suites with the Rust image and socket,
   including `ALCHEMI_RUST_MCP=1 make check-mcp check-github-org-runtime`.
