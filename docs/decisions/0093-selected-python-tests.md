@@ -63,7 +63,7 @@ operator inputs and appear in the report.
 The framework shares a process with untrusted tests. A project can fake
 results. These observations cannot prove assertion quality, satisfy an
 acceptance requirement or replace full-suite replay, challenge, quarantine
-or repair gates. No MCP call enables this execution path.
+or repair gates. [ADR 0097](0097-agent-test-results.md) adds opt-in MCP rechecks of an approved report.
 
 ## Checks and rollback
 

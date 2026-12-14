@@ -1171,6 +1171,46 @@ Use either this option or `--fixture`. Both require `--head`.
 Never accept a candidate's own manifest as approval or supply secrets.
 See [manifest validation and evidence](docs/decisions/0095-test-input-manifests.md).
 
+### Give agents a test report
+
+Generate a report with `run-tests --head "$head" --diagnose` and your
+reviewed test selection. Save the original CLI output in a regular file
+outside the checkout. Exit 1 or 2 can still produce a useful report.
+Inspect the commit, test list, image, inputs and status. Record its SHA-256
+in trusted launch configuration. Never use a digest supplied by a candidate.
+
+Add these arguments to the [MCP server](#use-with-a-coding-agent).
+
+```text
+--test-report /private/reports/shop.json
+--test-report-sha256 REVIEWED_64_CHARACTER_LOWERCASE_DIGEST
+```
+
+Call `alchemi_test_results` with `{}`. Check `headCommit` before acting.
+The report concerns that commit, even if your checkout has moved. Start
+with `files` entries showing failures. Follow `next` to check missing
+fixtures, guest dependencies or assertions. Totals cover only files
+with repeated observations. Compare `observedFiles` with the number of
+files returned. Skipped tests keep the result unverified.
+
+To let the agent repeat a Docker run, add the following startup arguments.
+
+```text
+--test-image sha256:APPROVED_IMAGE_DIGEST
+--test-docker-socket /absolute/path/to/docker.sock
+--test-candidate FULL_LOCAL_COMMIT_ID
+```
+
+Omit `--test-candidate` to rerun the original commit. Use the same image
+ID as the report. Pass the returned `reportSha256` and non-null
+`candidate` to `alchemi_recheck_tests`. Allow time for two fresh guests
+per file. To investigate one file, also pass its exact listed path as
+`test`. Check `partial` and `reportFiles` before using the counts. A
+single-file pass cannot clear failures elsewhere. A new commit can change the tests and the implementation.
+Inspect `collectionChanged` before comparing results. Even a `nowPassing`
+file requires independent checks before delivering a fix.
+See [agent test evidence](docs/decisions/0097-agent-test-results.md).
+
 ## Trace a test path
 
 Find which tests depend on an implementation before editing it. The CLI
@@ -3186,6 +3226,8 @@ The client starts the process. It communicates over stdin and stdout. There is n
 | `alchemi_bisect` (opt-in) | `{"test":"PRICE case 1"}` | [First reproducible failure](#find-the-first-failing-commit) in an operator-selected range |
 | `alchemi_review` (opt-in) | None | [Local Git review](#review-a-git-change), affected tests and optional regression evidence |
 | `alchemi_inbox` (opt-in) | None | Autopilot suggestions and a fresh static comparison of the working tree against the reviewed commit |
+| `alchemi_test_results` (opt-in) | None | [Read a pinned report](#give-agents-a-test-report) with repeated counts and guidance |
+| `alchemi_recheck_tests` (opt-in) | `reportSha256`, `candidate`, optional listed `test` | Rerun selected files in isolated Docker guests and compare observations |
 | `alchemi_test_plan` | Relative source and test `paths` | [Group files by nearest candidate test](#choose-tests-for-a-change) and identify unlinked sources |
 | `alchemi_trace_tests` | Relative `focus` file and optional relative `test` | [Static paths from candidate tests](#trace-a-test-path) in the current working tree |
 | `alchemi_audit` | None | Requirement IDs and evidence, project checks, findings and affected tests against HEAD |

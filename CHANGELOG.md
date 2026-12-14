@@ -2,6 +2,10 @@
 
 ## 0.1.0 (unreleased)
 
+- Let agents read pinned Python test reports with `alchemi_test_results`.
+  Optionally repeat the selection or one listed file against a configured
+  commit with `alchemi_recheck_tests`.
+
 - Add `run-tests --diagnose` for repeated failure categories and
   troubleshooting guidance. Accept pinned YAML data in input manifests.
 

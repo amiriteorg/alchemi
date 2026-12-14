@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-const path = z.string().min(1).max(4096).refine(value =>
+export const path = z.string().min(1).max(4096).refine(value =>
   Buffer.byteLength(value) <= 4096 && !/[\\:\p{Cc}]/u.test(value) &&
   value.split("/").every(part => part !== "" && part !== "." && part !== ".."));
 
