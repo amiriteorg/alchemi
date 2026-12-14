@@ -1094,6 +1094,24 @@ commands to work on a commit. For tests that read a committed data file,
 inspect its contents and supply `--fixture PATH=SHA256` with a trusted
 digest. Never include secrets. See [limits, examples and exit codes](docs/decisions/0093-selected-python-tests.md).
 
+For selected pytest files that need automatic asyncio support, build
+the optional image alongside the [standard pytest image](#check-python-projects).
+
+```sh
+docker build --target asyncio -t alchemi-pytest:asyncio - < tools/pytest.Dockerfile
+export ALCHEMI_PYTEST_ASYNCIO_IMAGE="$(docker image inspect --format '{{.Id}}' alchemi-pytest:asyncio)"
+make check-pytest-asyncio
+```
+
+Use `--framework pytest --pytest-asyncio` with
+`--sandbox-image "$ALCHEMI_PYTEST_ASYNCIO_IMAGE"`. The operator must
+include any other project dependencies in the image. Alchemi enables
+auto mode with function-scoped fixture loops by default for this flag.
+A missing plugin leaves the result unverified. To diagnose a suspected
+runner issue, repeat with the same image and omit only `--pytest-asyncio`.
+Compare the snapshot, test paths and per-file `suiteId` before attributing
+any changes to the setting. See [async test evidence](docs/decisions/0094-pytest-asyncio.md).
+
 ## Trace a test path
 
 Find which tests depend on an implementation before editing it. The CLI
@@ -4105,6 +4123,7 @@ make check-checklist    # requires Node and Python images, the socket and locked
 make check-scaling      # requires Node and Python images, the socket and locked MCP dependencies
 make check-node-tests   # requires the Node image, socket and locked MCP dependencies
 make check-python       # also requires ALCHEMI_PYTEST_IMAGE and locked MCP dependencies
+make check-pytest-asyncio  # standard and asyncio pytest images plus the socket
 make check-browser      # with ALCHEMI_BROWSER_IMAGE and locked MCP dependencies installed
 make check-tables       # requires Node and Python images, socket and locked MCP dependencies
 make check-explore      # requires the same browser image, socket and locked MCP dependencies

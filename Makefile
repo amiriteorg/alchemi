@@ -67,6 +67,10 @@ check-python: build-mcp
 	"$(CARGO)" test --locked -p alchemi-cli --test run_tests -- --include-ignored --test-threads=1
 	node --test packages/alchemi-mcp/test/python.mjs
 
+.PHONY: check-pytest-asyncio
+check-pytest-asyncio:
+	"$(CARGO)" test --locked -p alchemi-cli --test pytest_asyncio -- --include-ignored
+
 .PHONY: check-scaling
 check-scaling: build-mcp
 	"$(CARGO)" test --locked -p alchemi-cli --test scaling -- --ignored --test-threads=1

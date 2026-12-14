@@ -2,6 +2,9 @@
 
 ## 0.1.0 (unreleased)
 
+- Add `run-tests --pytest-asyncio` for selected pytest files with
+  async fixtures and tests. The default guest keeps plugin autoload disabled.
+
 - Run selected unittest or pytest files twice with `run-tests`. Bind
   the selection to the current source snapshot and allow explicitly
   pinned data files from a Git commit.

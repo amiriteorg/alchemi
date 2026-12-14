@@ -35,6 +35,9 @@ pub struct Args {
     test: Vec<String>,
     #[arg(long, value_parser = ["unittest", "pytest"])]
     framework: String,
+    /// Use the image's pytest-asyncio plugin in auto mode for selected pytest files.
+    #[arg(long)]
+    pytest_asyncio: bool,
     /// Optional relative Python import directory in the guest, such as src.
     #[arg(long)]
     python_root: Option<String>,
@@ -126,6 +129,10 @@ fn verdict(first: Option<&Trial>, second: Option<&Trial>, min: u32) -> Status {
 }
 
 pub fn run(args: Args) -> Result<ExitCode> {
+    ensure!(
+        !args.pytest_asyncio || args.framework == "pytest",
+        "--pytest-asyncio requires --framework pytest"
+    );
     let root = args.path.canonicalize()?;
     ensure!(root.is_dir(), "expected a project directory");
     let resolve = || {
@@ -173,6 +180,11 @@ pub fn run(args: Args) -> Result<ExitCode> {
         pins.insert(name.clone(), hash);
         files.insert(name.as_str(), body.as_str());
     }
+    // Pins always contribute pairs. A single extra field binds both digests
+    // to the requested mode without changing the existing default protocol.
+    if args.pytest_asyncio {
+        binding.push_str("\0pytest-asyncio/auto/function/v1");
+    }
     execute::bounded_inputs(&files)?;
     let runner = Runner::new(args.sandbox_image, args.docker_socket, args.sandbox_backend)?;
     let import_root = args.python_root.as_deref().unwrap_or_default();
@@ -197,6 +209,8 @@ pub fn run(args: Args) -> Result<ExitCode> {
         framework: PythonTests,
         target: &'a str,
         python_root: &'a str,
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        pytest_asyncio: bool,
         replay: bool,
     }
     for target in selected {
@@ -205,6 +219,7 @@ pub fn run(args: Args) -> Result<ExitCode> {
             framework,
             target,
             python_root: import_root,
+            pytest_asyncio: args.pytest_asyncio,
             replay: true,
         })?;
         let selection = digest(&format!(
@@ -245,6 +260,7 @@ pub fn run(args: Args) -> Result<ExitCode> {
         },
         head_commit,
         framework,
+        pytest_asyncio: args.pytest_asyncio,
         python_root: args.python_root,
         min_tests: args.min_tests,
         image: runner.image,

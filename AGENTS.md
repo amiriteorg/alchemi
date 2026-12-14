@@ -53,6 +53,10 @@ MIT OR Apache-2.0. Reviewers, work tracker, supported platform matrix and privac
   Run `cargo test --locked -p alchemi-cli --test swift_build`, `make check-macos-vm` with
   the trusted test binary and `make check-swift-build` on a provisioned Mac. Keep project
   builds in the disposable VM. Never send compiler prose or declaration names to the host.
+- [ADR 0094](docs/decisions/0094-pytest-asyncio.md) covers opt-in async
+  pytest runs. Run the 0093 suites and `make check-pytest-asyncio` with
+  both fixture images. Load the plugin before exposing project imports,
+  keep autoload off and bind the mode to both selection digests.
 - [ADR 0093](docs/decisions/0093-selected-python-tests.md) covers
   selected Python tests. Run the 0048 suites, CLI trace and test_plan
   tests and `make check-python check-review check-challenge check-repair`.
