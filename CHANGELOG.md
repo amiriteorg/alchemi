@@ -2,6 +2,10 @@
 
 ## 0.1.0 (unreleased)
 
+- Verify self-contained pages produced by a committed Python script
+  with `alchemi render`. Require byte-identical output from two isolated
+  renders and matching journey outcomes in fresh browsers.
+
 - Generate a reviewed list of committed workspace inputs with
   `alchemi workspace-plan`. Run pinned nightly npm checks in a
   preprovisioned Docker image and expose the plan digest to agents.

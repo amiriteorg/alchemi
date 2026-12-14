@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Ticket price</title></head>
+<body>
+<main>
+<h1>Ticket price</h1>
+<button id="calculate">Calculate total</button>
+<p id="amount">Pending</p>
+</main>
+<script>
+document.getElementById("calculate").onclick = () => {
+  document.getElementById("amount").textContent = "$" + @@PRICE@@;
+};
+</script>
+</body>
+</html>

@@ -3,6 +3,7 @@ mod base;
 pub mod bisect;
 pub mod ci;
 pub mod fix;
+pub mod page;
 pub mod quarantine;
 mod replay;
 mod tools;

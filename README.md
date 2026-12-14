@@ -1775,6 +1775,40 @@ For a static site, point `audit` at the directory containing the rendered HTML a
 - Timing budgets are optional. `maxLoadMs` measures entry navigation through load. `maxLcpMs` and `maxLayoutShift` check largest contentful paint and cumulative layout shift observed in the final document. These are brief lab samples. Missing required measurements and blocked requests leave a journey unverified unless a failure already takes precedence.
 - Use only local static resources. Remote services, other origins and arbitrary code in steps are unsupported. A journey with no browser image stays unverified. For MCP, use the same image with the startup `--audit-spec` and `--docker-socket` options. See [browser runtime and trust boundaries](docs/decisions/0006-browser-journeys.md).
 
+### Verify a generated page
+
+A JavaScript template may have placeholders that only become valid
+after rendering. Keep the static finding and test the actual output
+separately. `alchemi render` supports a Python generator that accepts
+`--out FILE` and writes one self-contained HTML page.
+
+Try the [ticket example](fixtures/rendered-page) from a trusted Alchemi
+checkout after building the CLI and preparing the Python and browser
+images. Read the [plan](fixtures/rendered-page/plan.json) and generator
+first. Keep your approved plan outside the project.
+
+```sh
+umask 077
+plan=$(mktemp)
+sed "s/REPLACE_WITH_REVIEWED_COMMIT_ID/$(git rev-parse HEAD)/" \
+  fixtures/rendered-page/plan.json > "$plan"
+./target/release/alchemi render . --plan "$plan" \
+  --python-image "$ALCHEMI_PYTHON_IMAGE" \
+  --browser-image "$ALCHEMI_BROWSER_IMAGE" \
+  --docker-socket "$ALCHEMI_DOCKER_SOCKET"
+```
+
+For your own project, specify the full reviewed commit ID, the Python
+script and each required file in `files`, including the script itself.
+Define 1–8 [browser journeys](#check-behavior-in-a-browser) for
+`index.html`. Two fresh offline guests must produce identical pages.
+Each journey runs twice and checks the visible result, layout,
+accessibility and any specified budgets. Both attempts appear in JSON.
+Exit 0 means the journeys passed, 1 means a failure reproduced and 2
+means missing or inconsistent evidence. Setup and generation errors
+can exit 2 before a report is available. See the [limits and trust
+boundaries](docs/decisions/0073-generated-pages.md).
+
 ### Set performance limits on a browser journey
 
 The [inventory fixture](fixtures/browser-performance) shows the correct stock

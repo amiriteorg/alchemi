@@ -349,3 +349,26 @@ pub enum Impact {
     Serious,
     Critical,
 }
+
+/// Evidence for one browser visit to an independently generated page.
+#[derive(Serialize)]
+pub struct RenderedJourney {
+    pub result: JourneyResult,
+    pub issues: Vec<crate::audit::Issue>,
+}
+
+/// Evidence for a pinned, self-contained artifact. No HTML, source or log fields.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RenderReport {
+    pub version: u8,
+    pub commit: String,
+    pub plan_sha256: String,
+    pub python_image: String,
+    pub browser_image: String,
+    pub inputs: usize,
+    pub page_sha256: String,
+    pub page_bytes: usize,
+    pub status: Status,
+    pub attempts: [Vec<RenderedJourney>; 2],
+}

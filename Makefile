@@ -30,6 +30,11 @@ check-sandbox: build-mcp
 check-audit:
 	"$(CARGO)" test --locked -p alchemi-cli --test audit -- --ignored
 
+.PHONY: check-render
+check-render:
+	@test -n "$$ALCHEMI_PYTHON_IMAGE" && test -n "$$ALCHEMI_BROWSER_IMAGE" && test -n "$$ALCHEMI_DOCKER_SOCKET" || { echo "Set the Python and browser image IDs and local Docker socket"; exit 2; }
+	"$(CARGO)" test --locked -p alchemi-cli --test render -- --include-ignored --test-threads=1
+
 .PHONY: check-browser
 check-browser: build-mcp
 	"$(CARGO)" test --locked -p alchemi-cli --test browser -- --ignored --test-threads=1

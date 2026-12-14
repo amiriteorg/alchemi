@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "commit": "REPLACE_WITH_REVIEWED_COMMIT_ID",
+  "script": "fixtures/rendered-page/render.py",
+  "files": ["fixtures/rendered-page/render.py", "fixtures/rendered-page/page.html"],
+  "journeys": [{
+    "page": "index.html",
+    "viewport": "mobile",
+    "steps": [{"action": "click", "id": "calculate"}],
+    "expect": [{"id": "amount", "text": "$36"}]
+  }]
+}
