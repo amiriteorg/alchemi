@@ -4,6 +4,7 @@ pub mod imports;
 mod python;
 pub mod trace;
 mod workspace;
+mod xcodegen;
 
 use alchemi_core::audit::Impact;
 use serde::{Deserialize, Serialize};
@@ -23,6 +24,12 @@ pub struct Facts {
 
 #[derive(Serialize, Deserialize)]
 pub struct Site {
+    #[serde(
+        default,
+        rename = "swiftModule",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub swift_module: bool,
     pub name: String,
     pub line: usize,
 }
@@ -96,14 +103,34 @@ pub fn link_with_build(files: &mut Files, build: &build::Build) -> Result<(), &'
         .filter(|p| !build::metadata(p))
         .cloned()
         .collect();
-    let mut defs = BTreeMap::<String, BTreeMap<String, Option<Target>>>::new();
+    type Names = BTreeMap<String, Option<Target>>;
+    let mut defs = BTreeMap::<String, Names>::new();
+    let mut targets = BTreeMap::<usize, Names>::new();
+    let mut swift_bytes = 64 * 1024 * 1024usize;
     for (file, facts) in files.iter() {
-        let scope = if file.ends_with(".swift") {
+        let owners = build.swift.owners(file);
+        let scope = if file.ends_with(".swift") && owners.is_empty() {
             directory(file)
         } else {
             file
         };
         for site in &facts.symbols {
+            for owner in owners {
+                swift_bytes = swift_bytes
+                    .checked_sub(file.len() + site.name.len() + 128)
+                    .ok_or("too many XcodeGen symbol candidates")?;
+                targets
+                    .entry(*owner)
+                    .or_default()
+                    .entry(site.name.clone())
+                    .and_modify(|v| *v = None)
+                    .or_insert_with(|| {
+                        site.swift_module.then(|| Target {
+                            file: file.clone(),
+                            line: site.line,
+                        })
+                    });
+            }
             defs.entry(scope.to_owned())
                 .or_default()
                 .entry(site.name.clone())
@@ -133,18 +160,29 @@ pub fn link_with_build(files: &mut Files, build: &build::Build) -> Result<(), &'
             .filter(|i| !file.ends_with(".py") || !i.name.contains(':'))
             .filter_map(|i| i.target.as_ref())
             .collect();
+        let owners = build.swift.owners(file);
         for call in &mut facts.calls {
             call.target = None;
             if !call.direct {
                 continue;
             }
-            let scope = if swift {
+            let scope = if swift && owners.is_empty() {
                 directory(file)
             } else {
                 file.as_str()
             };
             if let Some(local) = defs.get(scope).and_then(|names| names.get(&call.name)) {
                 call.target = local.clone();
+                continue;
+            }
+            // A shared source may be called in several bundles, but cannot
+            // bridge their distinct sets of definitions in a single graph.
+            if let [owner] = owners {
+                call.target = targets
+                    .get(owner)
+                    .and_then(|names| names.get(&call.name))
+                    .cloned()
+                    .flatten();
                 continue;
             }
             budget = budget

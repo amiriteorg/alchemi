@@ -1,0 +1,12 @@
+name: Geometry
+targets:
+  GeometryTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - path: Specs
+      - path: "Math/Point.swift"
+  OtherTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources: [Other]

@@ -6,11 +6,19 @@ use std::collections::{BTreeMap, BTreeSet};
 
 type Sources = BTreeMap<String, String>;
 
-pub fn metadata(path: &str) -> bool {
+pub fn xcodegen(path: &str) -> bool {
     matches!(
         path.rsplit('/').next(),
-        Some("tsconfig.json" | "Cargo.toml" | "package.json" | "pyproject.toml")
+        Some("project.yml" | "project.yaml")
     )
+}
+
+pub fn metadata(path: &str) -> bool {
+    xcodegen(path)
+        || matches!(
+            path.rsplit('/').next(),
+            Some("tsconfig.json" | "Cargo.toml" | "package.json" | "pyproject.toml")
+        )
 }
 
 fn prefix(file: &str) -> &str {
@@ -252,6 +260,7 @@ struct Binary {
 
 #[derive(Default)]
 pub struct Build {
+    pub(crate) swift: crate::xcodegen::Targets,
     python: crate::python::Projects,
     workspace: crate::workspace::Workspace,
     outputs: BTreeMap<String, Option<String>>,
@@ -274,6 +283,7 @@ impl Build {
 
     pub fn from_sources(sources: &Sources) -> Result<Self, &'static str> {
         let mut build = Self::from_workspace(sources);
+        let mut swift_budget = 100_000usize;
         let mut budget = 1_000_000usize;
         let mut bytes = 64 * 1024 * 1024usize;
         for (path, text) in sources.iter().filter(|(p, _)| metadata(p)) {
@@ -281,6 +291,10 @@ impl Build {
                 continue;
             }
             let dir = prefix(path);
+            if xcodegen(path) {
+                build.swift.add(dir, text, sources, &mut swift_budget)?;
+                continue;
+            }
             if path.ends_with("pyproject.toml") {
                 build.python.add(dir, text);
                 continue;

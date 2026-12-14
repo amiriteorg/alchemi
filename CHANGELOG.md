@@ -2,6 +2,10 @@
 
 ## 0.1.0 (unreleased)
 
+- Trace Swift calls across directories in explicit XcodeGen unit-test targets.
+  The index refreshes older Swift rows and marks eligible top-level declarations
+  with `swiftModule`. Test paths remain static candidates.
+
 - Recognize Swift casts of parameters named `any`, initializer assignments
   to `yield` and member assignments through locals named `weak` in the
   index, specialist checks and test traces.

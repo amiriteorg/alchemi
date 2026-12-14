@@ -161,6 +161,12 @@ fn pinned_workspace_ignores_dirty_sources_and_rejects_bad_revisions() {
             r#"{"name":"@shop/price","exports":"./price.ts"}"#,
         ),
         ("lib/price.ts", "export const x=1;"),
+        ("lib/Price.swift", "struct Price {}"),
+        ("PriceTests.swift", "func testPrice() { let _ = Price() }"),
+        (
+            "project.yml",
+            "name: P\ntargets:\n  Unit: {type: bundle.unit-test, platform: macOS, sources: [PriceTests.swift, lib]}",
+        ),
         (
             "test-cart.mjs",
             "import '@shop/price'; throw Error('PRIVATE_BODY');",
@@ -195,6 +201,12 @@ fn pinned_workspace_ignores_dirty_sources_and_rejects_bad_revisions() {
     let head = git(&["rev-parse", "HEAD"]);
     let focus = "lib/price.ts";
     let clean = trace(root, focus, &[], true);
+    fs::write(root.join("project.yml"), "").unwrap();
+    assert_eq!(trace(root, "lib/Price.swift", &[], true)["total"], 0);
+    assert_eq!(
+        trace(root, "lib/Price.swift", &["--head", &head], true)["total"],
+        1
+    );
     fs::write(root.join("lib/package.json"), "{}").unwrap();
     let dirty = trace(root, focus, &[], true);
     assert_eq!(dirty["total"], 0);
@@ -344,4 +356,67 @@ fn swift_contextual_identifiers_retain_the_original_call_lines() {
         fs::write(&file, body).unwrap();
         trace(dir.path(), "Values.swift", &[], false);
     }
+}
+
+#[test]
+fn xcodegen_traces_only_calls_inside_the_explicit_test_target() {
+    let root = fixture("xcodegen");
+    let focus = "apple/Math/Point.swift";
+    let test = "apple/Specs/PointTests.swift";
+    let result = trace(&root, focus, &["--test", test], true);
+    assert_eq!(
+        result["tests"],
+        json!([{"test":test,"steps":[
+            {"file":test,"line":5,"kind":"swiftCall","target":focus}
+        ]}])
+    );
+    assert_eq!(
+        trace(&root, "apple/Other/Point.swift", &[], true)["total"],
+        0
+    );
+    trace(&root, "apple/project.yml", &[], false);
+}
+
+#[test]
+fn xcodegen_rejects_ambiguous_nonlocal_and_nonmodule_sites() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let bundle = "name: P\ntargets:\n  Unit:\n    type: bundle.unit-test\n    platform: macOS\n    sources: [Specs, Lib]\n";
+    fs::create_dir(root.join("Specs")).unwrap();
+    fs::create_dir(root.join("Lib")).unwrap();
+    let file = "Lib/Math.swift";
+    let project = root.join("project.yaml");
+    fs::write(&project, bundle).unwrap();
+    fs::write(
+        root.join("Specs/MathTests.swift"),
+        "func testSum() { sum() }",
+    )
+    .unwrap();
+    let check = |expected| assert_eq!(trace(root, file, &[], true)["total"], expected);
+    for declaration in [
+        "private func sum() {}",
+        "fileprivate func sum() {}",
+        "struct Calc { func sum() {} }",
+        "func outer() { func sum() {} }",
+        "func sum() {}\nfunc sum(_ value: Int) {}",
+    ] {
+        fs::write(root.join(file), declaration).unwrap();
+        check(0);
+    }
+    fs::write(root.join(file), "func sum() {}").unwrap();
+    check(1);
+    fs::write(
+        &project,
+        format!("{bundle}  Another: {{type: bundle.unit-test, platform: macOS, sources: [Specs]}}"),
+    )
+    .unwrap();
+    check(0);
+    fs::write(
+        &project,
+        bundle.replace("Lib]", "Lib, Specs, Lib/Math.swift]"),
+    )
+    .unwrap();
+    check(1);
+    fs::write(root.join("Lib/Second.swift"), "func sum() {}").unwrap();
+    check(0);
 }

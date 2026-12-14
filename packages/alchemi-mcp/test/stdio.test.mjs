@@ -377,3 +377,19 @@ test("test traces reject inconsistent counts, disconnected steps and false execu
     {tests:[{test,steps:[{...step,line:0}]}]}]) assert(!valid({...raw,...change}));
   assert(!consistentTrace(raw,{focus,test:"b.test.js"}));
 });
+
+test("Swift test traces use the current XcodeGen target and original line", async t => {
+  const { root, call } = await project(t);
+  cpSync(fileURLToPath(new URL("../../../fixtures/xcodegen", import.meta.url)), root, {recursive:true});
+  const focus = "apple/Math/Point.swift", file = "apple/Specs/PointTests.swift";
+  const result = await call("trace_tests", {focus, test:file});
+  assert.equal(result.isError, undefined, JSON.stringify(result.content));
+  assert.equal(result.structuredContent.behavior, "unverified");
+  assert.deepEqual(result.structuredContent.tests, [{test:file, steps:[
+    {file, line:5, kind:"swiftCall", target:focus},
+  ]}]);
+  writeFileSync(join(root, "apple/project.yml"), "");
+  const changed = await call("trace_tests", {focus, test:file});
+  assert.deepEqual(changed.structuredContent.tests, []);
+  assert.notEqual(changed.structuredContent.snapshotId, result.structuredContent.snapshotId);
+});

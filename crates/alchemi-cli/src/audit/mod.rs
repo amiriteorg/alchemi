@@ -89,6 +89,9 @@ struct Selection {
 
 impl Selection {
     fn includes(self, adapter: &WebSyntax, path: &str) -> bool {
+        if alchemi_graph::build::xcodegen(path) {
+            return self.build && self.swift;
+        }
         (self.browser && browser::asset(path))
             || adapter.supports(path)
             || path.ends_with(".py")
@@ -835,6 +838,23 @@ mod snapshot_tests {
                     }
                     .includes(&adapter, path)
                 );
+            }
+        }
+        for path in ["project.yml", "apple/project.yaml"] {
+            for browser in [false, true] {
+                for swift in [false, true] {
+                    for build in [false, true] {
+                        assert_eq!(
+                            Selection {
+                                browser,
+                                swift,
+                                build
+                            }
+                            .includes(&adapter, path),
+                            swift && build
+                        );
+                    }
+                }
             }
         }
         assert!(Selection::default().includes(&adapter, "tsconfig.json"));

@@ -37,7 +37,7 @@ fn incoming(files: &Files) -> BTreeMap<&str, Vec<Step<'_>>> {
                 target,
             });
         }
-        // Swift files in the same directory can call each other without imports.
+        // Swift sources in one compilation unit can call each other without imports.
         if file.ends_with(".swift") {
             for call in &facts.calls {
                 if let Some(target) = &call.target {

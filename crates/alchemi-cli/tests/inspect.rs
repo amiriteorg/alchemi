@@ -327,3 +327,26 @@ fn swift_contextual_identifiers_do_not_hide_an_apple_finding() {
     fs::write(&file, body.replace("as? NSNumber", "as?")).unwrap();
     run(dir.path(), &["inspect"], 2);
 }
+
+#[test]
+fn xcodegen_apple_review_needs_the_target_source() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    fs::create_dir(root.join("Lib")).unwrap();
+    fs::write(
+        root.join("Lib/Worker.swift"),
+        "import Foundation\nfunc slowWork() { Thread.sleep(forTimeInterval: 0.1) }",
+    )
+    .unwrap();
+    fs::write(
+        root.join("ViewTests.swift"),
+        "@MainActor\nfunc update() { slowWork() }",
+    )
+    .unwrap();
+    run(root, &["inspect"], 0);
+    fs::write(root.join("project.yml"),"name: P\ntargets:\n  UI: {type: bundle.unit-test, platform: macOS, sources: [ViewTests.swift, Lib]}").unwrap();
+    let result = run(root, &["inspect"], 1);
+    let finding = &result["findings"][0];
+    assert_eq!(finding["pass"], "apple");
+    assert_eq!(finding["citations"][1]["file"], "Lib/Worker.swift");
+}
