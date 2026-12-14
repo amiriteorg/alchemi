@@ -302,3 +302,28 @@ fn specialist_requires_an_explicit_workspace_dependency() {
     );
     assert_eq!(report["modelCalls"], 0);
 }
+
+#[test]
+fn swift_contextual_identifiers_do_not_hide_an_apple_finding() {
+    let dir = tempdir().unwrap();
+    let source = include_str!("../../../fixtures/swift-context/Values.swift");
+    let file = dir.path().join("Values.swift");
+    let body = format!("{source}\n@MainActor\nfunc reload() {{\n    slowWork()\n}}\n");
+    fs::write(&file, &body).unwrap();
+    fs::write(
+        dir.path().join("Worker.swift"),
+        "import Foundation\nfunc slowWork() {\n    Thread.sleep(forTimeInterval: 0.1)\n}\n",
+    )
+    .unwrap();
+    let result = run(dir.path(), &["inspect"], 1);
+    assert_eq!(result["findings"].as_array().unwrap().len(), 1);
+    let issue = &result["findings"][0];
+    assert_eq!(issue["pass"], "apple");
+    assert_eq!(issue["location"]["startLine"], source.lines().count() + 4);
+    assert_eq!(
+        issue["citations"][1],
+        json!({"file":"Worker.swift","symbol":"slowWork","definitionLine":2,"line":3})
+    );
+    fs::write(&file, body.replace("as? NSNumber", "as?")).unwrap();
+    run(dir.path(), &["inspect"], 2);
+}

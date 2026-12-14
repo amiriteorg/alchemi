@@ -305,3 +305,43 @@ fn python_roots_use_only_declarations_and_ordered_module_level_insertions() {
     check(&format!("{insert}\nimport helper"), 0);
     assert_eq!(trace(root, "helper.py", &[], true)["total"], 0);
 }
+
+#[test]
+fn swift_contextual_identifiers_retain_the_original_call_lines() {
+    let root = fixture("swift-context");
+    let result = trace(&root, "Values.swift", &[], true);
+    assert_eq!(
+        result["tests"],
+        json!([{"test":"ValuesTests.swift","steps":[
+            {"file":"ValuesTests.swift","line":5,"kind":"swiftCall","target":"Values.swift"}
+        ]}])
+    );
+    let dir = tempdir().unwrap();
+    let file = dir.path().join("Values.swift");
+    let original = fs::read_to_string(root.join("Values.swift")).unwrap();
+    let tests = fs::read_to_string(root.join("ValuesTests.swift")).unwrap();
+    for body in [
+        original.replace("any: Any?", "other: Any?"),
+        original.replace("var yield:", "var other:"),
+        tests.replace("var weak =", "var other ="),
+        format!(
+            "func other(_ any: Any?) {{}}\n{}",
+            original.replace("any: Any?", "other: Any?")
+        ),
+        format!(
+            "struct Other {{ var yield: Int? }}\n{}",
+            original.replace("var yield:", "var other:")
+        ),
+        format!(
+            "func earlier() {{ var weak = Reading() }}\n{}",
+            tests.replace("var weak =", "var other =")
+        ),
+        original.replace("as? NSNumber", "as?"),
+        original.replace("readValue(\"PRIVATE_FIELD\")", "readValue("),
+        tests.replace("weak.score = nil", "weak.score = ;"),
+        format!("{original}\nfunc broken( {{"),
+    ] {
+        fs::write(&file, body).unwrap();
+        trace(dir.path(), "Values.swift", &[], false);
+    }
+}

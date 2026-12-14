@@ -2,6 +2,10 @@
 
 ## 0.1.0 (unreleased)
 
+- Recognize Swift casts of parameters named `any`, initializer assignments
+  to `yield` and member assignments through locals named `weak` in the
+  index, specialist checks and test traces.
+
 - Find Python tests through explicit Hatch wheel package directories and
   literal module-level `sys.path.insert` calls. Refresh older Python index
   entries on the next run. Static links leave behavior unverified.

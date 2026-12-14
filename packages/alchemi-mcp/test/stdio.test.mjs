@@ -343,6 +343,22 @@ test("Python test traces refresh package mappings without loading project code",
   assert.deepEqual(await trace(focus), []);
 });
 
+test("Swift test traces preserve call lines and reject partial syntax", async t => {
+  const { root, call } = await project(t);
+  cpSync(fileURLToPath(new URL("../../../fixtures/swift-context", import.meta.url)), root, {recursive:true});
+  const focus = "Values.swift";
+  const result = await call("trace_tests", {focus});
+  assert.equal(result.isError, undefined, JSON.stringify(result.content));
+  assert.equal(result.structuredContent.behavior, "unverified");
+  assert.deepEqual(result.structuredContent.tests, [{test:"ValuesTests.swift", steps:[
+    {file:"ValuesTests.swift", line:5, kind:"swiftCall", target:focus},
+  ]}]);
+  assert(!JSON.stringify(result).includes("PRIVATE_"));
+  const value = join(root, focus);
+  writeFileSync(value, readFileSync(value, "utf8").replace("as? NSNumber", "as?"));
+  assert.equal((await call("trace_tests", {focus})).isError, true);
+});
+
 test("test traces reject inconsistent counts, disconnected steps and false execution claims", async () => {
   const {traceReport, consistentTrace} = await import("../dist/trace.js");
   const focus = "src.js", test = "a.test.js";

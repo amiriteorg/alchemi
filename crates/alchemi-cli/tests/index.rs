@@ -616,3 +616,31 @@ fn python_roots_reparse_legacy_rows_and_relink_after_manifest_edits() {
     assert_eq!(removed["impact"]["tests"], json!([test]));
     assert_eq!(index()["impact"]["tests"], json!([]));
 }
+
+#[test]
+fn swift_contextual_identifiers_keep_call_targets_after_reuse() {
+    let cache = tempdir().unwrap();
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/swift-context");
+    let result = run(&root, cache.path(), &["--focus", "Values.swift"], true);
+    assert_eq!(result["parsed"], 2);
+    assert_eq!(result["impact"]["tests"], json!(["ValuesTests.swift"]));
+    let calls = result["files"]["Values.swift"]["calls"].as_array().unwrap();
+    assert!(
+        calls
+            .iter()
+            .any(|c| c["name"] == "readValue" && c["line"] == 14 && c["target"]["line"] == 7)
+    );
+    let tests = result["files"]["ValuesTests.swift"]["calls"]
+        .as_array()
+        .unwrap();
+    // The constructor on line 5 is the first edge, then the assertion on line 7.
+    for (name, line, definition) in [("Reading", 5, 9), ("number", 7, 3)] {
+        assert!(tests.iter().any(|c| c["name"] == name
+            && c["line"] == line
+            && c["target"] == json!({"file":"Values.swift","line":definition})));
+    }
+    let again = run(&root, cache.path(), &["--focus", "Values.swift"], true);
+    assert_eq!(again["parsed"], 0);
+    assert_eq!(again["files"], result["files"]);
+    assert_eq!(again["snapshotId"], result["snapshotId"]);
+}
