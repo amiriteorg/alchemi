@@ -1884,6 +1884,38 @@ and configure [which page files may change](#schedule-generated-page-checks).
 Both commits must be available locally. The report identifies the tested
 commit and the original plan digest.
 
+### Verify a proposed page fix
+
+Keep the plan pinned to the failing commit. Allow only the specific
+templates or web assets you expect to change in `followFiles`. Make a
+focused commit in your project and run the trusted CLI against it.
+
+```sh
+candidate=$(git -C "$project" rev-parse --verify 'HEAD^{commit}')
+./target/release/alchemi render "$project" --plan "$plan" \
+  --head "$candidate" --verify-fix \
+  --python-image "$ALCHEMI_PYTHON_IMAGE" \
+  --browser-image "$ALCHEMI_BROWSER_IMAGE" \
+  --docker-socket "$ALCHEMI_DOCKER_SOCKET" > page-proof.json
+```
+
+Set `project` to the repository root and keep the output outside it.
+Alchemi checks the entire committed change before running either page.
+Split unrelated edits, additions, deletions and mode changes into other
+commits. A changed generator needs a new review.
+
+| Exit | JSON `outcome` | What to do |
+| --- | --- | --- |
+| 0 | `journeysVerified` | Inspect the diff and run the project's build, tests and static review. |
+| 1 | `candidateFailed` | Compare the repeated issues in `baseline.attempts` and `candidate.attempts`. |
+| 2 | `baselinePassed`, `unchangedPage`, `incomplete` or `reviewRequired` | Check the original failure, rendered output, missing evidence or remaining warnings. Setup errors can leave the output empty. |
+
+A successful comparison reproduces the failure twice, then runs the
+same journeys twice on a different page with no remaining findings.
+This covers only those states and viewports. It leaves the checkout,
+the static verdict and the agent's approved report untouched. See
+[the comparison contract](docs/decisions/0077-page-fix-proof.md).
+
 ### Set performance limits on a browser journey
 
 The [inventory fixture](fixtures/browser-performance) shows the correct stock

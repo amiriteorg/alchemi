@@ -7,7 +7,7 @@ use crate::{
 };
 use alchemi_core::{
     audit::Status,
-    journey::{Journey, RenderReport, RenderedJourney},
+    journey::{Journey, RenderFixOutcome, RenderFixReport, RenderReport, RenderedJourney},
     strengthen::digest,
 };
 use anyhow::{Context, Result, ensure};
@@ -27,6 +27,9 @@ pub struct Args {
     /// Full commit to test with an operator-approved followFiles list.
     #[arg(long)]
     head: Option<String>,
+    /// Reproduce the plan commit's defect and verify a focused page change.
+    #[arg(long, requires = "head")]
+    verify_fix: bool,
     /// Absolute operator-owned JSON plan outside the repository.
     #[arg(long)]
     plan: PathBuf,
@@ -240,6 +243,71 @@ fn verdict(a: &[RenderedJourney], b: &[RenderedJourney]) -> Status {
     Status::combine(a.iter().map(|v| v.result.status))
 }
 
+// Compare every path, including directories (even empty ones), modes and
+// gitlinks. Do not rely on diff drivers, rename heuristics or submodule config.
+fn fix_scope(root: &Path, plan: &Plan, head: &str) -> Result<usize> {
+    let before = base::listing(root, &["ls-tree", "-rtz", &plan.commit])?;
+    let after = base::listing(root, &["ls-tree", "-rtz", head])?;
+    let mut remaining = after.split_terminator('\0');
+    let mut changed = 0;
+    let allowed: BTreeSet<_> = plan.follow_files.iter().map(String::as_str).collect();
+    for entry in before.split_terminator('\0') {
+        let next = remaining.next().context("deletion outside fix scope")?;
+        if entry == next {
+            continue;
+        }
+        let (old, name) = entry.split_once('\t').context("invalid Git listing")?;
+        let (new, path) = next.split_once('\t').context("invalid Git listing")?;
+        let old_kind = old.rsplit_once(' ').context("invalid tree entry")?.0;
+        let new_kind = new.rsplit_once(' ').context("invalid tree entry")?.0;
+        ensure!(
+            name == path && old_kind == new_kind,
+            "path or mode change outside fix scope"
+        );
+        if old_kind != "040000 tree" {
+            ensure!(
+                matches!(old_kind, "100644 blob" | "100755 blob") && allowed.contains(name),
+                "file change outside fix scope"
+            );
+            changed += 1;
+        }
+    }
+    ensure!(
+        remaining.next().is_none() && changed > 0,
+        "invalid or empty fix scope"
+    );
+    Ok(changed)
+}
+
+fn outcome(before: &RenderReport, after: &RenderReport) -> RenderFixOutcome {
+    use RenderFixOutcome::*;
+    if [before, after].iter().any(|report| {
+        report.status == Status::Unverified
+            || report
+                .attempts
+                .iter()
+                .flatten()
+                .any(|visit| browser::missing_samples(&visit.result))
+    }) {
+        Incomplete
+    } else if before.page_sha256 == after.page_sha256 {
+        UnchangedPage
+    } else if before.status != Status::Failed {
+        BaselinePassed
+    } else if after.status == Status::Failed {
+        CandidateFailed
+    } else if after
+        .attempts
+        .iter()
+        .flatten()
+        .any(|v| !v.issues.is_empty())
+    {
+        ReviewRequired
+    } else {
+        JourneysVerified
+    }
+}
+
 pub fn run(args: Args) -> Result<ExitCode> {
     let root = args.path.canonicalize()?;
     ensure!(
@@ -253,47 +321,87 @@ pub fn run(args: Args) -> Result<ExitCode> {
         serde_json::from_str(&text).map_err(|_| anyhow::anyhow!("invalid render plan"))?;
     let head = args.head.as_deref().unwrap_or(&plan.commit);
     let data = input(&root, &plan, head)?;
+    let changed = args
+        .verify_fix
+        .then(|| fix_scope(&root, &plan, head))
+        .transpose()?;
     let python = Runner::new(
         args.python_image.clone(),
         args.docker_socket.clone(),
         Backend::Docker,
     )?;
     let browser = Runner::generated_browser(args.browser_image.clone(), args.docker_socket)?;
-    let page = python.render_html(&data)?;
-    ensure!(
-        python.render_html(&data)? == page,
-        "generated pages differ between attempts"
-    );
-    let attempts = [visit(&browser, &page, &plan), visit(&browser, &page, &plan)];
-    ensure!(
-        sources::read(&args.plan)? == text,
-        "render plan changed during verification"
-    );
-    let status = verdict(&attempts[0], &attempts[1]);
-    let report = RenderReport {
-        version: 1,
-        commit: head.to_owned(),
-        plan_sha256: digest(&text),
-        python_image: args.python_image,
-        browser_image: args.browser_image,
-        inputs: plan.files.len(),
-        page_sha256: digest(&page),
-        page_bytes: page.len(),
-        status,
-        attempts,
+    let check = |commit: &str, data: &str| -> Result<RenderReport> {
+        let page = python.render_html(data)?;
+        ensure!(
+            python.render_html(data)? == page,
+            "generated pages differ between attempts"
+        );
+        let attempts = [visit(&browser, &page, &plan), visit(&browser, &page, &plan)];
+        ensure!(
+            sources::read(&args.plan)? == text,
+            "render plan changed during verification"
+        );
+        Ok(RenderReport {
+            version: 1,
+            commit: commit.to_owned(),
+            plan_sha256: digest(&text),
+            python_image: args.python_image.clone(),
+            browser_image: args.browser_image.clone(),
+            inputs: plan.files.len(),
+            page_sha256: digest(&page),
+            page_bytes: page.len(),
+            status: verdict(&attempts[0], &attempts[1]),
+            attempts,
+        })
     };
-    serde_json::to_writer_pretty(io::stdout().lock(), &report)?;
+    let code = if let Some(changed_files) = changed {
+        let baseline = check(&plan.commit, &input(&root, &plan, &plan.commit)?)?;
+        let candidate = check(head, &data)?;
+        let outcome = outcome(&baseline, &candidate);
+        let proof = RenderFixReport {
+            version: 1,
+            outcome,
+            changed_files,
+            baseline,
+            candidate,
+        };
+        serde_json::to_writer_pretty(io::stdout().lock(), &proof)?;
+        match outcome {
+            RenderFixOutcome::JourneysVerified => 0,
+            RenderFixOutcome::CandidateFailed => 1,
+            _ => 2,
+        }
+    } else {
+        let report = check(head, &data)?;
+        serde_json::to_writer_pretty(io::stdout().lock(), &report)?;
+        match report.status {
+            Status::Passed => 0,
+            Status::Failed => 1,
+            Status::Unverified => 2,
+        }
+    };
     println!();
-    Ok(ExitCode::from(match status {
-        Status::Passed => 0,
-        Status::Failed => 1,
-        Status::Unverified => 2,
-    }))
+    Ok(ExitCode::from(code))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_repeated_blocker_does_not_replace_missing_budget_evidence() {
+        let j = serde_json::from_value(
+            json!({"page":"index.html","viewport":"desktop","expect":[{"id":"total","text":"ok"}]}),
+        )
+        .unwrap();
+        let mut result = browser::observe(&j, &BTreeMap::new(), None, "RENDER", 1, &mut vec![]);
+        result.status = Status::Failed;
+        result.max_lcp_ms = Some(2500);
+        assert!(browser::missing_samples(&result));
+        result.lcp_ms = Some(3000);
+        assert!(!browser::missing_samples(&result));
+    }
+
     #[test]
     fn inconsistent_results_never_become_a_reproduced_failure() {
         let j = serde_json::from_value(
