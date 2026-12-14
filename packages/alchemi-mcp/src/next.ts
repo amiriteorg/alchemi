@@ -1,4 +1,5 @@
 import {z} from "zod";
+import {commandAdvice} from "./command.js";
 import {inboxReport} from "./inbox.js";
 import type {scheduledSelection} from "./scheduled.js";
 import {actions as failureActions, inputActions} from "./selected.js";
@@ -9,14 +10,14 @@ type Selection=z.infer<typeof scheduledSelection>;
 const count=z.number().int().nonnegative();
 const status=z.enum(["passed","failed","unverified"]);
 const action=z.strictObject({
-  source:z.enum(["evidence","working","autopilot","contract","render","selected","original","fixtureProbe","rust"]),
+  source:z.enum(["evidence","working","autopilot","contract","render","selected","original","fixtureProbe","rust","command"]),
   priority:z.enum(["blocker","investigate","review"]),
   reason:z.string(),suggestion:z.string(),verify:z.string(),
   file:z.string().optional(),line:count.positive().optional(),side:z.enum(["base","head"]).optional(),
   cases:count.positive().optional(),lineCases:count.positive().optional(),
   inputMatches:z.array(z.strictObject({path,kind:z.string(),count:count.positive(),suggestion:z.string()})).max(3).optional(),
   omittedInputs:count.optional(),
-  journey:count.positive().optional(),
+  journey:count.positive().optional(),caseId:z.string().optional(),
 });
 type Action=z.infer<typeof action>;
 export const nextInput=z.strictObject({focus:z.enum(["all","reviewed"]).optional()});
@@ -27,7 +28,7 @@ export const nextReport=inboxReport.pick({
   focus:nextInput.shape.focus.unwrap(),
   snapshotId:inboxReport.shape.working.shape.snapshotId,
   changedFiles:count,reviewedFindings:count,workingFindings:count,
-  rust:status.optional(),contract:status.optional(),render:status.optional(),selected:status.optional(),
+  command:status.optional(),rust:status.optional(),contract:status.optional(),render:status.optional(),selected:status.optional(),
   originalCommit:inboxReport.shape.reviewedCommit.optional(),
   actions:z.array(action).max(5),omittedActions:count,
 });
@@ -119,7 +120,9 @@ export function prioritize(r:Inbox, selection:Selection|undefined, focus:z.infer
   const stale=warnings.includes("stale") || warnings.includes("clock-skew");
   if (warnings.some(w=>w!=="working-changes")) add(Rank.Refresh,{
     source:"evidence",priority:"investigate",reason:"refresh",
-    suggestion:!stale && warnings.includes("rust-approval-required")
+    suggestion:!stale && warnings.includes("command-approval-required")
+      ? "Review a new command plan for the scanned revision before scheduling examples."
+      : !stale && warnings.includes("rust-approval-required")
       ? "The Rust approval covers another commit. Review a new plan for the scanned revision before scheduling tests."
       : r.workspaceDrift?.nextStep ?? "Check the clock, refresh the affected reports and confirm the reviewed revision.",
     verify:"Read alchemi_inbox again and resolve the evidence warnings before relying on its results.",
@@ -134,6 +137,13 @@ export function prioritize(r:Inbox, selection:Selection|undefined, focus:z.infer
           ...(t.file && {file:t.file,line:t.line??undefined}),
         });
       }
+    }
+    for (const c of r.command?.cases??[]) {
+      if (c.behavior==="passed") continue;
+      add(c.behavior==="failed"?Rank.Regression:Rank.Evidence,{
+        source:"command",priority:"investigate",reason:c.reason,caseId:c.id,suggestion:commandAdvice(c),
+        verify:"Keep the private examples fixed. Review the candidate plan and repeat each case in two fresh guests.",
+      });
     }
     if (r.rust && r.rust.behavior!=="passed") {
       const {reason,nextStep,observed,probe}=r.rust;
@@ -165,7 +175,7 @@ export function prioritize(r:Inbox, selection:Selection|undefined, focus:z.infer
     repository,reviewedCommit,previousCommit,pull,generatedAt,warnings,behavior,verifiedPatch,
     focus,snapshotId:working.snapshotId,changedFiles:working.changedFiles,
     reviewedFindings:autopilot.findings,workingFindings:working.findings,
-    ...(!stale && {rust:r.rust?.behavior,contract:scheduled?.behavior,render:rendered?.status,selected:selection?.behavior,
+    ...(!stale && {command:r.command?.behavior,rust:r.rust?.behavior,contract:scheduled?.behavior,render:rendered?.status,selected:selection?.behavior,
       originalCommit:selection?.results.testReplay?.baseCommit}),
     actions:queue.slice(0,5).map(x=>x.action),omittedActions:Math.max(0,queue.length-5),
   });

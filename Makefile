@@ -301,7 +301,7 @@ check-ios-journeys:
 check-github-org: build
 	node --test tools/github-org.test.mjs tools/autopilot.test.mjs
 
-check-github-org-runtime: build
+check-github-org-runtime: build-mcp
 	@test -n "$$ALCHEMI_SANDBOX_IMAGE" && test -n "$$ALCHEMI_DOCKER_SOCKET" || { echo "Set the Node image ID and local Docker socket"; exit 2; }
 	ALCHEMI_ORG_RUNTIME=1 node --test tools/github-org.test.mjs tools/autopilot.test.mjs
 

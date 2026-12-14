@@ -2,7 +2,7 @@
 import { api, usage, appStoreReport, consistentAppStore } from "./app-store.js";
 import { consistentTriage, runId, triageReport } from "./triage.js";
 import { bisectReport, commitId, consistentBisect, testKey } from "./bisect.js";
-import { readScheduledRust, readScheduledSelection, scheduledSelection, selectedSnapshot } from "./scheduled.js";
+import { readScheduledCommand, readScheduledRust, readScheduledSelection, scheduledSelection, selectedSnapshot } from "./scheduled.js";
 import { checkedReplay, readSelected, replaySelected, selectedSummary, summarizeSelected, testImage, type Selected } from "./selected.js";
 import { traceInput, traceReport, consistentTrace, planInput, planReport, consistentPlan } from "./trace.js";
 import { consistentReview, reviewReport } from "./review.js";
@@ -35,6 +35,8 @@ const { values } = parseArgs({
     "bisect-good": { type: "string" }, "bisect-bad": { type: "string" }, "bisect-spec": { type: "string" },
     "review-base": { type: "string" }, "review-spec": { type: "string" },
     "inbox-health": {type:"string"}, "health-id": {type:"string"}, "health-outcomes": {type:"string"},
+    "inbox-command": {type:"string"}, "command-id": {type:"string"},
+    "command-plan": {type:"string"}, "command-plan-sha256": {type:"string"},
     "inbox-rust": {type:"string"},
     "inbox-selected": { type:"string" }, "inbox": { type: "string" }, "inbox-repo": { type: "string" }, "inbox-tests": { type:"string" },
     "rust-report": {type:"string"}, "rust-report-sha256": {type:"string"},
@@ -156,6 +158,15 @@ if ([healthFile,values["health-id"],healthLabels].some(x=>x!==undefined) &&
     (!inbox || !healthFile || !isAbsolute(healthFile) || !Number.isSafeInteger(healthId) ||
      healthId<=0 || String(healthId)!==values["health-id"] || (healthLabels!==undefined && !isAbsolute(healthLabels)))) {
   console.error("Supply absolute --inbox-health and a positive --health-id with a default branch inbox. Use an absolute --health-outcomes path.");
+  process.exit(2);
+}
+const inboxCommand=values["inbox-command"],commandId=Number(values["command-id"]);
+const commandFile=values["command-plan"],commandDigest=values["command-plan-sha256"];
+if ([inboxCommand,values["command-id"],commandFile,commandDigest].some(v=>v!==undefined) &&
+    (!inbox || !inboxCommand || !isAbsolute(inboxCommand) || !commandFile || !isAbsolute(commandFile) ||
+      !commandDigest || !/^[a-f0-9]{64}$/.test(commandDigest) || !Number.isSafeInteger(commandId) ||
+      commandId<=0 || String(commandId)!==values["command-id"])) {
+  console.error("Supply the inbox, absolute --inbox-command and --command-plan, --command-plan-sha256 and positive --command-id.");
   process.exit(2);
 }
 const inboxRust=values["inbox-rust"];
@@ -627,6 +638,7 @@ if (inbox && inboxRepo) {
   server.registerTool("alchemi_inbox", {
     description:"Read the configured Autopilot brief and compare the current working tree with its local commit. " +
       "Check warnings first. Scheduled tests and generated-page results cover the reviewed commit only. Local changes remain unverified." +
+      (inboxCommand ? " Inspect command.cases for repeated mismatches and incomplete attempts." : "") +
       (inboxSelected ? " Use selected.behavior for the scheduled verdict. Raw counts may include changed tests." : ""),
     annotations, inputSchema:z.strictObject({}), outputSchema:inboxSelected ? inboxReport.extend({selected:scheduledSelection.optional()}) : inboxReport,
   },(_, {signal})=>loadInbox(inbox,inboxRepo,signal));
@@ -653,6 +665,13 @@ async function loadInbox(inbox:string,inboxRepo:string,signal:AbortSignal,focus?
     if (!consistentReview(report,code,brief.head)) return failure("Inconsistent working review.");
     const result=summarize(brief,report,inboxTests?{root,file:inboxTests}:undefined,
       renderFile && renderDigest ? {root,file:renderFile,digest:renderDigest} : undefined);
+    if (inboxCommand && commandFile && commandDigest) {
+      try {
+        const run=readScheduledCommand(root,brief,inboxCommand,commandFile,commandDigest,commandId);
+        if (!run) result.warnings.push("command-approval-required");
+        else if (!result.warnings.includes("stale") && !result.warnings.includes("clock-skew")) result.command=run;
+      } catch { result.warnings.push("command-unavailable"); }
+    }
     if (inboxSelected && !selected) result.warnings.push("selected-unavailable");
     if (rustFile && !rust) result.warnings.push(needsApproval?"rust-approval-required":"rust-unavailable");
     if (rust && !result.warnings.includes("stale") && !result.warnings.includes("clock-skew")) result.rust=rust;

@@ -338,6 +338,59 @@ Alchemi recognizes direct invocations of `bun`, `eslint`, `jest`, `pnpm`,
 unknown. Controls can add up to six guests to a failed nightly run.
 See [how the controls work](docs/decisions/0071-nightly-tools.md).
 
+#### Schedule Node command tests
+
+Use [a private command contract](#test-a-node-command) to check a CLI
+after a default branch or PR scan. The worker needs anonymous access to
+the public repository. On a trusted installation with Node 22+, run
+`npm ci --prefix packages/alchemi-mcp --ignore-scripts` and `make build-mcp`.
+Use a separate worker suited to running untrusted code.
+
+First save a plan for the exact scanned commit. Choose the commit and
+immutable Node 24 image yourself. Review the examples and selected inputs
+before recording the SHA-256 of the original plan file.
+
+```sh
+target/release/alchemi command-test /path/to/shop --head "$HEAD_SHA" \
+  --sandbox-image "$IMAGE_ID" --spec /private/shop-examples.json --plan \
+  > /private/shop-plan.json
+shasum -a 256 /private/shop-plan.json
+```
+
+Set `PLAN_SHA256` to that reviewed digest in the schedule. Run the following
+job after each completed static scan with the matching repository ID.
+
+```sh
+node tools/autopilot-checks.mjs --repo example/shop --id 123456 \
+  --command-plan /private/shop-plan.json --sha256 "$PLAN_SHA256" \
+  --command-spec /private/shop-examples.json --sandbox-image "$IMAGE_ID" \
+  --docker-socket /var/run/docker.sock
+```
+
+Add `--pr 56` for one [reviewed PR](#test-a-reviewed-pull-request).
+If a module uses an earlier revision, add `--command-base FULL_COMMIT_ID`
+to fetch that one additional revision. A different scanned head requires
+a new approval. Exit 0 means every example passed, 1 means a repeatable
+failure and 2 means incomplete evidence or a setup error.
+
+The private result is `~/.local/share/alchemi-command/example/shop.json`
+or `~/.local/share/alchemi-command/example/pulls/tests/shop/pr-56.json`.
+Transfer the matching brief, plan and result through a trusted channel.
+Keep the examples and socket on the worker. Add the following arguments
+to the [agent server](#bring-autopilot-into-an-agent-session).
+
+```json
+["--inbox", "/private/shop-brief.json", "--inbox-repo", "example/shop",
+ "--inbox-command", "/private/shop-result.json", "--command-id", "123456",
+ "--command-plan", "/private/shop-plan.json",
+ "--command-plan-sha256", "REVIEWED_PLAN_SHA256"]
+```
+
+Ask the agent to read `alchemi_next` with `focus=reviewed`, then inspect
+`command.cases` in `alchemi_inbox` for the named case. A repeated mismatch
+identifies the affected streams or exit code. Keep the examples fixed
+when checking a proposed change. See [receipt validation and rollback](docs/decisions/0120-scheduled-commands.md).
+
 #### Schedule Rust tests
 
 To repeat isolated Rust tests after a scan, first [review a Rust plan

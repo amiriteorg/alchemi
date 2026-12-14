@@ -5,6 +5,7 @@ import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, realpat
 import { isAbsolute, relative, sep } from "node:path";
 import { z } from "zod";
 import { item, selectTasks } from "../../../tools/agent-brief.mjs";
+import {commandSummary} from "./command.js";
 import {rustSummary} from "./rust.js";
 import { reviewReport } from "./review.js";
 
@@ -174,9 +175,11 @@ export const inboxReport = z.strictObject({
   pull:pull.optional(),
   repository:projectName, reviewedCommit:sha, previousCommit:sha.nullable(), generatedAt:z.iso.datetime(),
   warnings:z.array(z.enum(["stale","clock-skew","incomplete-brief","working-changes","incomplete-review",
-    "tests-unavailable","tests-stale","render-unavailable","selected-unavailable","rust-unavailable","rust-approval-required"])),
+    "tests-unavailable","tests-stale","render-unavailable","selected-unavailable","rust-unavailable","rust-approval-required",
+    "command-unavailable","command-approval-required"])),
   rendered:renderSummary.optional(),
   rust:rustSummary.optional(),
+  command:commandSummary.optional(),
   scheduled:scheduled.optional(),
   workspaceDrift:driftSummary.optional(),
   autopilot:z.strictObject({

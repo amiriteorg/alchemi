@@ -2,6 +2,10 @@
 
 ## 0.1.0 (unreleased)
 
+- Autopilot can run an approved command plan after a branch or PR scan.
+  Agents see repeatable mismatches and incomplete attempts in `alchemi_inbox`
+  and `alchemi_next` without receiving the private examples or Docker access.
+
 - `alchemi command-test` compares a committed Node program's exit code,
   stdout and stderr with a private JSON contract in two fresh offline
   Docker guests per case.
