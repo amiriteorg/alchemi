@@ -13,7 +13,7 @@ const advice = new Map([
   ["change.removed-test",["Locate equivalent coverage or restore the removed test.","Reproduce the original failure with the replacement test."]],
   ["change.unresolved-import",["Check path casing, aliases and generated files before changing the import.","Run the project compiler and affected tests in isolation."]],
   ["change.missing-module",["Restore the missing module or update its callers.","Run the project compiler and the importing tests in isolation."]],
-  ["syntax.parse",["Check the file with the project compiler. Report unsupported syntax with a minimal example.","Repeat the scan and check every selected file parsed."]],
+  ["syntax.parse",["Check for template placeholders before editing. For generated code, inspect the rendered file with the project compiler.","Repeat the scan and report any inputs still unverified."]],
   ["alchemi.security.credential-literal",["Review the value privately. If genuine, notify its owner and replace it with runtime configuration.","Verify the source contains no live credential. Never paste the value into a report."]],
 ]);
 const fallback=["Inspect the cited behavior against the project requirements before proposing an edit.",

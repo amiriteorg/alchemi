@@ -27,6 +27,28 @@ function status(root,value) {
   console.log(JSON.stringify(value));
 }
 
+// Carry forward the last usable pin for each project independently. A missing
+// project or a reused name/ID requires the operator to review the scope.
+function savePins(root,name,report,previous) {
+  const prior=previous ? read(join(root,previous,"pins.json")).repositories : [];
+  const pins=new Map(prior.map(p=>[p.name.toLowerCase(),p]));
+  let updated=false;
+  for (const row of report.repositories) {
+    if (!row.head || row.verdict==="incomplete" ||
+        (row.changes?.verdict==="incomplete" && row.changes.error!=="no-matching-pin")) continue;
+    const key=row.name.toLowerCase();
+    const old=pins.get(key);
+    if (old ? old.id!==row.id : pins.size>=50 || prior.some(p=>p.id===row.id)) continue;
+    pins.set(key,{name:row.name,id:row.id,head:row.head});
+    updated=true;
+  }
+  if (!updated) return;
+  const {version,org,user,selection}=report;
+  const record={version,org,user,selection,repositories:[...pins.values()]};
+  writeFileSync(join(root,name,"pins.json"),JSON.stringify(record)+"\n",{flag:"wx",mode:0o600});
+  point(root,"baseline",name);
+}
+
 export function settings(args) {
   const string={type:"string"};
   const v=parseArgs({args,options:{
@@ -48,17 +70,12 @@ export async function cycle(root,v,scan=organization) {
     const args=v.org?["--org",v.org]:["--user",v.user];
     args.push(...(v.repo.length?v.repo.flatMap(n=>["--repo",n]):["--all"]),"--output",output);
     const previous=pointer(root,"baseline");
-    if (previous) args.push("--since",join(root,previous,"summary.json"));
+    if (previous) args.push("--since",join(root,previous,"pins.json"));
     const {code}=await scan(args,env);
     const report=read(join(output,"summary.json"));
     if (report.exitCode!==code || ![0,1,2].includes(code) || !report.repositories.length) throw Error("Incomplete summary");
     point(root,"latest",name);
-    // New projects without earlier pins can establish a baseline on a complete inventory.
-    if (report.repositories.every(r=>r.head && r.verdict!=="incomplete") &&
-        !report.changes?.missing &&
-        report.repositories.every(r=>r.changes?.verdict!=="incomplete" || r.changes.error==="no-matching-pin")) {
-      point(root,"baseline",name);
-    }
+    savePins(root,name,report,previous);
     const keep=pointer(root,"baseline");
     for (const old of readdirSync(root).filter(n=>runName.test(n)).sort().reverse().slice(24)) {
       if (old!==keep && old!==name) rmSync(join(root,old),{recursive:true,force:true});

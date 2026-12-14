@@ -23,8 +23,8 @@ function simulate(code,expected) {
     else assert(!args.includes("--since"));
     const output=args[args.indexOf("--output")+1];
     mkdirSync(output);
-    writeFileSync(join(output,"summary.json"),JSON.stringify({exitCode:code,
-      repositories:[{head:"a".repeat(40),verdict:["no-new-findings","blocked","incomplete"][code]}]}));
+    writeFileSync(join(output,"summary.json"),JSON.stringify({version:1,org:"sample",selection:"all-visible",exitCode:code,
+      repositories:[{id:1,name:"one",head:"a".repeat(40),verdict:["no-new-findings","blocked","incomplete"][code]}]}));
     return {code};
   };
 }
@@ -33,7 +33,7 @@ test("failed runs never replace the last usable comparison baseline",async t=>{
   const root=temp(t);
   const first=await cycle(root,opts,simulate(1));
   assert.equal(first.state,"attention");
-  const prior=join(root,first.report,"summary.json");
+  const prior=join(root,first.report,"pins.json");
   const next=await cycle(root,opts,simulate(2,prior));
   assert.equal(next.state,"incomplete");
   assert.equal(readlinkSync(join(root,"latest")),next.report);
@@ -47,6 +47,29 @@ test("failed runs never replace the last usable comparison baseline",async t=>{
   assert.equal(readlinkSync(join(root,"baseline")),fixed.report);
 });
 
+test("incomplete projects keep their own pins without freezing the rest of the owner",async t=>{
+  const root=temp(t);
+  const row=(name,id,sha,verdict="review")=>({name,id,head:sha.repeat(40),verdict});
+  const scan=rows=>async args=>{
+    const output=args[args.indexOf("--output")+1];
+    mkdirSync(output);
+    writeFileSync(join(output,"summary.json"),JSON.stringify({version:1,org:"sample",
+      selection:"all-visible",exitCode:2,repositories:rows}));
+    return {code:2};
+  };
+  const pins=()=>JSON.parse(readFileSync(join(root,"baseline","pins.json"))).repositories
+    .map(r=>[r.name,r.id,r.head[0]]);
+  await cycle(root,opts,scan([row("one",1,"a"),row("two",2,"b"),row("three",3,"c","incomplete")]));
+  assert.deepEqual(pins(),[["one",1,"a"],["two",2,"b"]]);
+  const next=await cycle(root,opts,scan([row("one",1,"d","incomplete"),row("two",2,"e"),
+    {...row("three",3,"f"),changes:{verdict:"incomplete",error:"no-matching-pin"}}]));
+  assert.equal(next.state,"incomplete");
+  assert.deepEqual(pins(),[["one",1,"a"],["two",2,"e"],["three",3,"f"]]);
+  await cycle(root,opts,scan([row("one",4,"b"),row("renamed",2,"c"),
+    {...row("three",3,"a"),changes:{verdict:"incomplete",error:"base-download"}}]));
+  assert.deepEqual(pins(),[["one",1,"a"],["two",2,"e"],["three",3,"f"]]);
+});
+
 test("only worker history is pruned, retaining the pinned baseline",async t=>{
   const root=temp(t);
   const saved=await cycle(root,opts,simulate(0));
@@ -55,7 +78,7 @@ test("only worker history is pruned, retaining the pinned baseline",async t=>{
   for (let i=0;i<26;i++) {
     mkdirSync(join(root,"scan-"+(1500000000000+i)+"-11111111-2222-3333-4444-555555555555"));
   }
-  const last=await cycle(root,opts,simulate(2,join(root,saved.report,"summary.json")));
+  const last=await cycle(root,opts,simulate(2,join(root,saved.report,"pins.json")));
   assert.equal(last.state,"incomplete");
   assert(existsSync(join(root,saved.report)));
   assert(existsSync(other));
