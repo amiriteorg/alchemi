@@ -993,9 +993,10 @@ test("render inbox validates rotation, checkout, timestamps, counts, privacy and
 
 // The forge supplies metadata only. Git and the Rust reviewer use the local
 // fixture transport above, including the actual merge-base and head blobs.
-function pullFixture(t) {
+function pullFixture(t,rust=false) {
   const f=setup(t);
   f.commit(1);
+  if (rust) f.change(1,"guard.rs",'#[test] fn private_case(){ if true {return;} panic!("PRIVATE_FAILURE"); }');
   const base=f.commits.get(1);
   f.change(1,"index.js","export const price = 3; debugger; export function total(count) { return count * price; }");
   const head=f.commits.get(1);
@@ -1068,8 +1069,8 @@ test("standalone pull advice agrees with the MCP task builder",()=>{
   }
 });
 
-async function scheduledPull(t) {
-  const f=pullFixture(t);
+async function scheduledPull(t,rust=false) {
+  const f=pullFixture(t,rust);
   await f.scan();
   const share=join(f.parent,".local/share"),root=join(share,"alchemi/sample");
   const report="scan-"+Date.now()+"-"+"a".repeat(36),dir=join(root,report);
@@ -1138,6 +1139,51 @@ test("a PR contract needs a unique reviewed request, matching tips and complete 
   assert.equal(f.inbox("--pr","4","--target",f.target).status,2);
   assert.equal(readFileSync(branch,"utf8"),"unchanged");
 });
+
+test("scheduled Rust PRs run only the approved head and invalidate a changed target",
+  {skip:process.env.ALCHEMI_RUST_MCP!=="1"},async t=>{
+    const f=await scheduledPull(t,true);
+    const image=process.env.ALCHEMI_RUST_IMAGE,socket=process.env.ALCHEMI_DOCKER_SOCKET;
+    assert(image && socket);
+    const binary=resolve("target/release/alchemi"),cwd=join(f.parent,"1");
+    const plan=join(f.parent,"approval.json");
+    const data=execFileSync(binary,["rust-test",cwd,"--head",f.head,"--standalone","guard.rs",
+      "--probe-returns","guard.rs","--sandbox-image",image,"--plan"]);
+    writeFileSync(plan,data);
+    const args=["--repo","sample/store","--id","1","--pr","4","--rust-report",plan,
+      "--sha256",createHash("sha256").update(data).digest("hex"),"--sandbox-image",image,"--docker-socket",socket];
+    const file=join(f.parent,".local/share/alchemi-rust/sample/pulls/tests/store/pr-4.json");
+    const execute=async input=>{
+      assert.equal(input.head,f.head);
+      assert.equal(input.base,f.head);
+      assert.deepEqual(input.env,{PATH:env.PATH});
+      return inspect(input,(command,argv,settings,timeout)=>{
+        if (!argv.includes("fetch")) return run(command,argv,settings,timeout);
+        assert.equal(command,"git");
+        assert.equal(settings.env.GIT_CONFIG_VALUE_0,undefined);
+        const local=[...argv];
+        local[local.length-2]=cwd;
+        return run(command,local,{cwd:settings.cwd,env:{PATH:env.PATH,GIT_ALLOW_PROTOCOL:"file"}},timeout);
+      });
+    };
+    const summary=await f.check(execute,args);
+    assert.equal(summary.reason,"earlyReturnObserved",JSON.stringify(summary));
+    assert.equal(summary.behavior,"unverified");
+    assert.equal(summary.earlyReturns,1);
+    assert.doesNotMatch(JSON.stringify(summary),/guard.rs|PRIVATE|private_case/);
+    const record=json(file);
+    assert.equal(record.report.reason,summary.reason);
+    assert.equal(record.pull.target,f.target);
+    assert.deepEqual(record.report.returnProbe.returnedEarly,[1]);
+    assert(!existsSync(f.file));
+    const rotated=await f.check(async()=>{
+      f.edit(r=>{r.target=r.base;});
+      return {code:record.code,report:record.report};
+    },args);
+    assert.equal(rotated.stage,"evidence");
+    assert.equal(json(file).head,null);
+    assert(!json(file).report);
+  });
 
 test("PR contracts execute the reviewed head, reach only that inbox and fail closed on rotation",
   {skip:process.env.ALCHEMI_ORG_RUNTIME!=="1"},async t=>{

@@ -10,6 +10,10 @@ MIT OR Apache-2.0. Reviewers, work tracker, supported platform matrix and privac
 ## Repository map and invariants
 
 - `crates/alchemi-core` owns the report types, fingerprinting and configuration.
+- [ADR 0116](docs/decisions/0116-scheduled-rust.md) covers scheduled Rust
+  checks. Run the 0115 and 0100 suites with the Rust image and socket,
+  including `ALCHEMI_RUST_MCP=1 make check-mcp check-github-org-runtime`.
+  Never advance the approved commit or substitute an older result.
 - [ADR 0115](docs/decisions/0115-rust-agent-results.md) covers Rust
   evidence in MCP. Run the 0113 and 0104 suites with `ALCHEMI_RUST_MCP=1`
   and the Rust image for the MCP tests. Reconstruct the approved plan
