@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#101215">
+  <title>Alchemi · Self-hosted code review for AI projects</title>
+  <meta name="description" content="Review AI-generated code, test requirements in a local sandbox and verify repairs before opening a pull request. Open source and self-hosted.">
+  <link rel="canonical" href="https://alchemi.sh/">
+  <link rel="icon" href="/mark.webp">
+  <link rel="stylesheet" href="/style.css">
+  <script defer src="/site.js"></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="wrap">
+    <a class="brand" href="/" aria-label="Alchemi home"><img src="/mark.webp" width="56" height="56" alt="">Alchemi</a>
+    <nav aria-label="Main">
+      <a href="/guide">Guide</a><a href="#examples">Examples</a>
+      <a href="#start">Quickstart</a>
+      <a href="https://github.com/amiriteorg/alchemi#readme">Docs <span aria-hidden="true">↗</span></a>
+    </nav>
+    <a class="button repo" href="https://github.com/amiriteorg/alchemi">
+      <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
+        <circle cx="6" cy="5" r="2.6"/><circle cx="18" cy="5" r="2.6"/><circle cx="12" cy="19" r="2.6"/>
+        <path d="M6 8v1a3 3 0 0 0 3 3h6a3 3 0 0 0 3-3V8m-6 4v4"/>
+      </svg>GitHub<span aria-hidden="true">↗</span>
+    </a>
+  </header>
+  <main id="main">
+    <section class="hero" aria-labelledby="headline">
+      <div class="wrap split">
+        <div class="intro">
+          <p class="label"><i></i> Open source &nbsp;/&nbsp; Self-hosted</p>
+          <h1 id="headline">Turn slop<br><em>into gold.</em></h1>
+          <p class="lead">Alchemi reviews AI-generated code, tests what your product promises and verifies fixes. Run it locally or in your own CI.</p>
+          <div class="actions">
+            <a class="button primary" href="/guide">Get started <span aria-hidden="true">→</span></a>
+            <a class="button" href="#examples">See examples <span aria-hidden="true">↓</span></a>
+          </div>
+        </div>
+        <div class="art" aria-hidden="true">
+          <div class="dial"></div>
+          <img alt="" src="/alchemi.webp" width="1200" height="1200" fetchpriority="high">
+        </div>
+      </div>
+    </section>
+    <div class="wrap">
+      <div class="integrations">
+        <span class="label">Run with</span>
+        <a href="https://github.com/amiriteorg/alchemi#review-a-git-change">Local CLI</a>
+        <a href="https://github.com/amiriteorg/alchemi/tree/main/packages/alchemi-action">GitHub Actions</a>
+        <a href="https://github.com/amiriteorg/alchemi#review-on-gitlab-or-forgejo">GitLab</a>
+        <a href="https://github.com/amiriteorg/alchemi#review-on-gitlab-or-forgejo">Forgejo</a>
+        <a href="https://github.com/amiriteorg/alchemi#use-with-a-coding-agent">MCP</a>
+      </div>
+      <section id="examples" class="block" aria-labelledby="examples-title">
+        <p class="label">01 &nbsp; / &nbsp; Scanner examples</p>
+        <h2 id="examples-title">See what a scan catches.</h2>
+        <p>Explore findings from three sample projects in the Alchemi repository.</p>
+        <div class="viewer">
+          <div class="options" role="group" aria-label="Sample project" hidden>
+            <button type="button" aria-controls="checkout">Test selection</button>
+            <button type="button" aria-controls="profile">Accessibility</button>
+            <button type="button" aria-controls="math">Debug code</button>
+          </div>
+          <div class="reports" aria-live="polite">
+            <article id="checkout">
+              <div class="file"><code>checkout.test.js:1</code><b>High</b></div>
+              <pre><code>test<mark>.only</mark>("checkout", () =&gt; expect(total([])).toBe(0));</code></pre>
+              <h3>Remove .only from the test selection</h3>
+              <p>The test runner may skip other tests in this suite.</p>
+              <a href="https://github.com/amiriteorg/alchemi/tree/main/fixtures/checkout">View fixture ↗</a>
+            </article>
+            <article id="profile">
+              <div class="file"><code>avatar.tsx:3</code><b>Medium</b></div>
+              <pre><code><mark>&lt;img</mark> src="/avatar.png" /&gt;</code></pre>
+              <h3>Add an alt attribute to the image</h3>
+              <p>A screen reader may announce the image filename instead of its purpose.</p>
+              <a href="https://github.com/amiriteorg/alchemi/tree/main/fixtures/profile">View fixture ↗</a>
+            </article>
+            <article id="math">
+              <div class="file"><code>sum.ts:3</code><b>Low</b></div>
+              <pre><code><mark>debugger;</mark></code></pre>
+              <h3>Remove the debugger statement</h3>
+              <p>Execution can pause when a debugger is attached.</p>
+              <a href="https://github.com/amiriteorg/alchemi/tree/main/fixtures/math">View fixture ↗</a>
+            </article>
+          </div>
+        </div>
+      </section>
+      <section id="start" class="block" aria-labelledby="quickstart">
+        <p class="label">02 &nbsp; / &nbsp; Quickstart</p>
+        <h2 id="quickstart">Run your first scan.</h2>
+        <p>With Git, rustup and a C compiler installed, build the CLI and scan the checkout example. The scanner reads files without running project code.</p>
+        <div class="shell">
+          <div class="file"><span>Terminal</span></div>
+          <pre><code id="commands">git clone https://github.com/amiriteorg/alchemi.git
+cd alchemi
+cargo build --locked --release
+./target/release/alchemi scan fixtures/checkout</code></pre>
+        </div>
+        <p>Expect exit code 1 and one finding for <code>test.only</code>. Replace <code>fixtures/checkout</code> with your project path to scan your own code.</p>
+        <div class="links">
+          <a href="https://github.com/amiriteorg/alchemi/tree/main/packages/alchemi-action"><h3>Set up GitHub Actions ↗</h3><p>Review pull requests and schedule daily scans with a read-only workflow.</p></a>
+          <a href="https://github.com/amiriteorg/alchemi#audit-a-generated-project"><h3>Test behavior ↗</h3><p>Run acceptance cases in an isolated sandbox. Static scans leave behavior unverified.</p></a>
+          <a href="https://github.com/amiriteorg/alchemi#verify-a-repair"><h3>Verify a repair ↗</h3><p>Reproduce the original failure and require two passing runs before accepting a patch.</p></a>
+        </div>
+      </section>
+    </div>
+  </main>
+  <footer class="wrap"><a href="#main">Alchemi ↑</a><a href="https://github.com/amiriteorg/alchemi#license">MIT or Apache-2.0</a></footer>
+</body>
+</html>
