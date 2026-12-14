@@ -10,6 +10,10 @@ MIT OR Apache-2.0. Reviewers, work tracker, supported platform matrix and privac
 ## Repository map and invariants
 
 - `crates/alchemi-core` owns the report types, fingerprinting and configuration.
+- [ADR 0136](docs/decisions/0136-selected-regression.md) covers
+  `test-strengthen`. Run the 0133 suites and `make check-mcp`. Keep patch
+  output explicit and require repeated failures on the generated assertion
+  line plus the two reversed controls. Never change the operator approval.
 - [ADR 0135](docs/decisions/0135-mcp-project-handoff.md) covers MCP
   project handoffs. Run the 0067, 0100 and 0134 suites. Keep test approval
   separate and withhold challenges when either control is unavailable.

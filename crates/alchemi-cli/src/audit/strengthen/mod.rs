@@ -11,6 +11,7 @@ use alchemi_core::{
     strengthen::{Replay, Report},
 };
 use anyhow::{Context, Result, ensure};
+pub(super) use generate::selected_candidate;
 use std::{
     fmt::Write as _,
     io::{self, Write},
@@ -58,7 +59,7 @@ fn vacant(root: &Path, file: &str) -> Result<()> {
     Ok(())
 }
 
-fn patch(tests: &[generate::Candidate]) -> Result<String> {
+pub(super) fn patch(tests: &[generate::Candidate]) -> Result<String> {
     let mut out = String::new();
     for test in tests {
         let file = &test.evidence.file;

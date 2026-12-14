@@ -1,4 +1,5 @@
 //! Challenge a pinned, independently replayed selection with one in-memory change at a time.
+pub mod regression;
 use super::{
     Backend, Manifest, Runner, SelectedRuns, Status, evaluate, execute, fingerprint, inspect,
     python, review, trace,
@@ -154,6 +155,12 @@ fn modules(
     Ok(modules)
 }
 
+#[derive(PartialEq, Serialize)]
+struct Witness {
+    requirement: usize,
+    case: usize,
+}
+
 // The guest sees only arguments and source. Keep case coordinates only when
 // both complete passes disagree with the contract at exactly the same places.
 fn witnesses(
@@ -161,7 +168,7 @@ fn witnesses(
     input: &Files,
     manifest: Option<&Manifest>,
     runner: &Runner,
-) -> Result<Option<Vec<Value>>> {
+) -> Result<Option<Vec<Witness>>> {
     let files = python(input, manifest)?;
     execute::bounded_inputs(&files)?;
     let observe = || {
@@ -172,7 +179,10 @@ fn witnesses(
                 match call.status {
                     Status::Passed => (),
                     Status::Failed if call.output_mismatch && !call.mutated() => {
-                        wrong.push(json!({"requirement":i+1,"case":j+1}))
+                        wrong.push(Witness {
+                            requirement: i + 1,
+                            case: j + 1,
+                        })
                     }
                     _ => return None,
                 }
@@ -229,6 +239,10 @@ fn classify(base: &SelectedRuns, changed: &SelectedRuns) -> Outcome {
 }
 
 pub fn run(args: Args) -> Result<ExitCode> {
+    run_sample(args, None)
+}
+
+fn run_sample(args: Args, request: Option<regression::Request>) -> Result<ExitCode> {
     let root = args.path.canonicalize()?;
     args.check(&root)?;
     let data = crate::sources::read(&args.report)?;
@@ -262,6 +276,26 @@ pub fn run(args: Args) -> Result<ExitCode> {
     ensure!(
         !sites.is_empty(),
         "no eligible mutation in contract modules"
+    );
+    let sites: Vec<_> = sites
+        .into_iter()
+        .filter_map(|(file, site)| {
+            let id = fingerprint([
+                "mutation/v1",
+                &file,
+                &input[&file],
+                &site.span.start.to_string(),
+                site.replacement,
+            ]);
+            request
+                .as_ref()
+                .is_none_or(|r| r.mutation_id == id)
+                .then_some((file, site, id))
+        })
+        .collect();
+    ensure!(
+        request.is_none() || sites.len() == 1,
+        "mutation ID must identify exactly one sampled change"
     );
     let runner = Runner::new(
         args.sandbox_image.clone(),
@@ -298,14 +332,7 @@ pub fn run(args: Args) -> Result<ExitCode> {
     let cases: usize = contract.requirements.iter().map(|r| r.cases.len()).sum();
     let mut gaps = 0;
     let mut detected = 0;
-    for (file, site) in sites {
-        let id = fingerprint([
-            "mutation/v1",
-            &file,
-            &input[&file],
-            &site.span.start.to_string(),
-            site.replacement,
-        ]);
+    for (file, site, id) in sites {
         let mut changed = input.clone();
         changed
             .get_mut(&file)
@@ -316,6 +343,27 @@ pub fn run(args: Args) -> Result<ExitCode> {
             Some(w) if !w.is_empty() => (classify(&baseline, &run_tests(&changed)?), 2),
             _ => (Outcome::Unverified, 0),
         };
+        if let Some(request) = &request {
+            ensure!(
+                status == Outcome::Gap,
+                "mutation did not reproduce a confirmed gap"
+            );
+            let proof = regression::Proof {
+                root: &root,
+                args: &args,
+                contract: &contract,
+                runner: &runner,
+                manifest,
+                selection: &selection,
+                baseline: &baseline,
+            };
+            return proof.verify(
+                request,
+                &input,
+                &changed,
+                wrong.as_deref().context("missing witnesses")?,
+            );
+        }
         gaps += usize::from(status == Outcome::Gap);
         detected += usize::from(status == Outcome::Detected);
         trials.push(json!({

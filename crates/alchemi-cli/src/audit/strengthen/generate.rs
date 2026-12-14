@@ -227,7 +227,11 @@ fn record(
     }
     .context("cannot record regression example")?;
     experiment.check_fresh()?;
-    let result: execute::Reply = serde_json::from_slice(&bytes)
+    recorded_digest(&bytes, subject)
+}
+
+fn recorded_digest(bytes: &[u8], subject: &Subject<'_>) -> Result<String> {
+    let result: execute::Reply = serde_json::from_slice(bytes)
         .ok()
         .context("invalid recording")?;
     ensure!(result.valid(1, None), "invalid recorder samples");
@@ -264,6 +268,43 @@ fn native_test(runtime: Runtime, program: &str, caption: &str, hash: &str, inver
             )
         }
     }
+}
+
+// A committed selection can stage a strict subset of the Python tree.
+// The recorder must see exactly those files, never extra checkout sources.
+pub(in crate::audit) fn selected_candidate(
+    spec: &Contract,
+    case: &Case<Value>,
+    files: std::collections::BTreeMap<&str, &str>,
+    runner: &crate::sandbox::Runner,
+) -> Result<Candidate> {
+    let subject = Subject::Function(case);
+    let program = subject.program(Runtime::Python)?;
+    let id = fingerprint(["regression/v1", &program]);
+    let file = format!("test_alchemi_{}.py", &id[..16]);
+    let mut scoped = files;
+    ensure!(
+        scoped.insert(&file, &program).is_none(),
+        "generated file already exists"
+    );
+    execute::bounded_inputs(&scoped)?;
+    let data = json!({"module":file,"export":"record","files":scoped,"args":[],"samples":1});
+    let bytes = execute::Call::new(spec, data)?
+        .run(runner)?
+        .context("cannot record regression example")?;
+    let hash = recorded_digest(&bytes, &subject)?;
+    let caption = "Regression for a missed contract example".to_string();
+    let test = |invert| native_test(Runtime::Python, &program, &caption, &hash, invert);
+    Ok(Candidate {
+        source: test(false),
+        inverted: test(true),
+        caption,
+        evidence: Test {
+            file,
+            witnesses: vec![],
+            controls: vec![],
+        },
+    })
 }
 
 pub fn generate(experiment: &Experiment, plans: Vec<Plan>) -> Result<Vec<Candidate>> {

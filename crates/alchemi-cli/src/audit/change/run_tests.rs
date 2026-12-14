@@ -29,7 +29,7 @@ use std::{
     process::ExitCode,
 };
 
-#[derive(clap::Args)]
+#[derive(Clone, clap::Args)]
 pub struct Args {
     #[arg(default_value = ".")]
     path: PathBuf,

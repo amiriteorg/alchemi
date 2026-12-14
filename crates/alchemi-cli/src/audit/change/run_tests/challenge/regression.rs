@@ -1,0 +1,223 @@
+//! Prove a single additional assertion for a reproducible selected-suite gap.
+use super::{
+    Manifest, Runner, SelectedRuns, Status, Witness, classify, evaluate, python, witnesses,
+};
+use crate::audit::{Files, change::base, spec::Contract, strengthen};
+use alchemi_core::{
+    fingerprint,
+    review::{FailureKind, FailureLine},
+};
+use anyhow::{Context, Result, ensure};
+use serde_json::json;
+use std::{
+    io::{self, Write},
+    path::Path,
+    process::ExitCode,
+};
+
+#[derive(clap::Args)]
+pub struct StrengthenArgs {
+    #[command(flatten)]
+    challenge: super::Args,
+    #[command(flatten)]
+    request: Request,
+}
+
+#[derive(clap::Args)]
+pub(super) struct Request {
+    /// Exact ID from test-challenge. Use the same sampling arguments.
+    #[arg(long)]
+    pub(super) mutation_id: String,
+    /// Patch output contains private example inputs. Review before sharing.
+    #[arg(long, value_enum, default_value = "json")]
+    format: Format,
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum Format {
+    Json,
+    Patch,
+}
+
+pub fn run(args: StrengthenArgs) -> Result<ExitCode> {
+    super::run_sample(args.challenge, Some(args.request))
+}
+
+pub(super) struct Proof<'a> {
+    pub root: &'a Path,
+    pub args: &'a super::Args,
+    pub contract: &'a Contract,
+    pub runner: &'a Runner,
+    pub manifest: Option<&'a Manifest>,
+    pub selection: &'a super::super::Args,
+    pub baseline: &'a SelectedRuns,
+}
+
+// Only a single repeatable assertion at the generated line counts. A
+// collection error or a different assertion cannot demonstrate detection.
+fn check(runs: &SelectedRuns, expected: Status, line: u32) -> Result<&str> {
+    let [test] = runs.tests.as_slice() else {
+        anyhow::bail!("expected one regression file")
+    };
+    let trial = test
+        .first
+        .as_ref()
+        .context("missing regression observation")?;
+    ensure!(
+        test.status == expected
+            && trial.collected == 1
+            && trial.skipped == 0
+            && test.second.as_ref() == Some(trial),
+        "regression control did not reproduce"
+    );
+    if expected == Status::Failed {
+        let location = FailureLine {
+            line,
+            count: 1,
+            kind: FailureKind::Assertion,
+        };
+        ensure!(
+            trial.failed == 1
+                && test.diagnostics.as_ref().and_then(|d| d.lines.as_deref())
+                    == Some(&[location][..]),
+            "failure was not the generated assertion"
+        );
+    }
+    Ok(&trial.suite_id)
+}
+
+impl Proof<'_> {
+    fn vacant(&self, file: &str) -> Result<()> {
+        // A directory or gitlink may be absent from the source inventory.
+        ensure!(
+            base::listing(self.root, &["ls-tree", "-z", &self.args.head, "--", file])?.is_empty()
+                && matches!(self.root.join(file).symlink_metadata(),Err(e) if e.kind()==io::ErrorKind::NotFound),
+            "generated test path already exists or cannot be checked"
+        );
+        Ok(())
+    }
+
+    pub(super) fn verify(
+        &self,
+        request: &Request,
+        clean: &Files,
+        mutant: &Files,
+        wrong: &[Witness],
+    ) -> Result<ExitCode> {
+        let witness = wrong.first().context("missing example")?;
+        let case = &self.contract.requirements[witness.requirement - 1].cases[witness.case - 1];
+        let candidate = strengthen::selected_candidate(
+            self.contract,
+            case,
+            python(clean, self.manifest)?,
+            self.runner,
+        )?;
+        let file = &candidate.evidence.file;
+        self.vacant(file)?;
+        let patch = strengthen::patch(std::slice::from_ref(&candidate))?;
+        let mut extended = self.manifest.cloned();
+        if let Some(m) = extended.as_mut() {
+            ensure!(
+                m.python_paths.len() < 512,
+                "no room in the approved manifest for another file"
+            );
+            m.python_paths.push(file.clone());
+            m.python_paths.sort();
+        }
+        let manifest = extended.as_ref();
+        // Keep the approved minimum for every existing file. Only the new
+        // standalone file has its own one-test minimum and location check.
+        let mut generated = self.selection.clone();
+        generated.test = vec![file.clone()];
+        generated.min_tests = 1;
+        generated.failure_lines = true;
+        let run = |selection, files: &Files| -> Result<_> {
+            Ok(evaluate(
+                selection,
+                manifest,
+                self.root,
+                Some(self.args.head.clone()),
+                files,
+                false,
+            )?
+            .report)
+        };
+        let mut suite = None;
+        let mut controls = serde_json::Map::new();
+        for (name, snapshot, source, expected, expected_witnesses) in [
+            (
+                "original",
+                clean,
+                &candidate.source,
+                Status::Passed,
+                Some(&[][..]),
+            ),
+            (
+                "mutant",
+                mutant,
+                &candidate.source,
+                Status::Failed,
+                Some(wrong),
+            ),
+            (
+                "invertedOriginal",
+                clean,
+                &candidate.inverted,
+                Status::Failed,
+                None,
+            ),
+            (
+                "invertedMutant",
+                mutant,
+                &candidate.inverted,
+                Status::Passed,
+                None,
+            ),
+        ] {
+            let mut staged = snapshot.clone();
+            ensure!(
+                staged.insert(file.clone(), source.clone()).is_none(),
+                "generated file collision"
+            );
+            if let Some(desired) = expected_witnesses {
+                ensure!(
+                    witnesses(self.contract, &staged, manifest, self.runner)?.as_deref()
+                        == Some(desired),
+                    "contract results changed after adding the regression"
+                );
+                ensure!(
+                    classify(self.baseline, &run(self.selection, &staged)?) == super::Outcome::Gap,
+                    "original selection changed after adding the regression"
+                );
+            }
+            let observed = run(&generated, &staged)?;
+            let id = check(&observed, expected, source.lines().count().try_into()?)?;
+            ensure!(
+                suite.get_or_insert_with(|| id.to_owned()) == id,
+                "regression collection changed"
+            );
+            controls.insert(name.to_string(), json!(observed.status));
+        }
+        self.args.check(self.root)?;
+        self.vacant(file)?;
+        let mut out = io::stdout().lock();
+        match request.format {
+            Format::Patch => out.write_all(patch.as_bytes())?,
+            Format::Json => {
+                let report = json!({
+                    "version":1,"headCommit":self.args.head,"selectionId":self.baseline.selection_id,
+                    "snapshotId":self.baseline.snapshot_id,"image":self.args.sandbox_image,
+                    "reportSha256":self.args.report_sha256,"specSha256":self.args.spec_sha256,
+                    "mutationId":request.mutation_id,"witness":witness,"testFile":file,
+                    "originalFiles":self.baseline.tests.len(),"originalCollectionPreserved":true,
+                    "contractMismatches":wrong.len(),"assertionLine":candidate.source.lines().count(),
+                    "suiteId":suite,"attemptsPerControl":2,"controls":controls,
+                    "diffId":fingerprint([patch.as_str()]),"verifiedPatch":true,"behavior":"unverified"
+                });
+                serde_json::to_writer_pretty(&mut out, &report)?;
+                writeln!(out)?;
+            }
+        }
+        Ok(ExitCode::SUCCESS)
+    }
+}

@@ -214,7 +214,7 @@ export function prioritize(r:Inbox, selection:Selection|undefined, focus:z.infer
       if (t.status!=="gap" || !t.suggestion || !t.witnesses?.length) continue;
       add(Rank.Coverage,{source:"challenge",priority:"investigate",reason:"test-gap",side:"head",
         file:t.file,line:t.line,column:t.column,mutationId:t.id,witnesses:t.witnesses,cases:t.witnesses.length,
-        suggestion:t.suggestion+" Add a regression test for the missed contract examples.",
+        suggestion:t.suggestion+" Ask the operator to run test-strengthen --mutation-id with this ID and review the private regression test.",
         verify:"Repeat the same mutation with a newly approved test report. Require detection and a passing unchanged implementation."});
     }
     if (challenge?.unverified) add(Rank.Coverage,{source:"challenge",priority:"investigate",reason:"challenge-inconclusive",

@@ -79,6 +79,7 @@ test("a private challenge reaches both MCP views with locally generated advice a
   assert.equal(task.mutationId,sha("mutation"));
   assert.deepEqual(task.witnesses,[{requirement:1,case:1}]);
   assert.match(task.suggestion,/result/);
+  assert.match(task.suggestion,/test-strengthen --mutation-id/);
   assert.match(task.verify,/same mutation/);
   const report=f.challenge.report;
   report.trials[0].status="detected";
