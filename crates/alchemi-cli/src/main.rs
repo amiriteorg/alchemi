@@ -85,6 +85,8 @@ enum Command {
     Render(audit::change::page::Args),
     /// Print file and image pins for review before enabling nightly npm checks.
     WorkspacePlan(audit::change::workspace::Args),
+    /// Compare a pinned workspace plan to a commit without executing code or changing pins.
+    WorkspaceReview(audit::change::workspace::ReviewArgs),
     /// Review local changes against a Git commit with built-in checks and optional isolated audits.
     Review(audit::change::Args),
     /// Compare declared behavior with isolated examples and review the repository.
@@ -171,6 +173,7 @@ fn run() -> Result<ExitCode> {
         Command::Ci(args) => audit::change::ci::run(args),
         Command::Render(args) => audit::change::page::run(args),
         Command::WorkspacePlan(args) => audit::change::workspace::run(args),
+        Command::WorkspaceReview(args) => audit::change::workspace::review(args),
         Command::Review(args) => audit::change::run(args),
         Command::Audit(args) => audit::run(*args),
         Command::Explore(args) => audit::explore::run(args),

@@ -1445,3 +1445,106 @@ fn python_roots_reevaluate_each_snapshot_and_report_lost_packages() {
                 && f["line"] == 1)
     );
 }
+
+#[test]
+fn workspace_review_compares_the_pinned_commit_without_exposing_private_paths() {
+    let dir = project(&[
+        ("package.json", "{}"),
+        ("package-lock.json", "{}"),
+        ("tsconfig.json", "{}"),
+        ("PRIVATE.sql", "old"),
+        ("assets/style.css", "body{}"),
+    ]);
+    let root = dir.path();
+    let head = oid(root, "HEAD");
+    let image = format!("sha256:{}", "b".repeat(64));
+    let bytes = command(root, env!("CARGO_BIN_EXE_alchemi"))
+        .args([
+            "workspace-plan",
+            "--sandbox-image",
+            &image,
+            "--include",
+            "PRIVATE.sql",
+            "--include",
+            "assets/style.css",
+        ])
+        .output()
+        .unwrap()
+        .stdout;
+    let sha = alchemi_core::source_sha256(&bytes);
+    let temp = tempfile::tempdir().unwrap();
+    let plan = temp.path().join("pins.json");
+    fs::write(&plan, &bytes).unwrap();
+    let call = |rev: &str, show: bool, code: i32| {
+        let mut cmd = command(root, env!("CARGO_BIN_EXE_alchemi"));
+        cmd.args(["workspace-review", "--head", rev, "--workspace"])
+            .arg(&plan)
+            .args(["--workspace-sha256", &sha]);
+        if show {
+            cmd.arg("--show-paths");
+        }
+        let result = cmd.output().unwrap();
+        assert_eq!(
+            result.status.code(),
+            Some(code),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        if !show {
+            assert!(!String::from_utf8_lossy(&result.stdout).contains("PRIVATE"));
+        }
+        assert!(!String::from_utf8_lossy(&result.stdout).contains("SECRET"));
+        if code == 2 {
+            assert!(result.stdout.is_empty());
+            return Value::Null;
+        }
+        serde_json::from_slice(&result.stdout).unwrap()
+    };
+    fs::write(root.join("PRIVATE.sql"), "SECRET").unwrap();
+    fs::remove_file(root.join("tsconfig.json")).unwrap();
+    fs::remove_file(root.join("assets/style.css")).unwrap();
+    fs::write(root.join("package-lock.json"), "changed").unwrap();
+    fs::create_dir(root.join("sub")).unwrap();
+    fs::write(root.join("sub/package.json"), "{}").unwrap();
+    fs::write(root.join("unselected.sql"), "SECRET").unwrap();
+    commit(root);
+    let revised = oid(root, "HEAD");
+    let same = call(&head, false, 0);
+    assert_eq!(same["headCommit"], head);
+    assert_eq!(same["workspaceSha256"], sha);
+    assert_eq!(same["behavior"], "unverified");
+    assert_eq!(same["matches"], true);
+    let diff = call(&revised, false, 1);
+    assert_eq!(diff["approvedFiles"], 5);
+    assert_eq!(diff["matches"], false);
+    assert!(diff.get("paths").is_none());
+    assert_eq!(
+        diff["dependencies"],
+        serde_json::json!({"changed":1,"missing":0,"added":1})
+    );
+    assert_eq!(
+        diff["config"],
+        serde_json::json!({"changed":0,"missing":1,"added":0})
+    );
+    assert_eq!(
+        diff["extras"],
+        serde_json::json!({"changed":1,"missing":1,"added":0})
+    );
+    let private = call(&revised, true, 1);
+    assert_eq!(private["paths"].as_array().unwrap().len(), 5);
+    assert_eq!(
+        private["paths"][0],
+        serde_json::json!({"path":"PRIVATE.sql","group":"extras","change":"changed"})
+    );
+    assert_eq!(fs::read(&plan).unwrap(), bytes);
+    call("HEAD", false, 2);
+    #[cfg(unix)]
+    {
+        fs::remove_file(root.join("PRIVATE.sql")).unwrap();
+        std::os::unix::fs::symlink("package.json", root.join("PRIVATE.sql")).unwrap();
+        commit(root);
+        call(&oid(root, "HEAD"), false, 2);
+    }
+    fs::write(&plan, [bytes.as_slice(), b" "].concat()).unwrap();
+    call(&revised, false, 2);
+}

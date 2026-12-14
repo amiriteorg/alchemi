@@ -11,7 +11,7 @@ import { pageFixSummary, summarizePageFix } from "./render.js";
 import {healthInput,healthReport,repoHealth} from "./health.js";
 import { nextInput, nextReport, prioritize } from "./next.js";
 import {checkRust,parseRust,rustInvocation,rustSummary,summarizeRust,type RustReport} from "./rust.js";
-import { inboxReport, projectName, readBrief, readPageApproval, readExternal, summarize, type Brief } from "./inbox.js";
+import { checkWorkspace, workspaceReview, inboxReport, projectName, readBrief, readPageApproval, readExternal, summarize, type Brief } from "./inbox.js";
 import { consistentDependencies } from "./dependency.js";
 import { execFile } from "node:child_process";
 import { isAbsolute } from "node:path";
@@ -35,6 +35,7 @@ const { values } = parseArgs({
     "triage-run": { type: "string" }, "triage-report": { type: "string" }, "triage-spec": { type: "string" },
     "bisect-good": { type: "string" }, "bisect-bad": { type: "string" }, "bisect-spec": { type: "string" },
     "review-base": { type: "string" }, "review-spec": { type: "string" },
+    "workspace-plan": {type:"string"}, "workspace-plan-sha256": {type:"string"},
     "inbox-health": {type:"string"}, "health-id": {type:"string"}, "health-outcomes": {type:"string"},
     "command-comparison": {type:"string"}, "command-comparison-sha256": {type:"string"},
     "inbox-command": {type:"string"}, "command-id": {type:"string"},
@@ -155,6 +156,12 @@ if ([good, bad, bisectSpec].some(v => v !== undefined) &&
 
 const base = values["review-base"];
 const inbox = values.inbox, inboxRepo = values["inbox-repo"], inboxTests=values["inbox-tests"];
+const workspaceFile=values["workspace-plan"],workspacePin=values["workspace-plan-sha256"];
+if ((workspaceFile!==undefined || workspacePin!==undefined) &&
+    (!inbox || !workspaceFile || !isAbsolute(workspaceFile) || !workspacePin || !/^[a-f0-9]{64}$/.test(workspacePin))) {
+  console.error("Supply absolute --workspace-plan and --workspace-plan-sha256 with the inbox.");
+  process.exit(2);
+}
 const healthFile=values["inbox-health"],healthId=Number(values["health-id"]),healthLabels=values["health-outcomes"];
 if ([healthFile,values["health-id"],healthLabels].some(x=>x!==undefined) &&
     (!inbox || !healthFile || !isAbsolute(healthFile) || !Number.isSafeInteger(healthId) ||
@@ -411,7 +418,7 @@ type Request =
   | { operation: "selectedPlan"; paths:string[]; head:string }
   | { operation: "selectedRun"; report:Selected; head:string; snapshot:string }
   | { operation: "testPlan"; paths: string[] }
-  | { operation: "inbox"; commit: string }
+  | { operation: "inbox" | "workspaceReview"; commit: string }
   | { operation: "pageFix"; commit:string; planSha256:string }
   | { operation: "explore"; page: string | undefined }
   | { operation: "audit" }
@@ -475,6 +482,10 @@ function invocation(input: Request): {args:string[]; timeout:number; stdin?:stri
         "--plan-sha256",input.planSha256,"--python-image",python,"--browser-image",browser,
         "--docker-socket",socket], timeout: 900_000, allowReport:true};
     }
+    case "workspaceReview":
+      if (!workspaceFile || !workspacePin) throw new ToolError("Workspace review disabled.");
+      return {args:["workspace-review",root,"--head",input.commit,"--workspace",workspaceFile,
+        "--workspace-sha256",workspacePin],timeout:60_000,allowReport:true};
     case "inbox":
       return {args:["review",root,"--base",input.commit,"--format","json"],timeout:60_000,allowReport:true};
     case "review": {
@@ -646,6 +657,7 @@ if (inbox && inboxRepo) {
   server.registerTool("alchemi_inbox", {
     description:"Read the configured Autopilot brief and compare the current working tree with its local commit. " +
       "Check warnings first. Scheduled tests and generated-page results cover the reviewed commit only. Local changes remain unverified." +
+      (workspaceFile ? " workspaceReview compares the configured pins to the reviewed commit without running tests." : "") +
       (commandPair ? " Check command.comparison for a separate candidate commit. The working tree remains unverified." : "") +
       (inboxCommand ? " Inspect command.cases for repeated mismatches and incomplete attempts." : "") +
       (inboxSelected ? " Use selected.behavior for the scheduled verdict. Raw counts may include changed tests." : ""),
@@ -669,11 +681,32 @@ async function loadInbox(inbox:string,inboxRepo:string,signal:AbortSignal,focus?
     try { rust=await rustEvidence(signal,brief); }
     catch (error) { needsApproval=!!inboxRust && error instanceof RustApprovalRequired; }
   }
+  let workspace:z.infer<typeof workspaceReview>|undefined;
+  if (workspaceFile && workspacePin) {
+    const checked=await request({operation:"workspaceReview",commit:brief.head},signal,(raw,code)=>
+      success(checkWorkspace(raw,code,brief.head,workspacePin)));
+    const data=workspaceReview.safeParse(checked.structuredContent);
+    if (data.success) workspace=data.data;
+  }
   return request({operation:"inbox",commit:brief.head},signal,(raw,code)=>{
     const report=reviewReport.parse(raw);
     if (!consistentReview(report,code,brief.head)) return failure("Inconsistent working review.");
     const result=summarize(brief,report,inboxTests?{root,file:inboxTests}:undefined,
       renderFile && renderDigest ? {root,file:renderFile,digest:renderDigest} : undefined);
+    if (workspaceFile && !result.warnings.includes("stale") && !result.warnings.includes("clock-skew")) {
+      const drift=result.workspaceDrift;
+      const scheduledPin=drift?.workspaceSha256 ?? result.scheduled?.workspaceSha256;
+      if (!workspace || (scheduledPin && scheduledPin!==workspace.workspaceSha256) ||
+          (scheduledPin && result.scheduled && !workspace.matches) ||
+          (drift && (workspace.approvedFiles!==drift.total ||
+            workspace.config.changed+workspace.dependencies.changed+workspace.extras.changed!==drift.changed ||
+            [workspace.dependencies,workspace.config,workspace.extras].some(d=>d.added || d.missing)))) {
+        result.warnings.push("workspace-review-unavailable");
+      } else {
+        result.workspaceReview=workspace;
+        if (!workspace.matches) result.warnings.push("workspace-inputs-changed");
+      }
+    }
     if (inboxCommand && commandFile && commandDigest) {
       try {
         const run=readScheduledCommand(root,brief,inboxCommand,commandFile,commandDigest,commandId);

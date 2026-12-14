@@ -10,7 +10,7 @@ type Selection=z.infer<typeof scheduledSelection>;
 const count=z.number().int().nonnegative();
 const status=z.enum(["passed","failed","unverified"]);
 const action=z.strictObject({
-  source:z.enum(["evidence","working","autopilot","contract","render","selected","original","fixtureProbe","rust","command"]),
+  source:z.enum(["workspace","evidence","working","autopilot","contract","render","selected","original","fixtureProbe","rust","command"]),
   priority:z.enum(["blocker","investigate","review"]),
   reason:z.string(),suggestion:z.string(),verify:z.string(),
   file:z.string().optional(),line:count.positive().optional(),side:z.enum(["base","head"]).optional(),
@@ -120,12 +120,31 @@ export function prioritize(r:Inbox, selection:Selection|undefined, focus:z.infer
   const queue:{rank:Rank;action:Action}[]=[];
   const add=(rank:Rank,action:Action)=>queue.push({rank,action});
   const stale=warnings.includes("stale") || warnings.includes("clock-skew");
-  if (warnings.some(w=>w!=="working-changes")) add(Rank.Refresh,{
+  const workspace=r.workspaceReview;
+  const drift=!stale && workspace && !workspace.matches;
+  if (drift) {
+    const total=(group:typeof workspace.config)=>group.added+group.missing+group.changed;
+    const dependencies=total(workspace.dependencies);
+    const describe=(n:number,s:string)=>n?`${n} ${s}${n===1?"":"s"}`:"";
+    const groups=[describe(dependencies,"dependency file"),describe(total(workspace.config),"TypeScript config"),
+      describe(total(workspace.extras),"extra input")].filter(Boolean).join(", ");
+    const counts=`Workspace differences affect ${groups}.`;
+    add(Rank.Refresh,{source:"workspace",priority:"investigate",reason:"workspace-inputs-changed",
+      suggestion:counts+(dependencies
+        ? " Review manifests and lockfiles, then rebuild the offline image for the approved dependencies."
+        : " Review changed inputs with the operator before replacing any pins. Dependency files match."),
+      verify:"Have the operator inspect workspace-review --show-paths privately. Repeat the nightly checks after approval."});
+  }
+  // Leave tests-unavailable visible even when the workspace action already covers the rerun.
+  if (warnings.some(w=>w!=="working-changes" && w!=="workspace-inputs-changed" &&
+      !(drift && w==="tests-unavailable"))) add(Rank.Refresh,{
     source:"evidence",priority:"investigate",reason:"refresh",
     suggestion:!stale && warnings.includes("command-approval-required")
       ? "Review a new command plan for the scanned revision before scheduling examples."
       : !stale && warnings.includes("rust-approval-required")
       ? "The Rust approval covers another commit. Review a new plan for the scanned revision before scheduling tests."
+      : !stale && warnings.includes("workspace-review-unavailable")
+      ? "Confirm the operator workspace plan, digest and matching reviewed commit."
       : r.workspaceDrift?.nextStep ?? "Check the clock, refresh the affected reports and confirm the reviewed revision.",
     verify:"Read alchemi_inbox again and resolve the evidence warnings before relying on its results.",
   });

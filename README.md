@@ -554,6 +554,41 @@ inbox includes `scheduled.workspaceSha256` for completed workspace runs.
 
 #### When a pinned workspace changes
 
+If the nightly job stops during review, compare the approved workspace
+against the **full commit ID** from the scan. Use the digest already
+recorded in the schedule. The local checkout needs that commit in Git.
+No Docker socket or dependency installation is required.
+
+```sh
+alchemi workspace-review /path/to/shop --head "$HEAD_SHA" \
+  --workspace "$HOME/contracts/shop.workspace.json" \
+  --workspace-sha256 "$APPROVED_PLAN_DIGEST"
+```
+
+Exit 0 means the selected file set and bytes match. Exit 1 reports
+differences. Exit 2 means Alchemi could not complete the comparison.
+Add `--show-paths` in a private operator terminal to identify each change.
+The default output counts added, missing and changed files by group.
+
+| Group | What to inspect |
+| --- | --- |
+| `dependencies` | Package manifests and lockfiles. Review the dependency changes before rebuilding the offline image. |
+| `config` | TypeScript configs. Check project references, compiler options and test discovery. |
+| `extras` | Explicitly pinned inputs such as stylesheets, fixtures and scripts. Check the revised file against the tests that read it. |
+
+To give an agent the counts, add these startup arguments to the
+[Autopilot inbox](#bring-autopilot-into-an-agent-session).
+
+```json
+["--workspace-plan", "/private/shop.workspace.json",
+ "--workspace-plan-sha256", "APPROVED_PLAN_DIGEST"]
+```
+
+`alchemi_inbox` reads `workspaceReview` from the exact reviewed commit.
+`alchemi_next` suggests which inputs to inspect. A matching plan alone
+leaves behavior unverified. Only a separate scheduled result can report
+test outcomes. See [workspace review](docs/decisions/0123-workspace-review.md).
+
 If `alchemi-inbox --tests --json` exits 2, look for `workspaceDrift`.
 It gives the attempted commit, plan digest and number of changed files.
 The job stopped before running tests. Compare the approved plan with a

@@ -38,11 +38,27 @@ fn lockfile(name: &str) -> bool {
     )
 }
 
-fn metadata(path: &str) -> bool {
+#[derive(Copy, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum Group {
+    Dependencies,
+    Config,
+    Extras,
+}
+
+fn group(path: &str) -> Group {
     let name = path.rsplit('/').next().unwrap();
-    name == "package.json"
-        || lockfile(name)
-        || name.starts_with("tsconfig") && name.ends_with(".json")
+    if name == "package.json" || lockfile(name) {
+        Group::Dependencies
+    } else if name.starts_with("tsconfig") && name.ends_with(".json") {
+        Group::Config
+    } else {
+        Group::Extras
+    }
+}
+
+fn metadata(path: &str) -> bool {
+    !matches!(group(path), Group::Extras)
 }
 
 fn allowed(path: &str) -> bool {
@@ -115,7 +131,7 @@ pub(super) fn configure(project: &mut Project, id: &str, path: &Path) -> Result<
         &project.root,
         id,
         pins.keys().map(String::as_str).collect(),
-        false,
+        Selection::Enforce,
     )?;
     let changed = files
         .iter()
@@ -141,7 +157,13 @@ pub(super) fn configure(project: &mut Project, id: &str, path: &Path) -> Result<
     Ok(sha)
 }
 
-fn inputs(root: &Path, id: &str, mut required: BTreeSet<&str>, discover: bool) -> Result<Files> {
+enum Selection {
+    Enforce,
+    Discover,
+    // Only the read-only reviewer can inspect an incomplete selection.
+    Review,
+}
+fn inputs(root: &Path, id: &str, mut required: BTreeSet<&str>, mode: Selection) -> Result<Files> {
     let tree = base::listing(root, &["ls-tree", "-rz", id])?;
     let mut blobs = Vec::new();
     for record in tree.split_terminator('\0') {
@@ -150,7 +172,10 @@ fn inputs(root: &Path, id: &str, mut required: BTreeSet<&str>, discover: bool) -
             if !visible(name) || !metadata(name) {
                 continue;
             }
-            ensure!(discover, "unapproved workspace metadata");
+            ensure!(
+                !matches!(mode, Selection::Enforce),
+                "unapproved workspace metadata"
+            );
         }
         let (mode, oid) = header
             .split_once(" blob ")
@@ -165,7 +190,10 @@ fn inputs(root: &Path, id: &str, mut required: BTreeSet<&str>, discover: bool) -
         );
         blobs.push((name, oid));
     }
-    ensure!(required.is_empty(), "missing workspace input");
+    ensure!(
+        required.is_empty() || matches!(mode, Selection::Review),
+        "missing workspace input"
+    );
     base::read_blobs(root, blobs, 2 * 1024 * 1024)
 }
 
@@ -199,7 +227,7 @@ pub fn run(args: Args) -> Result<ExitCode> {
         required.len() == args.include.len() && required.iter().all(|name| allowed(name)),
         "invalid or duplicate workspace path"
     );
-    let files = inputs(&root, &id, required, true)?
+    let files = inputs(&root, &id, required, Selection::Discover)?
         .into_iter()
         .map(|(path, body)| Pin {
             path,
@@ -216,4 +244,108 @@ pub fn run(args: Args) -> Result<ExitCode> {
     ensure!(text.len() < 2 * 1024 * 1024, "workspace plan exceeds 2 MiB");
     println!("{text}");
     Ok(ExitCode::SUCCESS)
+}
+
+#[derive(clap::Args)]
+pub struct ReviewArgs {
+    #[arg(default_value = ".")]
+    path: PathBuf,
+    /// Full commit ID from the trusted scan.
+    #[arg(long)]
+    head: String,
+    /// Absolute path of the approved external v1 plan.
+    #[arg(long)]
+    workspace: PathBuf,
+    /// Approved SHA-256 of the original plan bytes, including whitespace.
+    #[arg(long)]
+    workspace_sha256: String,
+    /// Include private relative paths for the operator. Never used by MCP.
+    #[arg(long)]
+    show_paths: bool,
+}
+
+#[derive(Default, Serialize)]
+struct Counts {
+    added: usize,
+    missing: usize,
+    changed: usize,
+}
+
+#[derive(Serialize)]
+struct Difference<'a> {
+    path: &'a str,
+    group: Group,
+    change: &'static str,
+}
+
+pub fn review(args: ReviewArgs) -> Result<ExitCode> {
+    let root = args.path.canonicalize()?;
+    ensure!(
+        matches!(args.head.len(), 40 | 64)
+            && args.head.bytes().all(|b| b.is_ascii_hexdigit())
+            && base::resolve(&root, &args.head)? == args.head,
+        "expected a full local commit ID"
+    );
+    ensure!(
+        args.workspace.is_absolute() && !args.workspace.canonicalize()?.starts_with(&root),
+        "use an absolute workspace plan outside the checkout"
+    );
+    let text = sources::read(&args.workspace)?;
+    ensure!(
+        digest(&text) == args.workspace_sha256,
+        "workspace plan digest mismatch"
+    );
+    let plan: Plan =
+        serde_json::from_str(&text).map_err(|_| anyhow::anyhow!("invalid workspace plan"))?;
+    alchemi_sandbox::validate_image(&plan.image)?;
+    let image = plan.image.clone();
+    let pins = approved(plan, &image)?;
+    let files = inputs(
+        &root,
+        &args.head,
+        pins.keys().map(String::as_str).collect(),
+        Selection::Review,
+    )?;
+    let (mut dependencies, mut config, mut extras) =
+        (Counts::default(), Counts::default(), Counts::default());
+    let mut differences = vec![];
+    for path in pins.keys().chain(files.keys()).collect::<BTreeSet<_>>() {
+        let group = group(path);
+        let counts = match group {
+            Group::Dependencies => &mut dependencies,
+            Group::Config => &mut config,
+            Group::Extras => &mut extras,
+        };
+        let change = match (pins.get(path), files.get(path)) {
+            (Some(expected), Some(body)) if digest(body) != *expected => {
+                counts.changed += 1;
+                "changed"
+            }
+            (Some(_), None) => {
+                counts.missing += 1;
+                "missing"
+            }
+            (None, Some(_)) => {
+                counts.added += 1;
+                "added"
+            }
+            _ => continue,
+        };
+        differences.push(Difference {
+            path,
+            group,
+            change,
+        });
+    }
+    let matches = differences.is_empty();
+    let mut report = serde_json::json!({
+        "version":1,"headCommit":args.head,"workspaceSha256":args.workspace_sha256,
+        "approvedFiles":pins.len(),"matches":matches,"dependencies":dependencies,
+        "config":config,"extras":extras,"behavior":"unverified","verifiedPatch":false
+    });
+    if args.show_paths {
+        report["paths"] = serde_json::to_value(differences)?;
+    }
+    println!("{}", serde_json::to_string_pretty(&report)?);
+    Ok(ExitCode::from(u8::from(!matches)))
 }
