@@ -2,6 +2,11 @@
 
 ## 0.1.0 (unreleased)
 
+- `ci --nightly --embedded-python` collects subprocess import locations
+  for every Python module flagged for a missing test import in one pass.
+  Add `--embedded-python` to file review batches and inbox queries to
+  include these static hints in private agent reports.
+
 - `trace-tests --embedded-python` and MCP `embeddedPython` locate
   imports in literal Python subprocess scripts. The agent inbox suggests
   this check for missing Python test imports. Results are static hints.

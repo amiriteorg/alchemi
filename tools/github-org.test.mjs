@@ -1908,3 +1908,125 @@ test("file review checks report bytes, case identities, counts, flags and projec
   assert.equal(q.run("--file-review").status,2);
   assert.equal(q.run("--all-files").status,2);
 });
+
+test("embedded Python batch keeps static sites independent of test failures and file details",
+  {skip:process.env.ALCHEMI_ORG_RUNTIME!=="1"},async t=>{
+    const f=batchFixture(t);
+    f.commit(1,"audit-store");
+    f.change(1,"src/calc.py","def calc(): return 42");
+    f.change(1,"test_calc.py",`import subprocess
+from pathlib import Path
+subprocess.run(["python", "-c", r"""
+import sys
+sys.path.insert(0,sys.argv[1])
+import calc
+raise Exception("PRIVATE_BODY")
+""", str(Path(__file__).parent / "src")])
+`);
+    const args=["--file-review","--embedded-python"];
+    const result=await f.run(undefined,undefined,[...f.flags(),...args]);
+    assert.equal(result.exitCode,1,JSON.stringify(result));
+    assert.equal(result.repositories[0].failed,1);
+    const path=join(f.latest,"hints/store.json");
+    assert.equal(statSync(path).mode&0o077,0);
+    assert.doesNotMatch(readFileSync(path,"utf8"),/PRIVATE/);
+    const full=f.inbox(...args,"--all-files");
+    assert.equal(full.status,3,full.stderr);
+    const [row]=JSON.parse(full.stdout).repositories;
+    assert.equal(row.action.reason,"test-failure");
+    assert.equal(row.fileReview.embeddedPython.sites,1);
+    assert.deepEqual(row.fileReview.files.find(f=>f.file==="src/calc.py").embeddedPython.sites,
+      [{test:"test_calc.py",callLine:3,launchLine:3,importLine:6}]);
+    writeFileSync(path,readFileSync(path,"utf8")+" ");
+    const bad=f.inbox(...args);
+    assert.equal(bad.status,2);
+    const [incomplete]=JSON.parse(bad.stdout).repositories;
+    assert.equal(incomplete.action.reason,"test-failure");
+    assert.equal(incomplete.tests.failed,1);
+    assert(incomplete.fileReview.files.length);
+    assert.deepEqual(incomplete.warnings,["python-hints-unavailable"]);
+    assert.equal(f.inbox("--file-review").status,3);
+
+    // Loss at the producer must preserve all independently valid evidence.
+    const unavailable=await f.run(undefined,async input=>{
+      const result=await f.analyze(input);
+      if (!input.runtime) rmSync(join(input.output,"python-hints.json"));
+      return result;
+    },[...f.flags(),...args]);
+    assert.equal(unavailable.exitCode,2);
+    assert.equal(unavailable.repositories[0].reason,"python-hints-unavailable");
+    assert.equal(unavailable.repositories[0].failed,1);
+    assert(!existsSync(path));
+    assert.equal(f.inbox(...args).status,2);
+    assert.equal(f.inbox("--file-review").status,3);
+  });
+
+test("embedded Python flags only select static nightly inventories",async t=>{
+  const f=batchFixture(t);
+  const {batch}=await import("./autopilot-batch.mjs");
+  const never=()=>{throw Error("unexpected network");};
+  await assert.rejects(batch([...f.flags(),"--embedded-python"],never),/plan/i);
+  await assert.rejects(batch([...f.flags(),"--file-review","--embedded-python","--embedded-python"],never),/plan/i);
+  for (const extra of [{runtime:{}},{base:"a".repeat(40)},{render:{}},{selected:never}]) {
+    await assert.rejects(inspect({repository:"sample/store",head:"b".repeat(40),env,embeddedPython:true,...extra},never),
+      /static nightly inventory/);
+  }
+});
+
+test("embedded Python hints reject drift, unsafe paths and invented coverage claims",async t=>{
+  const q=fileReviewFixture(t);
+  const {fileReview,pythonHints}=await import("./autopilot-batch.mjs");
+  const files=fileReview(q.brief,q.tests,q.report,q.bytes);
+  q.write(files);
+  const path=join(q.dir,"hints/one.json"),summary=join(q.dir,"metadata/summary.json");
+  mkdirSync(join(q.dir,"hints"));
+  const sha=raw=>createHash("sha256").update(raw).digest("hex");
+  const meta=json(summary),row=meta.repositories[0];
+  const snapshotId="b".repeat(64),sites=[{test:"test_one.py",callLine:4,launchLine:1,importLine:7}];
+  const modules=Object.fromEntries(files.findings.filter(f=>f.file&&f.file.endsWith(".py")&&f.rule==="testing.no-import")
+    .map(f=>[f.file,{total:0,truncated:false,sites:[]}]));
+  const hit=modules["errors.py"]={total:1,truncated:false,sites};
+  const source={version:1,headCommit:q.head,snapshotId,behavior:"unverified",modules};
+  const report={...q.report,snapshotId,impact:{tests:["test_one.py"]}};
+  const record=pythonHints(source,report,files);
+  assert.throws(()=>pythonHints({...source,snapshotId:"c".repeat(64)},report,files));
+  assert.throws(()=>pythonHints({...source,headCommit:"1".repeat(40)},report,files));
+  const flags=["--tests","--file-review","--embedded-python"];
+  const save=data=>{
+    const raw=JSON.stringify({...data,filesSha256:row.filesSha256});
+    writeFileSync(path,raw);
+    row.pythonHintsSha256=sha(raw);
+    row.pythonSnapshotId=snapshotId;
+    writeFileSync(summary,JSON.stringify(meta));
+  };
+  save(record);
+  const [good]=q.read(0,...flags);
+  assert.deepEqual(good.fileReview.files[0].embeddedPython,hit);
+  assert.equal(good.fileReview.embeddedPython.behavior,"unverified");
+  assert.match(q.run(...flags).stdout,/test_one.py.*7/);
+  assert.equal(q.read(0,"--tests","--file-review")[0].fileReview.embeddedPython,undefined);
+  assert.equal(q.run("--tests","--embedded-python").status,2);
+  for(const bad of [{...hit,total:0},{...hit,truncated:true},{...hit,behavior:"passed"},
+     {total:2,truncated:false,sites:[...sites,...sites]}, ...[{test:"../PRIVATE.py"},{test:"errors.py"},
+     {test:"other.ts"},{importLine:4},{callLine:true},{launchLine:0},{body:"PRIVATE"}]
+      .map(change=>({...hit,sites:[{...sites[0],...change}]}))]){
+    const altered={...modules,"errors.py":bad};
+    assert.throws(()=>pythonHints({...source,modules:altered},report,files));
+    save({...record,modules:altered});
+    const [item]=q.read(2,...flags);
+    assert.deepEqual(item.warnings,["python-hints-unavailable"]);
+    assert.equal(item.fileReview.embeddedPython,undefined);
+    assert.equal(item.tests.behavior,"passed");
+  }
+  for(const change of [{modules:{}},{behavior:"passed"},{id:2},{snapshotId:"a".repeat(64)},
+      {repository:"other/one"},{headCommit:"d".repeat(40)},{modules:{...modules,"unknown.py":hit}}]){
+    save({...record,...change});
+    assert.equal(q.read(2,...flags)[0].fileReview.embeddedPython,undefined);
+  }
+  save(record);
+  row.reason="python-hints-unavailable";
+  writeFileSync(summary,JSON.stringify(meta));
+  const [missing]=q.read(2,...flags);
+  assert.equal(missing.fileReview.files.length,5);
+  assert.equal(missing.action.reason,"refresh-python-hints");
+});

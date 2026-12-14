@@ -442,7 +442,7 @@ fn print(r: &Report, format: Format) -> Result<()> {
 
 pub fn run(args: Args) -> Result<ExitCode> {
     let format = args.format;
-    let (report, code) = evaluate(args, false, None, None)?;
+    let (report, code, _) = evaluate(args, false, None, None)?;
     print(&report, format)?;
     Ok(ExitCode::from(code))
 }
@@ -495,7 +495,7 @@ fn evaluate(
     nightly: bool,
     workspace: Option<&std::path::Path>,
     gate: Option<&mut quarantine::Gate>,
-) -> Result<(Report, u8)> {
+) -> Result<(Report, u8, Files)> {
     let root = args
         .path
         .canonicalize()
@@ -672,7 +672,7 @@ fn evaluate(
     {
         report.behavior = Status::Unverified;
         report.verdict = "incomplete";
-        return Ok((report, 2));
+        return Ok((report, 2, after));
     }
-    Ok((report, code))
+    Ok((report, code, after))
 }

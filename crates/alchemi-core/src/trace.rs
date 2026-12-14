@@ -82,3 +82,14 @@ pub struct Plan<'a> {
     pub tests: Vec<PlannedTest<'a>>,
     pub unlinked: Vec<&'a str>,
 }
+
+/// Optional nightly artifact kept separate from review findings and test results.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EmbeddedInventory<'a> {
+    pub version: u8,
+    pub head_commit: &'a str,
+    pub snapshot_id: &'a str,
+    pub behavior: Status,
+    pub modules: std::collections::BTreeMap<&'a str, EmbeddedPython<'a>>,
+}

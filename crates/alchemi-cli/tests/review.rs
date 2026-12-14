@@ -1548,3 +1548,127 @@ fn workspace_review_compares_the_pinned_commit_without_exposing_private_paths() 
     fs::write(&plan, [bytes.as_slice(), b" "].concat()).unwrap();
     call(&revised, false, 2);
 }
+
+#[test]
+fn nightly_embedded_python_matches_individual_traces_without_changing_review() {
+    let source = r#"import subprocess
+from pathlib import Path
+subprocess.run(["python", "-c", r"""
+import sys
+sys.path.insert(0,sys.argv[1])
+import price, tax
+raise Exception("PRIVATE_BODY")
+""", str(Path(__file__).parent / "lib")])
+"#;
+    let dir = project(&[
+        ("lib/price.py", "def quote(): return 10"),
+        ("lib/tax.py", "def tax(): return 3"),
+        ("lib/other.py", "def value(): return 4"),
+        ("test_batch.py", source),
+        ("Extra.swift", "struct Extra {}"),
+        ("test_price.py", "from lib.price import quote"),
+        ("widget.js", "export const x = 1;"),
+    ]);
+    let root = dir.path();
+    fs::write(root.join("test_batch.py"), "pass").unwrap();
+    let dest = tempfile::tempdir().unwrap();
+    let run = |name: &str, flags: &[&str], code| {
+        let path = dest.path().join(name);
+        let output = command(root, env!("CARGO_BIN_EXE_alchemi"))
+            .args(["ci", "--output"])
+            .arg(&path)
+            .args(flags)
+            .output()
+            .unwrap();
+        assert_eq!(
+            output.status.code(),
+            Some(code),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        path
+    };
+    let plain = run("plain", &["--nightly"], 1);
+    let rich = run("rich", &["--nightly", "--embedded-python"], 1);
+    for name in ["review.json", "review.sarif", "digest.md"] {
+        assert_eq!(
+            fs::read(plain.join(name)).unwrap(),
+            fs::read(rich.join(name)).unwrap()
+        );
+    }
+    assert!(!plain.join("python-hints.json").exists());
+    let json = |p| serde_json::from_slice::<Value>(&fs::read(p).unwrap()).unwrap();
+    let report = json(plain.join("review.json"));
+    let data = json(rich.join("python-hints.json"));
+    assert_eq!(data["snapshotId"], report["snapshotId"]);
+    assert_eq!(data["headCommit"], report["headCommit"]);
+    assert_eq!(data["behavior"], "unverified");
+    assert_eq!(data["version"], 1);
+    assert!(!data.to_string().contains("PRIVATE"));
+    assert_eq!(data["modules"].as_object().unwrap().len(), 2);
+    assert_eq!(data["modules"]["lib/tax.py"]["total"], 1);
+    assert_eq!(data["modules"]["lib/other.py"]["total"], 0);
+    for file in ["lib/tax.py", "lib/other.py"] {
+        let out = command(root, env!("CARGO_BIN_EXE_alchemi"))
+            .args([
+                "trace-tests",
+                "--head",
+                "HEAD",
+                "--embedded-python",
+                "--focus",
+                file,
+            ])
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        let trace: Value = serde_json::from_slice(&out.stdout).unwrap();
+        // The standalone trace includes Swift even without a Swift rule.
+        // Bind the artifact to the nightly inputs, not the broader trace.
+        assert_eq!(trace["headCommit"], data["headCommit"]);
+        assert_ne!(trace["snapshotId"], data["snapshotId"]);
+        assert_eq!(trace["embeddedPython"], data["modules"][file]);
+    }
+    assert!(!run("base", &["--base", "HEAD", "--embedded-python"], 2).exists());
+    assert!(
+        !run(
+            "spec",
+            &[
+                "--nightly",
+                "--spec",
+                "bad",
+                "--sandbox-image",
+                "bad",
+                "--docker-socket",
+                "bad",
+                "--embedded-python"
+            ],
+            2
+        )
+        .exists()
+    );
+}
+
+#[test]
+fn nightly_embedded_python_reports_unavailable_for_an_incomplete_inventory() {
+    let dir = project(&[
+        ("lib/broken.py", "def broken("),
+        ("test_one.py", "import broken"),
+    ]);
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("run");
+    let result = command(dir.path(), env!("CARGO_BIN_EXE_alchemi"))
+        .args(["ci", "--nightly", "--embedded-python", "--output"])
+        .arg(&dest)
+        .output()
+        .unwrap();
+    assert_eq!(result.status.code(), Some(2));
+    let data: Value =
+        serde_json::from_slice(&fs::read(dest.join("python-hints.json")).unwrap()).unwrap();
+    assert_eq!(
+        data,
+        serde_json::json!({"version":1,"behavior":"unverified","unavailable":true})
+    );
+    let report: Value =
+        serde_json::from_slice(&fs::read(dest.join("review.json")).unwrap()).unwrap();
+    assert_eq!(report["verdict"], "incomplete");
+}

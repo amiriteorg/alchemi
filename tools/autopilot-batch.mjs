@@ -10,6 +10,7 @@ import {parseArgs} from "node:util";
 import {cycle,settings} from "./autopilot.mjs";
 import {checkProject} from "./autopilot-checks.mjs";
 import {evidence,organization} from "./github-org.mjs";
+import {inspect} from "../crates/alchemi-cli/github-snapshot.mjs";
 import {item} from "./agent-brief.mjs";
 
 const digest=value=>typeof value==="string" && /^[a-f0-9]{64}$/.test(value);
@@ -27,8 +28,10 @@ function fields(value,names) {
 function configuration(args) {
   const s={type:"string"};
   const {tokens,values:v}=parseArgs({args,tokens:true,options:{plan:s,sha256:s,directory:s,
-    "docker-socket":s,"file-review":{type:"boolean"}}});
-  const count=v["file-review"]?5:4;
+    "docker-socket":s,"file-review":{type:"boolean"},"embedded-python":{type:"boolean"}}});
+  const embedded=v["embedded-python"];
+  requirePlan(!embedded || v["file-review"]);
+  const count=embedded?6:v["file-review"]?5:4;
   requirePlan(tokens.length===count && Object.keys(v).length===count && isAbsolute(v.plan) &&
     isAbsolute(v.directory) && isAbsolute(v["docker-socket"]) && digest(v.sha256));
   const file=privateFile(v.plan);
@@ -57,7 +60,7 @@ function configuration(args) {
     seen.add(p.id);
   }
   const scope=settings([...ownerArgs,...plan.projects.flatMap(p=>["--repo",p.name])]);
-  return {owner,ownerArgs,scope,ids,projects:plan.projects,dir:v.directory,socket:v["docker-socket"],planSha256:v.sha256,files:v["file-review"]};
+  return {owner,ownerArgs,scope,ids,embedded,projects:plan.projects,dir:v.directory,socket:v["docker-socket"],planSha256:v.sha256,files:v["file-review"]};
 }
 
 function job(p,owner,socket) {
@@ -142,19 +145,56 @@ export function fileReview(brief,tests,report,contract) {
   return record;
 }
 
-function details(report,p,brief,tests) {
+// Keep the private sidecar optional and independently verifiable. Missing
+// hints must never suppress a failed contract or a usable file review.
+export function pythonHints(source,report,files) {
+  requirePlan(fields(source,["version","headCommit","snapshotId","behavior","modules"]) &&
+    source.version===1 && source.behavior==="unverified" && source.headCommit===report.headCommit &&
+    source.headCommit===files.head && digest(source.snapshotId) && source.snapshotId===report.snapshotId);
+  const focuses=new Set(files.findings.filter(f=>f.rule==="testing.no-import" && f.file?.endsWith(".py")).map(f=>f.file));
+  const modules=source.modules,tests=new Set(report.impact.tests);
+  requirePlan(modules && typeof modules==="object" && !Array.isArray(modules) && Object.keys(modules).length===focuses.size);
+  let count=0;
+  for (const [focus,group] of Object.entries(modules)) {
+    requirePlan(focuses.has(focus) && fields(group,["total","truncated","sites"]) &&
+      Number.isSafeInteger(group.total) && group.total>=0 && (count+=group.total)<=500000 &&
+      Array.isArray(group.sites) && group.sites.length===Math.min(group.total,50) && group.truncated===(group.total>50));
+    let last;
+    for (const site of group.sites) {
+      requirePlan(fields(site,["test","callLine","launchLine","importLine"]) &&
+        item({file:site.test},"inventory").file && site.test.endsWith(".py") && tests.has(site.test) && site.test!==focus &&
+        [site.callLine,site.launchLine,site.importLine].every(n=>Number.isSafeInteger(n) && n>0) &&
+        site.importLine>site.callLine);
+      if (last) requirePlan((Buffer.compare(Buffer.from(last.test),Buffer.from(site.test)) ||
+        last.callLine-site.callLine || last.launchLine-site.launchLine || last.importLine-site.importLine)<0);
+      last=site;
+    }
+  }
+  const record={...source,repository:files.repository,id:files.id,filesSha256:hash(JSON.stringify(files)+"\n")};
+  requirePlan(Buffer.byteLength(JSON.stringify(record))<2*1024*1024);
+  return record;
+}
+
+function details(report,p,result,embedded) {
+  const {brief,tests}=result;
   const stat=lstatSync(p.contract);
   requirePlan(stat.isFile() && stat.size<=1024*1024 && tests.id===p.id && tests.contractSha256===p.sha256);
   const dir=join(report,"repo-"+p.id);
   const full=evidence(dir,brief.head,brief.verdict==="no-new-findings"?0:1);
-  return fileReview(brief,tests,full,readFileSync(p.contract));
+  result.files=fileReview(brief,tests,full,readFileSync(p.contract));
+  if (embedded) {
+    const path=join(dir,"python-hints.json"),info=lstatSync(path);
+    requirePlan(info.isFile() && info.size<=2*1024*1024);
+    result.hints=pythonHints(JSON.parse(readFileSync(path,"utf8")),full,result.files);
+  }
 }
 
 async function collect(config,home,request,analyze,head) {
   const {owner,scope,ids,projects,socket}=config;
   const root=join(home,".local/share/alchemi",owner);
   mkdirSync(root,{recursive:true,mode:0o700});
-  const scan=await cycle(root,scope,(args,env)=>organization(args,env,request,analyze,{ids,head}),()=>{});
+  const inventory=config.embedded ? input=>analyze({...input,embeddedPython:true}) : analyze;
+  const scan=await cycle(root,scope,(args,env)=>organization(args,env,request,inventory,{ids,head}),()=>{});
   const results=new Map();
   if (!scan.report) return {results,tips:new Map()};
   const report=join(root,scan.report);
@@ -166,7 +206,7 @@ async function collect(config,home,request,analyze,head) {
       const tests=await checkProject(job(p,owner,socket),home,analyze);
       const result={brief,tests};
       results.set(p.name,result);
-      if (config.files && tests.behavior!=="unverified") result.files=details(report,p,brief,tests);
+      if (config.files && tests.behavior!=="unverified") details(report,p,result,config.embedded);
     } catch { /* Leave this project unavailable and continue the other jobs. */ }
   }
   let tips;
@@ -181,6 +221,7 @@ function publish(config,{results,tips}) {
   mkdirSync(output,{mode:0o700});
   mkdirSync(join(output,"agents"),{mode:0o700});
   if (config.files) mkdirSync(join(output,"files"),{mode:0o700});
+  if (config.embedded) mkdirSync(join(output,"hints"),{mode:0o700});
   const metadata=join(output,"metadata");
   mkdirSync(metadata,{mode:0o700});
   const heads={};
@@ -211,6 +252,12 @@ function publish(config,{results,tips}) {
       save(join(output,"files",p.name+".json"),result.files);
       completed.filesSha256=hash(JSON.stringify(result.files)+"\n");
     }
+    if (config.embedded) {
+      if (!result.hints) return {...completed,reason:"python-hints-unavailable"};
+      save(join(output,"hints",p.name+".json"),result.hints);
+      completed.pythonHintsSha256=hash(JSON.stringify(result.hints)+"\n");
+      completed.pythonSnapshotId=result.hints.snapshotId;
+    }
     return completed;
   });
   // Pin files must represent the entire operator selection.
@@ -222,7 +269,7 @@ function publish(config,{results,tips}) {
   return summary;
 }
 
-export async function batch(args,request=fetch,analyze,head) {
+export async function batch(args,request=fetch,analyze=inspect,head) {
   requirePlan((process.env.ALCHEMI_PAUSED??"false")==="false");
   const config=configuration(args);
   const {dir}=config;
