@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
-"""Read one review from a trusted local directory or a named SSH host."""
+"""Read a review or rank default-branch reports from a trusted local directory or a named SSH host."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
+import http.client
 from datetime import datetime, timezone
 from hashlib import sha256
 import json
@@ -24,6 +26,13 @@ def origin():
     if not found:
         raise ValueError("Unsupported GitHub remote")
     return found[1]
+
+
+def unique_fields(pairs):
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("Duplicate JSON fields")
+    return fields
 
 
 def fetch(a, owner, name, *, report=False, brief=False):
@@ -50,7 +59,7 @@ def fetch(a, owner, name, *, report=False, brief=False):
             result = stream.read(65537)
     if len(result) > 65536:
         raise ValueError("Invalid size")
-    return result if report else json.loads(result)
+    return result if report else json.loads(result, object_pairs_hook=unique_fields)
 
 
 # Standalone copy of tools/agent-brief.mjs guidance, checked in github-org.test.mjs.
@@ -130,22 +139,41 @@ def validate_pull(data, number):
     counts = {"inventory": (data["verdict"], data["findings"], data["blockers"]),
               "new": (data["comparison"], data["newFindings"], p["newBlockers"])}
     for scope, (verdict, total, blockers) in counts.items():
-        subset = [t for t in data["tasks"] if t["scope"] == scope]
-        if (type(total) is not int or type(blockers) is not int or not 0 <= blockers <= total <= MAX_INTEGER
-                or verdict != ("blocked" if blockers else "review" if total else "no-new-findings")
-                or sum(t["priority"] == "blocker" for t in subset) > blockers
-                or sum(t["priority"] == "review" for t in subset) > total - blockers):
-            raise ValueError("Inconsistent pull counts")
+        validate_counts(data, scope, verdict, total, blockers)
+    sanitize_tasks(data)
+
+
+def validate_counts(data, scope, verdict, total, blockers):
+    subset = [t for t in data["tasks"] if t["scope"] == scope]
+    if (type(total) is not int or type(blockers) is not int or not 0 <= blockers <= total <= MAX_INTEGER
+            or verdict != ("blocked" if blockers else "review" if total else "no-new-findings")
+            or sum(t["priority"] == "blocker" for t in subset) > blockers
+            or sum(t["priority"] == "review" for t in subset) > total - blockers):
+        raise ValueError("Inconsistent finding counts")
+
+
+def check_branch(data):
+    fields = {"version", "repository", "head", "base", "generatedAt", "verdict", "behavior",
+              "findings", "blockers", "verifiedPatch", "tasks"}
+    optional = {"comparison", "newFindings", "regressions", "fixed"}
+    if (set(data) - optional != fields or type(data["version"]) is not int
+            or data["verifiedPatch"] is not False or data["behavior"] not in ("unverified", "passed", "failed")
+            or not isinstance(data["tasks"], list) or len(data["tasks"]) > 12):
+        raise ValueError("Invalid brief")
+    sanitize_tasks(data)
+
+
+def sanitize_tasks(data):
     for t in data["tasks"]:
         file = t["file"]
         if (set(t) != {"scope", "priority", "rule", "file", "line", "side", "suggestion", "verify"}
-                or t["scope"] not in counts or t["priority"] not in ("blocker", "review")
+                or t["scope"] not in ("new", "inventory") or t["priority"] not in ("blocker", "review")
                 or not re.fullmatch(r"[a-zA-Z0-9._-]{1,128}", t["rule"])
                 or t["side"] != ("base" if t["rule"].startswith("change.removed-") else "head")
                 or (t["line"] is not None and not positive(t["line"]))
                 or (file is not None and (not re.fullmatch(r"[a-zA-Z0-9._+/@ -]{1,300}", file)
                     or file.startswith("/") or ".." in file.split("/")))):
-            raise ValueError("Invalid pull task")
+            raise ValueError("Invalid task")
         # Never pass free-form advice from a report to the agent.
         t["suggestion"], t["verify"] = PR_GUIDANCE.get(t["rule"], (
             "Inspect the cited behavior against the project requirements before proposing an edit.",
@@ -312,9 +340,265 @@ def validate_render(data, raw):
     data["pageSha256"] = report["pageSha256"]
 
 
+# Queue reads are independent of the current checkout. Fetch the reports first,
+# then sample the public default branch, so old success cannot clear a newer tip.
+READ_ERRORS = (OSError, KeyError, AttributeError, TypeError, ValueError, RecursionError,
+               OverflowError, subprocess.SubprocessError, http.client.HTTPException)
+
+
+def repository(value):
+    if not re.fullmatch(rf"{OWNER}/{REPO}", value) or not value.split("/")[1].strip("."):
+        raise ValueError("Invalid repository")
+    return value.lower()
+
+
+def github_head(project):
+    connection = http.client.HTTPSConnection("api.github.com", timeout=10)
+
+    def get(path, accept, limit):
+        connection.request("GET", path, headers={"User-Agent": "alchemi-inbox", "Accept": accept})
+        response = connection.getresponse()
+        if response.status != 200:  # No redirects or credentials.
+            raise ValueError("Unavailable GitHub revision")
+        body = response.read(limit + 1)
+        if len(body) > limit:
+            raise ValueError("Oversized response")
+        return body
+
+    try:
+        meta = json.loads(get("/repos/" + project, "application/vnd.github+json", 131072), object_pairs_hook=unique_fields)
+        if meta["full_name"].lower() != project or meta["private"] is not False or not positive(meta["id"]):
+            raise ValueError("Invalid public repository")
+        key = meta["id"]
+        head = get(f"/repositories/{key}/commits/HEAD", "application/vnd.github.sha", 64).decode().strip()
+        if not re.fullmatch(COMMIT, head):
+            raise ValueError("Invalid public revision")
+        return {"id": key, "head": head}
+    finally:
+        connection.close()
+
+
+def queue_targets(a):
+    if a.github:
+        pins = [(repository(name), None) for name in a.repo or []]
+    else:
+        with a.heads.open("rb") as stream:
+            raw = stream.read(65537)
+        if len(raw) > 65536:
+            raise ValueError("Oversized selection")
+        mapping = json.loads(raw, object_pairs_hook=unique_fields)
+        pins = [(repository(name), pin) for name, pin in mapping.items()]
+        ids = set()
+        for _, pin in pins:
+            if (not isinstance(pin, dict) or set(pin) != {"id", "head"} or not positive(pin["id"]) or pin["id"] in ids
+                    or not re.fullmatch(COMMIT, pin["head"])):
+                raise ValueError("Invalid head pin")
+            ids.add(pin["id"])
+    if (not 1 <= len(pins) <= 20 or len(dict(pins)) != len(pins)
+            or len({name.split("/")[0] for name, _ in pins}) != 1):
+        raise ValueError("Expected 1 to 20 unique repositories for one owner")
+    return pins
+
+
+def collect(a, project, pin):
+    def read(brief):
+        try:
+            return fetch(a, *project.split("/"), brief=brief)
+        except READ_ERRORS:
+            return None
+
+    brief = read(True)
+    receipt = read(False) if a.tests else None
+    if a.github:
+        try:
+            pin = github_head(project)
+        except READ_ERRORS:
+            pin = None
+    return project, pin, brief, receipt
+
+
+def timestamp(text, now):
+    if not re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,6})?Z", text):
+        raise ValueError("Invalid timestamp")
+    parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    if not -60 <= (now - parsed).total_seconds() <= 7200:
+        raise ValueError("Stale evidence")
+    return parsed
+
+
+def queue_review(data, now):
+    scanned = timestamp(data["generatedAt"], now)
+    check_branch(data)
+    total, blockers = data["findings"], data["blockers"]
+    validate_counts(data, "inventory", data["verdict"], total, blockers)
+    if data["behavior"] != "unverified" or "regressions" in data or "fixed" in data:
+        raise ValueError("Expected static evidence")
+    delta = [t for t in data["tasks"] if t["scope"] == "new"]
+    comparison = data.get("comparison")
+    if comparison in (None, "unchanged"):
+        expected = data["head"] if comparison else None
+        if data["base"] != expected or delta or "newFindings" in data or ("comparison" in data and not comparison):
+            raise ValueError("Unexpected change evidence")
+    else:
+        changes = data["newFindings"]
+        if (not re.fullmatch(COMMIT, data["base"]) or data["base"] == data["head"]
+                or type(changes) is not int or not len(delta) <= changes <= MAX_INTEGER
+                or comparison not in ("review", "blocked", "no-new-findings")
+                or (changes == 0) != (comparison == "no-new-findings")
+                or (comparison == "review" and any(t["priority"] == "blocker" for t in delta))):
+            raise ValueError("Inconsistent comparison")
+
+    def priority(task):
+        rule = task["rule"]
+        return (task["priority"] != "blocker", task["scope"] != "new",
+                not rule.startswith("alchemi.security."), rule == "testing.no-import")
+
+    top = min(data["tasks"], key=priority, default=None)
+    summary = {"generatedAt": data["generatedAt"], "findings": total, "blockers": blockers,
+               "base": data["base"], "comparison": comparison, "newFindings": data.get("newFindings"), "task": top}
+    return scanned, summary
+
+
+def queue_tests(data, project, pin, scanned, now):
+    if data["version"] != 1 or data["repository"].lower() != project:
+        raise ValueError("Mismatched test report")
+    validate_tests(data)
+    finished = timestamp(data["generatedAt"], now)
+    if data["behavior"] == "unverified":
+        if "pr" in data:
+            raise ValueError("Unexpected PR receipt")
+        drift = data.get("workspaceDrift")
+        if (drift and drift["attemptedHead"] == pin["head"]
+                and scanned <= timestamp(drift["reviewedAt"], now) <= finished):
+            return {"drift": {"changed": drift["changed"], "total": drift["total"]}}
+        return None
+    fields = {"version", "kind", "repository", "generatedAt", "head", "behavior", "reviewedAt",
+              "id", "image", "contractSha256", "total", "failed", "failures", "passed"}
+    labels = data["failures"] + data["passed"]
+    if (set(data) - {"missingTools", "workspaceSha256"} != fields or data["id"] != pin["id"]
+            or data["head"] != pin["head"] or not scanned <= timestamp(data["reviewedAt"], now) <= finished
+            or data["total"] > MAX_INTEGER or len(labels) != len(set(labels))):
+        raise ValueError("Unrelated test evidence")
+    failures = [s for s in data["failures"] if re.fullmatch(
+        r"project (?:build|test|typecheck)|[A-Za-z0-9_.-]+ (?:case [1-9]\d*(?: inputs)?|journey [1-9]\d*|api [1-9]\d* step [1-9]\d*)", s)]
+    return {"generatedAt": data["generatedAt"], "behavior": data["behavior"],
+            "total": data["total"], "failed": data["failed"], "failures": failures,
+            "missingTools": data.get("missingTools", {})}
+
+
+def queue_action(row):
+    tests, review = row.get("tests", {}), row.get("review", {})
+    task = review.get("task")
+    if tests.get("failed"):
+        return 0, "test-failure", (
+            "Provision the missing tools in the offline image and repeat both attempts."
+            if tests["missingTools"] else
+            "Reproduce the failed checks in isolation. Keep the approved expectations fixed.")
+    if review.get("blockers") or review.get("comparison") == "blocked":
+        return 1, "blocker", (task["suggestion"] if task and task["priority"] == "blocker"
+                              else "Inspect the full review for blockers before editing.")
+    if not review:
+        return 2, "refresh-review", "Confirm the current branch tip and run a fresh static review."
+    if row["warnings"]:
+        if "workspaceDrift" in row:
+            return 2, "workspace-drift", "Review the changed workspace inputs privately before approving new pins."
+        return 2, "refresh-tests", "Collect a fresh test receipt for this scan and exact commit."
+    if task or review["findings"] or review["newFindings"]:
+        return (3 if review["newFindings"] else 4), "review", (
+            task["suggestion"] if task else "Inspect the full review and reproduce the finding.")
+    return 5, None, None
+
+
+def queue_row(project, pin, brief, receipt, tests, now):
+    warnings = []
+    row = {"repository": project, "head": pin["head"] if pin else None, "warnings": warnings}
+    if not pin:
+        warnings.append("head-unavailable")
+    else:
+        row["id"] = pin["id"]
+        try:
+            if (brief["repository"].lower() != project or brief["version"] != 1
+                    or not re.fullmatch(COMMIT, brief["head"])):
+                raise ValueError("Invalid branch")
+            row["reviewedCommit"] = brief["head"]
+            if brief["head"] != pin["head"]:
+                warnings.append("review-behind")
+            else:
+                scanned, row["review"] = queue_review(brief, now)
+        except READ_ERRORS:
+            warnings.append("review-unavailable")
+        if tests and "review" in row:
+            try:
+                result = queue_tests(receipt, project, pin, scanned, now)
+                if result and "drift" in result:
+                    row["workspaceDrift"] = result["drift"]
+                elif result:
+                    row["tests"] = result
+            except READ_ERRORS:
+                pass
+            if "tests" not in row:
+                warnings.append("tests-unavailable")
+    rank, reason, suggestion = queue_action(row)
+    row["action"] = {"reason": reason, "suggestion": suggestion} if reason else None
+    return rank, project, row
+
+
+def queue(a):
+    try:
+        pins = queue_targets(a)
+    except READ_ERRORS:
+        sys.exit("Invalid queue selection. Check repository names and pins.")
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        jobs = [pool.submit(collect, a, name, pin) for name, pin in pins]
+        batches = [job.result() for job in jobs]
+    now = datetime.now(timezone.utc)
+    rows = [r for _, _, r in sorted(queue_row(*batch, a.tests, now) for batch in batches)]
+    incomplete = any(r["warnings"] for r in rows)
+    failed = any(r.get("tests", {}).get("failed") for r in rows)
+    code = 2 if incomplete else 3 if failed else 0
+    if a.json:
+        print(json.dumps({"version": 1, "source": "github" if a.github else "heads",
+                          "generatedAt": now.isoformat().replace("+00:00", "Z"),
+                          "testsRequested": a.tests, "repositories": rows, "verifiedPatch": False,
+                          "exitCode": code}, indent=2))
+    else:
+        for row in rows:
+            action, review, results = row["action"], row.get("review"), row.get("tests")
+            summary = [row["repository"], (row["head"] or "unknown")[:12]]
+            if review:
+                summary.append(f"{review['blockers']} blockers / {review['findings']} findings")
+            if results:
+                summary.append(f"{results['failed']} failed / {results['total']} checks")
+            summary.extend(row["warnings"])
+            print(" · ".join(summary))
+            if action:
+                print("  " + action["reason"] + " · " + action["suggestion"])
+            if "workspaceDrift" in row:
+                drift = row["workspaceDrift"]
+                print(f"  {drift['changed']} of {drift['total']} workspace inputs changed")
+            if results and results["failures"]:
+                print("  " + ", ".join(results["failures"]))
+                for stage, tool in results["missingTools"].items():
+                    print(f"  Missing {tool} during {stage}")
+            if review and review["task"]:
+                task = review["task"]
+                location = json.dumps(task["file"]) if task["file"] else "see full report"
+                if task["line"] and task["file"]:
+                    location += f" line {task['line']}"
+                print(f"  {task['rule']} · {task['side']} {location}")
+                if not action or action["suggestion"] != task["suggestion"]:
+                    print("  " + task["suggestion"])
+                print("  " + task["verify"])
+    return code
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--repo", help="Explicit OWNER/NAME for inspection outside a checkout")
+    parser.add_argument("--repo", action="append", help="Explicit OWNER/NAME. Repeat with --queue --github.")
+    parser.add_argument("--queue", action="store_true", help="Rank default-branch reports for one owner")
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument("--github", action="store_true", help="Look up public GitHub default branches")
+    source.add_argument("--heads", type=Path, help="Local JSON map of OWNER/NAME to id and head")
     parser.add_argument("--json", action="store_true")
     mode = parser.add_mutually_exclusive_group()
     parser.add_argument("--pr", type=pr_number, help="Read one open pull request by number")
@@ -326,15 +610,22 @@ def main():
     group.add_argument("--host", help="Trusted SSH alias for the operator account")
     group.add_argument("--directory", type=Path, help="Owner report directory or exported copy")
     a = parser.parse_args()
+    if a.queue:
+        if a.pr or a.render or a.target is not None or a.compare_sha256 is not None:
+            parser.error("--queue only supports default-branch briefs and optional --tests")
+        if not (a.github and a.repo or a.heads and not a.repo):
+            parser.error("--queue requires either --github with --repo or --heads alone")
+        return queue(a)
+    if a.github or a.heads or len(a.repo or []) > 1:
+        parser.error("--github, --heads and repeated --repo require --queue")
+    a.repo = a.repo[0] if a.repo else None
     if a.pr and a.render:
         parser.error("--pr cannot select a generated page")
     if a.target is not None and (not a.pr or not re.fullmatch(COMMIT, a.target)):
         parser.error("--target requires --pr and a full lowercase commit ID")
     if a.compare_sha256 is not None and (not a.render or not re.fullmatch(r"[a-f0-9]{64}", a.compare_sha256)):
         parser.error("--compare-sha256 requires --render and a lowercase SHA-256 digest")
-    project = (a.repo if a.repo is not None else origin()).lower()
-    if not re.fullmatch(rf"{OWNER}/{REPO}", project) or not project.split("/")[1].strip("."):
-        raise ValueError("Invalid repository")
+    project = repository(a.repo if a.repo is not None else origin())
     data = fetch(a, *project.split("/"))
     if data["version"] != 1 or data["repository"].lower() != project:
         raise ValueError("Invalid repository report")
@@ -346,8 +637,8 @@ def main():
         validate_test_scope(a, data, project)
     elif a.pr:
         validate_pull(data, a.pr)
-    elif data["verifiedPatch"] is not False or len(data["tasks"]) > 12:
-        raise ValueError("Invalid brief")
+    else:
+        check_branch(data)
     reviewed = data["head"]
     if reviewed is not None and not re.fullmatch(COMMIT, reviewed):
         raise ValueError("Invalid head")
@@ -445,5 +736,5 @@ def main():
 if __name__ == "__main__":
     try:
         sys.exit(main())
-    except (OSError, KeyError, AttributeError, TypeError, ValueError, RecursionError, subprocess.SubprocessError):
+    except READ_ERRORS:
         sys.exit("Review unavailable. Check GitHub origin, report access and worker status.")

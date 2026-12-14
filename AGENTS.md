@@ -10,6 +10,9 @@ MIT OR Apache-2.0. Reviewers, work tracker, supported platform matrix and privac
 ## Repository map and invariants
 
 - `crates/alchemi-core` owns the report types, fingerprinting and configuration.
+- [ADR 0124](docs/decisions/0124-agent-queue.md) covers the standalone
+  multi-project queue. Run the 0067 suites. Keep GitHub lookup opt-in,
+  suppress stale results and rebuild task guidance locally.
 - [ADR 0123](docs/decisions/0123-workspace-review.md) covers read-only
   workspace review. Run the 0114 suites and the CLI workspace tests.
   Only explicit private CLI output may name differing paths. Never use

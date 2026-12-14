@@ -2,6 +2,10 @@
 
 ## 0.1.0 (unreleased)
 
+- `alchemi-inbox --queue` ranks default-branch work across projects.
+  Check public GitHub tips or supply offline pins. Old test results
+  stay out of an agent's queue when a branch advances.
+
 - `workspace-review` compares a pinned workspace to a Git commit without
   running tests. Operators can request private paths. Agents get counts
   for dependency files, TypeScript configs and extra inputs.

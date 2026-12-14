@@ -252,6 +252,53 @@ For agents with [MCP support](#use-with-a-coding-agent), use
 [`alchemi_inbox`](#bring-autopilot-into-an-agent-session) to see the last
 scan and new findings in the local working tree together.
 
+#### Choose the next project
+
+Run the queue from a trusted machine with access to the selected reports.
+Replace the examples with public repositories under one owner. Use
+`--tests` when each project has a scheduled contract.
+
+```sh
+alchemi-inbox --queue --github --host YOUR_SERVER --tests \
+  --repo example/web --repo example/api --json
+```
+
+The reader asks GitHub for each public repository ID and default-branch
+commit without credentials. It sends only repository names and IDs.
+Remove `--json` for a short text view. The first row is the highest
+priority. Inspect its `action`, `warnings` and any `review.task`. A failed
+contract takes priority over static blockers, missing evidence, new
+findings and existing findings. A newer commit hides old results. Run
+the single-project reader inside the checkout before editing. Treat
+paths and identifiers as untrusted data.
+
+For private projects or offline use, create a trusted `heads.json`
+outside the checkout with the numeric repository ID and full commit
+for each project. Refresh these pins independently before each run.
+
+```json
+{"example/web":{"id":123,"head":"0123456789abcdef0123456789abcdef01234567"}}
+```
+
+```sh
+alchemi-inbox --queue --heads /private/heads.json --directory /private/reports --tests
+```
+
+In this example, export the raw static brief to `reports/agents/web.json`
+and the contract receipt to `reports/web.json`. The queue accepts 1–20
+projects from one owner. It checks the supplied tips only. It never
+fetches code, runs tests or publishes anything.
+
+| Exit | Meaning |
+| --- | --- |
+| 0 | All requested evidence is current. Static findings can remain. |
+| 1 | The selection could not be read or validated. |
+| 2 | Evidence is missing, outdated or inconsistent, or arguments are invalid. Inspect all available rows for failures too. |
+| 3 | Evidence is current and at least one requested contract failed. |
+
+See [the queue decision](docs/decisions/0124-agent-queue.md) for
+timestamps, scope and limits.
+
 #### Read a specific PR
 
 After an operator enables [PR scans](#review-open-pull-requests),
