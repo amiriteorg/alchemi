@@ -156,6 +156,7 @@ export async function checkProject(args,home=homedir(),analyze=inspect) {
   const s={type:"string"};
   const parsed=parseArgs({args,tokens:true,options:{
     repo:s,id:s,pr:s,selection:s,"replay-original":{type:"boolean"},"compare-cases":{type:"boolean"},contract:s,sha256:s,workspace:s,"workspace-sha256":s,"sandbox-image":s,"docker-socket":s,
+    "command-plan":s,"command-spec":s,"command-base":s,
     "rust-report":s,plan:s,template:s,"python-image":s,"browser-image":s,
   }});
   const v=parsed.values;
@@ -165,7 +166,9 @@ export async function checkProject(args,home=homedir(),analyze=inspect) {
   const share=join(home,".local/share");
   const root=join(share,"alchemi",owner);
   const rendering=v.plan!==undefined,selection=v.selection!==undefined;
-  const rust=v["rust-report"]!==undefined;
+  const rust=v["rust-report"]!==undefined,command=v["command-plan"]!==undefined;
+  requireValid(command ? !rust && !selection && !rendering && v.contract===undefined :
+    v["command-spec"]===undefined && v["command-base"]===undefined);
   requireValid(!rust || (!selection && !rendering && v.contract===undefined));
   const originals=v["compare-cases"]?"cases":v["replay-original"]===true;
   requireValid(!originals || selection);
@@ -173,7 +176,7 @@ export async function checkProject(args,home=homedir(),analyze=inspect) {
   const pr=v.pr===undefined?undefined:Number(v.pr);
   if (pr!==undefined) requireValid(!rendering && Number.isSafeInteger(pr) && pr>0 && String(pr)===v.pr &&
     parsed.tokens.filter(t=>t.name==="pr").length===1);
-  const store=join(share,rust?"alchemi-rust":selection?"alchemi-selected":rendering?"alchemi-render":"alchemi-tests");
+  const store=join(share,command?"alchemi-command":rust?"alchemi-rust":selection?"alchemi-selected":rendering?"alchemi-render":"alchemi-tests");
   const out=join(store,owner);
   for (const dir of [store,out]) {
     mkdirSync(dir,{recursive:true,mode:0o700});
@@ -202,8 +205,9 @@ export async function checkProject(args,home=homedir(),analyze=inspect) {
     renameSync(temp,target);
   };
   const publish=(fields,bytes)=>{
-    const result={version:1,kind:rust?"rust":selection?"selection":rendering?"render":"contract",repository,generatedAt:new Date().toISOString(),...fields};
+    const result={version:1,kind:command?"command":rust?"rust":selection?"selection":rendering?"render":"contract",repository,generatedAt:new Date().toISOString(),...fields};
     const metadata=JSON.stringify(result)+"\n";
+    if (command) requireValid(Buffer.byteLength(metadata)<=65536);
     if (selection || rust) requireValid(Buffer.byteLength(metadata)<=2*1024*1024);
     // Invalidate before replacing the report. Publish its digest last so
     // interrupted and overlapping reads cannot combine different runs.
@@ -222,6 +226,32 @@ export async function checkProject(args,home=homedir(),analyze=inspect) {
     const count=Object.keys(v).length;
     requireValid(parsed.tokens.length===count && (process.env.ALCHEMI_PAUSED??"false")==="false" &&
       Number.isSafeInteger(id) && id>0 && String(id)===v.id && isAbsolute(socket) && /^[a-f0-9]{64}$/.test(v.sha256));
+    if (command) {
+      const base=v["command-base"];
+      requireValid(count===7+(pr?1:0)+(base===undefined?0:1) && pinned(image) &&
+        isAbsolute(v["command-plan"]) && isAbsolute(v["command-spec"]) &&
+        (base===undefined || /^(?!0{40}$)[a-f0-9]{40}$/.test(base)));
+      stage="approval";
+      const {approveCommand,runCommand,validateCommand}=await import("./scheduled-command.mjs");
+      const approved=approveCommand(read(v["command-plan"],65536),v.sha256,image);
+      stage="inventory";
+      const current=()=>revision(root,owner,name,id,{selection:true,pr});
+      const pin=current();
+      if (pin.head!==approved.headCommit) return incomplete("approval-required");
+      stage="contract";
+      work=mkdtempSync(join(tmpdir(),"alchemi-command-"));
+      const spec=join(work,"examples.json");
+      writeFileSync(spec,read(v["command-spec"],2*1024*1024),{flag:"wx",mode:0o600});
+      stage="tests";
+      const trial=await analyze({repository,head:pin.head,base:base??pin.head,env:{PATH:process.env.PATH},
+        selected:context=>runCommand(context,approved,spec,socket)});
+      stage="evidence";
+      const record=validateCommand(trial,approved);
+      requireValid(isDeepStrictEqual(pin,current()));
+      const {report,code,...summary}=publish({...pin,id,approvalSha256:v.sha256,...record});
+      return {...summary,total:report.cases.length,failed:report.cases.filter(c=>c.behavior==="failed").length,
+        unverified:report.cases.filter(c=>c.behavior==="unverified").length};
+    }
     if (rust) {
       requireValid(count===6+(pr?1:0) && pinned(image) && isAbsolute(v["rust-report"]));
       stage="approval";

@@ -1379,3 +1379,52 @@ test("an empty pull listing is distinct from a limited or failed review",async t
     }
   }
 });
+
+test("scheduled Node command checks pin both module commits and the current PR target",
+  {skip:process.env.ALCHEMI_ORG_RUNTIME!=="1"},async t=>{
+    const f=await scheduledPull(t);
+    const image=process.env.ALCHEMI_SANDBOX_IMAGE,socket=process.env.ALCHEMI_DOCKER_SOCKET;
+    const cwd=join(f.parent,"1"),plan=join(f.parent,"command.json"),spec=join(f.parent,"examples.json");
+    const file=join(f.parent,".local/share/alchemi-command/sample/pulls/tests/store/pr-4.json");
+    const contract={version:1,entry:"index.js",modules:[{path:"index.js",commit:f.base,target:"old.js"}],
+      cases:[{id:"PRIVATE_ID",stdin:"PRIVATE_INPUT",stdout:"PRIVATE_EXPECTATION",exitCode:0}]};
+    writeFileSync(spec,JSON.stringify(contract));
+    const data=execFileSync(resolve("target/release/alchemi"),["command-test",cwd,"--head",f.head,
+      "--spec",spec,"--sandbox-image",image,"--plan"]);
+    writeFileSync(plan,data);
+    const args=["--repo","sample/store","--id","1","--pr","4","--command-plan",plan,"--command-spec",spec,
+      "--command-base",f.base,"--sha256",createHash("sha256").update(data).digest("hex"),
+      "--sandbox-image",image,"--docker-socket",socket];
+    const fetched=[];
+    const execute=input=>inspect(input,(command,argv,settings,timeout)=>{
+      if (!argv.includes("fetch")) return run(command,argv,settings,timeout);
+      assert.equal(settings.env.GIT_CONFIG_VALUE_0,undefined);
+      assert.equal(argv.at(-2),"https://github.com/sample/store.git");
+      fetched.push(argv.at(-1));
+      const local=[...argv];
+      local[local.length-2]=cwd;
+      return run(command,local,{cwd:settings.cwd,env:{PATH:env.PATH,GIT_ALLOW_PROTOCOL:"file"}},timeout);
+    });
+    const result=await f.check(execute,args);
+    assert.deepEqual(fetched,[f.head,f.base]);
+    assert.equal(result.behavior,"failed",JSON.stringify(result));
+    assert.deepEqual([result.total,result.failed,result.unverified],[1,1,0]);
+    assert.doesNotMatch(JSON.stringify(result),/PRIVATE|index.js|old.js/);
+    const saved=json(file);
+    assert.equal(saved.pull.target,f.target);
+    assert.equal(saved.base,f.base);
+    assert.deepEqual(saved.report.cases[0].mismatches,["stdout"]);
+    assert.doesNotMatch(JSON.stringify(saved),/PRIVATE_INPUT|PRIVATE_EXPECTATION/);
+    assert(!existsSync(f.file));
+    contract.cases[0].stdout="";
+    writeFileSync(spec,JSON.stringify(contract));
+    assert.equal((await f.check(execute,args)).stage,"tests");
+    assert.equal(json(file).head,null);
+    assert(!json(file).report);
+    const rotated=await f.check(async()=>{
+      f.edit(r=>{r.target=r.base;});
+      return {code:saved.code,report:saved.report};
+    },args);
+    assert.equal(rotated.stage,"evidence");
+    assert(!json(file).report);
+  });

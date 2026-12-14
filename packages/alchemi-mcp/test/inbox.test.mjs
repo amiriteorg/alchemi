@@ -857,3 +857,113 @@ test("scheduled Rust evidence requires a current scan and never falls back to th
   assert(action.warnings.includes("rust-approval-required"));
   assert.match(action.actions[0].suggestion,/new plan/);
 });
+
+test("scheduled command evidence reaches the agent only for an exact, current approval",async t=>{
+  const f=setup(t),home=dirname(f.root),share=join(home,".local/share");
+  const owner=join(share,"alchemi/sample"),scan="scan-"+Date.now()+"-"+"a".repeat(36);
+  const dir=join(owner,scan),file=join(share,"alchemi-command/sample/shop.json");
+  const write=(path,data)=>writeFileSync(path,JSON.stringify(data)+"\n");
+  const read=()=>JSON.parse(readFileSync(file));
+  mkdirSync(join(dir,"agents"),{recursive:true,mode:0o700});
+  symlinkSync(scan,join(owner,"latest"));
+  const pin=head=>{
+    write(join(dir,"agents/shop.json"),{...f.data,head});
+    write(join(dir,"summary.json"),{version:1,org:"sample",repositories:[{name:"shop",id:9,head,verdict:"review"}]});
+    write(join(owner,"status.json"),{state:"attention",report:scan,finishedAt:new Date().toISOString()});
+  };
+  pin(f.head);
+  const spec=join(home,"examples.json"),plan=join(home,"plan.json"),image="sha256:"+"a".repeat(64);
+  write(spec,{version:1,entry:"price.js",cases:["unique","changed"].map(id=>({id,exitCode:0,stdout:"PRIVATE"}))});
+  const binary=fileURLToPath(new URL("../../../target/release/alchemi",import.meta.url));
+  const data=execFileSync(binary,["command-test",f.root,"--head",f.head,"--spec",spec,"--sandbox-image",image,"--plan"]);
+  writeFileSync(plan,data);
+  const digest=createHash("sha256").update(data).digest("hex");
+  const args=["--repo","sample/shop","--id","9","--command-plan",plan,"--sha256",digest,
+    "--command-spec",spec,"--sandbox-image",image,"--docker-socket","/unused"];
+  const flags=[...f.flags,"--inbox-command",file,"--command-plan",plan,"--command-plan-sha256",digest,"--command-id","9"];
+  for (const extra of [flags.slice(0,-2),[...flags.slice(0,-1),"0"],[...f.flags,"--command-plan","relative"]])
+    assert.equal(spawnSync(process.execPath,[server,"--root",f.root,...extra]).status,2);
+  const check=(fn,options=args)=>checkProject(options,home,fn);
+  const client=await f.start(flags);
+  const inbox=async()=> (await call(client)).structuredContent;
+  const next=async()=> (await client.callTool({name:"alchemi_next",arguments:{focus:"reviewed"}})).structuredContent;
+  const pass={...JSON.parse(data),behavior:"passed",cases:["unique","changed"].map(id=>({
+    id,reason:"match",behavior:"passed",completed:2,mismatches:[]}))};
+  const failed={...pass.cases[0],behavior:"failed",reason:"mismatch",mismatches:["stdout"]};
+  const failure={...pass,behavior:"failed",cases:[failed,pass.cases[1]]};
+  const trial=async({head,base,env})=>{
+    assert.equal(head,f.head);
+    assert.equal(head,base);
+    assert.deepEqual(env,{PATH:process.env.PATH});
+    assert.equal(read().stage,"running");
+    assert.equal((await inbox()).command,undefined);
+    await assert.rejects(check(assert.fail),{code:"EEXIST"});
+    return {code:1,report:failure};
+  };
+  assert.equal((await check(async()=>({code:0,report:pass}))).behavior,"passed");
+  assert.equal((await next()).command,"passed");
+  assert.equal((await check(trial)).failed,1);
+  const saved=read();
+  assert.equal(statSync(file).mode&0o777,0o600);
+  rmSync(spec); // Agents need no access to the private examples.
+  const result=await inbox();
+  assert.equal(result.command.behavior,"failed");
+  assert.equal(result.behavior,"unverified");
+  assert.equal(result.verifiedPatch,false);
+  assert(!JSON.stringify(result).includes("PRIVATE"));
+  const action=(await next()).actions[0];
+  assert.equal(action.source,"command");
+  assert.equal(action.caseId,"unique");
+  assert.match(action.suggestion,/stdout/);
+  const mixed={...failure,behavior:"unverified",cases:[failed,{...pass.cases[1],behavior:"unverified",reason:"incomplete",completed:1}]};
+  write(file,{...saved,behavior:"unverified",code:2,report:mixed});
+  assert.equal((await inbox()).command.behavior,"unverified");
+  assert.deepEqual((await next()).actions.filter(a=>a.source==="command").map(a=>a.reason),["mismatch","incomplete"]);
+  const altered=c=>({...failure,cases:[{...failed,...c},pass.cases[1]]});
+  for (const change of [{repository:"sample/other"},{id:10},{head:"b".repeat(40)},{kind:"selection"},
+    {behavior:"passed"},{code:0},{briefAt:"2001-01-01T00:00:00Z"},{generatedAt:"2100-01-01T00:00:00Z"},
+    {approvalSha256:"f".repeat(64)},{report:JSON.parse(data)},{report:altered({id:"PRIVATE"})},
+    {report:altered({completed:1})},{report:altered({mismatches:[]})},{report:altered({mismatches:["stderr","stderr"]})},
+    {report:altered({reason:"match"})},{report:altered({extra:"PRIVATE"})},{report:{...failure,cases:[failed]}},
+    {report:{...failure,snapshotId:"b".repeat(64)}},{report:{...failure,inputs:["PRIVATE.js"]}}]){
+    write(file,{...saved,...change});
+    const rejected=await inbox();
+    assert.equal(rejected.command,undefined);
+    assert(rejected.warnings.includes("command-unavailable"));
+    assert.equal(rejected.autopilot.findings,1);
+    assert(!JSON.stringify(rejected).includes("PRIVATE"));
+  }
+  write(file,saved);
+  const pull={number:3,id:91,repositoryId:9,draft:false,target:"f".repeat(40),newBlockers:0};
+  const base="c".repeat(40);
+  f.save({...f.data,pull,base,comparison:"no-new-findings",newFindings:0});
+  assert.equal((await inbox()).command,undefined);
+  write(file,{...saved,pull,base});
+  assert.equal((await inbox()).command.behavior,"failed");
+  write(file,{...saved,pull:{...pull,target:"a".repeat(40)},base});
+  assert.equal((await inbox()).command,undefined);
+  f.save();
+  write(file,saved);
+  writeFileSync(plan,Buffer.concat([data,Buffer.from(" ")]));
+  assert.equal((await inbox()).command,undefined);
+  writeFileSync(plan,data);
+  write(spec,{});
+  let calls=0;
+  const unexpected=()=>{calls++;throw Error("unexpected execution");};
+  for (const key of ["--selection","--contract","--plan","--rust-report"])
+    await assert.rejects(check(unexpected,[...args,key,spec]));
+  assert.equal((await check(async()=>({code:0,report:failure}))).stage,"evidence");
+  writeFileSync(join(f.root,"price.js"),"// changed");
+  f.git("add","price.js");
+  f.git("-c","user.name=Tests","-c","user.email=test@example.invalid","-c","commit.gpgSign=false","commit","-qm","change");
+  const moved=f.git("rev-parse","HEAD");
+  assert.equal((await check(async()=>{pin(moved);return {code:0,report:pass};})).stage,"evidence");
+  assert.equal(read().head,null);
+  assert.equal((await check(unexpected)).stage,"approval-required");
+  assert.equal(calls,0);
+  f.save({...f.data,head:moved});
+  const refresh=await next();
+  assert.equal(refresh.command,undefined);
+  assert(refresh.warnings.includes("command-approval-required"));
+  assert.match(refresh.actions[0].suggestion,/new command plan/);
+});

@@ -1,6 +1,7 @@
 // Validation shared between the operator job and read-only agent inbox.
 import {isDeepStrictEqual} from "node:util";
 import {z} from "zod";
+import {checkedCommand,commandPlan,commandSummary} from "./command.js";
 import {checkRust,rustSummary,summarizeRust,type RustReport} from "./rust.js";
 import {commitId} from "./bisect.js";
 import {projectName,pull,readExternal,type Brief} from "./inbox.js";
@@ -28,6 +29,7 @@ const receipt=scope.extend({
   kind:z.literal("selection"),changedTests:changed,
   replayOriginal:z.literal(true).optional(),compareCases:z.literal(true).optional(),
 });
+const commandReceipt=scope.extend({kind:z.literal("command")});
 const rustReceipt=scope.extend({kind:z.literal("rust")});
 export const scheduledSelection=z.strictObject({
   changedTests:changed,behavior,results:selectedSummary,
@@ -70,6 +72,18 @@ function checkScope(r:z.infer<typeof scope>,b:Brief,digest:string) {
       r.approvalSha256!==digest ||
       times.some((t,i)=>now-t>7200000 || now-t< -60000 || (i>0 && times[i-1]! > t)))
     throw Error("Mismatched or stale scheduled evidence");
+}
+
+// The inbox has the approved CLI plan, never the private example file or socket.
+export function readScheduledCommand(root:string,b:Brief,file:string,approval:string,digest:string,id:number) {
+  const plan=commandPlan(readExternal(root,approval,digest,65536,"pretty"));
+  if (plan.headCommit!==b.head) return undefined;
+  const r=commandReceipt.parse(readExternal(root,file,undefined,65536,true));
+  checkScope(r,b,digest);
+  const run=checkedCommand(r.report,r.code,plan);
+  if (r.id!==id || run.behavior!==r.behavior) throw Error("Mismatched command job");
+  return commandSummary.parse({headCommit:run.headCommit,snapshotId:run.snapshotId,approvalSha256:digest,
+    reviewedAt:r.reviewedAt,generatedAt:r.generatedAt,cases:run.cases,behavior:run.behavior,verifiedPatch:false});
 }
 
 // The caller has already reconstructed the approved Rust plan from local Git.

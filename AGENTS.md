@@ -10,6 +10,10 @@ MIT OR Apache-2.0. Reviewers, work tracker, supported platform matrix and privac
 ## Repository map and invariants
 
 - `crates/alchemi-core` owns the report types, fingerprinting and configuration.
+- [ADR 0120](docs/decisions/0120-scheduled-commands.md) covers Autopilot
+  command tests. Run the 0067 suites plus `make check-command-tests`.
+  Only the worker gets the example file and socket. Bind every agent
+  result to the original plan, scan, repository and PR where applicable.
 - [ADR 0119](docs/decisions/0119-command-tests.md) covers committed Node
   commands. Run the 0048 suites and `make check-command-tests` with the Node
   image and local socket. Keep answers on the host and require two matching
