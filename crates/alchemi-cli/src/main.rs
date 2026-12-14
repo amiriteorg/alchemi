@@ -56,6 +56,9 @@ enum Command {
         #[arg(long)]
         dry_run: bool,
     },
+    /// Track, list or release an independently reproduced flaky native test.
+    #[command(subcommand)]
+    Quarantine(audit::change::quarantine::Command),
     /// Reproduce a failed or incomplete committed CI check and classify its evidence.
     Triage(audit::change::triage::Args),
     /// Locate the first reproducible regression in local Git history.
@@ -135,6 +138,7 @@ fn run() -> Result<ExitCode> {
             init::run(&path, dry_run)?;
             Ok(ExitCode::SUCCESS)
         }
+        Command::Quarantine(cmd) => audit::change::quarantine::run(cmd),
         Command::Triage(args) => audit::change::triage::run(args),
         Command::Bisect(args) => audit::change::bisect::run(args),
         Command::Ci(args) => audit::change::ci::run(args),

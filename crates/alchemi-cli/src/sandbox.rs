@@ -50,6 +50,7 @@ pub enum Backend {
 }
 
 pub struct Runner {
+    pub capture_failure_ids: bool,
     pub scope: &'static str,
     pub identity: String,
     pub image: String,
@@ -176,6 +177,7 @@ impl Runner {
             _ => fingerprint(["sandbox/v1", scope, &image]),
         };
         Ok(Self {
+            capture_failure_ids: false,
             image,
             scope,
             identity,

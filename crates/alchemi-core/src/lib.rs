@@ -9,6 +9,7 @@ pub mod dependency;
 pub mod explore;
 pub mod invariant;
 pub mod journey;
+pub mod quarantine;
 pub mod repair;
 pub mod report;
 pub mod review;

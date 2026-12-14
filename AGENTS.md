@@ -53,6 +53,11 @@ MIT OR Apache-2.0. Reviewers, work tracker, supported platform matrix and privac
   Run `cargo test --locked -p alchemi-cli --test swift_build`, `make check-macos-vm` with
   the trusted test binary and `make check-swift-build` on a provisioned Mac. Keep project
   builds in the disposable VM. Never send compiler prose or declaration names to the host.
+- [ADR 0059](docs/decisions/0059-flaky-test-quarantine.md) covers native test
+  tracking. Run `make check-quarantine check-node-tests check-python check-review`
+  and `make check-triage check-bisect check-ci check-github-review check-mcp`.
+  Preserve the raw gate and require independent rechecks for an exclusion.
+  Keep operator records outside all candidate snapshots.
 - [ADR 0058](docs/decisions/0058-ci-triage.md) covers local CI triage.
   Run `make check-triage check-bisect check-review check-ci check-github-review check-mcp`.
   Verify the trusted artifact digest and both snapshots before execution.

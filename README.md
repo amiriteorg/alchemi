@@ -262,6 +262,47 @@ before running against an artifact from another system. Both Git commits
 must be available locally. [ADR 0058](docs/decisions/0058-ci-triage.md)
 describes the controls and their limits.
 
+### Track a flaky native test
+
+Use a trusted base revision, a contract with `nodeTests` or `pythonTests`,
+and a dedicated operator directory **outside** the checkout. The command
+runs the complete suite six times in isolated guests. It creates a local
+tracking note only if the same single test fails at least three times and
+the suite passes at least once. Skips and collection changes prevent admission.
+
+```sh
+# Use a persistent directory on the trusted CI host.
+store="$HOME/.local/state/alchemi/my-project"
+mkdir -p "$store"
+alchemi quarantine add . --head origin/main --store "$store" \
+  --spec "$SPEC" --sandbox-image "$ALCHEMI_SANDBOX_IMAGE" \
+  --docker-socket "$ALCHEMI_DOCKER_SOCKET"
+alchemi quarantine list . --store "$store"
+```
+
+An addition exits **0** with the note ID, **1** for a sample that did not
+qualify, or **2** for missing evidence or invalid input. Use the appropriate
+Python image for unittest or pytest. Keep the store under operator control.
+Use a separate directory for each project.
+
+```sh
+alchemi ci . --base origin/main --merge-base --output "$OUTPUT" \
+  --quarantine "$store" --spec "$SPEC" \
+  --sandbox-image "$ALCHEMI_SANDBOX_IMAGE" --docker-socket "$ALCHEMI_DOCKER_SOCKET"
+
+# Use the ID from the tracking note to end the exception.
+alchemi quarantine release . --store "$store" --id "$NOTE_ID"
+```
+
+All tests keep running. With the opt-in flag, a matching failure triggers
+two fresh suite runs. At least one must pass, the other may fail only on
+the same test, and no other finding or failed check may remain. The
+raw review stays blocked. The separate `quarantine.json` explains any
+difference between `rawExit` and `gateExit`. Release retains the history.
+The default CI command, nightly runs and GitHub Action keep their usual
+gates. See [ADR 0059](docs/decisions/0059-flaky-test-quarantine.md) for
+the admission rules, scope and risks.
+
 ## Try it
 
 With Rust installed through rustup, a C compiler, and Git available, run from a clone of this repository.
@@ -3002,6 +3043,7 @@ make check-challenge    # requires Node and browser images, the socket and locke
 make check-strengthen   # requires Node, Python and pytest images, the socket and locked MCP dependencies
 make check-http-compare # requires Node, Python and browser images, the socket and locked MCP dependencies
 make check-compare      # requires Node and Python images, the socket and locked MCP dependencies
+make check-quarantine   # requires Node, Python and pytest images and the local socket
 make check-triage       # requires Node and Python images, socket and locked MCP dependencies
 make check-bisect       # requires Node, Python, pytest and browser images, socket and locked MCP dependencies
 make check-review       # requires Node, Python, pytest and browser images, socket and locked MCP dependencies
