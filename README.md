@@ -2205,6 +2205,54 @@ With both [inbox](#bring-autopilot-into-an-agent-session) and
 brief commit without private paths or access to a Docker socket.
 See [input review](docs/decisions/0131-test-input-review.md) for limits.
 
+### Would these tests catch a wrong answer?
+
+Suppose free shipping starts at 50. A test at 51 passes even if the
+implementation accidentally excludes 50. Put the exact boundary in an
+independent [Python contract](#check-python-projects) and challenge the passing
+test selection against it.
+
+```json
+{
+  "version": 1,
+  "runtime": "python",
+  "requirements": [{
+    "id": "SHIPPING",
+    "title": "Include the threshold",
+    "cases": [{"module": "price.py", "export": "free", "args": [50], "expect": true}]
+  }]
+}
+```
+
+Use a passing Docker `run-tests --diagnose` report for the same commit.
+Keep both files outside the checkout and pin the exact bytes you reviewed.
+Use the same immutable Python image as the report.
+
+```sh
+alchemi test-challenge /path/to/shop --head "$HEAD_SHA" \
+  --report "$APPROVED_REPORT" --report-sha256 "$REPORT_SHA256" \
+  --spec "$CONTRACT" --spec-sha256 "$CONTRACT_SHA256" \
+  --sandbox-image "$ALCHEMI_PYTHON_IMAGE" --docker-socket "$ALCHEMI_DOCKER_SOCKET" \
+  --at price.py:2 --limit 1
+```
+
+Alchemi reproduces the approval and checks each example twice before
+changing one operator in memory. Omit `--at` to sample across the contract
+modules. The default is two changes and the maximum is six. Use 1–32
+Python value examples without additional suites or performance budgets.
+
+| Trial | What to do |
+| --- | --- |
+| `gap` | The same examples returned wrong answers twice while the selected tests passed. Add an assertion for the indicated case and rerun with a fresh report. |
+| `detected` | The same wrong answers caused repeated assertion failures. Keep the tests that caught this change. |
+| `unverified` | Check whether the examples exposed a difference and whether test collection stayed stable. |
+
+The JSON uses one-based requirement and case positions after expansion.
+Exit 2 takes precedence for invalid input, a failed baseline or any
+unverified trial. Otherwise, exit 1 means at least one gap and exit 0
+means every sampled change was detected. Results apply only to the sample
+and selected files. See [selected challenges](docs/decisions/0133-selected-challenges.md).
+
 ### Check original assertions
 
 A change can make tests pass by editing what they expect. To check for

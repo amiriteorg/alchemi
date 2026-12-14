@@ -1,4 +1,5 @@
 //! Repeat an explicit selection. This cannot satisfy a full-suite or repair gate.
+pub mod challenge;
 mod diagnostics;
 mod inventory;
 mod manifest;

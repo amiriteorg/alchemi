@@ -2,6 +2,11 @@
 
 ## 0.1.0 (unreleased)
 
+- `alchemi test-challenge` checks whether a passing Python test selection
+  catches a wrong answer on an independent contract example. Each trial
+  identifies the implementation line and affected examples without
+  exposing their values.
+
 - Private agent handoffs now show repeated Python failures, locations
   and suggested checks for current and approved tests. Add
   `--compare-cases` to a `--py-suites` batch to count newly failing,
