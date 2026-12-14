@@ -223,3 +223,256 @@ fn ignores_unselected_changes_and_refuses_partial_results_on_oversize_blobs() {
     git(root, &["add", "other.json"]);
     review(root, &commit(root), &raw, &digest(&raw), false, false, 2);
 }
+
+fn impact(
+    root: &Path,
+    head: &str,
+    snapshot: &str,
+    report: &str,
+    input: &str,
+    extra: &[&str],
+) -> std::process::Output {
+    let file = tempfile::NamedTempFile::new_in(root.parent().unwrap()).unwrap();
+    fs::write(file.path(), report).unwrap();
+    let data: Value = serde_json::from_str(report).unwrap();
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_alchemi"));
+    cmd.arg("test-input-impact")
+        .arg(root)
+        .args(["--head", head, "--snapshot-id", snapshot, "--report"])
+        .arg(file.path())
+        .args([
+            "--report-sha256",
+            &digest(report),
+            "--input",
+            input,
+            "--sandbox-image",
+            data["image"].as_str().unwrap(),
+            "--docker-socket",
+            &std::env::var("ALCHEMI_DOCKER_SOCKET").unwrap_or_else(|_| "/absent".into()),
+        ]);
+    for test in extra {
+        cmd.args(["--extra-test", test]);
+    }
+    let out = cmd.output().unwrap();
+    assert_eq!(fs::read_to_string(file.path()).unwrap(), report);
+    out
+}
+
+#[test]
+fn impact_rejects_unreviewed_inputs_before_execution() {
+    let (repo, report) = setup();
+    let root = repo.path();
+    let raw = report.to_string();
+    let snapshot = report["snapshotId"].as_str().unwrap();
+    let change = |name: &str| {
+        fs::write(root.join(name), "replacement").unwrap();
+        git(root, &["add", "--", name]);
+        commit(root)
+    };
+    let head = change("helper.sh");
+    let pin = format!("helper.sh={}", digest("replacement"));
+    let bad = |head: &str, snapshot: &str, input: &str, msg: &str| {
+        let out = impact(root, head, snapshot, &raw, input, &[]);
+        assert_eq!(out.status.code(), Some(2));
+        assert!(out.stdout.is_empty());
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains(msg), "{err}");
+    };
+    bad(&head, &"0".repeat(64), &pin, "snapshot changed");
+    bad(
+        &head,
+        snapshot,
+        &format!("helper.sh={}", digest("original")),
+        "digest mismatch",
+    );
+    for path in [
+        "build.sh",
+        "nonexistent.json",
+        "../file.txt",
+        "test_example.py",
+    ] {
+        bad(
+            &head,
+            snapshot,
+            &format!("{path}={}", digest("changed")),
+            "fixture or shell",
+        );
+    }
+    bad(
+        &head,
+        snapshot,
+        &format!("other.json={}", digest("{}")),
+        "unchanged",
+    );
+    let more = change("other.json");
+    bad(&more, snapshot, &pin, "digest mismatch");
+}
+
+#[test]
+#[ignore = "uses the approved local Docker images and socket"]
+fn impact_preserves_the_candidate_suite_and_measures_one_input() {
+    use std::{io::Write, process::Stdio};
+    for (framework, image_var, pin) in [
+        ("unittest", "ALCHEMI_PYTHON_IMAGE", "helper.sh"),
+        ("pytest", "ALCHEMI_PYTEST_IMAGE", "settings.txt"),
+    ] {
+        let image = std::env::var(image_var).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        git(root, &["init", "-q"]);
+        fs::create_dir(root.join("tests")).unwrap();
+        let save = |name: &str, text: &str| fs::write(root.join(name), text).unwrap();
+        let file = "tests/test_settings.py";
+        let extra = "tests/test_added.py";
+        let script = format!(
+            "import unittest\nfrom pathlib import Path\nvalue = Path('{pin}').read_text()\n"
+        );
+        save(
+            file,
+            &format!(
+                "{script}class TestSettings(unittest.TestCase):\n    def test_base(self): self.assertEqual(value,'old')\n"
+            ),
+        );
+        save(pin, "old");
+        git(root, &["add", "."]);
+        let base = commit(root);
+        let plan = |id: &str| {
+            let out = Command::new(env!("CARGO_BIN_EXE_alchemi"))
+                .arg("test-plan")
+                .arg(root)
+                .args(["--head", id, "--focus", file])
+                .output()
+                .unwrap();
+            serde_json::from_slice::<Value>(&out.stdout).unwrap()["snapshotId"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        };
+        let mut manifest = json!({"version":1,"pythonPaths":["tests"],"fixtures":{}});
+        manifest[if pin.ends_with(".sh") {
+            "shellSources"
+        } else {
+            "fixtures"
+        }][pin] = json!(digest("old"));
+        let mut child = Command::new(env!("CARGO_BIN_EXE_alchemi"))
+            .arg("run-tests")
+            .arg(root)
+            .args([
+                "--head",
+                &base,
+                "--snapshot-id",
+                &plan(&base),
+                "--framework",
+                framework,
+                "--test",
+                file,
+                "--input-manifest",
+                "--diagnose",
+                "--diagnose-inputs",
+                "--failure-lines",
+                "--sandbox-image",
+                &image,
+                "--docker-socket",
+                &std::env::var("ALCHEMI_DOCKER_SOCKET").unwrap(),
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(manifest.to_string().as_bytes())
+            .unwrap();
+        let result = child.wait_with_output().unwrap();
+        assert!(result.status.success());
+        let approved = String::from_utf8(result.stdout).unwrap();
+        // Candidate tests trade one failure for another. Both arms must use these assertions.
+        save(
+            file,
+            &format!(
+                "{script}class TestSettings(unittest.TestCase):\n    def test_before(self): self.assertEqual(value,'old')\n    def test_after(self): self.assertEqual(value,'new')\n"
+            ),
+        );
+        save(
+            extra,
+            &format!(
+                "{script}class TestNew(unittest.TestCase):\n    def test_added(self): self.assertEqual(value,'new')\n"
+            ),
+        );
+        save(pin, "new");
+        git(root, &["add", "."]);
+        let head = commit(root);
+        save(pin, "DO NOT USE DIRTY INPUT");
+        let replacement = format!("{pin}={}", digest("new"));
+        let compare = |revision: &str, raw: &str| {
+            impact(root, revision, &plan(revision), raw, &replacement, &[extra])
+        };
+        let out = compare(&head, &approved);
+        assert_eq!(
+            out.status.code(),
+            Some(1),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let text = String::from_utf8(out.stdout).unwrap();
+        for secret in [
+            pin,
+            file,
+            extra,
+            "test_before",
+            "test_after",
+            "DO NOT USE",
+            &digest("new"),
+        ] {
+            assert!(!text.contains(secret), "{text}");
+        }
+        let doc: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(doc["files"][0]["scope"], "approved");
+        assert_eq!(
+            doc["files"][0]["caseChange"],
+            json!({"nowPassing":1,"nowFailing":1,"stillFailing":0})
+        );
+        assert_eq!(doc["files"][1]["scope"], "additional");
+        assert_eq!(doc["files"][1]["caseChange"]["nowPassing"], 1);
+        assert_eq!(doc["files"][1]["after"]["failed"], 0);
+        assert_eq!(doc["files"][1]["after"]["executed"], 1);
+        assert_eq!(doc["behavior"], "unverified");
+        assert_eq!(doc["verifiedPatch"], false);
+        assert_eq!(doc["baseCommit"], base);
+        assert_eq!(doc["headCommit"], head);
+        assert_ne!(doc["beforeSelectionId"], doc["afterSelectionId"]);
+        let mut altered: Value = serde_json::from_str(&approved).unwrap();
+        altered["selectionId"] = json!("a".repeat(64));
+        let out = compare(&head, &altered.to_string());
+        assert_eq!(out.status.code(), Some(2));
+        assert!(out.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&out.stderr).contains("did not reproduce"));
+        save(
+            extra,
+            &format!(
+                "{script}class TestNew(unittest.TestCase):\n    @unittest.skipIf(value=='old','private')\n    def test_added(self): pass\n"
+            ),
+        );
+        git(root, &["add", extra]);
+        let out = compare(&commit(root), &approved);
+        assert_eq!(out.status.code(), Some(2));
+        let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert!(doc["files"][1]["caseChange"].is_null());
+        assert_eq!(doc["files"][0]["caseChange"]["nowFailing"], 1);
+        assert_eq!(doc["status"], "unverified");
+        save(
+            extra,
+            &format!(
+                "{script}class TestNew(unittest.TestCase):\n    @unittest.skip('private')\n    def test_added(self): pass\n"
+            ),
+        );
+        git(root, &["add", extra]);
+        let out = compare(&commit(root), &approved);
+        assert_eq!(out.status.code(), Some(2));
+        let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(doc["files"][1]["before"]["executed"], 0);
+        assert!(doc["files"][1]["caseChange"].is_null());
+    }
+}

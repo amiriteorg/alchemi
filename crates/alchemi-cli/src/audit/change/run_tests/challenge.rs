@@ -1,8 +1,8 @@
 //! Challenge a pinned, independently replayed selection with one in-memory change at a time.
 pub mod regression;
 use super::{
-    Backend, Manifest, Runner, SelectedRuns, Status, evaluate, execute, fingerprint, inspect,
-    python, review, trace,
+    Backend, Manifest, Runner, SelectedRuns, Status, evaluate, execute, fingerprint, python,
+    review, trace,
 };
 use crate::audit::{Files, challenge, change::trial, edits, spec};
 use alchemi_core::{audit::Runtime, review::FailureKind};
@@ -60,58 +60,15 @@ impl Args {
     }
 
     fn selection(&self, report: &Value, input: &Files) -> Result<(super::Args, Option<Manifest>)> {
-        let (fixture, manifest) = review::scope(report)?;
-        let snapshot_id = inspect::identity(input);
-        ensure!(
-            report["headCommit"] == self.head
-                && report["snapshotId"] == snapshot_id
-                && report["status"] == "passed"
-                && report["image"] == self.sandbox_image,
-            "expected a passing approval for this commit, snapshot and image"
-        );
-        let min_tests: u32 = serde_json::from_value(report["minTests"].clone())?;
-        let framework: String = serde_json::from_value(report["framework"].clone())?;
-        let flag = |name: &str| {
-            report.get(name).map_or(Ok(false), |v| {
-                v.as_bool().context("invalid diagnostic flag")
-            })
-        };
-        let pytest_asyncio = flag("pytestAsyncio")?;
-        ensure!(
-            (1..=1_000_000).contains(&min_tests) && (!pytest_asyncio || framework == "pytest"),
-            "invalid approved test options"
-        );
-        let test = report["tests"]
-            .as_array()
-            .context("missing tests")?
-            .iter()
-            .map(|t| serde_json::from_value(t["test"].clone()))
-            .collect::<Result<_, _>>()?;
-        Ok((
-            super::Args {
-                path: self.path.clone(),
-                head: Some(self.head.clone()),
-                snapshot_id,
-                test,
-                framework,
-                pytest_asyncio,
-                python_root: serde_json::from_value(report["pythonRoot"].clone())?,
-                fixture,
-                input_manifest: manifest.is_some(),
-                probe_fixture: vec![],
-                diagnose: true,
-                diagnose_inputs: flag("diagnoseInputs")?,
-                failure_lines: flag("failureLines")?,
-                replay_from: None,
-                compare_cases: false,
-                replay_snapshot_id: None,
-                min_tests,
-                sandbox_image: self.sandbox_image.clone(),
-                docker_socket: self.docker_socket.clone(),
-                sandbox_backend: Backend::Docker,
-            },
-            manifest,
-        ))
+        review::selection(
+            report,
+            input,
+            &self.path,
+            &self.head,
+            &self.sandbox_image,
+            &self.docker_socket,
+            true,
+        )
     }
 }
 

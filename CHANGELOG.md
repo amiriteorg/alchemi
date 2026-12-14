@@ -2,6 +2,10 @@
 
 ## 0.1.0 (unreleased)
 
+- `alchemi test-input-impact` compares current Python tests with two
+  reviewed versions of a single fixture or shell helper. It keeps
+  existing approvals intact and reports which failures changed.
+
 - `alchemi test-strengthen` proves a regression test for one missed
   Python mutation. JSON describes the controls. Only `--format patch`
   reveals the test and its inputs. MCP reports the operator option.

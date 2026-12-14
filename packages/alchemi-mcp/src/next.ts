@@ -142,7 +142,7 @@ export function prioritize(r:Inbox, selection:Selection|undefined, focus:z.infer
   const inputs=!stale && r.selectionDrift;
   if (inputs) add(Rank.Refresh,{source:"selected",priority:"investigate",reason:"selection-inputs",
     suggestion:`${inputs.changed} of ${inputs.total} approved Python inputs differ. Review the changed files privately before replacing pins.`,
-    verify:"Check alchemi_test_inputs and repeat the approved suite in isolated guests. A pin difference alone does not explain a failure."});
+    verify:"Check alchemi_test_inputs. For a single changed fixture or shell helper, ask the operator to compare both versions with test-input-impact before approving a replacement."});
   // Leave tests-unavailable visible even when the workspace action already covers the rerun.
   if (warnings.some(w=>w!=="working-changes" && w!=="workspace-inputs-changed" &&
       !(inputs && w==="selected-unavailable") && !(drift && w==="tests-unavailable"))) add(Rank.Refresh,{
