@@ -53,6 +53,9 @@ MIT OR Apache-2.0. Reviewers, work tracker, supported platform matrix and privac
   Run `cargo test --locked -p alchemi-cli --test swift_build`, `make check-macos-vm` with
   the trusted test binary and `make check-swift-build` on a provisioned Mac. Keep project
   builds in the disposable VM. Never send compiler prose or declaration names to the host.
+- [ADR 0112](docs/decisions/0112-large-cargo-builds.md) covers the optional
+  large Cargo guest. Run the 0110 suites. Require explicit selection and a
+  matching snapshot. Preserve standard resources and snapshot IDs.
 - [ADR 0111](docs/decisions/0111-rust-fixtures.md) covers Cargo data
   inputs. Run the 0110 suites. Keep pins operator-supplied, verify exact
   Git bytes, and never extend standalone mode with additional inputs.

@@ -1175,6 +1175,28 @@ snapshot. Review a repeated failure against those same inputs. A build
 or runner problem requires investigation before drawing a conclusion
 about project behavior. See [ADR 0110](docs/decisions/0110-rust-tests.md).
 
+#### Larger Cargo builds
+
+If a cold build exhausts the standard guest, check the worker has enough
+free memory. Add `--large-build` to **both** Cargo commands above.
+Review the new plan and pass its `--snapshot` on execution. Alchemi
+rejects pins from the other profile. Only large plans and reports include
+`"buildProfile": "large"`.
+
+| Per attempt | Standard | Large |
+| --- | ---: | ---: |
+| Memory including temporary files | 2 GiB | 6 GiB |
+| Temporary build directory | 1 GiB | 3 GiB |
+| CPU quota | 2 | 4 |
+| Concurrent Cargo jobs | 2 | 3 |
+| Deadline including tests | 60 s | 240 s |
+
+Budget for two successive fresh guests. Keep concurrency within the
+worker's capacity. The larger limits apply to all code in the guest,
+including build scripts. Alchemi never increases the budget on retry.
+The same offline and test requirements apply. An unavailable build is
+inconclusive. See [ADR 0112](docs/decisions/0112-large-cargo-builds.md).
+
 #### Include data in a Cargo test
 
 If a test reads a JSON fixture or uses `include_str!` to check a

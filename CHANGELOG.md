@@ -2,6 +2,10 @@
 
 ## 0.1.0 (unreleased)
 
+- `rust-test --package` supports a fixed `--large-build` budget for
+  cold builds. Execution in this mode requires the matching snapshot ID.
+  Standard plans, limits and reports stay unchanged.
+
 - Cargo test plans and runs accept repeatable `--fixture PATH=SHA256`
   for committed JSON, CSV, TXT and TypeScript data. Standalone Rust
   checks still compile exactly one file.

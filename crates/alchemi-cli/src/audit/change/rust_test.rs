@@ -27,8 +27,16 @@ pub struct Args {
     /// Build this exact Cargo package's native tests from the root lockfile.
     #[arg(long)]
     package: Option<String>,
+    /// Allow a larger offline Cargo guest. Execution requires the plan's --snapshot.
+    #[arg(long, requires = "package", conflicts_with = "standalone")]
+    large_build: bool,
     /// Stage a reviewed text fixture from the same commit (Cargo only, repeatable).
-    #[arg(long, requires = "package", value_name = "PATH=SHA256")]
+    #[arg(
+        long,
+        requires = "package",
+        conflicts_with = "standalone",
+        value_name = "PATH=SHA256"
+    )]
     fixture: Vec<String>,
     /// Minimum number of passing tests required in each guest.
     #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u32).range(1..=10000))]
@@ -148,12 +156,20 @@ fn sources_at(args: &Args, pins: &BTreeMap<String, String>) -> Result<Files> {
 
 pub fn run(args: Args) -> Result<ExitCode> {
     alchemi_sandbox::validate_image(&args.sandbox_image)?;
+    ensure!(
+        !args.large_build || args.plan || args.snapshot.is_some(),
+        "--large-build execution requires a reviewed --snapshot"
+    );
     let fixtures = fixture_pins(&args.fixture)?;
     let files = sources_at(&args, &fixtures)?;
     let data =
         json!({"files":files,"package":args.package,"standalone":args.standalone}).to_string();
     let snapshot_id = fingerprint([
-        "rust-tests/v1",
+        if args.large_build {
+            "rust-tests/large/v1"
+        } else {
+            "rust-tests/v1"
+        },
         &args.head,
         &args.sandbox_image,
         &args.min_tests.to_string(),
@@ -168,7 +184,7 @@ pub fn run(args: Args) -> Result<ExitCode> {
         let runner = Runner::new(args.sandbox_image.clone(), socket, Backend::Docker)?;
         for _ in 0..2 {
             let attempt = runner
-                .rust_tests(&data)
+                .rust_tests(&data, args.large_build)
                 .ok()
                 .and_then(|bytes| serde_json::from_slice::<Attempt>(&bytes).ok())
                 .filter(Attempt::valid)
@@ -185,6 +201,7 @@ pub fn run(args: Args) -> Result<ExitCode> {
         package: args.package,
         standalone: args.standalone,
         min_tests: args.min_tests,
+        build_profile: args.large_build.then_some("large"),
         inputs: files.into_keys().collect(),
         fixtures,
         attempts,
