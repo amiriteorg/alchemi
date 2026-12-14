@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import { renderSummary, summarizeRender } from "./render.js";
 import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, realpathSync } from "node:fs";
 import { isAbsolute, relative, sep } from "node:path";
 import { z } from "zod";
@@ -28,7 +30,7 @@ type Brief = z.infer<typeof source>;
 
 // Only operator files outside the checkout. Read one bounded descriptor even
 // if the scheduler rotates its latest symlink during the request.
-function readExternal(root:string, file:string):unknown {
+function readExternal(root:string, file:string, expectedDigest?:string):unknown {
   if (!lstatSync(file).isFile()) throw Error("Expected a regular file");
   const path = realpathSync(file);
   const rel = relative(realpathSync(root), path);
@@ -40,6 +42,8 @@ function readExternal(root:string, file:string):unknown {
     const bytes = Buffer.alloc(info.size);
     if (readSync(fd,bytes,0,bytes.length,0)!==bytes.length || fstatSync(fd).size!==info.size)
       throw Error("Incomplete brief");
+    if (expectedDigest !== undefined && createHash("sha256").update(bytes).digest("hex") !== expectedDigest)
+      throw Error("Unexpected report digest");
     return JSON.parse(bytes.toString("utf8"));
   } finally { closeSync(fd); }
 }
@@ -108,7 +112,8 @@ function readScheduled(root:string,file:string,b:Brief) {
 export const inboxReport = z.strictObject({
   repository:projectName, reviewedCommit:sha, previousCommit:sha.nullable(), generatedAt:z.iso.datetime(),
   warnings:z.array(z.enum(["stale","clock-skew","incomplete-brief","working-changes","incomplete-review",
-    "tests-unavailable","tests-stale"])),
+    "tests-unavailable","tests-stale","render-unavailable"])),
+  rendered:renderSummary.optional(),
   scheduled:scheduled.optional(),
   autopilot:z.strictObject({
     verdict, findings:count, blockers:count, comparison:comparison.optional(),
@@ -122,7 +127,8 @@ export const inboxReport = z.strictObject({
   behavior:z.literal("unverified"), verifiedPatch:z.literal(false),
 });
 
-export function summarize(b:Brief, r:z.infer<typeof reviewReport>, tests?:{root:string,file:string}) {
+export function summarize(b:Brief, r:z.infer<typeof reviewReport>, tests?:{root:string,file:string},
+  render?:{root:string,file:string,digest:string}) {
   const warnings:string[] = [];
   const age = Date.now()-Date.parse(b.generatedAt);
   if (age>7200000) warnings.push("stale");
@@ -141,8 +147,14 @@ export function summarize(b:Brief, r:z.infer<typeof reviewReport>, tests?:{root:
       else results=c;
     } catch { warnings.push("tests-unavailable"); }
   }
+  let rendered;
+  if (render) {
+    try {
+      rendered=summarizeRender(readExternal(render.root,render.file,render.digest), b.head, render.digest);
+    } catch { warnings.push("render-unavailable"); }
+  }
   return inboxReport.parse({
-    scheduled:results,
+    scheduled:results, rendered,
     repository:b.repository, reviewedCommit:b.head, previousCommit:b.base, generatedAt:b.generatedAt,
     warnings, behavior:"unverified", verifiedPatch:false,
     // Rebuild every suggestion from fixed local text. Never relay input prose.

@@ -1807,7 +1807,8 @@ accessibility and any specified budgets. Both attempts appear in JSON.
 Exit 0 means the journeys passed, 1 means a failure reproduced and 2
 means missing or inconsistent evidence. Setup and generation errors
 can exit 2 before a report is available. See the [limits and trust
-boundaries](docs/decisions/0073-generated-pages.md).
+boundaries](docs/decisions/0073-generated-pages.md). You can also
+[share the results with your agent](#share-generated-page-results).
 
 ### Set performance limits on a browser journey
 
@@ -2763,6 +2764,33 @@ record produces `tests-unavailable`. Expired results produce `tests-stale`.
 In both cases the tool withholds the scheduled section and still returns
 the static comparison. A passing historical run leaves local edits
 unverified.
+
+#### Share generated-page results
+
+Save the JSON from [a generated-page check](#verify-a-generated-page)
+outside the checkout. Use a private file even for an open source project.
+Review the report and confirm its commit matches the Autopilot brief.
+Get the SHA-256 digest of those exact bytes with
+`shasum -a 256 /private/reports/shop.render.json`. Append both arguments
+to the MCP server configured with `--inbox` and `--inbox-repo`.
+
+```text
+--inbox-render /private/reports/shop.render.json --inbox-render-sha256 REVIEWED_64_CHARACTER_LOWERCASE_DIGEST
+```
+
+Ask the agent to read `alchemi_inbox` and start with `warnings`. For each
+`rendered.journeys` entry, inspect the viewport, both overflow measurements
+in CSS pixels, failed assertion count and suggested actions. For example,
+if only mobile overflows, check fixed widths and wrapping in the generator's
+styles. Repeat the same journeys on the proposed change.
+
+This is historical evidence for the selected commit. Static warnings stay
+visible and local changes remain unverified. The tool reads a regular file
+of at most 64 KiB on each call. If the digest or commit changes, the file
+is missing or the attempts are inconsistent or unverified, expect
+`render-unavailable` and no `rendered` section. Review each new report
+and restart the server with its new digest. The agent cannot run the
+generator or choose an input file through this tool.
 
 #### Review local changes with MCP
 

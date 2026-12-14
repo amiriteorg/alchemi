@@ -60,7 +60,7 @@ const performance = z.strictObject({
     layoutCount: counter.nullable(), blockingResources: counter.nullable(), assetBytes: counter,
   }).nullable(),
 });
-const journey = z.object({
+export const journey = z.object({
   performance: performance.optional(),
   reloadChecks: z.array(z.strictObject({
     step: count.min(1).max(16), distinctStart: status, beforeReload: status, afterReload: status, afterRestart: status.optional(),
@@ -223,7 +223,7 @@ function consistentReload(j: Journey): boolean {
   return true;
 }
 
-function consistentJourney(j: Journey, live: boolean, steps?: number): boolean {
+export function consistentJourney(j: Journey, live: boolean, steps?: number): boolean {
   if (!consistentTransition(j) || !consistentReload(j)) return false;
   const targets = j.selectors;
   const perf = j.performance;

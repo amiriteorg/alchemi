@@ -28,6 +28,7 @@ const { values } = parseArgs({
     "bisect-good": { type: "string" }, "bisect-bad": { type: "string" }, "bisect-spec": { type: "string" },
     "review-base": { type: "string" }, "review-spec": { type: "string" },
     "inbox": { type: "string" }, "inbox-repo": { type: "string" }, "inbox-tests": { type:"string" },
+    "inbox-render": { type:"string" }, "inbox-render-sha256": { type:"string" },
     "app-store-artifact": { type: "string" },
     "app-store-usage": { type: "string", multiple: true },
     "app-store-api": { type: "string", multiple: true },
@@ -110,6 +111,12 @@ if ([good, bad, bisectSpec].some(v => v !== undefined) &&
 
 const base = values["review-base"];
 const inbox = values.inbox, inboxRepo = values["inbox-repo"], inboxTests=values["inbox-tests"];
+const renderFile=values["inbox-render"], renderDigest=values["inbox-render-sha256"];
+if ((renderFile!==undefined || renderDigest!==undefined) &&
+    (!inbox || !renderFile || !isAbsolute(renderFile) || !renderDigest || !/^[a-f0-9]{64}$/.test(renderDigest))) {
+  console.error("Supply absolute --inbox-render and --inbox-render-sha256 together with --inbox and --inbox-repo.");
+  process.exit(2);
+}
 if (inboxTests!==undefined && (!inbox || !isAbsolute(inboxTests))) {
   console.error("Supply --inbox-tests as an absolute path alongside --inbox and --inbox-repo.");
   process.exit(2);
@@ -454,7 +461,7 @@ const unknownFinding = "Unknown or expired finding. Run alchemi_check_diff first
 
 if (inbox && inboxRepo) server.registerTool("alchemi_inbox", {
   description:"Read the configured Autopilot brief and compare the current working tree with its local commit. " +
-    "Check warnings first. Optional scheduled tests cover the reviewed commit only. Local changes remain unverified.",
+    "Check warnings first. Scheduled tests and generated-page results cover the reviewed commit only. Local changes remain unverified.",
   annotations, inputSchema:z.strictObject({}), outputSchema:inboxReport,
 }, async (_, {signal})=>{
   let brief;
@@ -463,7 +470,8 @@ if (inbox && inboxRepo) server.registerTool("alchemi_inbox", {
   return request({operation:"inbox",commit:brief.head},signal,(raw,code)=>{
     const report=reviewReport.parse(raw);
     if (!consistentReview(report,code,brief.head)) return failure("Inconsistent working review.");
-    return success(summarize(brief,report,inboxTests?{root,file:inboxTests}:undefined));
+    return success(summarize(brief,report,inboxTests?{root,file:inboxTests}:undefined,
+      renderFile && renderDigest ? {root,file:renderFile,digest:renderDigest} : undefined));
   });
 });
 

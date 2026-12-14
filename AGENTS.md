@@ -53,6 +53,10 @@ MIT OR Apache-2.0. Reviewers, work tracker, supported platform matrix and privac
   Run `cargo test --locked -p alchemi-cli --test swift_build`, `make check-macos-vm` with
   the trusted test binary and `make check-swift-build` on a provisioned Mac. Keep project
   builds in the disposable VM. Never send compiler prose or declaration names to the host.
+- [ADR 0074](docs/decisions/0074-render-inbox.md) covers generated-page
+  reports for agents. Run `make check-render` and the 0067 suites. Match
+  the reviewed commit and approved bytes on each call. Preserve static
+  warnings and never forward report prose or selectors.
 - [ADR 0073](docs/decisions/0073-generated-pages.md) covers generated
   page checks. Run `make check-render check-browser check-python` and
   the 0048 suites. Keep renderer inputs independent of assertions,
