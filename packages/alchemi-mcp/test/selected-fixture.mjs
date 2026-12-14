@@ -28,6 +28,7 @@ class TestMath(unittest.TestCase):
         print('PRIVATE_LOG')
         self.assertEqual(twice(2), 4, 'PRIVATE_FAILURE')
 `);
+  writeFileSync(join(root,"example.sh"),"echo PRIVATE_BODY\n");
   writeFileSync(join(root,"sample.yaml"),"count: 2\n");
   function commit(value) {
     writeFileSync(join(root,"mathlib.py"),"def twice(n): return n * "+value+"\n");

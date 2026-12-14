@@ -83,9 +83,6 @@ fn fixtures(
     if let Some(m) = manifest {
         pins.extend(m.fixtures.iter().map(|(p, h)| (p.as_str(), h.as_str())));
     }
-    if pins.is_empty() {
-        return Ok(super::Files::new());
-    }
     for (&path, &hash) in &pins {
         ensure!(
             manifest::allowed(path)
@@ -93,12 +90,30 @@ fn fixtures(
                     path.rsplit_once('.'),
                     Some((_, "txt" | "json" | "csv" | "order"))
                 ) || (manifest.is_some()
-                    && matches!(path.rsplit_once('.'), Some((_, "svg" | "yaml" | "yml")))))
+                    && matches!(
+                        path.rsplit_once('.'),
+                        Some((_, "svg" | "yaml" | "yml" | "md" | "toml" | "conf"))
+                    )))
                 && !alchemi_graph::build::metadata(path)
                 && hash.len() == 64
                 && hash.bytes().all(|c| c.is_ascii_hexdigit()),
             "invalid or repeated fixture pin"
         );
+    }
+    if let Some(m) = manifest {
+        for (path, hash) in &m.shell_sources {
+            ensure!(
+                manifest::allowed(path)
+                    && path.ends_with(".sh")
+                    && hash.len() == 64
+                    && hash.bytes().all(|c| c.is_ascii_hexdigit()),
+                "invalid shell source pin"
+            );
+            pins.insert(path, hash);
+        }
+    }
+    if pins.is_empty() {
+        return Ok(super::Files::new());
     }
     let tree = base::listing(
         root,
@@ -111,7 +126,13 @@ fn fixtures(
             let (mode, oid) = header
                 .split_once(" blob ")
                 .context("expected fixture blob")?;
-            ensure!(mode == "100644", "expected regular non-executable fixture");
+            // Only explicitly approved shell text may come from a Git executable.
+            // No executable permissions are carried into the guest.
+            let shell = manifest.is_some_and(|m| m.shell_sources.contains_key(path));
+            ensure!(
+                mode == "100644" || (shell && mode == "100755"),
+                "expected regular file with approved mode"
+            );
             blobs.push((path, oid));
         }
     }
@@ -231,7 +252,9 @@ pub fn run(args: Args) -> Result<ExitCode> {
     for (name, body) in &data_files {
         let hash = digest(body);
         binding.push_str(&format!("\0{name}\0{hash}"));
-        pins.insert(name.clone(), hash);
+        if !name.ends_with(".sh") {
+            pins.insert(name.clone(), hash);
+        }
         files.insert(name.as_str(), body.as_str());
     }
     // Older guests cannot return the digest for a scoped selection. Bind
@@ -244,6 +267,13 @@ pub fn run(args: Args) -> Result<ExitCode> {
             binding.push('\0');
             binding.push_str(name);
         }
+    }
+    let shell_sources = manifest
+        .as_ref()
+        .map(|m| &m.shell_sources)
+        .filter(|pins| !pins.is_empty());
+    if shell_sources.is_some() {
+        binding.push_str("\0shell-sources/v1");
     }
     if args.pytest_asyncio {
         binding.push_str("\0pytest-asyncio/auto/function/v1");
@@ -279,6 +309,8 @@ pub fn run(args: Args) -> Result<ExitCode> {
         pytest_asyncio: bool,
         #[serde(skip_serializing_if = "Option::is_none")]
         python_paths: Option<&'a [String]>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        shell_sources: Option<&'a BTreeMap<String, String>>,
         #[serde(skip_serializing_if = "std::ops::Not::not")]
         diagnose: bool,
         replay: bool,
@@ -291,6 +323,7 @@ pub fn run(args: Args) -> Result<ExitCode> {
             python_root: import_root,
             pytest_asyncio: args.pytest_asyncio,
             python_paths: manifest.as_ref().map(|m| m.python_paths.as_slice()),
+            shell_sources,
             diagnose: args.diagnose,
             replay: true,
         })?;
@@ -335,6 +368,7 @@ pub fn run(args: Args) -> Result<ExitCode> {
         snapshot_id: args.snapshot_id,
         selection_id,
         fixtures: pins,
+        shell_sources: shell_sources.cloned().unwrap_or_default(),
         python_paths: manifest.map(|m| m.python_paths),
         backend: match args.sandbox_backend {
             Backend::Docker => "docker",

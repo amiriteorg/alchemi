@@ -224,3 +224,122 @@ fn selected_inputs_are_explicit_and_committed() {
     m["fixtures"]["icons/1.svg"] = json!(digest("PRIVATE_dirty"));
     assert!(check(&m, 2).is_null());
 }
+
+// The executable bit on committed shell sources must never be copied.
+#[test]
+#[ignore = "uses the pinned Python image"]
+fn selected_helpers_are_pinned_text_and_only_visible_by_request() {
+    let dir = project();
+    let root = dir.path();
+    let docs = "Example text";
+    let config = "limit = 2";
+    let script = "#!/bin/sh\necho PRIVATE_body\n";
+    fs::write(root.join("README.md"), docs).unwrap();
+    fs::write(root.join("limits.toml"), config).unwrap();
+    fs::write(root.join("settings.conf"), config).unwrap();
+    fs::write(root.join("ops.sh"), script).unwrap();
+    fs::write(
+        root.join("test_price.py"),
+        r#"import unittest
+from pathlib import Path
+class Check(unittest.TestCase):
+    def test_helpers(self):
+        self.assertEqual(Path("README.md").read_text(), "Example text")
+        self.assertEqual(Path("limits.toml").read_text(), "limit = 2")
+        self.assertEqual(Path("settings.conf").read_text(), "limit = 2")
+        helper = Path("ops.sh")
+        self.assertIn("PRIVATE_body", helper.read_text())
+        self.assertEqual(helper.stat().st_mode & 0o111, 0)
+"#,
+    )
+    .unwrap();
+    commit(root);
+    git(root, &["update-index", "--chmod=+x", "ops.sh"]);
+    git(
+        root,
+        &[
+            "-c",
+            "user.name=Tests",
+            "-c",
+            "user.email=test@example.invalid",
+            "-c",
+            "commit.gpgSign=false",
+            "commit",
+            "-qm",
+            "mode",
+        ],
+    );
+    let id = plan(root);
+    let mut m = json!({"version":1,"pythonPaths":["src","test_price.py"],
+        "fixtures":{"README.md":digest(docs),"limits.toml":digest(config),"settings.conf":digest(config)}});
+    let control = run(root, &id, &m.to_string(), true, 1).0;
+    assert!(control.get("shellSources").is_none());
+    m["shellSources"] = json!({});
+    assert_eq!(control, run(root, &id, &m.to_string(), true, 1).0);
+    m["shellSources"] = json!({"ops.sh":digest(script)});
+    fs::write(root.join("ops.sh"), "PRIVATE_dirty").unwrap();
+    let report = run(root, &id, &m.to_string(), true, 0).0;
+    assert_eq!(report["tests"][0]["first"], report["tests"][0]["second"]);
+    assert_eq!(report["fixtures"], m["fixtures"]);
+    assert_eq!(report["shellSources"], m["shellSources"]);
+    assert_ne!(report["selectionId"], control["selectionId"]);
+    assert_eq!(report["snapshotId"], control["snapshotId"]);
+    assert_eq!(
+        report["tests"][0]["first"]["suiteId"],
+        control["tests"][0]["first"]["suiteId"]
+    );
+    fs::write(root.join("ops.sh"), "PRIVATE_changed").unwrap();
+    commit(root);
+    let (result, err) = run(root, &plan(root), &m.to_string(), true, 2);
+    assert!(result.is_null() && err.contains("digest mismatch"), "{err}");
+}
+
+#[test]
+fn helper_sources_reject_unsafe_paths_and_ambiguous_pins() {
+    let dir = project();
+    let root = dir.path();
+    let pin = digest("text");
+    fs::write(root.join("ok.sh"), "text").unwrap();
+    fs::write(root.join("bad.sh"), "PRIVATE_body\0").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("ok.sh", root.join("link.sh")).unwrap();
+    commit(root);
+    let id = plan(root);
+    let mut m = json!({"version":1,"pythonPaths":["src","test_price.py"],"fixtures":{}});
+    let reject = |m: &Value, part: &str| {
+        let (report, err) = run(root, &id, &m.to_string(), false, 2);
+        assert!(report.is_null() && err.contains(part), "{err}");
+    };
+    for name in ["pyproject.toml", "Cargo.toml", "ok.sh"] {
+        m["fixtures"] = json!({name:pin});
+        reject(&m, "fixture pin");
+    }
+    m["fixtures"] = json!({});
+    for name in [
+        "../ok.sh",
+        "dist/ok.sh",
+        ".git/ok.sh",
+        "ops.py",
+        "start",
+        "src",
+        "settings.env",
+    ] {
+        m["shellSources"] = json!({name:pin});
+        reject(&m, "shell source");
+    }
+    m["shellSources"] = json!({"bad.sh":digest("PRIVATE_body\0")});
+    reject(&m, "digest mismatch");
+    #[cfg(unix)]
+    {
+        m["shellSources"] = json!({"link.sh":pin});
+        reject(&m, "regular");
+    }
+    m["shellSources"] = json!({"ok.sh":pin});
+    m["fixtures"] = json!({"ok.sh":pin});
+    reject(&m, "fixture pin");
+    m["fixtures"] = json!({});
+    for n in 0..32 {
+        m["shellSources"][format!("more{n}.sh")] = json!(pin);
+    }
+    reject(&m, "limits");
+}

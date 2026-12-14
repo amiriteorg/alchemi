@@ -76,11 +76,12 @@ test("an agent can challenge and verify Python changes only against the audited 
   assert.equal(consistentChecks(audit),false);
 });
 
-test("recheck the exact selected files on a committed candidate with pinned YAML", async t=>{
+test("recheck the exact selected files on a committed candidate with pinned YAML and shell text", async t=>{
   const {root,headCommit,snapshotId,commit,connect}=setup(t);
   const image=process.env.ALCHEMI_PYTHON_IMAGE;
   const socket=process.env.ALCHEMI_DOCKER_SOCKET;
-  const manifest={version:1,pythonPaths:["mathlib.py","tests"],fixtures:{"sample.yaml":sha("count: 2\n")}};
+  const manifest={version:1,pythonPaths:["mathlib.py","tests"],fixtures:{"sample.yaml":sha("count: 2\n")},
+    shellSources:{"example.sh":sha("echo PRIVATE_BODY\n")}};
   const result=spawnSync(binary,["run-tests",root,"--framework","unittest","--diagnose","--input-manifest",
     "--head",headCommit,"--snapshot-id",snapshotId,"--test",file,"--test","tests/test_other.py","--sandbox-image",image,"--docker-socket",socket],
     {input:JSON.stringify(manifest),encoding:"utf8"});
@@ -108,6 +109,11 @@ test("recheck the exact selected files on a committed candidate with pinned YAML
   assert.equal(one.structuredContent.reportFiles,2);
   assert.equal(one.structuredContent.partial,true);
   assert.deepEqual(one.structuredContent.files.map(f=>f.change),["unchanged"]);
+  writeFileSync(join(root,"example.sh"),"echo PRIVATE_CHANGED\n");
+  const scriptChange=commit(2);
+  const mismatch=await connect(result.stdout,[...runtime,"--test-candidate",scriptChange]);
+  assert.equal((await mismatch.call(name,{...args,candidate:scriptChange})).isError,true);
+  writeFileSync(join(root,"example.sh"),"echo PRIVATE_BODY\n");
   writeFileSync(join(root,"sample.yaml"),"count: 3\n");
   const changed=commit(2);
   const stale=await connect(result.stdout,[...runtime,"--test-candidate",changed]);

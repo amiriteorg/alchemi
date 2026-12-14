@@ -304,6 +304,8 @@ pub struct SelectedRuns {
     pub snapshot_id: String,
     pub selection_id: String,
     pub fixtures: std::collections::BTreeMap<String, String>,
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub shell_sources: std::collections::BTreeMap<String, String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub python_paths: Option<Vec<String>>,
     pub backend: &'static str,
