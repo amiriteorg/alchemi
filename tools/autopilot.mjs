@@ -4,6 +4,7 @@ import {join,resolve} from "node:path";
 import {randomUUID} from "node:crypto";
 import {parseArgs} from "node:util";
 import {fileURLToPath} from "node:url";
+import {validPullScope} from "./github-pulls.mjs";
 import {organization} from "./github-org.mjs";
 
 const runName=/^scan-\d{13}-[0-9a-f-]{36}$/;
@@ -52,10 +53,11 @@ function savePins(root,name,report,previous) {
 export function settings(args) {
   const string={type:"string"};
   const v=parseArgs({args,options:{
+    "pull-repo":{...string,multiple:true,default:[]},
     org:string,user:string,repo:{...string,multiple:true,default:[]},token:{type:"boolean"},
   }}).values;
   if ((v.org===undefined)===(v.user===undefined) || !/^[a-zA-Z0-9][a-zA-Z0-9-]{0,38}$/.test(v.org??v.user) ||
-      v.repo.length>50 || v.repo.some(n=>!/^[a-zA-Z0-9_.-]{1,100}$/.test(n)||/^\.+$/.test(n))) throw Error("Invalid scope");
+      !validPullScope(v["pull-repo"],v.repo) || v.repo.length>50 || v.repo.some(n=>!/^[a-zA-Z0-9_.-]{1,100}$/.test(n)||/^\.+$/.test(n))) throw Error("Invalid scope");
   return v;
 }
 
@@ -69,11 +71,15 @@ export async function cycle(root,v,scan=organization) {
     if (v.token) env.ALCHEMI_GITHUB_TOKEN=readFileSync("/run/alchemi-token","utf8").trim();
     const args=v.org?["--org",v.org]:["--user",v.user];
     args.push(...(v.repo.length?v.repo.flatMap(n=>["--repo",n]):["--all"]),"--output",output);
+    for (const project of v["pull-repo"]??[]) args.push("--pull-repo",project);
     const previous=pointer(root,"baseline");
     if (previous) args.push("--since",join(root,previous,"pins.json"));
     const {code}=await scan(args,env);
     const report=read(join(output,"summary.json"));
     if (report.exitCode!==code || ![0,1,2].includes(code) || !report.repositories.length) throw Error("Incomplete summary");
+    if (v["pull-repo"]?.length && (!Array.isArray(report.pulls?.projects) ||
+        report.pulls.projects.length!==v["pull-repo"].length || ![0,1,2].includes(report.pulls.exitCode) ||
+        code<report.pulls.exitCode)) throw Error("Incomplete PR summary");
     point(root,"latest",name);
     savePins(root,name,report,previous);
     const keep=pointer(root,"baseline");
@@ -81,7 +87,7 @@ export async function cycle(root,v,scan=organization) {
       if (old!==keep && old!==name) rmSync(join(root,old),{recursive:true,force:true});
     }
     const result={state:["clean","attention","incomplete"][code],startedAt,finishedAt:new Date().toISOString(),
-      report:name,repositories:report.repositories.length,exitCode:code,changes:report.changes?.exitCode};
+      report:name,repositories:report.repositories.length,exitCode:code,changes:report.changes?.exitCode,pulls:report.pulls?.exitCode};
     status(root,result);
     return result;
   } catch {

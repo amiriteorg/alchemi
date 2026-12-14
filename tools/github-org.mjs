@@ -5,6 +5,7 @@ import {fileURLToPath} from "node:url";
 import {isDeepStrictEqual, parseArgs} from "node:util";
 import {inspect} from "../crates/alchemi-cli/github-snapshot.mjs";
 import {bounded} from "./forge-api.mjs";
+import {pullDigest,reviewPulls,validPullScope} from "./github-pulls.mjs";
 import {writeBrief} from "./agent-brief.mjs";
 
 class Stop extends Error {}
@@ -18,6 +19,7 @@ const codes = new Map([["no-new-findings",0],["review",1],["blocked",1],["incomp
 function options(args) {
   const string = {type:"string"}, flag = {type:"boolean"};
   const v = parseArgs({args,options:{
+    "pull-repo":{...string,multiple:true,default:[]},
     org:string, user:string, repo:{...string,multiple:true,default:[]}, all:flag, list:flag, output:string, since:string,
     contracts:string, "sandbox-image":string, "docker-socket":string,
   }}).values;
@@ -30,6 +32,8 @@ function options(args) {
   check(v.repo.every(name) && new Set(v.repo.map(n=>n.toLowerCase())).size === v.repo.length,
     "Invalid or duplicate repository name.");
   check(v.since===undefined || (!v.list && v.since.length>0), "Use --since with --repo or --all.");
+  check(!v["pull-repo"].length || (!v.list && !v.contracts && validPullScope(v["pull-repo"],v.repo)),
+    "Use --pull-repo with up to 10 distinct selected projects and static review only.");
   const flags = [v.contracts,v["sandbox-image"],v["docker-socket"]];
   if (flags.some(f=>f!==undefined)) {
     check(v.repo.length && flags.every(Boolean) && isAbsolute(v.contracts) &&
@@ -173,9 +177,9 @@ function changes(row, output, runtime, result, inventory, reports) {
   }
 }
 
-async function review(v, repo, root, get, analyze, env, pin, reports) {
+async function review(v, repo, root, get, analyze, env, pin, reports, pullHead) {
   const row = {name:repo.name, id:repo.id, verdict:"incomplete", behavior:"unverified"};
-  if (v.since) {
+  if (v.since || pullHead) {
     row.changes = {verdict:"incomplete",error:"inventory"};
     if (repo.id && pin?.id===repo.id) row.base=pin.head;
   }
@@ -191,10 +195,13 @@ async function review(v, repo, root, get, analyze, env, pin, reports) {
       runtime = {spec, image:v["sandbox-image"], socket:v["docker-socket"]};
     }
     stage = "revision";
-    const {data:commits} = await get("/repositories/"+repo.id+"/commits?per_page=1");
-    check(Array.isArray(commits) && commits.length===1 && typeof commits[0].sha==="string" &&
-      hex.test(commits[0].sha), "Missing commit.");
-    row.head = commits[0].sha;
+    if (pullHead) row.head=pullHead;
+    else {
+      const {data:commits} = await get("/repositories/"+repo.id+"/commits?per_page=1");
+      check(Array.isArray(commits) && commits.length===1 && typeof commits[0].sha==="string" &&
+        hex.test(commits[0].sha), "Missing commit.");
+      row.head = commits[0].sha;
+    }
     stage = "snapshot";
     const result = await analyze({repository,head:row.head,base:row.base,output,runtime,env});
     if (result.error) return {...row,error:result.error};
@@ -202,7 +209,7 @@ async function review(v, repo, root, get, analyze, env, pin, reports) {
     check(existsSync(output), "Missing review.");
     const inventory = evidence(output,row.head,result.code,runtime);
     reports.full=inventory;
-    if (v.since) row.changes=changes(row,output,runtime,result,inventory,reports);
+    if (row.changes) row.changes=changes(row,output,runtime,result,inventory,reports);
     return {...row,...counts(inventory,basename(output)+"/digest.md")};
   } catch {
     return {...row,error:stage};
@@ -227,6 +234,7 @@ function priorities(repositories) {
 function markdown(summary) {
   const lines = ["# Alchemi · "+(summary.org??summary.user), "",
     "Visible repositories only. Static review leaves behavior unverified.", ""];
+  if (summary.pulls) lines.push(...pullDigest(summary.pulls));
   if (summary.changes) {
     const changed = summary.repositories.filter(r=>r.changes.verdict!=="unchanged");
     lines.push("## Changes since the previous scan","",
@@ -303,6 +311,15 @@ export async function organization(args,env,request=fetch,analyze=inspect) {
       r.changes.verdict==="unchanged" ? 0 : codes.get(r.changes.verdict)));
     summary.changes={missing,exitCode};
     code = summary.exitCode = Math.max(code,exitCode);
+  }
+  if (v["pull-repo"].length) {
+    summary.pulls=await reviewPulls(root,v.owner,v["pull-repo"],known,pins,get,async(repo,dir,head,base)=>{
+      const reports={};
+      const row=await review(v,repo,dir,get,analyze,env,{id:repo.id,head:base},reports,head);
+      if (reports.delta) writeBrief(dir,v.owner,row,reports.full,reports.delta);
+      return row;
+    });
+    code=summary.exitCode=Math.max(code,summary.pulls.exitCode);
   }
   const text = markdown(summary);
   const opts = {flag:"wx",mode:0o600};

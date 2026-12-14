@@ -931,3 +931,150 @@ test("render inbox validates rotation, checkout, timestamps, counts, privacy and
   rmSync(f.output);
   rejected();
 });
+
+// The forge supplies metadata only. Git and the Rust reviewer use the local
+// fixture transport above, including the actual merge-base and head blobs.
+function pullFixture(t) {
+  const f=setup(t);
+  f.commit(1);
+  const base=f.commits.get(1);
+  f.change(1,"index.js","export const price = 3; debugger;");
+  const head=f.commits.get(1);
+  f.change(1,"another.js","export const later = true;");
+  const target=f.commits.get(1);
+  const pull={id:123,number:4,state:"open",draft:true,title:"PRIVATE",body:"PRIVATE",
+    base:{repo,ref:"main",sha:base},head:{sha:head,repo:{id:99,clone_url:"https://private.invalid"}}};
+  const trace=[];
+  const path="/repos/sample/store";
+  const request=async(url,options)=>{
+    const u=new URL(url);
+    if (!u.pathname.startsWith(path+"/")) return f.request(url,options);
+    assert.equal(u.origin,"https://api.github.com");
+    assert.equal(options.method,"GET");
+    assert.equal(options.redirect,"error");
+    assert.equal(options.headers.Authorization,"Bearer fixture-only");
+    trace.push(u.pathname);
+    if(u.pathname===path+"/pulls") {
+      assert.equal(u.searchParams.get("state"),"open");
+      return Response.json([pull]);
+    }
+    if(u.pathname===path+"/branches/main") return Response.json({name:"main",commit:{sha:target}});
+    if(u.pathname===path+"/compare/"+target+"..."+head) return Response.json({
+      url:u.origin+u.pathname,base_commit:{sha:target},merge_base_commit:{sha:base},status:"diverged",ahead_by:1,
+    });
+    throw Error("unexpected request");
+  };
+  const scan=(transport=request,analyze=f.analyze)=>organization([...org,"--repo","store","--pull-repo","STORE","--output",f.output],env,transport,analyze);
+  return {...f,base,head,target,pull,trace,request,scan};
+}
+
+test("open PRs use the current target branch, compare from the merge base and write independent briefs",async t=>{
+  const f=pullFixture(t);
+  const {code,text}=await f.scan();
+  const summary=json(join(f.output,"summary.json"));
+  assert.equal(code,1);
+  assert.equal(summary.repositories[0].head,f.target);
+  assert.equal(summary.pulls.exitCode,1);
+  const [project]=summary.pulls.projects;
+  assert.equal(project.name,"store");
+  const [pr]=project.requests;
+  assert.equal(pr.number,4);
+  assert.equal(pr.draft,true);
+  assert.equal(pr.target,f.target);
+  assert.equal(pr.head,f.head);
+  assert.equal(pr.base,f.base);
+  assert.equal(pr.changes.findings,1);
+  assert.equal(pr.behavior,"unverified");
+  assert(text.includes(pr.brief.replace(".json",".md")));
+  assert(existsSync(join(f.output,pr.changes.digest)));
+  const brief=json(join(f.output,pr.brief));
+  assert.equal(brief.head,f.head);
+  assert.equal(brief.base,f.base);
+  assert.equal(brief.verifiedPatch,false);
+  assert.equal(brief.tasks[0].scope,"new");
+  assert.equal(brief.tasks[0].rule,"alchemi.quality.debugger");
+  assert.equal(json(join(f.output,"agents/store.json")).head,f.target);
+  assert(!JSON.stringify({summary,text,brief}).includes("PRIVATE"));
+  assert.equal(f.trace.filter(s=>s.endsWith("/pulls")).length,2);
+  assert.equal(f.trace.filter(s=>s.endsWith("/branches/main")).length,2);
+});
+
+test("pull discovery never silently expands scope, accepts runtime flags or hides a missing project",async t=>{
+  const f=setup(t);
+  for(const args of [
+    ["--list","--pull-repo","store"],["--repo","other","--pull-repo","store"],
+    ["--repo","store","--pull-repo","store","--pull-repo","STORE"],
+    ["--all","--pull-repo",".."],["--repo","store","--pull-repo","store","--contracts",f.parent,
+      "--sandbox-image","sha256:"+"a".repeat(64),"--docker-socket","/no.sock"],
+  ]) await assert.rejects(organization([...org,...args,...(args.includes("--list")?[]:["--output",f.output])],env,assert.fail,assert.fail));
+  assert(!existsSync(f.output));
+  f.commit(1);
+  const result=await f.call("--all","--pull-repo","missing");
+  assert.equal(result.code,2);
+  assert.equal(json(join(f.output,"summary.json")).pulls.projects[0].error,"not-visible");
+});
+
+test("moved, closed, paginated and inconsistent PRs cannot publish a stale agent result",async t=>{
+  for(const fault of ["head","target","closed","duplicate","owner","truncated","comparison","unavailable"]) {
+    const f=pullFixture(t);
+    let lists=0,branches=0;
+    const result=await f.scan(async(url,opts)=>{
+      const r=await f.request(url,opts);
+      const path=new URL(url).pathname;
+      if(path.endsWith("/pulls")) {
+        lists++;
+        if(fault==="owner") return Response.json([{...f.pull,base:{...f.pull.base,repo:{...repo,id:44}}}]);
+        if(fault==="duplicate") return Response.json([f.pull,f.pull]);
+        if(fault==="truncated") return Response.json([f.pull],{headers:{link:'<https://private.invalid>; rel="next"'}});
+        if(fault==="unavailable") return new Response(null,{status:403});
+        if(lists===2 && fault==="closed") return Response.json([]);
+        if(lists===2 && fault==="head") return Response.json([{...f.pull,head:{sha:f.target}}]);
+      }
+      if(path.endsWith("/branches/main") && ++branches===2 && fault==="target")
+        return Response.json({name:"main",commit:{sha:f.base}});
+      if(path.includes("/compare/") && fault==="comparison")
+        return Response.json({...await r.json(),base_commit:{sha:f.base}});
+      return r;
+    });
+    const summary=json(join(f.output,"summary.json"));
+    assert.equal(result.code,2,fault);
+    assert.equal(summary.pulls.exitCode,2);
+    const p=summary.pulls.projects[0];
+    assert(p.error || p.requests[0].error);
+    assert(!p.requests.some(r=>r.brief));
+    assert(!existsSync(join(f.output,"pulls/repo-1/pr-4/agents/store.json")));
+    assert.equal(json(join(f.output,"agents/store.json")).head,f.target);
+  }
+});
+
+test("an empty pull listing is distinct from a limited or failed review",async t=>{
+  for (const scenario of ["empty","limit","broken","replaced"]) {
+    const f=pullFixture(t);
+    const request=async(url,settings)=>{
+      if (new URL(url).pathname.endsWith("/pulls")) {
+        if (scenario==="empty") return Response.json([]);
+        if (scenario==="limit") return Response.json(Array.from({length:11},(_,i)=>({...f.pull,id:i+1,number:i+1})));
+      }
+      return f.request(url,settings);
+    };
+    if (scenario==="replaced") {
+      const file=join(f.parent,"pins.json");
+      writeFileSync(file,JSON.stringify({version:1,org:"sample",selection:"named",
+        repositories:[{name:"store",id:12345,head:f.base}]}));
+      await organization([...org,"--all","--since",file,"--pull-repo","store","--output",f.output],env,request,f.analyze);
+    } else await f.scan(request,async input=>{
+      if (input.head===f.head) return {error:"download"};
+      return f.analyze(input);
+    });
+    const pulls=json(join(f.output,"summary.json")).pulls;
+    assert.equal(pulls.exitCode,scenario==="empty"?0:2,scenario);
+    const [project]=pulls.projects;
+    if (scenario==="broken") {
+      assert.equal(project.requests[0].error,"review");
+      assert(!project.requests[0].brief);
+    } else {
+      assert.deepEqual(project.requests,[]);
+      assert.equal(project.error,({limit:"limit",replaced:"repository-changed"})[scenario]);
+    }
+  }
+});

@@ -152,7 +152,8 @@ The worker builds from the local commit, scans default branches immediately
 and waits one hour after each run. It restarts with Docker unless stopped.
 It reads GitHub, runs static checks and leaves behavior unverified. It
 has no Docker socket, runs no project scripts and posts nothing to GitHub.
-For pull requests use the [Action](packages/alchemi-action/README.md).
+For open PRs, [add selected projects](#review-open-pull-requests).
+Use the [Action](packages/alchemi-action/README.md) for per-event CI.
 For isolated behavior tests use the [one-off job](#review-a-github-organization).
 
 Check `~/.local/share/alchemi/amiriteorg/status.json` and
@@ -170,6 +171,50 @@ To change scope or version, use `./tools/autopilot uninstall --org amiriteorg`
 then install from the chosen revision. Uninstall removes the worker and
 keeps reports. The worker retains 24 recent runs and the last usable
 baseline. See [ADR 0066](docs/decisions/0066-autopilot.md) for recovery.
+
+### Review open pull requests
+
+Add `--pull-repo NAME` once per project when installing Autopilot.
+This includes drafts in each hourly scan. It works with `--org` and
+`--user` and requires no workflow changes in the projects.
+
+```sh
+./tools/autopilot install --org amiriteorg \
+  --pull-repo trigon --pull-repo tetragon \
+  --pull-repo invincible-agent --pull-repo invincible-framework \
+  --pull-repo omnieproject
+```
+
+This example keeps default branch scans for all eligible projects.
+If you also use `--repo`, include every PR project in that selection.
+For private repositories add [read access to pull requests](https://docs.github.com/en/rest/pulls/pulls#list-pull-requests)
+to the existing read permissions. Review [the upgrade instructions](#install-autopilot)
+before replacing an existing worker.
+
+To try a single project first, run this from a trusted Alchemi build
+with Node 22+ and Git.
+
+```sh
+reports=$(mktemp -d)
+node tools/github-org.mjs --org amiriteorg --repo omnieproject \
+  --pull-repo omnieproject --output "$reports/scan"
+```
+
+Open `digest.md` in the scan directory. Each PR row links to the
+changes from its merge base and a separate agent brief. Use the
+`brief` path in `summary.json` under `pulls.projects[].requests[]`
+for the [MCP inbox](#bring-autopilot-into-an-agent-session). Resolve
+it relative to the scan directory and export just that JSON. Confirm
+the PR head and repository before using it. Default branch briefs
+are separate.
+
+The PR exit code is in `pulls.exitCode` and in the worker's `status.json`
+as `pulls`. Zero means no new findings or no open PRs, 1 means new
+findings, and 2 means incomplete. The overall exit includes default
+branch findings too. One run supports up to ten named PR projects and
+ten open PRs total. An over-limit project or changed PR listing gets
+an explicit error. Check these [limits and trust boundaries](docs/decisions/0079-autopilot-pulls.md)
+before relying on the scan. No PR code is executed.
 
 ### Give agents a brief
 

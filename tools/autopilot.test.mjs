@@ -109,3 +109,36 @@ test("briefs bound the queue, separate suggestions from proof and discard arbitr
   assert(!JSON.stringify(b).includes("PRIVATE"));
   assert(!markdown(b).includes("PRIVATE"));
 });
+
+test("the worker keeps PR status and default branch pins independent",async t=>{
+  const root=temp(t);
+  const scope=settings([...flags,"--pull-repo","one"]);
+  const scan=async(args,env)=>{
+    assert.deepEqual(Object.keys(env),["PATH"]);
+    assert.deepEqual(args.slice(-2),["--pull-repo","one"]);
+    const output=args[args.indexOf("--output")+1];
+    mkdirSync(output);
+    writeFileSync(join(output,"summary.json"),JSON.stringify({version:1,org:"sample",selection:"all-visible",exitCode:2,
+      repositories:[{name:"one",id:1,head:"a".repeat(40),verdict:"no-new-findings"}],
+      pulls:{projects:[{name:"one",id:1,requests:[],error:"tips-changed"}],exitCode:2}}));
+    return {code:2};
+  };
+  const result=await cycle(root,scope,scan);
+  assert.equal(result.pulls,2);
+  assert.equal(result.state,"incomplete");
+  assert.equal(JSON.parse(readFileSync(join(root,"baseline","pins.json"))).repositories[0].head,"a".repeat(40));
+  const missing=await cycle(root,scope,simulate(0));
+  assert.equal(missing.state,"failed");
+  assert.equal(readlinkSync(join(root,"latest")),result.report);
+});
+
+test("pull selection is explicit, bounded and fixed at install time",()=>{
+  for (const extra of [["--pull-repo",".."],["--repo","one","--pull-repo","two"],
+    ["--pull-repo","One","--pull-repo","one"],Array.from({length:11},(_,i)=>["--pull-repo","repo"+i]).flat()]) {
+    assert.throws(()=>settings([...flags,...extra]));
+    const proc=spawnSync("tools/autopilot",["install",...flags,...extra],{encoding:"utf8"});
+    assert.match(proc.stderr,/up to 10 distinct/);
+  }
+  assert.match(spawnSync("tools/autopilot",["run",...flags,"--pull-repo","one"],{encoding:"utf8"}).stderr,/install time/);
+  assert.deepEqual(settings(["--user","sample","--repo","one","--pull-repo","ONE"])["pull-repo"],["ONE"]);
+});

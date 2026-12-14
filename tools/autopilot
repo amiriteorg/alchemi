@@ -12,7 +12,7 @@ import tempfile
 
 LABEL = "sh.alchemi.autopilot"
 FILES = ["Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "crates", "fixtures",
-         "assets/icon.svg", "tools/analyzers/apple.py", "tools/github-org.mjs",
+         "assets/icon.svg", "tools/analyzers/apple.py", "tools/github-org.mjs", "tools/github-pulls.mjs",
          "tools/forge-api.mjs", "tools/autopilot.mjs", "tools/agent-brief.mjs",
          "tools/autopilot.Dockerfile"]
 
@@ -37,6 +37,7 @@ def arguments(argv):
     owner.add_argument("--org")
     owner.add_argument("--user")
     parser.add_argument("--repo", action="append", default=[], help="Select by name. Default is all eligible repositories.")
+    parser.add_argument("--pull-repo", action="append", default=[], help="Also review open PRs for this selected project. Repeat up to 10 times.")
     parser.add_argument("--token-file", type=Path, help="Owner-only GitHub read token file, mounted read-only.")
     a = parser.parse_args(argv)
     a.owner = (a.org or a.user or "").lower()
@@ -44,7 +45,12 @@ def arguments(argv):
     check(len(a.repo) <= 50 and len(set(n.lower() for n in a.repo)) == len(a.repo) and
           all(re.fullmatch(r"[a-zA-Z0-9_.-]{1,100}", n) and n.strip(".") for n in a.repo),
           "Choose up to 50 distinct repository names.")
-    check(a.action == "install" or not (a.repo or a.token_file), "Scope and token are set at install time.")
+    selected = {n.lower() for n in a.repo}
+    check(len(a.pull_repo) <= 10 and len(set(n.lower() for n in a.pull_repo)) == len(a.pull_repo) and
+          all(re.fullmatch(r"[a-zA-Z0-9_.-]{1,100}", n) and n.strip(".") and
+              (not selected or n.lower() in selected) for n in a.pull_repo),
+          "Choose up to 10 distinct selected projects for pull request review.")
+    check(a.action == "install" or not (a.repo or a.token_file or a.pull_repo), "Scope and token are set at install time.")
     return a
 
 
@@ -69,6 +75,8 @@ def install(a, name, data):
         flags += ["--token"]
     for project in a.repo:
         flags += ["--repo", project]
+    for project in a.pull_repo:
+        flags += ["--pull-repo", project]
     check(not output("docker", "ps", "-aq", "--filter", f"name=^/{name}$"),
           "Worker already installed. Use status or uninstall before changing the scope.")
     data.mkdir(mode=0o700, parents=True, exist_ok=True)
