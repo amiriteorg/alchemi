@@ -202,11 +202,10 @@ node tools/github-org.mjs --org amiriteorg --repo omnieproject \
 
 Open `digest.md` in the scan directory. Each PR row links to the
 changes from its merge base and a separate agent brief. Use the
-`brief` path in `summary.json` under `pulls.projects[].requests[]`
-for the [MCP inbox](#bring-autopilot-into-an-agent-session). Resolve
-it relative to the scan directory and export just that JSON. Confirm
-the PR head and repository before using it. Default branch briefs
-are separate.
+[PR reader](#read-a-specific-pr) to retrieve one review. For a private
+file transfer, copy just the file at `pulls.projects[].requests[].inbox`
+in `summary.json`, relative to the scan directory. Older readers can
+still use the original `brief` file without PR metadata.
 
 The PR exit code is in `pulls.exitCode` and in the worker's `status.json`
 as `pulls`. Zero means no new findings or no open PRs, 1 means new
@@ -252,6 +251,38 @@ up to 12 items, with blockers first, and a suggested check for each fix.
 For agents with [MCP support](#use-with-a-coding-agent), use
 [`alchemi_inbox`](#bring-autopilot-into-an-agent-session) to see the last
 scan and new findings in the local working tree together.
+
+#### Read a specific PR
+
+After an operator enables [PR scans](#review-open-pull-requests),
+run this in a trusted clone on the PR branch. Substitute the host
+and PR number.
+
+```sh
+alchemi-inbox --host YOUR_SERVER --pr 56
+```
+
+For a local export, keep just `pulls/inbox/PROJECT/pr-56.json` under
+a private directory. Use the lowercase project name. If the target
+branch is `main` and you have refreshed its tracking ref, compare
+that tip too.
+
+```sh
+target=$(git rev-parse --verify refs/remotes/origin/main)
+alchemi-inbox --directory /private/scan --pr 56 --target "$target" --json
+```
+
+Check the PR number and `head` against GitHub before acting. The
+reader compares local HEAD by default. It never contacts GitHub.
+`pull.target` records the target branch tip at scan time. `base` is the
+merge base used to identify new issues. `pull.newBlockers` counts
+blockers in those changes. Start with tasks marked `new`.
+
+Exit 2 includes a target mismatch. Exit 1 means no usable PR brief,
+including a closed PR missing from the latest scan. The reader never
+substitutes the default branch. For [MCP](#bring-autopilot-into-an-agent-session),
+point `--inbox` at that one file outside the checkout or a successful
+JSON export. Keep SSH access with the operator. See [ADR 0080](docs/decisions/0080-pr-inbox.md).
 
 ### Schedule contract tests
 
@@ -2894,6 +2925,12 @@ commit. The `working` section compares local files to that commit, including
 committed branch changes. It lists up to 12 new issues and 20 affected
 test paths. A missing local commit stops the comparison. Update the trusted
 clone before retrying. Reproduce the issue and verify any fix independently.
+
+For a [PR brief](#read-a-specific-pr), check `pull.number`, `pull.target`
+and `reviewedCommit` before using the results. `previousCommit` is the
+merge base. `autopilot` includes the PR findings and `working` shows
+changes since the reviewed PR head. Refresh after a push or target
+change. The server rejects a PR export with reader warnings.
 
 For a project with [scheduled contract tests](#schedule-contract-tests),
 append `--inbox-tests /private/reports/shop.tests.json` to the same

@@ -55,6 +55,34 @@ test("brief reader checks counts and comparison pins independently of exported c
   assert.equal(readBrief(f.root,f.file,"Sample/Shop").head,f.head);
 });
 
+test("PR briefs retain identity and merge base and never imply verified behavior",async t=>{
+  const f=setup(t);
+  const pull={number:14,id:91,repositoryId:12,draft:true,target:"f".repeat(40),newBlockers:0};
+  const base="b".repeat(40);
+  const data={...f.data,pull,base,comparison:"review",newFindings:1,
+    tasks:[{...f.data.tasks[0],scope:"new",suggestion:"PRIVATE",verify:"PRIVATE"}]};
+  f.save(data);
+  const client=await f.start();
+  const result=await call(client);
+  assert(!JSON.stringify(result).includes("PRIVATE"));
+  const report=result.structuredContent;
+  assert.deepEqual(report.pull,pull);
+  assert.equal(report.previousCommit,base);
+  assert.equal(report.reviewedCommit,f.head);
+  assert.equal(report.behavior,"unverified");
+  assert.equal(report.verifiedPatch,false);
+  assert.equal(report.autopilot.tasks[0].suggestion,f.data.tasks[0].suggestion);
+  for(const change of [{base:null},{base:f.head},{behavior:"passed"},{regressions:0},{warnings:["PRIVATE"]},{comparison:"incomplete"},
+    {newFindings:0},{pull:{...pull,target:f.head}},{pull:{...pull,number:0}},{pull:{...pull,newBlockers:1}},
+    {pull:{...pull,description:"PRIVATE"}}]) {
+    f.save({...data,...change});
+    const rejected=await call(client);
+    assert(rejected.isError && !rejected.structuredContent && !JSON.stringify(rejected).includes("PRIVATE"));
+  }
+  f.save();
+  assert.equal((await call(client)).structuredContent.pull,undefined);
+});
+
 test("inbox is operator-only, refreshes the comparison and never forwards arbitrary advice",async t=>{
   const f=setup(t);
   const off=await f.start([]);

@@ -1,5 +1,5 @@
 // Static PR discovery only. Never fetch a URL, branch or fork supplied by a PR.
-import {mkdirSync, mkdtempSync, renameSync, rmSync} from "node:fs";
+import {mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync} from "node:fs";
 import {join} from "node:path";
 import {isDeepStrictEqual} from "node:util";
 
@@ -119,7 +119,30 @@ export async function reviewPulls(root,owner,names,known,pins,get,review) {
       if (work) rmSync(work,{force:true,recursive:true});
     }
   }
+  // Only projects whose final tip check succeeded have published requests.
+  // Read one private file per PR so agents never need the owner summary.
+  for (const project of projects) {
+    const name=project.name.toLowerCase();
+    for (const row of project.requests) {
+      if (!row.brief) continue;
+      const brief=JSON.parse(readFileSync(join(root,row.brief),"utf8"));
+      const data=pullBrief(owner,project,row,brief);
+      const folder=join(dir,"inbox",name);
+      mkdirSync(folder,{recursive:true,mode:0o700});
+      writeFileSync(join(folder,"pr-"+row.number+".json"),JSON.stringify(data,null,2)+"\n",
+        {flag:"wx",mode:0o600});
+      row.inbox="pulls/inbox/"+name+"/pr-"+row.number+".json";
+    }
+  }
   return {projects,exitCode};
+}
+
+export function pullBrief(owner,project,row,brief) {
+  requireValid(brief.head===row.head && brief.base===row.base && brief.behavior==="unverified" &&
+    brief.repository===owner+"/"+project.name && brief.newFindings===row.changes.findings &&
+    brief.comparison===row.changes.verdict && brief.verifiedPatch===false);
+  return {...brief,pull:{number:row.number,id:row.id,repositoryId:project.id,target:row.target,
+    draft:row.draft,newBlockers:row.changes.blockers}};
 }
 
 export function pullDigest(pulls) {
