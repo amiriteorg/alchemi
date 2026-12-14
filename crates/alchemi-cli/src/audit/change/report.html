@@ -84,6 +84,22 @@ if(pair){
       rows.push({node,changed:a!==b});get("outcomes").append(node);
     }
   }
+  if(pair.testReplay){
+    const replay=pair.testReplay,status=replay.status,node=el("div",undefined,"row");
+    const label={passed:"Passed twice",failed:"Regressed",unverified:"Inconclusive"}[status];
+    node.append(el("code","Original tests"),el("span","passed → "+status,"muted"),el("b",label,"tag "+status));
+    rows.push({node,changed:status!=="passed"});get("outcomes").append(node);
+    const reason={failed:"The same original tests failed twice against the proposed code. Review the changed expectations.",
+      passed:"Original tests passed twice against the proposed code.",
+      unverified:"Original test replay was inconclusive. Check collection, skips and repeatability before merging."}[status];
+    get("checks").append(el("p",reason));
+    if(status!=="passed")get("reason").textContent=reason;
+    for(const file of replay.files)ids.append(el("code","Test input / "+file));
+    for(const [name,trial] of [["Control",replay.control],["Replay 1",replay.first],["Replay 2",replay.second]]){
+      ids.append(el("code",name+" / "+(trial?trial.collected+" collected · "+trial.failed+" failed · "+trial.skipped+" skipped":"unavailable")));
+      if(trial?.failureId)ids.append(el("code","Failing tests / "+trial.failureId));
+    }
+  }
   if(pair.suiteChanged)get("checks").append(el("p","Collected test identities changed. Check for lost coverage."));
   filter.hidden=!rows.some(x=>x.changed);
   get("outcomes").hidden=!rows.length;

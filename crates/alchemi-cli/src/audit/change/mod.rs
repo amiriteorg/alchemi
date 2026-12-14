@@ -1,6 +1,7 @@
 //! First-party review of two in-memory snapshots. No external review service.
 mod base;
 pub mod ci;
+mod replay;
 
 use super::{Files, Format, Project, Selection, graph, render, review, spec, validate_spec_path};
 use crate::{sandbox::Runner, sources};
@@ -388,6 +389,10 @@ fn print(r: &Report, format: Format) -> Result<()> {
                         writeln!(out, "{name}  {}", list.join(", "))?;
                     }
                 }
+                if let Some(replay) = &c.test_replay {
+                    writeln!(out, "{}", replay.summary())?;
+                    writeln!(out, "Test inputs  {}", replay.files.join(", "))?;
+                }
                 if c.suite_changed {
                     writeln!(
                         out,
@@ -514,8 +519,7 @@ fn evaluate(args: Args, nightly: bool) -> Result<(Report, u8)> {
     report.head_commit = head;
     report.target_commit = args.merge_base.then(|| target.clone());
     if let Some(p) = project {
-        let evaluate = |files: &Files| -> Result<Run> {
-            let audit = p.evaluate(files, None, vec![], vec![])?;
+        let check_inputs = || -> Result<()> {
             if report.head_commit.is_some() {
                 let loaded = spec::load(
                     &root,
@@ -532,17 +536,23 @@ fn evaluate(args: Args, nightly: bool) -> Result<(Report, u8)> {
             } else {
                 p.check_fresh(&after)?;
             }
+            Ok(())
+        };
+        let evaluate = |files: &Files| -> Result<Run> {
+            let audit = p.evaluate(files, None, vec![], vec![])?;
+            check_inputs()?;
             Ok(Run::from_audit(&audit))
         };
         let original = evaluate(&before)?;
         let current = evaluate(&after)?;
         report.baseline_id = original.snapshot_id.clone();
         report.snapshot_id = current.snapshot_id.clone();
-        report.comparison = Some(Comparison::new(
-            p.runner.as_ref().unwrap().image.clone(),
-            original,
-            current,
-        ));
+        let pair = Comparison::new(p.runner.as_ref().unwrap().image.clone(), original, current);
+        let replay = replay::run(&p, &pair, &before, &after, &report.impact.changed)?;
+        if replay.is_some() {
+            check_inputs()?;
+        }
+        report.comparison = Some(pair.with_replay(replay));
     }
     ensure!(
         base::resolve(&root, &args.base)? == target

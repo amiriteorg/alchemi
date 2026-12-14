@@ -6,7 +6,7 @@ const { createHash } = require("node:crypto");
 const { run } = require("node:test");
 const stop = () => process.exit(125);
 const deadline = setTimeout(stop, 6000);
-const { files, added } = JSON.parse(fs.readFileSync(0, "utf8"));
+const { files, added, replay } = JSON.parse(fs.readFileSync(0, "utf8"));
 for (const [file, text] of Object.entries(files)) {
   if (path.resolve(file) !== "/work/" + file) stop();
   fs.mkdirSync(path.dirname(file), { recursive:true });
@@ -15,6 +15,7 @@ for (const [file, text] of Object.entries(files)) {
 
 const digest = ids => createHash("sha256").update(JSON.stringify(["node:test", [...ids].sort()])).digest("hex");
 const names = new Set();
+const failures = new Set();
 const open = [];
 const finished = new Set();
 const entries = new Set();
@@ -68,11 +69,15 @@ async function collect() {
     names.add(id);
     if (skipped) counts.skipped++;
     else if (todo) counts.todo++;
-    else if (type === "test:fail") counts.failed++;
+    else if (type === "test:fail") {
+      counts.failed++;
+      failures.add(id);
+    }
     else counts.passed++;
   }
   if (!summary || (names.size && !finished.size)) stop();
   const reply = {id:digest(names), collected:names.size, failed:counts.failed, skipped:counts.skipped+counts.todo};
+  if (replay && failures.size) reply.failureId = digest(failures);
   if (added) {
     for (const [file, name] of added) {
       if (!names.delete(JSON.stringify([file,[name]]))) stop();

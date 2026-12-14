@@ -5,6 +5,70 @@ use crate::{
 };
 use serde::Serialize;
 
+/// One native collection. The optional digest identifies the set of failing
+/// tests without disclosing names, assertion text or values.
+#[derive(Serialize, PartialEq, Eq, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct Trial {
+    pub suite_id: String,
+    pub collected: u32,
+    pub failed: u32,
+    pub skipped: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub failure_id: Option<String>,
+}
+
+#[derive(Serialize)]
+pub struct TestReplay {
+    pub files: Vec<String>,
+    pub control: Option<Trial>,
+    pub first: Option<Trial>,
+    pub second: Option<Trial>,
+    pub status: Status,
+}
+
+impl TestReplay {
+    pub fn summary(&self) -> &'static str {
+        match self.status {
+            Status::Passed => "Original tests passed twice against the proposed code.",
+            Status::Failed => {
+                "The same original tests failed twice against the proposed code. Review the changed expectations."
+            }
+            Status::Unverified => {
+                "Original test replay was inconclusive. Check collection, skips and repeatability before merging."
+            }
+        }
+    }
+
+    pub fn classify(&self, original: &str) -> Status {
+        let (Some(control), Some(first), Some(second)) = (&self.control, &self.first, &self.second)
+        else {
+            return Status::Unverified;
+        };
+        if self.files.is_empty()
+            || control.suite_id != original
+            || control.collected == 0
+            || control.failed != 0
+            || control.failure_id.is_some()
+            || control.skipped != 0
+            || first.suite_id != original
+            || first.collected != control.collected
+            || first.skipped != 0
+            || first.failed > first.collected
+            || first != second
+        {
+            return Status::Unverified;
+        }
+        match (first.failed, &first.failure_id) {
+            (0, None) => Status::Passed,
+            (1.., Some(id)) if (id == original) == (first.failed == first.collected) => {
+                Status::Failed
+            }
+            _ => Status::Unverified,
+        }
+    }
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Comparison {
@@ -15,6 +79,8 @@ pub struct Comparison {
     pub fixed: Vec<String>,
     pub removed_checks: Vec<String>,
     pub suite_changed: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub test_replay: Option<TestReplay>,
 }
 
 impl Comparison {
@@ -43,13 +109,26 @@ impl Comparison {
             fixed,
             removed_checks,
             suite_changed,
+            test_replay: None,
         }
+    }
+
+    pub fn with_replay(mut self, replay: Option<TestReplay>) -> Self {
+        if replay.as_ref().is_some_and(|r| r.status == Status::Failed) {
+            self.regressions.push("original tests".into());
+        }
+        self.test_replay = replay;
+        self
     }
 
     pub fn behavior(&self) -> Status {
         if self.baseline.incomplete()
             || self.current.incomplete()
             || !self.removed_checks.is_empty()
+            || self
+                .test_replay
+                .as_ref()
+                .is_some_and(|r| r.status == Status::Unverified)
         {
             return Status::Unverified;
         }
@@ -58,7 +137,8 @@ impl Comparison {
                 .outcomes
                 .values()
                 .chain(self.current.checks.values())
-                .copied(),
+                .copied()
+                .chain(self.test_replay.iter().map(|r| r.status)),
         )
     }
 }
@@ -112,5 +192,69 @@ impl Report {
             "no-new-findings"
         };
         u8::from(self.verdict != "no-new-findings")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn replay_requires_the_same_failures_and_a_clean_control() {
+        let suite = "1".repeat(64);
+        let clean = Trial {
+            suite_id: suite.clone(),
+            collected: 3,
+            failed: 0,
+            skipped: 0,
+            failure_id: None,
+        };
+        let failure = Trial {
+            failed: 1,
+            failure_id: Some("2".repeat(64)),
+            ..clean.clone()
+        };
+        let mut r = TestReplay {
+            files: vec!["test.py".into()],
+            control: Some(clean.clone()),
+            first: Some(failure.clone()),
+            second: Some(failure.clone()),
+            status: Status::Unverified,
+        };
+        assert_eq!(r.classify(&suite), Status::Failed);
+        r.second = None;
+        assert_eq!(r.classify(&suite), Status::Unverified);
+        r.second = Some(Trial {
+            failure_id: Some("3".repeat(64)),
+            ..failure.clone()
+        });
+        assert_eq!(r.classify(&suite), Status::Unverified);
+        for bad in [
+            Trial {
+                skipped: 1,
+                ..clean.clone()
+            },
+            Trial {
+                collected: 2,
+                ..clean.clone()
+            },
+            Trial {
+                suite_id: "4".repeat(64),
+                ..clean.clone()
+            },
+            Trial {
+                failure_id: None,
+                ..failure.clone()
+            },
+        ] {
+            r.first = Some(bad.clone());
+            r.second = Some(bad);
+            assert_eq!(r.classify(&suite), Status::Unverified);
+        }
+        r.first = Some(clean.clone());
+        r.second = Some(clean);
+        assert_eq!(r.classify(&suite), Status::Passed);
+        r.control = Some(failure);
+        assert_eq!(r.classify(&suite), Status::Unverified);
     }
 }

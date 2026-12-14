@@ -2,6 +2,10 @@
 
 ## 0.1.0 (unreleased)
 
+- Catch regressions hidden by changed assertions in local review, CI and
+  MCP. With both native suites passing, replay recognized test edits from
+  the base against the proposed code twice. Upgrade the CLI and MCP server
+  together for the optional `comparison.testReplay` evidence.
 - Trace generated TypeScript imports and Cargo test dependencies in static
   review, CI and the index. Changes to build metadata refresh cached links.
   Static snapshot IDs can change. Rerun inspection before compiling rules.

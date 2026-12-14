@@ -49,7 +49,7 @@ def unittest_results(paths):
     skipped = {test_id(t) for t, _ in result.skipped + result.expectedFailures}
     if result.testsRun != len(names) or loader.errors or set(names) != result.passed | failed | skipped:
         raise ValueError("incomplete discovery")
-    return names, len(failed), len(skipped - failed)
+    return names, failed, len(skipped - failed)
 
 
 def pytest_results(pytest):
@@ -86,7 +86,7 @@ def pytest_results(pytest):
         raise ValueError("collection or infrastructure failure")
     if stats.incomplete or set(stats.names) != stats.finished | stats.failed | stats.skipped:
         raise ValueError("incomplete test run")
-    return stats.names, len(stats.failed), len(stats.skipped - stats.failed)
+    return stats.names, stats.failed, len(stats.skipped - stats.failed)
 
 
 request = json.load(sys.stdin)
@@ -124,7 +124,9 @@ def digest(ids):
     return hashlib.sha256(json.dumps([request["framework"], sorted(ids)]).encode()).hexdigest()
 
 
-reply = dict(id=digest(names), collected=len(names), failed=failed, skipped=skipped)
+reply = dict(id=digest(names), collected=len(names), failed=len(failed), skipped=skipped)
+if request.get("replay") and failed:
+    reply["failureId"] = digest(failed)
 if "added" in request:
     # Remove only the exact generated test IDs. A same-size replacement must change the digest.
     added = set(request["added"])
