@@ -10,6 +10,10 @@ MIT OR Apache-2.0. Reviewers, work tracker, supported platform matrix and privac
 ## Repository map and invariants
 
 - `crates/alchemi-core` owns the report types, fingerprinting and configuration.
+- [ADR 0131](docs/decisions/0131-test-input-review.md) covers static
+  test input review. Run `cargo test --locked -p alchemi-cli --test test_input_review`
+  and the 0097 suites. Keep path details opt-in and CLI-only. Do not
+  grant execution, update approvals or infer test results from a match.
 - [ADR 0130](docs/decisions/0130-batch-python-suites.md) covers opt-in
   Python suites in private batches. Run the 0100 and 0129 suites with
   the Python and Node images. Keep contract and suite verdicts separate.

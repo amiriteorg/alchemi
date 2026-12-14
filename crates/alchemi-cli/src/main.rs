@@ -55,6 +55,8 @@ enum Command {
     CliExamples(audit::change::command_test::Args),
     /// Repeat a locked Cargo package or one standalone Rust test file in Linux guests.
     RustTest(audit::change::rust_test::Args),
+    /// Compare pinned Python suite inputs at a local commit without running tests.
+    TestInputReview(audit::change::run_tests::review::Args),
     /// Run selected Python test files twice in fresh isolated guests.
     RunTests(audit::change::run_tests::Args),
     /// Score local checks against versioned fixtures.
@@ -160,6 +162,7 @@ fn run() -> Result<ExitCode> {
         Command::TestPlan(args) => audit::change::trace::plan(args),
         Command::CliExamples(args) => audit::change::command_test::run(args),
         Command::RustTest(args) => audit::change::rust_test::run(args),
+        Command::TestInputReview(args) => audit::change::run_tests::review::run(args),
         Command::RunTests(args) => audit::change::run_tests::run(args),
         Command::Init { path, dry_run } => {
             init::run(&path, dry_run)?;

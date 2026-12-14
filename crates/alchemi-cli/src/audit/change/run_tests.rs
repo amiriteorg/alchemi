@@ -4,6 +4,7 @@ mod inventory;
 mod manifest;
 mod originals;
 mod probe;
+pub mod review;
 use super::super::{execute, suite};
 use super::{base, trace};
 use crate::{
@@ -138,27 +139,14 @@ fn fixtures(
             let (mode, oid) = header
                 .split_once(" blob ")
                 .context("expected fixture blob")?;
-            // No Git permissions are carried into the guest. Directly invoked
-            // tools require a separately provisioned immutable image copy.
-            let tool = manifest.is_some_and(|m| m.image_tools.contains_key(path));
-            let shell = manifest.is_some_and(|m| m.shell_sources.contains_key(path));
             ensure!(
-                if tool {
-                    mode == "100755"
-                } else {
-                    mode == "100644" || (shell && mode == "100755")
-                },
+                valid_mode(manifest, path, mode),
                 "expected regular file with approved mode"
             );
             blobs.push((path, oid));
         }
     }
-    let limit = if manifest.is_some() {
-        2 * 1024 * 1024
-    } else {
-        256 * 1024
-    };
-    let files = base::read_blobs(root, blobs, limit)?;
+    let files = base::read_blobs(root, blobs, fixture_limit(manifest))?;
     ensure!(
         files.len() == pins.len()
             && files
@@ -166,26 +154,47 @@ fn fixtures(
                 .all(|(p, text)| !text.contains('\0') && digest(text) == pins[p.as_str()]),
         "fixture missing or digest mismatch"
     );
+    for (name, text) in &files {
+        check_script(manifest, name, text)?;
+    }
+    Ok(files)
+}
+
+fn fixture_limit(manifest: Option<&Manifest>) -> usize {
+    if manifest.is_some() {
+        2 * 1024 * 1024
+    } else {
+        256 * 1024
+    }
+}
+
+// Git permissions do not pass through to the guest. Directly invoked
+// tools require a separately provisioned immutable image copy.
+fn valid_mode(manifest: Option<&Manifest>, path: &str, mode: &str) -> bool {
+    if manifest.is_some_and(|m| m.image_tools.contains_key(path)) {
+        mode == "100755"
+    } else {
+        mode == "100644"
+            || (mode == "100755" && manifest.is_some_and(|m| m.shell_sources.contains_key(path)))
+    }
+}
+
+fn check_script(manifest: Option<&Manifest>, name: &str, text: &str) -> Result<()> {
     if let Some(m) = manifest {
-        for name in m
-            .shell_sources
-            .keys()
-            .filter(|p| manifest::packaged_hook(p))
-        {
+        if m.shell_sources.contains_key(name) && manifest::packaged_hook(name) {
             ensure!(
-                manifest::shell_header(&files[name]),
+                manifest::shell_header(text),
                 "expected a packaged shell hook"
             );
         }
-        for name in m.image_tools.keys() {
-            let text = &files[name];
+        if m.image_tools.contains_key(name) {
             ensure!(
                 text.len() <= 65536 && manifest::shell_header(text),
                 "invalid image tool script"
             );
         }
     }
-    Ok(files)
+    Ok(())
 }
 
 fn observed(
@@ -336,6 +345,32 @@ fn python<'a>(
     }
 }
 
+fn select_tests<'a>(
+    files: &BTreeMap<&str, &str>,
+    tests: &[&'a str],
+    python_root: Option<&str>,
+) -> Result<BTreeSet<&'a str>> {
+    let selected: BTreeSet<_> = tests.iter().copied().collect();
+    ensure!(
+        (1..=64).contains(&selected.len())
+            && selected.len() == tests.len()
+            && selected
+                .iter()
+                .all(|test| sources::valid_relative_path(test)
+                    && files.contains_key(test)
+                    && alchemi_graph::trace::candidate(test)),
+        "expected 1 to 64 distinct visible Python test files"
+    );
+    if let Some(dir) = python_root {
+        let prefix = format!("{dir}/");
+        ensure!(
+            sources::valid_relative_path(dir) && files.keys().any(|name| name.starts_with(&prefix)),
+            "expected a relative directory containing Python sources"
+        );
+    }
+    Ok(selected)
+}
+
 fn evaluate(
     args: &Args,
     manifest: Option<&Manifest>,
@@ -346,24 +381,8 @@ fn evaluate(
 ) -> Result<probe::Evaluation> {
     let data_files = fixtures(root, head_commit.as_deref(), &args.fixture, manifest)?;
     let mut files = python(input, manifest)?;
-    let selected: BTreeSet<_> = args.test.iter().map(String::as_str).collect();
-    ensure!(
-        (1..=64).contains(&selected.len())
-            && selected.len() == args.test.len()
-            && selected
-                .iter()
-                .all(|test| sources::valid_relative_path(test)
-                    && files.contains_key(test)
-                    && alchemi_graph::trace::candidate(test)),
-        "expected 1 to 64 distinct visible Python test files"
-    );
-    if let Some(dir) = &args.python_root {
-        let prefix = format!("{dir}/");
-        ensure!(
-            sources::valid_relative_path(dir) && files.keys().any(|name| name.starts_with(&prefix)),
-            "expected a relative directory containing Python sources"
-        );
-    }
+    let tests: Vec<_> = args.test.iter().map(String::as_str).collect();
+    let selected = select_tests(&files, &tests, args.python_root.as_deref())?;
     let framework = match args.framework.as_str() {
         "unittest" => PythonTests::Unittest,
         "pytest" => PythonTests::Pytest,

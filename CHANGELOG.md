@@ -2,6 +2,10 @@
 
 ## 0.1.0 (unreleased)
 
+- `alchemi test-input-review` finds changed, missing and invalid pins
+  before rerunning a Python suite. Operators can request differing paths.
+  Agents can call `alchemi_test_inputs` for counts at the inbox commit.
+
 - Use `--py-suites` on the batch job and operator queue to run pinned
   Python tests alongside contracts. Handoffs show the separate verdict,
   repeated counts, changed inputs and original assertion results.

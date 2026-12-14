@@ -224,6 +224,31 @@ export function readSelected(root:string, report:string, digest:string) {
   return parseSelected(readExternal(root,report,digest,1024*1024,true));
 }
 
+const pinCounts = z.strictObject({matched:count,changed:count,missing:count,invalid:count});
+export const inputReview = z.strictObject({
+  version:z.literal(1), headCommit:commitId, baseCommit:commitId, reportSha256:hash,
+  fixtures:pinCounts, shellSources:pinCounts, imageTools:pinCounts,
+  matches:z.boolean(), behavior:z.literal("unverified"), verifiedPatch:z.literal(false),
+});
+
+export function checkInputReview(raw:unknown,code:number,head:string,pin:string,approved:Selected) {
+  const review=inputReview.parse(raw);
+  if (approved.backend!=="docker" || approved.fixtureProbe || approved.testReplay ||
+      review.headCommit!==head || review.baseCommit!==approved.headCommit ||
+      review.reportSha256!==pin || code!==(review.matches?0:1)) throw Error("Different review scope");
+  let total=0, differences=0;
+  for (const group of ["fixtures","shellSources","imageTools"] as const) {
+    const {matched,changed,missing,invalid}=review[group];
+    const expected=Object.keys(approved[group]??{}).length;
+    if (matched+changed+missing+invalid!==expected) throw Error("Incomplete pin review");
+    total+=expected;
+    differences+=expected-matched;
+  }
+  if (!total || review.matches!==(differences===0) || (head===approved.headCommit && differences))
+    throw Error("Inconsistent pin review");
+  return review;
+}
+
 type ReplayMode=boolean|"cases";
 
 export function replaySelected(root:string, r:Selected, head:string, snapshot:string, socket:string, originals:ReplayMode=false) {
