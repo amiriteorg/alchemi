@@ -53,6 +53,10 @@ MIT OR Apache-2.0. Reviewers, work tracker, supported platform matrix and privac
   Run `cargo test --locked -p alchemi-cli --test swift_build`, `make check-macos-vm` with
   the trusted test binary and `make check-swift-build` on a provisioned Mac. Keep project
   builds in the disposable VM. Never send compiler prose or declaration names to the host.
+- [ADR 0062](docs/decisions/0062-self-hosted-fix-delivery.md) covers GitLab
+  and Forgejo repair delivery. Run `make check-forge-fix check-forgejo-fix-live`
+  with the Node and Forgejo images and the socket, plus the 0060 and 0061 suites.
+  Preserve the isolated proof and single Git create command with a zero old ID.
 - [ADR 0061](docs/decisions/0061-self-hosted-forge-reviews.md) covers GitLab
   and Forgejo feedback. Run `make check-ci check-review check-github-review check-mcp`,
   `make check-forge-runtime` and `make check-forgejo-live` with the local rootless image.

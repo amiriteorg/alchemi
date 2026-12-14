@@ -2,6 +2,9 @@
 
 ## 0.1.0 (unreleased)
 
+- Deliver verified repairs to a new GitLab or Forgejo branch and optionally
+  open a stacked review. The separate job uses private `fix --format git-pack`
+  output. Autopilot controls now accept nested GitLab project paths.
 - Review GitLab and Forgejo changes in trusted self-hosted jobs. Preview
   offline or opt into one bot-owned comment and a commit status. JSON,
   SARIF and the full digest stay in local job storage.

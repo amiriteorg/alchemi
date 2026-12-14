@@ -57,7 +57,7 @@ enum Command {
         #[arg(long)]
         dry_run: bool,
     },
-    /// Inspect, pause or resume GitHub fix delivery in a trusted operator directory.
+    /// Inspect, pause or resume fix delivery in a trusted operator directory.
     Autopilot(autopilot::Args),
     /// Prove a repair for one failed outcome at an exact commit. No remote writes.
     Fix(audit::change::fix::Args),

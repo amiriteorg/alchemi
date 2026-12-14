@@ -1,15 +1,17 @@
 // Optional integration test. The forge, fixtures and ephemeral credentials stay on
-// container loopback. Only a synthetic Git bundle and JSON replies cross the boundary.
+// container loopback. Only synthetic Git data and forge replies cross the boundary.
 import assert from "node:assert/strict";
 import {execFileSync} from "node:child_process";
-import {mkdtempSync,rmSync,writeFileSync} from "node:fs";
+import {mkdirSync,mkdtempSync,readFileSync,rmSync,writeFileSync} from "node:fs";
 import {tmpdir} from "node:os";
-import {join} from "node:path";
+import {join,resolve} from "node:path";
 import {test} from "node:test";
+import {fix} from "./forge-fix.mjs";
 import {review} from "./forge-review.mjs";
 
 const image = process.env.ALCHEMI_FORGEJO_IMAGE;
-test("real Forgejo creates one comment, deduplicates delivery and updates on push", async t=>{
+const delivery = process.env.ALCHEMI_FORGE_FIX_LIVE==="1";
+test(delivery?"real Forgejo receives a proven Git pack and opens a stacked PR":"real Forgejo creates one comment, deduplicates delivery and updates on push", async t=>{
   assert.match(image,/^sha256:[a-f0-9]{64}$/);
   const dir = mkdtempSync(join(tmpdir(),"alchemi-forgejo-"));
   t.after(()=>rmSync(dir,{recursive:true,force:true}));
@@ -29,6 +31,7 @@ test("real Forgejo creates one comment, deduplicates delivery and updates on pus
     "  if [ \"$name\" = provisioning ]; then scopes=write:repository,write:user; fi",
     "  token=$(forgejo admin user generate-access-token --username reviewer --token-name \"$name\" --scopes \"$scopes\" --raw)",
     "  printf 'Authorization: token %s\\n' \"$token\" > /tmp/\"$name\"",
+    "  if [ \"$name\" = review ]; then printf 'user = \"reviewer:%s\"\\n' \"$token\" >/tmp/git-auth; fi",
     "done",
   ].join("\n"));
 
@@ -54,10 +57,13 @@ test("real Forgejo creates one comment, deduplicates delivery and updates on pus
   const root = join(dir,"project");
   const git = (...args)=>execFileSync("git",args,{env:{PATH:process.env.PATH}});
   git("init","-q",root);
-  async function run(pull,index) {
+  function loadHistory() {
     const bundle = join(dir,"history.bundle");
     writeFileSync(bundle,inside("git","-C","/var/lib/gitea/git/repositories/reviewer/fixture.git","bundle","create","-","--branches"));
     git("-C",root,"bundle","unbundle",bundle);
+  }
+  async function run(pull,index) {
+    loadHistory();
     return review(["--root",root,"--head",pull.head.sha,"--base",pull.base.sha,
       "--output",join(dir,"run-"+index),"--server","https://forge.invalid","--repo","reviewer/fixture",
       "--pr","1","--bot-id","1","--forge","forgejo","--publish"],
@@ -67,10 +73,54 @@ test("real Forgejo creates one comment, deduplicates delivery and updates on pus
   const content = s=>Buffer.from(s).toString("base64");
   const file = path+"/contents/price.mjs";
   const source = "feature/pricing";
-  const base = await api(file,"POST",JSON.stringify({branch:"main",content:content("export const price=1;\n"),message:"Initial"})).json();
+  if (delivery) {
+    await api(path+"/contents/test/price.test.mjs","POST",JSON.stringify({
+      branch:"main",content:content(readFileSync("fixtures/test-replay/base/test/price.test.mjs")),message:"Test suite",
+    }));
+  }
+  const price = (version,fallback)=>content(delivery?readFileSync("fixtures/test-replay/"+version+"/price.mjs"):fallback);
+  const base = await api(file,"POST",JSON.stringify({branch:"main",content:price("base","export const price=1;\n"),message:"Initial"})).json();
   const first = await api(file,"PUT",JSON.stringify({branch:"main",new_branch:source,sha:base.content.sha,
-    content:content("export const price=2;\n"),message:"Candidate"})).json();
+    content:price("change","export const price=2;\n"),message:"Candidate"})).json();
   const pr = await api(path+"/pulls","POST",JSON.stringify({head:source,base:"main",title:"Fixture"})).json();
+  if (delivery) {
+    loadHistory();
+    const state = join(dir,"state");
+    mkdirSync(state);
+    const result = await fix(["--root",root,"--head",pr.head.sha,"--base",pr.base.sha,
+      "--mode","stacked-pr","--state",state,"--server","https://forge.invalid","--repo","reviewer/fixture",
+      "--pr","1","--bot-id","1","--forge","forgejo","--finding","PRICE case 1",
+      "--spec",resolve("fixtures/bisect/contract.json"),"--sandbox-image",process.env.ALCHEMI_SANDBOX_IMAGE,
+      "--docker-socket",process.env.ALCHEMI_DOCKER_SOCKET],
+      {PATH:process.env.PATH,ALCHEMI_FIX_TOKEN:"placeholder"},(url,options)=>{
+        const prefix = "https://forge.invalid/reviewer/fixture.git/";
+        if (!url.startsWith(prefix)) return request(url,options);
+        assert.equal(options.headers.Authorization,"Basic "+Buffer.from("reviewer:placeholder").toString("base64"));
+        const post = options.method==="POST";
+        const args = ["exec","-i",container,"curl","-sS","--max-time","15","-K","/tmp/git-auth",
+          "-H","Accept: "+options.headers.Accept,"-w","\n%{http_code}\n%{content_type}"];
+        if (post) args.push("-H","Content-Type: "+options.headers["Content-Type"],"--data-binary","@-");
+        const raw = execFileSync("docker",[...args,url.replace("https://forge.invalid","http://127.0.0.1:3000")],
+          {input:options.body??"",timeout:30000});
+        const split = raw.lastIndexOf(10);
+        const status = Number(raw.subarray(split-3,split));
+        assert.equal(status,200);
+        return new Response(raw.subarray(0,split-4),{status,headers:{"Content-Type":raw.subarray(split+1).toString()}});
+      });
+    assert.equal(result.code,0);
+    const {commit,branch,url} = JSON.parse(result.body);
+    assert.equal(url,"https://forge.invalid/reviewer/fixture/pulls/2");
+    const stacked = await api(path+"/pulls/2","GET").json();
+    assert.equal(stacked.head.ref,branch);
+    assert.equal(stacked.head.sha,commit);
+    assert.equal(stacked.base.ref,source);
+    assert.equal(stacked.base.sha,pr.head.sha);
+    const rev = ref=>inside("git","-C","/var/lib/gitea/git/repositories/reviewer/fixture.git","rev-parse",ref).toString().trim();
+    assert.equal(rev(commit+"^{tree}"),rev(pr.base.sha+"^{tree}"));
+    assert.equal(rev(commit+"^"),pr.head.sha);
+    assert.deepEqual(writes,[["POST",path+"/pulls"]]);
+    return;
+  }
   assert.equal((await run(pr,1)).code,0);
   assert.equal((await run(pr,2)).code,0);
   assert.deepEqual(writes,[["POST",path+"/issues/1/comments"],["POST",path+"/statuses/"+pr.head.sha]]);

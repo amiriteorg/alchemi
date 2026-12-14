@@ -1,4 +1,4 @@
-//! Commit-pinned repair proof. Only the explicit publication format contains file bodies.
+//! Commit-pinned repair proof. Only explicit patch and publishing formats contain source.
 use super::super::{edits, repair};
 use super::{Files, Runtime, Selection, base, replay, spec};
 use anyhow::{Context, Result, ensure};
@@ -14,6 +14,7 @@ enum Format {
     Json,
     Patch,
     Publication,
+    GitPack,
 }
 
 #[derive(clap::Args)]
@@ -31,7 +32,7 @@ pub struct Args {
     patch: Option<PathBuf>,
     #[arg(long, default_value_t = 3, value_parser = clap::value_parser!(u8).range(1..=3))]
     max_attempts: u8,
-    /// JSON omits source. Patch and publication include verified source.
+    /// JSON omits source. Patch, publication and git-pack include verified source.
     #[arg(long, value_enum, default_value = "json")]
     format: Format,
     #[command(flatten)]
@@ -40,7 +41,7 @@ pub struct Args {
 
 // Rebuild the entire tree in a disposable Git database. Neither the index nor
 // objects in the reviewed checkout are writable through this command.
-fn private_git(dir: &Path, args: &[&str], input: &[u8]) -> Result<String> {
+fn private_git(dir: &Path, args: &[&str], input: &[u8]) -> Result<Vec<u8>> {
     let mut child = Command::new("git")
         .current_dir(dir)
         .env_clear()
@@ -63,13 +64,17 @@ fn private_git(dir: &Path, args: &[&str], input: &[u8]) -> Result<String> {
         output.status.success(),
         "cannot reconstruct publication tree"
     );
-    Ok(String::from_utf8(output.stdout)?.trim().to_owned())
+    Ok(output.stdout)
 }
 
-fn publication(root: &Path, head: &str, changes: &Files) -> Result<Value> {
+fn publication(root: &Path, head: &str, changes: &Files, pack_diff: Option<&str>) -> Result<Value> {
     ensure!(head.len() == 40, "publication requires SHA-1 Git objects");
     let temp = tempfile::tempdir()?;
-    let git = |args: &[&str], input: &[u8]| private_git(temp.path(), args, input);
+    let git = |args: &[&str], input: &[u8]| -> Result<String> {
+        Ok(String::from_utf8(private_git(temp.path(), args, input)?)?
+            .trim()
+            .to_owned())
+    };
     git(
         &[
             "init",
@@ -88,6 +93,22 @@ fn publication(root: &Path, head: &str, changes: &Files) -> Result<Value> {
         parent == base::listing(root, &["rev-parse", &format!("{head}^{{tree}}")])?.trim(),
         "cannot reproduce the complete parent tree"
     );
+    // This database contains only the reconstructed tree objects. Exclude them
+    // from the outgoing pack and never read unrelated blobs into it.
+    let objects = || -> Result<std::collections::BTreeSet<String>> {
+        Ok(git(
+            &[
+                "cat-file",
+                "--batch-all-objects",
+                "--batch-check=%(objectname)",
+            ],
+            &[],
+        )?
+        .lines()
+        .map(str::to_owned)
+        .collect())
+    };
+    let old = pack_diff.map(|_| objects()).transpose()?;
     let mut tree = vec![];
     for entry in listing.split_terminator('\0') {
         let (header, path) = entry.split_once('\t').context("invalid tree")?;
@@ -97,7 +118,7 @@ fn publication(root: &Path, head: &str, changes: &Files) -> Result<Value> {
         let (mode, _) = header.split_once(" blob ").context("invalid blob")?;
         ensure!(matches!(mode, "100644" | "100755"), "invalid file mode");
         let blob = git(
-            &["hash-object", "--no-filters", "--stdin"],
+            &["hash-object", "-w", "--no-filters", "--stdin"],
             content.as_bytes(),
         )?;
         git(
@@ -111,7 +132,35 @@ fn publication(root: &Path, head: &str, changes: &Files) -> Result<Value> {
         tree.len() == changes.len() && parent != expected,
         "incomplete repair tree"
     );
-    Ok(json!({"baseTree":parent, "expectedTree":expected, "tree":tree}))
+    let mut bundle = json!({"baseTree":parent, "expectedTree":expected, "tree":tree});
+    if let (Some(diff), Some(old)) = (pack_diff, old) {
+        use std::{
+            fmt::Write as _,
+            time::{SystemTime, UNIX_EPOCH},
+        };
+        let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
+        let identity = format!("Alchemi <alchemi@example.invalid> {now} +0000");
+        let body = format!(
+            "tree {expected}\nparent {head}\nauthor {identity}\ncommitter {identity}\n\nVerified repair\n\nAlchemi-Fix: {diff}\n"
+        );
+        let commit = git(
+            &["hash-object", "-w", "-t", "commit", "--stdin"],
+            body.as_bytes(),
+        )?;
+        let mut ids = String::new();
+        for id in objects()?.difference(&old) {
+            writeln!(ids, "{id}")?;
+        }
+        let bytes = private_git(temp.path(), &["pack-objects", "--stdout"], ids.as_bytes())?;
+        ensure!(bytes.len() <= 8 * 1024 * 1024, "fix pack exceeds 8 MiB");
+        let mut hex = String::with_capacity(bytes.len() * 2);
+        for byte in bytes {
+            write!(hex, "{byte:02x}")?;
+        }
+        bundle["packHex"] = json!(hex);
+        bundle["commit"] = json!(commit);
+    }
+    Ok(bundle)
 }
 
 pub fn run(args: Args) -> Result<ExitCode> {
@@ -183,12 +232,17 @@ pub fn run(args: Args) -> Result<ExitCode> {
                 && p.snapshot_id(&candidate)? == last.candidate.snapshot_id,
             "repair proof does not cover the requested change"
         );
-        if matches!(args.format, Format::Publication) {
+        if matches!(args.format, Format::Publication | Format::GitPack) {
             ensure!(
                 report.baseline.suite_id.is_some(),
                 "publication requires a native test suite"
             );
-            result["publication"] = publication(&root, &args.head, &changes)?;
+            result["publication"] = publication(
+                &root,
+                &args.head,
+                &changes,
+                matches!(args.format, Format::GitPack).then_some(last.diff_id.as_str()),
+            )?;
         }
         check()?;
         if matches!(args.format, Format::Patch) {
