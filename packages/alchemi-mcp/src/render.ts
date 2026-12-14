@@ -58,14 +58,17 @@ const finding = z.strictObject({
   rule:z.enum(Object.keys(guidance) as Rule[]), priority, nodes:count.positive().optional(),
   action:z.string(),
 });
-export const renderSummary = z.strictObject({
-  ...identity, reportSha256:digest,
+const pageSummary = z.strictObject({
+  ...identity,
   journeys:z.array(z.strictObject({
     viewport:journey.shape.viewport, status, completedSteps:count, assertions:count,
     mismatches:count, overflowPx:z.tuple([count,count]), pageErrors:count,
     findings:z.array(finding).max(12), unlisted:count,
   })).min(1).max(8),
 });
+
+export const renderSummary=pageSummary.extend({reportSha256:digest});
+type Receipt=z.infer<typeof receipt>;
 
 // Reconstruct issue identities from the measurements. Ignore all supplied
 // prose, including the report's suggested actions and assertion targets.
@@ -126,8 +129,8 @@ function signature({result:r,issues}:Visit) {
     r.reloadChecks,r.transition?.checks,r.pageErrors,r.accessibility,issues];
 }
 
-export function summarizeRender(raw:unknown, head:string, reportSha256:string) {
-  const {version,attempts:[first,second],...meta}=receipt.parse(raw);
+function summarizePage(raw:Receipt, head:string) {
+  const {version,attempts:[first,second],...meta}=raw;
   if (meta.commit!==head || first.length!==second.length ||
       (meta.status==="failed")!==first.some(v=>v.result.status==="failed"))
     throw Error("Inconsistent render report");
@@ -142,5 +145,85 @@ export function summarizeRender(raw:unknown, head:string, reportSha256:string) {
       mismatches:r.mismatches.length,overflowPx:[r.overflowPx,b.result.overflowPx],pageErrors:r.pageErrors,
       findings:items.slice(0,12),unlisted:Math.max(0,items.length-12)};
   });
-  return renderSummary.parse({...meta,reportSha256,journeys});
+  return pageSummary.parse({...meta,journeys});
+}
+
+export function summarizeRender(raw:unknown, head:string, reportSha256:string) {
+  return renderSummary.parse({...summarizePage(receipt.parse(raw),head),reportSha256});
+}
+
+const executionPlan = z.object({
+  version:z.literal(1), commit:identity.commit, files:z.array(z.string()).min(1).max(2000),
+  followFiles:z.array(z.string()).min(1).max(2000),
+  journeys:z.array(z.object({
+    viewport:journey.shape.viewport, steps:z.array(z.unknown()).optional(), expect:z.array(z.unknown()).min(1),
+  })).min(1).max(8),
+});
+type Plan = z.infer<typeof executionPlan>;
+
+// Bind ID-only journeys (whose reports omit step selectors) to the approved plan.
+function checkPlan(page:Receipt, plan:Plan) {
+  if (page.inputs!==plan.files.length) throw Error("Input count changed");
+  for (const visits of page.attempts) {
+    if (visits.length!==plan.journeys.length) throw Error("Journey count changed");
+    visits.forEach(({result:r,issues},i)=>{
+      const expected=plan.journeys[i]!, steps=expected.steps?.length??0;
+      if (r.viewport!==expected.viewport || r.assertions!==expected.expect.length ||
+          (r.selectors && r.selectors.steps.length!==steps) ||
+          (r.completedSteps<steps)!==issues.some(issue=>issue.rule==="browser.interaction") ||
+          !consistentJourney(r,true,steps,true)) throw Error("Journey does not match the plan");
+    });
+  }
+}
+
+export function approvePage(raw:unknown, head:string, planRaw:unknown, python:string, browser:string) {
+  const page=receipt.parse(raw), plan=executionPlan.parse(planRaw);
+  if (plan.commit!==head || page.status!=="failed" || page.pythonImage!==python || page.browserImage!==browser)
+    throw Error("Not an approved failure");
+  summarizePage(page,head);
+  checkPlan(page,plan);
+  return {page,plan};
+}
+
+const outcome=z.enum(["journeysVerified","candidateFailed","reviewRequired","unchangedPage"]);
+export const pageFixSummary=z.strictObject({
+  outcome, reportSha256:digest, changedFiles:count.min(1).max(2000),
+  baseline:pageSummary, candidate:pageSummary, verifiedPatch:z.literal(false),
+});
+const proof=z.strictObject({
+  version:z.literal(1), outcome, changedFiles:pageFixSummary.shape.changedFiles,
+  baseline:receipt, candidate:receipt,
+});
+
+function limits({result:r}:Visit) {
+  return [r.maxLoadMs,r.maxLcpMs,r.maxLayoutShift,r.performance?.limits];
+}
+
+export function summarizePageFix(raw:unknown, code:number, approved:ReturnType<typeof approvePage>,
+  candidateCommit:string, reportSha256:string) {
+  const result=proof.parse(raw);
+  const {page,plan}=approved;
+  const baseline=summarizePage(result.baseline,page.commit);
+  const candidate=summarizePage(result.candidate,candidateCommit);
+  if (candidate.commit===page.commit || result.changedFiles>plan.followFiles.length ||
+      baseline.pageSha256!==page.pageSha256 || baseline.pageBytes!==page.pageBytes ||
+      baseline.status!=="failed") throw Error("Inconsistent comparison");
+  for (const side of [result.baseline,result.candidate]) {
+    checkPlan(side,plan);
+    if (side.planSha256!==page.planSha256 || side.pythonImage!==page.pythonImage ||
+        side.browserImage!==page.browserImage) throw Error("Runtime changed");
+    for (const visits of side.attempts) visits.forEach((v,i)=>{
+      const original=page.attempts[0][i]!;
+      if (!isDeepStrictEqual(limits(v),limits(original)) ||
+          (side===result.baseline && !isDeepStrictEqual(signature(v),signature(original))))
+        throw Error("Failure or budget changed");
+    });
+  }
+  const expected=baseline.pageSha256===candidate.pageSha256 ? "unchangedPage" :
+    candidate.status==="failed" ? "candidateFailed" :
+    candidate.journeys.some(j=>j.findings.length) ? "reviewRequired" : "journeysVerified";
+  if (result.outcome!==expected || code!==(expected==="journeysVerified"?0:expected==="candidateFailed"?1:2))
+    throw Error("Invalid comparison outcome");
+  return pageFixSummary.parse({outcome:expected,reportSha256,changedFiles:result.changedFiles,
+    baseline,candidate,verifiedPatch:false});
 }

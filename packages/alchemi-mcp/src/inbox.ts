@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { renderSummary, summarizeRender } from "./render.js";
+import { approvePage, renderSummary, summarizeRender } from "./render.js";
 import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, realpathSync } from "node:fs";
 import { isAbsolute, relative, sep } from "node:path";
 import { z } from "zod";
@@ -30,7 +30,7 @@ type Brief = z.infer<typeof source>;
 
 // Only operator files outside the checkout. Read one bounded descriptor even
 // if the scheduler rotates its latest symlink during the request.
-function readExternal(root:string, file:string, expectedDigest?:string):unknown {
+function readExternal(root:string, file:string, expectedDigest?:string, limit=65536):unknown {
   if (!lstatSync(file).isFile()) throw Error("Expected a regular file");
   const path = realpathSync(file);
   const rel = relative(realpathSync(root), path);
@@ -38,7 +38,7 @@ function readExternal(root:string, file:string, expectedDigest?:string):unknown 
   const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     const info = fstatSync(fd);
-    if (!info.isFile() || !info.size || info.size > 65536) throw Error("Invalid brief file");
+    if (!info.isFile() || !info.size || info.size > limit) throw Error("Invalid brief file");
     const bytes = Buffer.alloc(info.size);
     if (readSync(fd,bytes,0,bytes.length,0)!==bytes.length || fstatSync(fd).size!==info.size)
       throw Error("Incomplete brief");
@@ -107,6 +107,15 @@ function readScheduled(root:string,file:string,b:Brief) {
   if (unlistedFailures) nextSteps.push("Repeat the pinned nightly review to inspect unlisted failures.");
   return scheduled.parse({head,generatedAt,reviewedAt,contractSha256,image,behavior,total,failed,workspaceSha256:c.workspaceSha256,missingTools:c.missingTools,
     failedCases,failedProjectChecks,passed,unlistedFailures,unlistedPasses:total-failed-passed.length,nextSteps});
+}
+
+export function readPageApproval(root:string, brief:string, repo:string, render:string, pin:string,
+  runtime:{plan:string,python:string,browser:string}) {
+  const b=readBrief(root,brief,repo);
+  const raw=readExternal(root,render,pin);
+  const {planSha256}=z.object({planSha256:digest}).parse(raw);
+  const plan=readExternal(root,runtime.plan,planSha256,2*1024*1024);
+  return approvePage(raw,b.head,plan,runtime.python,runtime.browser);
 }
 
 export const inboxReport = z.strictObject({

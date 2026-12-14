@@ -2,6 +2,10 @@
 
 ## 0.1.0 (unreleased)
 
+- Let a coding agent compare a focused commit with the inbox's original
+  browser failure through the opt-in `alchemi_verify_page_fix` tool.
+  Pin the plan before execution with `alchemi render --plan-sha256`.
+
 - Compare a committed page change with the failing plan revision using
   `alchemi render --verify-fix --head`. Inspect both sets of repeated
   browser results in one JSON report.

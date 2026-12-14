@@ -1882,7 +1882,10 @@ boundaries](docs/decisions/0073-generated-pages.md). You can also
 To test a specific revision with the same plan, add `--head FULL_COMMIT_ID`
 and configure [which page files may change](#schedule-generated-page-checks).
 Both commits must be available locally. The report identifies the tested
-commit and the original plan digest.
+commit and the original plan digest. To pin an approved plan in automation,
+add `--plan-sha256` with its 64 lowercase hex characters. Alchemi checks
+the bytes before reading the commits or starting either guest. A mismatch
+exits 2 without a report.
 
 ### Verify a proposed page fix
 
@@ -2897,6 +2900,43 @@ is missing or the attempts are inconsistent or unverified, expect
 `render-unavailable` and no `rendered` section. Review each new report
 and restart the server with its new digest. The agent cannot run the
 generator or choose an input file through this tool.
+
+#### Let an agent verify a proposed page fix
+
+Start with the [approved failing report](#share-generated-page-results).
+Check that its plan lists the specific web files the agent may change in
+`followFiles`. The plan must still point at the failing commit. Give the
+MCP server the following additional **startup** arguments only when you
+want to enable offline browser execution.
+
+```sh
+--page-plan "$plan" \
+--page-python-image "$ALCHEMI_PYTHON_IMAGE" \
+--page-browser-image "$ALCHEMI_BROWSER_IMAGE" \
+--page-docker-socket "$ALCHEMI_DOCKER_SOCKET"
+```
+
+Use absolute paths and the exact local image IDs from the approved run.
+If the worker and development machine have different images, reproduce
+the failure on the development machine with the same plan. Review the
+new report and use its digest in a separate session. Keep the worker's
+original report intact.
+
+Ask the agent to read `alchemi_inbox`, inspect its warnings and make a
+focused local commit. Then call `alchemi_verify_page_fix` with
+`candidateCommit` (the full 40-character commit ID) and `reportSha256`
+(from `rendered.reportSha256`). Allow up to 15 minutes for a comparison.
+The agent can choose a local commit. It cannot change the approved plan,
+runtime or test answers.
+
+Compare `baseline.journeys` and `candidate.journeys`. For example, check
+that both mobile overflow measurements fell to zero and that the same
+actions finished. Only `journeysVerified` confirms those journeys.
+`candidateFailed` gives new findings to investigate. `reviewRequired`
+and `unchangedPage` withhold success. A changed baseline, incomplete
+result or mismatched approval returns a tool error. The tool leaves
+the checkout and inbox untouched. Run builds, project tests and static
+review independently. [Details and limits](docs/decisions/0078-agent-page-verification.md).
 
 #### Review local changes with MCP
 

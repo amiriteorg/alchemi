@@ -223,7 +223,7 @@ function consistentReload(j: Journey): boolean {
   return true;
 }
 
-export function consistentJourney(j: Journey, live: boolean, steps?: number): boolean {
+export function consistentJourney(j: Journey, live: boolean, steps?: number, requireSamples=false): boolean {
   if (!consistentTransition(j) || !consistentReload(j)) return false;
   const targets = j.selectors;
   const perf = j.performance;
@@ -274,6 +274,7 @@ export function consistentJourney(j: Journey, live: boolean, steps?: number): bo
     j.reloadChecks?.some(c=>c.afterReload==="unverified" || c.afterRestart==="unverified") ||
     j.transition?.checks.some(c=>c.withoutAction==="unverified") || (j.maxLcpMs !== null && j.lcpMs === null) ||
     (j.maxLayoutShift !== null && j.layoutShift === null);
+  if (requireSamples && (incomplete || j.transition?.checks.some(c=>c.before==="unverified" || c.after==="unverified"))) return false;
   return j.status === (failed ? "failed" : incomplete ? "unverified" : "passed");
 }
 
