@@ -88,6 +88,14 @@ function summary(v, r) {
   }
   const pair=r.comparison;
   if (pair) {
+    if (pair.testReplay) {
+      lines.push("", "**Original tests** · "+({
+        failed:"The same original tests failed twice against the proposed code. Review the changed expectations.",
+        passed:"Passed twice against the proposed code.",
+        unverified:"Replay inconclusive. Check collection, skips and repeatability before merging.",
+      })[pair.testReplay.status]);
+      section("Changed test inputs",pair.testReplay.files);
+    }
     if (pair.suiteChanged) lines.push("", "Collected test identities changed. Check for lost coverage.");
     for (const [label,run] of [["Base",pair.baseline],["Head",pair.current]]) {
       if (run.skippedTests) lines.push("", label+" skipped "+run.skippedTests+" tests.");

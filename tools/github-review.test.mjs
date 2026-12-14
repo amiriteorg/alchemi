@@ -169,3 +169,19 @@ test("isolated acceptance results survive the PR summary",async t=>{
   assert.match(result.body,/node:test.*passed/);
   assert.doesNotMatch(result.body,/subtotal|The \$4 unit price|PRIVATE_|simulated/);
 });
+
+test("the review explains when an edited test masked a regression",async t=>{
+  const p=project(t);
+  rmSync(join(p.root,"ignored.js"));
+  cpSync(fixture("test-replay/base"),p.root,{recursive:true});
+  const base=p.commit();
+  cpSync(fixture("test-replay/change"),p.root,{recursive:true});
+  const head=p.commit();
+  const result=await review([...p.args.with(7,base).with(9,head),"--spec",fixture("test-replay/contract.json"),
+    "--sandbox-image",process.env.ALCHEMI_SANDBOX_IMAGE,"--docker-socket",process.env.ALCHEMI_DOCKER_SOCKET],
+    env,()=>assert.fail("offline"));
+  assert.equal(result.code,1);
+  assert.match(result.body,/same original tests failed twice/);
+  assert.match(result.body,/test\/price\.test\.mjs/);
+  assert.doesNotMatch(result.body,/bulk discount at ten|assert\.equal|PRIVATE_/);
+});

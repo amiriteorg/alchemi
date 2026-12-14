@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "nodeTests": {"minTests": 1},
+  "requirements": [
+    {
+      "id": "PRICE",
+      "title": "Small orders cost five dollars per item and large orders cost four",
+      "cases": [
+        {"module":"price.mjs","export":"price","args":[9],"expect":45},
+        {"module":"price.mjs","export":"price","args":[11],"expect":44}
+      ]
+    }
+  ]
+}

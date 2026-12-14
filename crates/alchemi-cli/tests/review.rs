@@ -746,3 +746,220 @@ fn build_metadata_under_tests_is_not_a_test() {
     );
     assert_eq!(result["impact"]["tests"], serde_json::json!([]));
 }
+
+#[test]
+#[ignore = "uses the pinned Node image"]
+fn replay_detects_a_changed_answer_under_an_unchanged_test_identity() {
+    let path = "test/price.test.mjs";
+    let original = include_str!("../../../fixtures/test-replay/base/price.mjs");
+    let tests = include_str!("../../../fixtures/test-replay/base/test/price.test.mjs");
+    let dir = project(&[("price.mjs", original), (path, tests)]);
+    let p = dir.path();
+    fs::write(
+        p.join("contract.json"),
+        include_str!("../../../fixtures/test-replay/contract.json"),
+    )
+    .unwrap();
+    fs::write(
+        p.join("price.mjs"),
+        include_str!("../../../fixtures/test-replay/change/price.mjs"),
+    )
+    .unwrap();
+    fs::write(
+        p.join(path),
+        include_str!("../../../fixtures/test-replay/change/test/price.test.mjs"),
+    )
+    .unwrap();
+    let r = live(p, "ALCHEMI_SANDBOX_IMAGE", 1);
+    let pair = &r["comparison"];
+    assert_eq!(pair["baseline"]["verdict"], "passed");
+    assert_eq!(pair["current"]["verdict"], "passed");
+    assert_eq!(pair["suiteChanged"], false);
+    assert_eq!(r["behavior"], "failed");
+    assert_eq!(r["verdict"], "blocked");
+    let replay = &pair["testReplay"];
+    assert_eq!(replay["status"], "failed");
+    assert_eq!(replay["files"], serde_json::json!([path]));
+    assert_eq!(replay["control"]["failed"], 0);
+    assert_eq!(replay["first"]["failed"], 1);
+    assert_eq!(replay["first"], replay["second"]);
+    assert_eq!(replay["first"]["suiteId"], pair["baseline"]["suiteId"]);
+    assert_eq!(replay["first"]["failureId"].as_str().unwrap().len(), 64);
+    assert!(!r.to_string().contains("bulk discount at ten"));
+    assert!(review(p, &[], 0)["comparison"].is_null());
+    fs::write(p.join("price.mjs"), original).unwrap();
+    fs::write(p.join(path), format!("{tests}\n// clarified\n")).unwrap();
+    let valid = live(p, "ALCHEMI_SANDBOX_IMAGE", 0);
+    assert_eq!(valid["comparison"]["testReplay"]["status"], "passed");
+    fs::write(p.join(path), tests).unwrap();
+    assert!(
+        live(p, "ALCHEMI_SANDBOX_IMAGE", 0)["comparison"]
+            .get("testReplay")
+            .is_none()
+    );
+}
+
+#[test]
+#[ignore = "uses the pinned unittest and pytest images"]
+fn replay_uses_original_python_assertions_and_rejects_collection_drift() {
+    for (framework, image) in [
+        ("unittest", "ALCHEMI_PYTHON_IMAGE"),
+        ("pytest", "ALCHEMI_PYTEST_IMAGE"),
+    ] {
+        let suite = "import unittest\nfrom price import price\nclass Order(unittest.TestCase):\n    def test_PRIVATE_price(self):\n        self.assertEqual(price(10), 40)\n    def test_small(self):\n        self.assertEqual(price(9), 45)\n";
+        let original = "def price(n): return n * (4 if n >= 10 else 5)\n";
+        let candidate = original.replace(">=", ">");
+        let dir = project(&[("price.py", original), ("test_price.py", suite)]);
+        let p = dir.path();
+        let spec = serde_json::json!({"version":1,"runtime":"python","pythonTests":framework,
+            "requirements":[{"id":"PRICE","title":"Small orders","cases":[{"module":"price.py","export":"price","args":[9],"expect":45}]}]});
+        fs::write(p.join("contract.json"), spec.to_string()).unwrap();
+        fs::write(p.join("price.py"), &candidate).unwrap();
+        let weakened = suite.replace("40", "50");
+        fs::write(p.join("test_price.py"), &weakened).unwrap();
+        let report = live(p, image, 1);
+        let pair = &report["comparison"];
+        assert_eq!(pair["regressions"], serde_json::json!(["original tests"]));
+        assert_eq!(pair["suiteChanged"], false);
+        assert_eq!(pair["testReplay"]["status"], "failed");
+        assert_eq!(pair["testReplay"]["control"]["collected"], 2);
+        assert_eq!(pair["testReplay"]["first"]["failed"], 1);
+        assert_ne!(
+            pair["baseline"]["suiteId"],
+            pair["testReplay"]["first"]["failureId"]
+        );
+        assert_eq!(
+            fs::read_to_string(p.join("test_price.py")).unwrap(),
+            weakened
+        );
+        assert_eq!(fs::read_to_string(p.join("price.py")).unwrap(), candidate);
+        // A missing dependency during original test collection cannot
+        // establish which assertion would have failed.
+        fs::write(p.join("test_price.py"), format!("import helper\n{suite}")).unwrap();
+        fs::write(p.join("helper.py"), "value = 1\n").unwrap();
+        fs::write(p.join("price.py"), original).unwrap();
+        commit(p);
+        fs::remove_file(p.join("helper.py")).unwrap();
+        fs::write(p.join("test_price.py"), suite).unwrap();
+        let missing = live(p, image, 2);
+        assert_eq!(missing["behavior"], "unverified");
+        assert_eq!(missing["comparison"]["testReplay"]["status"], "unverified");
+        assert!(missing["comparison"]["testReplay"]["first"].is_null());
+        assert_eq!(missing["comparison"]["regressions"], serde_json::json!([]));
+    }
+}
+
+#[test]
+#[ignore = "uses the pinned Node and browser images"]
+fn replay_survives_committed_ci_and_the_offline_report() {
+    let path = "test/price.test.mjs";
+    let dir = project(&[
+        (
+            "price.mjs",
+            include_str!("../../../fixtures/test-replay/base/price.mjs"),
+        ),
+        (
+            path,
+            include_str!("../../../fixtures/test-replay/base/test/price.test.mjs"),
+        ),
+    ]);
+    let p = dir.path();
+    fs::write(
+        p.join("price.mjs"),
+        include_str!("../../../fixtures/test-replay/change/price.mjs"),
+    )
+    .unwrap();
+    fs::write(
+        p.join(path),
+        include_str!("../../../fixtures/test-replay/change/test/price.test.mjs"),
+    )
+    .unwrap();
+    commit(p);
+    fs::write(p.join(path), "// PRIVATE_LOCAL").unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let spec = tmp.path().join("contract.json");
+    fs::write(
+        &spec,
+        include_str!("../../../fixtures/test-replay/contract.json"),
+    )
+    .unwrap();
+    let image = std::env::var("ALCHEMI_SANDBOX_IMAGE").unwrap();
+    let socket = std::env::var("ALCHEMI_DOCKER_SOCKET").unwrap();
+    let runtime = [
+        "--spec",
+        spec.to_str().unwrap(),
+        "--sandbox-image",
+        &image,
+        "--docker-socket",
+        &socket,
+    ];
+    let artifacts = tmp.path().join("artifacts");
+    let result = command(p, env!("CARGO_BIN_EXE_alchemi"))
+        .args(["ci", "--base", "HEAD^", "--output"])
+        .arg(&artifacts)
+        .args(runtime)
+        .output()
+        .unwrap();
+    assert_eq!(
+        result.status.code(),
+        Some(1),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert!(
+        fs::read_to_string(artifacts.join("digest.md"))
+            .unwrap()
+            .contains("same original tests failed twice")
+    );
+    let json: Value =
+        serde_json::from_slice(&fs::read(artifacts.join("review.json")).unwrap()).unwrap();
+    assert_eq!(json["comparison"]["testReplay"]["status"], "failed");
+    let nightly = tmp.path().join("nightly");
+    let result = command(p, env!("CARGO_BIN_EXE_alchemi"))
+        .args(["ci", "--nightly", "--output"])
+        .arg(&nightly)
+        .args(runtime)
+        .output()
+        .unwrap();
+    assert_eq!(result.status.code(), Some(0));
+    let json: Value =
+        serde_json::from_slice(&fs::read(nightly.join("review.json")).unwrap()).unwrap();
+    assert!(json["comparison"].get("testReplay").is_none());
+    let site = tempfile::tempdir().unwrap();
+    let result = command(p, env!("CARGO_BIN_EXE_alchemi"))
+        .args([
+            "review", "--base", "HEAD^", "--head", "HEAD", "--format", "html",
+        ])
+        .args(runtime)
+        .output()
+        .unwrap();
+    assert_eq!(result.status.code(), Some(1));
+    let html = String::from_utf8(result.stdout).unwrap();
+    assert!(!html.contains("PRIVATE_") && !html.contains("bulk discount at ten"));
+    fs::write(site.path().join("review.html"), html).unwrap();
+    let spec = serde_json::json!({"version":1,"requirements":[{"id":"REPLAY","title":"Review","journeys":[
+        {"page":"review.html","viewport":"mobile","steps":[{"action":"click","id":"filter"}],
+        "expect":[{"id":"headline","text":"Changes blocked"},{"id":"summary","text":"Showing 1 of 4 checks · Base → current"},
+        {"id":"reason","text":"The same original tests failed twice against the proposed code. Review the changed expectations."}]}
+    ]}]});
+    fs::write(site.path().join("alchemi.audit.json"), spec.to_string()).unwrap();
+    let result = command(site.path(), env!("CARGO_BIN_EXE_alchemi"))
+        .args([
+            "audit",
+            "--format",
+            "json",
+            "--sandbox-image",
+            &std::env::var("ALCHEMI_BROWSER_IMAGE").unwrap(),
+            "--docker-socket",
+            &socket,
+        ])
+        .output()
+        .unwrap();
+    let report: Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(result.status.code(), Some(0), "{}", report["requirements"]);
+    assert_eq!(report["requirements"][0]["journeys"][0]["overflowPx"], 0);
+    assert_eq!(
+        report["requirements"][0]["journeys"][0]["accessibility"],
+        serde_json::json!([])
+    );
+}

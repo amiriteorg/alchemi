@@ -1,5 +1,6 @@
 use crate::sandbox::Runner;
 use alchemi_core::audit::{Check, PythonTests, Status, TestSuite};
+use alchemi_core::review::Trial;
 use serde::Deserialize;
 use std::collections::BTreeMap;
 
@@ -12,15 +13,16 @@ struct Reply {
     skipped: u32,
 }
 
+fn digest(id: &str) -> bool {
+    id.len() == 64
+        && id
+            .bytes()
+            .all(|c| c.is_ascii_digit() || matches!(c, b'a'..=b'f'))
+}
+
 impl Reply {
     fn validate(self, framework: &'static str, min_tests: Option<u32>) -> Option<TestSuite> {
-        if self.id.len() != 64
-            || !self
-                .id
-                .bytes()
-                .all(|c| c.is_ascii_digit() || matches!(c, b'a'..=b'f'))
-            || self.collected > 1_000_000
-        {
+        if !digest(&self.id) || self.collected > 1_000_000 {
             return None;
         }
         let passed = self
@@ -37,6 +39,58 @@ impl Reply {
             skipped: self.skipped,
         })
     }
+}
+
+pub(super) fn replay(
+    spec: &super::spec::Contract,
+    files: &BTreeMap<&str, &str>,
+    runner: &Runner,
+) -> Option<Trial> {
+    let mut request = serde_json::json!({"files":files,"replay":true});
+    let (bytes, label, min) = if let Some(policy) = spec.node_tests {
+        (
+            runner.node_suite(&request.to_string()).ok()?,
+            "node:test",
+            Some(policy.min_tests),
+        )
+    } else {
+        let framework = spec.python_tests?;
+        request["framework"] = serde_json::json!(framework);
+        (
+            runner.python_suite(&request.to_string()).ok()?,
+            framework.label(),
+            None,
+        )
+    };
+    trial(&bytes, label, min)
+}
+
+fn trial(bytes: &[u8], label: &'static str, min: Option<u32>) -> Option<Trial> {
+    let mut json = alchemi_adapters::openapi::unique_json(std::str::from_utf8(bytes).ok()?).ok()?;
+    let failure_id = json
+        .as_object_mut()?
+        .remove("failureId")
+        .map(serde_json::from_value::<String>)
+        .transpose()
+        .ok()?;
+    let suite = serde_json::from_value::<Reply>(json)
+        .ok()?
+        .validate(label, min)?;
+    if min.is_some_and(|n| suite.collected < n || suite.collected > 10000)
+        || failure_id.is_some() != (suite.failed > 0)
+        || failure_id
+            .as_ref()
+            .is_some_and(|id| !digest(id) || (id == &suite.id) != (suite.failed == suite.collected))
+    {
+        return None;
+    }
+    Some(Trial {
+        suite_id: suite.id,
+        collected: suite.collected,
+        failed: suite.failed,
+        skipped: suite.skipped,
+        failure_id,
+    })
 }
 
 pub(super) fn check(
@@ -138,5 +192,33 @@ mod tests {
                 .is_none()
             );
         }
+    }
+
+    #[test]
+    fn replay_requires_a_digest_of_exactly_the_failed_set() {
+        let suite = "1".repeat(64);
+        let mut v = serde_json::json!({"id":suite,"collected":2,"failed":1,"skipped":0});
+        let parse = |v: &serde_json::Value| trial(v.to_string().as_bytes(), "node:test", Some(1));
+        assert!(parse(&v).is_none());
+        for invalid in [
+            serde_json::json!(suite),
+            serde_json::json!("short"),
+            serde_json::Value::Null,
+        ] {
+            v["failureId"] = invalid;
+            assert!(parse(&v).is_none());
+        }
+        v["failureId"] = serde_json::json!("2".repeat(64));
+        assert_eq!(parse(&v).unwrap().failed, 1);
+        v["failed"] = serde_json::json!(2);
+        assert!(parse(&v).is_none());
+        v["failureId"] = serde_json::json!(suite);
+        assert_eq!(parse(&v).unwrap().failed, 2);
+        v["failed"] = serde_json::json!(0);
+        assert!(parse(&v).is_none());
+        v.as_object_mut().unwrap().remove("failureId");
+        assert!(parse(&v).is_some());
+        let duplicate = format!(r#"{{"collected":0,{}"#, &v.to_string()[1..]);
+        assert!(trial(duplicate.as_bytes(), "node:test", Some(1)).is_none());
     }
 }

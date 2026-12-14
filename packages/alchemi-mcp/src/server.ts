@@ -416,7 +416,7 @@ if (artifact) server.registerTool("alchemi_app_store_check", {
 
 if (base) server.registerTool("alchemi_review", {
   description:"Review working changes against the configured local Git commit. Identify new findings, dependents and tests. " +
-    (reviewSpec?"Run both versions against the same isolated contract.":"Static only. Behavior stays unverified."),
+    (reviewSpec?"Run both versions against the same isolated contract and replay changed native tests from the base.":"Static only. Behavior stays unverified."),
   annotations: {...annotations, readOnlyHint:!reviewSpec},
   inputSchema:z.strictObject({}), outputSchema:reviewReport,
 }, async (_, {signal})=>request({operation:"review"},signal,(raw,code)=>{

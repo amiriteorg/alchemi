@@ -154,12 +154,45 @@ The example expects exit **1**. The project tests pass in both versions. Select 
 | Review exit | Meaning |
 | --- | --- |
 | 0 | `no-new-findings` within the supported scope. Pre-existing issues can remain. |
-| 1 | `blocked` for a new blocker or a failing current check, or `review` for other new findings or changed test identities. |
+| 1 | `blocked` for a new blocker, a failing current check or a repeated original-test regression, or `review` for other new findings or changed test identities. |
 | 2 | Incomplete comparison, invalid input or execution error. Check stderr and any `incomplete` report. |
 
-For your own project, pass a trusted `--spec` from outside the checkout with both runner flags. Alchemi evaluates each snapshot once in isolation. Unparsed source, missing checks, skipped tests or unexecuted requirements prevent a clean comparison. Keep the contract under independent control and repeat timing-sensitive runs before drawing conclusions.
+For your own project, pass a trusted `--spec` from outside the checkout with both runner flags. Alchemi audits each snapshot once in isolation and can repeat the original suite when tests change. Unparsed source, missing checks, skipped tests or unexecuted requirements prevent a clean comparison. Keep the contract under independent control and repeat timing-sensitive runs before drawing conclusions.
 
 Review covers the [supported web extensions](#scan-boundaries), Python source, root `package.json` and `tsconfig.json`, plus supported site assets for browser contracts. Static review also reads Rust dependency sites, Cargo manifests and nested TypeScript configs for [test impact](docs/decisions/0055-build-links.md). Generated directories and ignored untracked files are excluded. Both snapshots must fit the [review limits](docs/decisions/0038-local-git-review.md). Reports include paths, check identifiers and hashes. Inspect them before sharing. The Rust CLI writes to stdout and leaves the checkout and PR conversation untouched.
+
+### Catch a changed test that hides a regression
+
+In the [price fixture](fixtures/test-replay), both versions pass their own
+tests. The proposed change raises the price for ten items from $40 to $50
+and changes the assertion to match. The test name stays the same. The
+independent examples cover nine and eleven items.
+
+```sh
+demo=$(mktemp -d)
+cp -R fixtures/test-replay/base "$demo/project"
+git -C "$demo/project" init -q
+git -C "$demo/project" add .
+git -C "$demo/project" -c user.name=Example -c user.email=demo@example.invalid \
+  -c commit.gpgSign=false commit -qm Original
+cp -R fixtures/test-replay/change/. "$demo/project/"
+./target/release/alchemi review "$demo/project" --base HEAD \
+  --spec fixtures/test-replay/contract.json \
+  --sandbox-image "$ALCHEMI_SANDBOX_IMAGE" --docker-socket "$ALCHEMI_DOCKER_SOCKET" \
+  --format json > "$demo/replay.json" || test $? = 1
+```
+
+Look for `comparison.testReplay.status` in the report. The original test
+passes again on the base, then fails twice against the proposed code.
+Alchemi flags `original tests` as a regression and exits **1**. Confirm
+whether the price change was intentional before changing the expectation.
+
+Replay runs automatically for recognized test edits when both native
+suites pass under `nodeTests` or `pythonTests` (unittest or pytest).
+It uses up to three additional fresh guests. Missing or inconsistent
+evidence makes the comparison incomplete and exits **2**. Test paths are
+inferred, so keep independent examples for important behavior. See
+[ADR 0056](docs/decisions/0056-original-tests.md) for scope and limits.
 
 ## Try it
 
@@ -2101,7 +2134,7 @@ Append `--enable-rule-compiler` for the two rule authoring tools. Both are
 read-only. Use the CLI to install an approved rule. Python and Swift patch
 previews stay static even when the optional npm runner is configured.
 
-Append `--review-base HEAD` to enable `alchemi_review` for working changes, or supply a full local commit ID for a fixed base. Ask the agent to **review the change, list new findings and explain which tests to run**. Add `--review-spec /absolute/path/to/acceptance.json` with `--sandbox-image` and `--docker-socket` to execute both snapshots. The operator chooses these settings at startup. The audit tool's `--audit-spec` and optional review imports do not enable execution for Git review.
+Append `--review-base HEAD` to enable `alchemi_review` for working changes, or supply a full local commit ID for a fixed base. Ask the agent to **review the change, list new findings and explain which tests to run**. Add `--review-spec /absolute/path/to/acceptance.json` with `--sandbox-image` and `--docker-socket` to execute both snapshots and [replay changed native tests](#catch-a-changed-test-that-hides-a-regression). The operator chooses these settings at startup. The audit tool's `--audit-spec` and optional review imports do not enable execution for Git review.
 
 Ask your agent to **audit the project, explain which requirements lack evidence and identify the tests affected by my changes**. The audit reads the whole checkout and leaves the diff cache intact. By default it runs statically, even when patch verification uses Docker. Append `--audit-spec` and an absolute path to a trusted JSON contract to select independent requirements. With that option **and** both Docker options below, calling the audit tool runs the configured examples and eligible project scripts in isolation. Keep this contract outside the checkout. The client cannot choose a path, command, runtime image or expected answer.
 
@@ -2895,7 +2928,7 @@ make check-challenge    # requires Node and browser images, the socket and locke
 make check-strengthen   # requires Node, Python and pytest images, the socket and locked MCP dependencies
 make check-http-compare # requires Node, Python and browser images, the socket and locked MCP dependencies
 make check-compare      # requires Node and Python images, the socket and locked MCP dependencies
-make check-review       # requires Node, Python and browser images, socket and locked MCP dependencies
+make check-review       # requires Node, Python, pytest and browser images, socket and locked MCP dependencies
 make check-ci            # Node 22+, three local Git projects and simulated GitHub
 make check-github-review # Node 22+, Node image and socket. Uses a simulated GitHub API
 make check-suggestions  # requires Node, Python and browser images, socket and locked MCP dependencies

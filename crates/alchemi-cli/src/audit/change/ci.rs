@@ -124,6 +124,9 @@ fn digest(report: &Report, scope: &str) -> String {
             pair.current.skipped_tests.unwrap_or(0)
         )
         .unwrap();
+        if let Some(replay) = &pair.test_replay {
+            writeln!(text, "\n{}", replay.summary()).unwrap();
+        }
         if pair.suite_changed {
             text.push_str("\nCollected test identities changed.\n");
         }

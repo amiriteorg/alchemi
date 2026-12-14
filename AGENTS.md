@@ -53,6 +53,10 @@ MIT OR Apache-2.0. Reviewers, work tracker, supported platform matrix and privac
   Run `cargo test --locked -p alchemi-cli --test swift_build`, `make check-macos-vm` with
   the trusted test binary and `make check-swift-build` on a provisioned Mac. Keep project
   builds in the disposable VM. Never send compiler prose or declaration names to the host.
+- [ADR 0056](docs/decisions/0056-original-tests.md) covers original test replay.
+  Run `make check-review` with Node, browser, Python and pytest images plus
+  `make check-node-tests check-python check-sandbox check-ci check-github-review check-mcp`.
+  Preserve test identities and require matching failure sets in fresh guests.
 - [ADR 0055](docs/decisions/0055-build-links.md) covers static build links.
   Recompute each snapshot independently. Keep extra files out of execution
   snapshots. Run the graph, adapters, index, inspect and review tests plus
@@ -135,7 +139,7 @@ For [combined suggestions](docs/decisions/0037-combined-suggestions.md), repeat 
 omission runs per edit and verify each against the original failures. Run the same
 suggestion checks plus `make check-node-tests`.
 For [local Git review](docs/decisions/0038-local-git-review.md), run `make check-review`
-with Node, Python and browser images, socket and locked MCP dependencies, then `make check-mcp`.
+with Node, Python, pytest and browser images, socket and locked MCP dependencies, then `make check-mcp`.
 Keep review independent of external reports. Compare both snapshots against the same
 operator contract and leave static behavior unverified.
 For [committed PR review](docs/decisions/0039-pull-request-feedback.md), also run
