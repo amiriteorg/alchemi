@@ -19,8 +19,9 @@ def git(*args):
     return subprocess.check_output(["git", *args], stderr=subprocess.DEVNULL, text=True, timeout=10).strip()
 
 
-def origin():
-    remote = git("config", "--local", "--get", "remote.origin.url")
+def origin(*, single=False):
+    remote = (git("config", "--local", "--no-includes", "--get-all", "remote.origin.url")
+              if single else git("config", "--local", "--get", "remote.origin.url"))
     found = re.fullmatch(r"(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)"
                          rf"({OWNER}/{REPO}?)(?:\.git)?/?", remote, re.I)
     if not found:
@@ -53,6 +54,13 @@ def fetch(a, owner, name, *, report=False, brief=False):
         result = subprocess.check_output(["ssh", "-a", "-oBatchMode=yes", "-oStrictHostKeyChecking=yes",
                                           "-oConnectTimeout=8", a.host, "head", "-c", "65537", path],
                                          stderr=subprocess.DEVNULL, timeout=15)
+    elif a.handoff:
+        expected = a.summary["digests"]["brief" if brief else "tests"]
+        if expected is None:
+            raise ValueError("No current evidence")
+        result = read_export(a.directory / suffix, 65536)
+        if sha256(result).hexdigest() != expected:
+            raise ValueError("Mixed handoff generations")
     else:
         file = a.directory / suffix if a.directory else Path.home() / path
         with file.open("rb") as stream:
@@ -386,8 +394,11 @@ def queue_targets(a):
     if a.github:
         pins = [(repository(name), None) for name in a.repo or []]
     else:
-        with a.heads.open("rb") as stream:
-            raw = stream.read(65537)
+        if a.handoff:
+            raw = read_export(a.heads, 65536)
+        else:
+            with a.heads.open("rb") as stream:
+                raw = stream.read(65537)
         if len(raw) > 65536:
             raise ValueError("Oversized selection")
         mapping = json.loads(raw, object_pairs_hook=unique_fields)
@@ -552,8 +563,11 @@ def python_hints(directory, name, project, tasks):
 
 
 def file_review(options, hashes, row, brief, receipt):
-    raw = read_export(options.directory / "metadata/summary.json", 65536)
-    summary = json.loads(raw, object_pairs_hook=unique_fields)
+    if options.handoff:
+        summary = options.summary
+    else:
+        raw = read_export(options.directory / "metadata/summary.json", 65536)
+        summary = json.loads(raw, object_pairs_hook=unique_fields)
     if (type(summary["version"]) is not int or summary["version"] != 1
             or not isinstance(summary["repositories"], list) or not 1 <= len(summary["repositories"]) <= 20):
         raise ValueError("Invalid batch summary")
@@ -751,6 +765,55 @@ def queue_row(project, pin, brief, receipt, hashes, options, now):
     return rank, project, row
 
 
+def check_checkout(project, head):
+    if repository(origin(single=True)) != project or git("rev-parse", "--verify", "HEAD") != head:
+        raise ValueError("Checkout mismatch")
+
+
+def handoff(a):
+    # Resolve latest once. Only the operator chooses the directory. All
+    # remaining paths come from fixed names and the checked project name.
+    try:
+        a.directory = a.handoff.resolve(strict=True)
+        root = Path(git("rev-parse", "--show-toplevel")).resolve(strict=True)
+        if not a.handoff.is_absolute() or a.directory == root or root in a.directory.parents:
+            raise ValueError("Expected external handoff")
+        for folder in ("metadata", "agents", "files", "hints"):
+            if (a.directory / folder).is_symlink():
+                raise ValueError("Unexpected link")
+        a.heads = a.directory / "metadata/heads.json"
+        (project, pin), = queue_targets(a)
+        raw = read_export(a.directory / "metadata/summary.json", 65536)
+        summary = json.loads(raw, object_pairs_hook=unique_fields)
+        timestamp(summary["generatedAt"], datetime.now(timezone.utc))
+        entry, = summary["repositories"]
+        fields = {"version", "scope", "generatedAt", "embeddedPython", "digests", "repositories", "exitCode"}
+        failed = entry["behavior"] == "failed" or entry.get("verdict") == "blocked"
+        status = 2 if "reason" in entry else int(failed)
+        if (not pin or set(summary) != fields
+                or type(summary["version"]) is not int or summary["version"] != 1
+                or summary["scope"] != "handoff" or type(summary["embeddedPython"]) is not bool
+                or type(summary["exitCode"]) is not int or summary["exitCode"] != status
+                or set(summary["digests"]) != {"brief", "tests"}
+                or (not summary["embeddedPython"] and ("pythonHintsSha256" in entry
+                                                       or entry.get("reason") == "python-hints-unavailable"))
+                or not positive(entry["id"]) or entry["id"] != pin["id"]
+                or entry["repository"] != project or entry["head"] != pin["head"]):
+            raise ValueError("Mismatched project")
+        check_checkout(project, pin["head"])
+        a.summary = summary
+        a.tests = a.file_review = True
+        a.embedded_python = summary["embeddedPython"]
+        batch = collect(a, project, pin)
+        now = datetime.now(timezone.utc)
+        _, _, row = queue_row(*batch, a, now)
+        check_checkout(project, pin["head"])
+    except READ_ERRORS + (RuntimeError,):
+        print("Handoff unavailable. Check the external directory, scan time, GitHub origin and HEAD.", file=sys.stderr)
+        return 2
+    return print_queue(a, [row], now)
+
+
 def queue(a):
     try:
         pins = queue_targets(a)
@@ -761,15 +824,24 @@ def queue(a):
         batches = [job.result() for job in jobs]
     now = datetime.now(timezone.utc)
     rows = [r for _, _, r in sorted(queue_row(*batch, a, now) for batch in batches)]
+    return print_queue(a, rows, now)
+
+
+def print_queue(a, rows, now):
     incomplete = any(r["warnings"] for r in rows)
     failed = any(r.get("tests", {}).get("failed") for r in rows)
     code = 2 if incomplete else 3 if failed else 0
     if a.json:
-        print(json.dumps({"version": 1, "source": "github" if a.github else "heads",
+        source = {"source": "github" if a.github else "heads"}
+        if a.handoff:
+            source = {"source": "handoff", "checkoutCommit": rows[0]["head"]}
+        print(json.dumps({"version": 1, **source,
                           "generatedAt": now.isoformat().replace("+00:00", "Z"),
                           "testsRequested": a.tests, "repositories": rows, "verifiedPatch": False,
                           "exitCode": code}, indent=2))
     else:
+        if a.handoff:
+            print("Matches committed HEAD only. Local edits are outside this review.")
         for row in rows:
             action, review, results = row["action"], row.get("review"), row.get("tests")
             summary = [row["repository"], (row["head"] or "unknown")[:12]]
@@ -844,7 +916,13 @@ def main():
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--host", help="Trusted SSH alias for the operator account")
     group.add_argument("--directory", type=Path, help="Owner report directory or exported copy")
+    group.add_argument("--handoff", type=Path, help="Read one external batch export matching this checkout")
     a = parser.parse_args()
+    if a.handoff:
+        if (a.queue or a.repo or a.github or a.heads or a.file_review or a.embedded_python
+                or a.pr or a.tests or a.render or a.target is not None or a.compare_sha256 is not None):
+            parser.error("--handoff accepts only --all-files and --json")
+        return handoff(a)
     if a.file_review and not (a.queue and a.tests and a.directory):
         parser.error("--file-review requires --queue --tests --directory")
     if a.embedded_python and not a.file_review:

@@ -460,6 +460,41 @@ checkout against its brief. Give individual agents access only to their
 own brief and receipt. See [ADR 0125](docs/decisions/0125-contract-batch.md)
 for retention, interrupted runs and rollback.
 
+##### Give each agent its own review
+
+Add `--handoffs` to the operator batch. This enables file review and
+writes one private directory per numeric GitHub repository ID under
+`latest/handoffs/`. Add `--embedded-python` to include static Python
+test hints. The reader detects that option automatically.
+
+Resolve `latest` once. Check the plan digest, generation time and project
+row in `metadata/summary.json`. Copy only the matching ID directory
+to a private location outside the project. Give the agent read access
+to that copy. Keep the parent batch, contracts and Docker socket private.
+Use a fresh directory for each delivery. A shared account with access to
+the whole batch can still read every project.
+
+From the matching checkout, run the trusted, updated inbox reader.
+
+```sh
+alchemi-inbox --handoff /private/shop-review
+alchemi-inbox --handoff /private/shop-review --all-files --json
+```
+
+The reader checks the local GitHub origin and committed HEAD before
+showing the queue. It works offline and does not check uncommitted edits
+or whether GitHub has moved. Exit 2 means refresh or check the handoff,
+3 means a contract failed, and 0 can still include static blockers.
+Treat filenames as data. Start with the failed case or highest-priority
+finding. Reproduce the behavior in isolation before editing and rerun
+the same checks after the fix.
+
+For existing MCP clients, use the same project's `agents/shop.json`
+as `--inbox`, `shop.json` as `--inbox-tests` and `OWNER/shop` as
+`--inbox-repo`. Use absolute paths. Ask for `alchemi_next` and
+`alchemi_inbox` to compare local work. The standalone reader adds the
+full file view and checks the [handoff metadata](docs/decisions/0129-project-handoffs.md).
+
 ##### Rank findings by file
 
 A short brief can miss repeated problems in one module. Add
