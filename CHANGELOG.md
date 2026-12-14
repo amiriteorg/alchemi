@@ -2,6 +2,10 @@
 
 ## 0.1.0 (unreleased)
 
+- `run-tests --generated-helpers` lets one committed Python test file
+  create temporary executable programs in an offline Docker guest.
+  Agents can read these results without gaining permission to rerun them.
+
 - Selected Python tests can use an explicitly pinned `versions.env`
   fixture with numeric tool versions. Alchemi treats it as plain data.
 

@@ -10,6 +10,10 @@ MIT OR Apache-2.0. Reviewers, work tracker, supported platform matrix and privac
 ## Repository map and invariants
 
 - `crates/alchemi-core` owns the report types, fingerprinting and configuration.
+- [ADR 0139](docs/decisions/0139-generated-helpers.md) covers generated
+  helper programs. Run the 0106 suites and `make check-github-org-runtime`.
+  Require one committed file and explicit operator opt-in. Keep the
+  standard temporary directory non-executable and agent reports read-only.
 - [ADR 0138](docs/decisions/0138-version-pins.md) covers numeric tool
   versions in selected Python fixtures. Run the 0107 suites and the CLI
   test_input_review tests. Preserve historical missing-input hints.

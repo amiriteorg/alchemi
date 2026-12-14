@@ -279,6 +279,12 @@ fn impact_rejects_unreviewed_inputs_before_execution() {
         let err = String::from_utf8_lossy(&out.stderr);
         assert!(err.contains(msg), "{err}");
     };
+    let mut helper_report = report.clone();
+    helper_report["generatedHelpers"] = json!(true);
+    let refused = impact(root, &head, snapshot, &helper_report.to_string(), &pin, &[]);
+    assert_eq!(refused.status.code(), Some(2));
+    assert!(refused.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("cannot authorize execution"));
     bad(&head, &"0".repeat(64), &pin, "snapshot changed");
     bad(
         &head,

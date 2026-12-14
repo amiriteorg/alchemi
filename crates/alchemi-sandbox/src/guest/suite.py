@@ -211,6 +211,14 @@ def pytest_results(pytest, target, async_plugin):
 
 
 request = json.load(sys.stdin)
+helpers = request.get("generatedHelpers", False)
+if helpers:
+    import tempfile
+    if (helpers is not True or not request.get("target") or not request.get("pythonPaths")
+            or not request.get("diagnose") or request.get("original") or request.get("compareCases")
+            or os.environ.get("TMPDIR") != "/fixtures" or tempfile.gettempdir() != "/fixtures"
+            or not os.path.ismount("/fixtures") or os.statvfs("/fixtures").f_flag & os.ST_NOEXEC):
+        sys.exit(125)
 paths = []
 fixtures = {}
 shell_sources = request.get("shellSources", {})
@@ -268,7 +276,7 @@ channel = os.dup(1)
 with open(os.devnull, "w") as sink:
     for fd in (1, 2):
         os.dup2(sink.fileno(), fd)
-signal.alarm(30 if staged_tools else 6)
+signal.alarm(60 if helpers else 30 if staged_tools else 6)
 os.environ["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] = "1"
 if request["framework"] == "pytest":
     import pytest
@@ -317,6 +325,8 @@ if "target" in request:
         material.append("shell-sources/v1")
     if staged_tools:
         material.extend(["image-tools/v1", *sorted(staged_tools)])
+    if helpers:
+        material.append("generated-helpers/v1")
     if request.get("original"):
         original_paths = sorted(str(path) for path in paths)
     paths = [selected]

@@ -96,6 +96,10 @@ pub(super) fn selection(
     socket: &Path,
     require_pass: bool,
 ) -> Result<(super::Args, Option<Manifest>)> {
+    ensure!(
+        report.get("generatedHelpers").is_none(),
+        "generated helper reports cannot authorize execution"
+    );
     let (fixture, manifest) = scope(report)?;
     let snapshot_id = inspect::identity(input);
     ensure!(
@@ -135,6 +139,7 @@ pub(super) fn selection(
             python_root: serde_json::from_value(report["pythonRoot"].clone())?,
             fixture,
             input_manifest: manifest.is_some(),
+            generated_helpers: false,
             probe_fixture: vec![],
             diagnose: true,
             diagnose_inputs: flag("diagnoseInputs")?,
