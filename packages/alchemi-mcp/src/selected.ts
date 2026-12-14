@@ -34,6 +34,8 @@ const selected = z.strictObject({
   framework:z.enum(["unittest","pytest"]), pytestAsyncio:z.literal(true).optional(),
   minTests:count.positive().max(1_000_000), pythonRoot:path.optional(),
   pythonPaths:z.array(path).min(1).max(512).optional(), fixtures:z.record(path,hash),
+  shellSources:z.record(path.refine(p=>p.endsWith(".sh") &&
+    p.split("/").every(part=>!part.startsWith(".") && !["node_modules","target","dist","coverage"].includes(part))),hash).optional(),
   tests:z.array(file).min(1).max(64), status,
 });
 export type Selected = z.infer<typeof selected>;
@@ -54,11 +56,14 @@ function validFile(f:File, min:number) {
 export function parseSelected(data:unknown) {
   const r = selected.parse(data);
   planInput.parse({paths:r.tests.map(f=>f.test)});
+  const scripts=Object.keys(r.shellSources??{});
   const overall = r.tests.some(f=>f.status==="unverified") ? "unverified" :
     r.tests.some(f=>f.status==="failed") ? "failed" : "passed";
   if (overall!==r.status || !r.tests.every(f=>validFile(f,r.minTests)) ||
       (r.pytestAsyncio && r.framework!=="pytest") ||
-      Object.keys(r.fixtures).length>(r.pythonPaths ? 512 : 32) ||
+      (r.shellSources && (!r.pythonPaths || !scripts.length || scripts.length>32)) ||
+      Object.keys(r.fixtures).some(p=>p.endsWith(".sh")) ||
+      Object.keys(r.fixtures).length+scripts.length>(r.pythonPaths ? 512 : 32) ||
       (r.pythonPaths && new Set(r.pythonPaths).size!==r.pythonPaths.length)) throw Error("Invalid test evidence");
   return r;
 }
@@ -76,7 +81,7 @@ export function replaySelected(root:string, r:Selected, head:string, snapshot:st
   let stdin;
   if (r.pythonPaths) {
     args.push("--input-manifest");
-    stdin=JSON.stringify({version:1,pythonPaths:r.pythonPaths,fixtures:r.fixtures});
+    stdin=JSON.stringify({version:1,pythonPaths:r.pythonPaths,fixtures:r.fixtures,shellSources:r.shellSources});
   } else {
     for (const [file,pin] of Object.entries(r.fixtures)) args.push("--fixture="+file+"="+pin);
   }

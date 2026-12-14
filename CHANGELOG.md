@@ -2,6 +2,9 @@
 
 ## 0.1.0 (unreleased)
 
+- Support pinned Markdown, TOML and `.conf` fixtures and separately reviewed
+  shell source files in selected Python tests and MCP rechecks.
+
 - Let agents read pinned Python test reports with `alchemi_test_results`.
   Optionally repeat the selection or one listed file against a configured
   commit with `alchemi_recheck_tests`.

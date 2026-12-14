@@ -1165,11 +1165,38 @@ helpers and setup files. Each path must match, and each requested test
 must be included. Compare collection IDs and outcomes with a control
 before drawing conclusions about a smaller source selection.
 
-The manifest supports up to 512 pinned UTF-8 files, including SVG and YAML, up
-to 2 MiB each. The combined 1,000-file and 8 MiB limits still apply.
+The manifest supports up to 512 pinned UTF-8 files of up to 2 MiB each.
+Data fixtures can include SVG, YAML, Markdown (`.md`), TOML and `.conf` text. Alchemi
+excludes recognized build files such as `pyproject.toml` and `Cargo.toml`.
+The combined 1,000-file and 8 MiB limits still apply.
 Use either this option or `--fixture`. Both require `--head`.
 Never accept a candidate's own manifest as approval or supply secrets.
 See [manifest validation and evidence](docs/decisions/0095-test-input-manifests.md).
+
+#### Include shell sources that tests inspect
+
+Some Python tests read a shell script to check that its settings agree
+with the application. Review each script and add its path and SHA-256
+to a separate `shellSources` map alongside `fixtures`. This example pins
+the bytes `#!/bin/sh\nexit 0\n` with LF line endings.
+
+```json
+{
+  "version": 1,
+  "pythonPaths": ["src", "tests/test_settings.py"],
+  "fixtures": {},
+  "shellSources": {
+    "scripts/check.sh": "306c6ca7407560340797866e077e053627ad409277d1b9da58106fce4cf717cb"
+  }
+}
+```
+
+Up to 32 shell sources count toward the same 512 pins. Only regular
+committed `.sh` files qualify. Alchemi stages them without executable
+permissions inside the guest. Tests can pass files to an interpreter,
+so review them as code. Direct execution may fail. Keep the sandbox
+restrictions in place. The [same pins](docs/decisions/0098-selected-helper-sources.md)
+apply to agent rechecks.
 
 ### Give agents a test report
 

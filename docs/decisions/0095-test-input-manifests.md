@@ -26,6 +26,10 @@ Reject unknown or duplicate keys. Require the three fields in the
   Reject links, hidden paths, known build manifests, invalid UTF-8,
   NULs and missing or mismatched pins.
 
+[ADR 0096](0096-selected-test-diagnostics.md) adds YAML.
+[ADR 0098](0098-selected-helper-sources.md) adds Markdown, TOML, `.conf` and
+separately approved shell text.
+
 The original snapshot ID is checked before selection. The complete
 guest input still has to fit 1,000 files and 8 MiB including paths.
 The host treats SVG as text and never renders it or resolves references.

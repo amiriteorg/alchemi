@@ -12,6 +12,8 @@ pub(super) struct Manifest {
     version: u8,
     pub python_paths: Vec<String>,
     pub fixtures: BTreeMap<String, String>,
+    #[serde(default)]
+    pub shell_sources: BTreeMap<String, String>,
 }
 
 pub(super) fn allowed(path: &str) -> bool {
@@ -39,7 +41,8 @@ impl Manifest {
         ensure!(
             m.version == 1
                 && (1..=512).contains(&m.python_paths.len())
-                && m.fixtures.len() <= 512
+                && m.shell_sources.len() <= 32
+                && m.fixtures.len() + m.shell_sources.len() <= 512
                 && m.python_paths.iter().all(|p| allowed(p)),
             "invalid input manifest version, paths or limits"
         );
@@ -97,6 +100,14 @@ mod tests {
         let mut m = serde_json::json!({"version":1,"pythonPaths":["src"],"fixtures":{}});
         let too_long = format!("{}{}", " ".repeat(256 * 1024), m);
         assert!(Manifest::read(too_long.as_bytes()).is_err());
+        m["shellSources"] = serde_json::json!({"check.sh":"digest"});
+        for index in 0..511 {
+            m["fixtures"][format!("{index}.md")] = serde_json::json!("digest");
+        }
+        assert!(Manifest::read(m.to_string().as_bytes()).is_ok());
+        m["fixtures"]["extra.toml"] = serde_json::json!("digest");
+        assert!(Manifest::read(m.to_string().as_bytes()).is_err());
+        m["fixtures"] = serde_json::json!({});
         m["pythonPaths"] = serde_json::json!(vec!["src"; 513]);
         assert!(Manifest::read(m.to_string().as_bytes()).is_err());
     }

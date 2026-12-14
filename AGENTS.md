@@ -53,6 +53,10 @@ MIT OR Apache-2.0. Reviewers, work tracker, supported platform matrix and privac
   Run `cargo test --locked -p alchemi-cli --test swift_build`, `make check-macos-vm` with
   the trusted test binary and `make check-swift-build` on a provisioned Mac. Keep project
   builds in the disposable VM. Never send compiler prose or declaration names to the host.
+- [ADR 0098](docs/decisions/0098-selected-helper-sources.md) covers
+  Markdown, TOML, .conf and shell sources for selected Python tests. Run
+  the 0096 and 0097 suites. Keep shell pins explicit and distinct from
+  data fixtures. Never propagate executable bits or change guest mounts.
 - [ADR 0097](docs/decisions/0097-agent-test-results.md) covers MCP
   test evidence. Run `make check-mcp check-python check-sandbox` with
   the local images and socket. Keep approvals outside the project,

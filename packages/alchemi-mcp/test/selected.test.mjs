@@ -50,6 +50,15 @@ test("reject reports in the checkout, wrong snapshot, duplicate keys and inflate
 test("reject impossible trials, changed inputs and inconsistent rerun exits",t=>{
   const {report}=setup(t);
   const a=report.tests[0];
+  const script={"test.sh":"a".repeat(64)};
+  assert.throws(()=>parseSelected({...report,shellSources:script}));
+  assert.throws(()=>parseSelected({...report,fixtures:script}));
+  const approved={...report,pythonPaths:["tests"],shellSources:script};
+  parseSelected(approved);
+  assert.throws(()=>parseSelected({...approved,shellSources:{"other.py":"a".repeat(64)}}));
+  assert.throws(()=>parseSelected({...approved,shellSources:{".git/file.sh":"a".repeat(64)}}));
+  assert.throws(()=>checkedReplay({...approved,shellSources:{"other.sh":"a".repeat(64)}},
+    1,parseSelected(approved),report.headCommit,report.snapshotId));
   const base=parseSelected(report);
   const read=(...files)=>parseSelected({...report,tests:files});
   assert.throws(()=>read(a,a));

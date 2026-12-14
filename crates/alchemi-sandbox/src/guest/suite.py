@@ -158,15 +158,21 @@ def pytest_results(pytest, target, async_plugin):
 request = json.load(sys.stdin)
 paths = []
 fixtures = {}
+shell_sources = request.get("shellSources", {})
+if shell_sources and ("target" not in request or "pythonPaths" not in request):
+    sys.exit(125)
+staged_shell = {}
 for filename, content in request["files"].items():
     path = Path(filename)
     if not path.resolve().is_relative_to("/work"):
         sys.exit(125)
     if path.suffix == ".py":
         paths.append(path)
+    elif path.suffix == ".sh" and filename in shell_sources:
+        staged_shell[filename] = fixtures[filename] = hashlib.sha256(content.encode()).hexdigest()
     elif "target" in request and (
         path.suffix in (".txt", ".json", ".csv", ".order")
-        or ("pythonPaths" in request and path.suffix in (".svg", ".yaml", ".yml"))
+        or ("pythonPaths" in request and path.suffix in (".svg", ".yaml", ".yml", ".md", ".toml", ".conf"))
     ):
         fixtures[filename] = hashlib.sha256(content.encode()).hexdigest()
     else:
@@ -174,6 +180,9 @@ for filename, content in request["files"].items():
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("x", encoding="utf-8") as output:
         output.write(content)
+
+if staged_shell != shell_sources:
+    sys.exit(125)
 
 channel = os.dup(1)
 with open(os.devnull, "w") as sink:
@@ -214,6 +223,8 @@ if "target" in request:
     if "pythonPaths" in request:
         material.extend(["input-manifest/v1", *request["pythonPaths"], ""])
         material.extend(sorted(str(path) for path in paths))
+    if staged_shell:
+        material.append("shell-sources/v1")
     paths = [selected]
     if async_plugin:
         material.append("pytest-asyncio/auto/function/v1")
