@@ -257,7 +257,17 @@ pub(super) fn checks(
     if let Some(manifest) = files.get("package.json") {
         let package: Value = serde_json::from_str(manifest)
             .map_err(|_| anyhow::anyhow!("invalid root package.json"))?;
-        let data = runner.map(|_| serde_json::to_string(&files)).transpose()?;
+        let mut npm = files.clone();
+        if let Some(extra) = runner.and_then(|r| r.workspace.as_ref()) {
+            for (name, body) in extra {
+                ensure!(
+                    npm.insert(name, body).is_none_or(|old| old == body),
+                    "conflicting workspace input"
+                );
+            }
+            bounded_inputs(&npm)?;
+        }
+        let data = runner.map(|_| serde_json::to_string(&npm)).transpose()?;
         for name in ["build", "typecheck", "test"] {
             let Some(script) = package["scripts"].get(name) else {
                 continue;
@@ -318,17 +328,22 @@ pub(super) fn select<'a>(
         .map(|(k, v)| (k.as_str(), v.as_str()))
         .collect();
     if bounded {
-        ensure!(
-            selected.len() <= 1000
-                && selected
-                    .iter()
-                    .map(|(k, v)| k.len() + v.len())
-                    .sum::<usize>()
-                    <= 8 * 1024 * 1024,
-            "sandbox limit exceeded (1000 files or 8 MiB)"
-        );
+        bounded_inputs(&selected)?;
     }
     Ok(selected)
+}
+
+fn bounded_inputs(selected: &BTreeMap<&str, &str>) -> Result<()> {
+    ensure!(
+        selected.len() <= 1000
+            && selected
+                .iter()
+                .map(|(k, v)| k.len() + v.len())
+                .sum::<usize>()
+                <= 8 * 1024 * 1024,
+        "sandbox limit exceeded (1000 files or 8 MiB)"
+    );
+    Ok(())
 }
 
 pub(super) fn runtime_files<'a>(

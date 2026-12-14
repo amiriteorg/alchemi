@@ -70,6 +70,8 @@ enum Command {
     Bisect(audit::change::bisect::Args),
     /// Review committed changes or a full nightly snapshot and write a CI bundle.
     Ci(audit::change::ci::Args),
+    /// Print file and image pins for review before enabling nightly npm checks.
+    WorkspacePlan(audit::change::workspace::Args),
     /// Review local changes against a Git commit with built-in checks and optional isolated audits.
     Review(audit::change::Args),
     /// Compare declared behavior with isolated examples and review the repository.
@@ -149,6 +151,7 @@ fn run() -> Result<ExitCode> {
         Command::Triage(args) => audit::change::triage::run(args),
         Command::Bisect(args) => audit::change::bisect::run(args),
         Command::Ci(args) => audit::change::ci::run(args),
+        Command::WorkspacePlan(args) => audit::change::workspace::run(args),
         Command::Review(args) => audit::change::run(args),
         Command::Audit(args) => audit::run(*args),
         Command::Explore(args) => audit::explore::run(args),

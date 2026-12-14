@@ -262,6 +262,42 @@ Alchemi recognizes direct invocations of `bun`, `eslint`, `jest`, `pnpm`,
 unknown. Controls can add up to six guests to a failed nightly run.
 See [how the controls work](docs/decisions/0071-nightly-tools.md).
 
+#### Run workspace tests offline
+
+If a project needs dependencies or nested package files, prepare a
+local Docker image for its reviewed manifests and frozen lockfile.
+Keep dependencies in `/node_modules` so they remain available from the
+temporary `/work` tree. Use an image with Node and npm, without project
+source or credentials. The [workspace guide](docs/decisions/0072-nightly-workspaces.md)
+covers workspace links, resource limits and the executable fixture directory.
+
+Generate a plan once from the commit used to prepare the image. Keep the
+plan outside the project. Omit `--include` when the default metadata is
+sufficient, or repeat it for extra files read by your tests.
+
+```sh
+umask 077
+image=$(docker image inspect --format '{{.Id}}' shop-tests:local)
+alchemi workspace-plan /path/to/shop --head HEAD --sandbox-image "$image" \
+  --include fixtures/orders.sql > "$HOME/contracts/shop.workspace.json"
+cat "$HOME/contracts/shop.workspace.json"
+sha256sum "$HOME/contracts/shop.workspace.json"
+```
+
+Review the file list and hashes. Use that image ID in your scheduled
+command and append both flags below with the approved digest.
+
+```sh
+--workspace "$HOME/contracts/shop.workspace.json" --workspace-sha256 APPROVED_PLAN_DIGEST
+```
+
+For a local run, add only `--workspace /absolute/path/to/plan.json` to
+`alchemi ci --nightly --spec ...` with the matching Docker image and
+socket. Missing or changed inputs stop the run. Review the change,
+rebuild the dependency image when needed and approve a new plan.
+Never generate or approve pins inside the scheduled job. The agent
+inbox includes `scheduled.workspaceSha256` for completed workspace runs.
+
 ### Review a GitHub organization
 
 Use Node 22+, Git and a trusted Alchemi clone on macOS or Linux. Run

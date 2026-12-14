@@ -52,6 +52,10 @@ export async function inspect({repository, head, base, output, runtime, env}, ex
       const args = ["ci", cwd, ...scope, "--head", head, "--output", dir];
       if (runtime) args.push("--spec", runtime.spec, "--sandbox-image", runtime.image,
         "--docker-socket", runtime.socket);
+      if (runtime?.workspace) {
+        if (base) throw Error("Workspace checks require a nightly snapshot");
+        args.push("--workspace",runtime.workspace);
+      }
       return execute(binary, args, {cwd,env:clean}, runtime ? 900000 : 120000);
     };
     const code = await review(["--nightly"],output);

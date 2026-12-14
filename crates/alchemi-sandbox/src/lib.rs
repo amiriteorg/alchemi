@@ -49,6 +49,13 @@ pub fn analyzer(stage: &str) -> bool {
     )
 }
 
+fn workspace(stage: &str) -> bool {
+    matches!(
+        stage,
+        "workspace-build" | "workspace-test" | "workspace-typecheck"
+    )
+}
+
 fn uses_xcode(stage: &str) -> bool {
     matches!(stage, "swift-build" | "xcode-test")
 }
@@ -115,6 +122,29 @@ impl Docker {
         if self.isolation == Isolation::Microvm {
             command.arg("--runtime=io.containerd.kata.v2");
         }
+        if workspace(stage) {
+            command.args([
+                "--pids-limit=256",
+                "--memory=3g",
+                "--memory-swap=3g",
+                "--cpus=3",
+                "--env=CI=true",
+                "--env=GOMAXPROCS=3",
+                "--env=TMPDIR=/fixtures",
+                "--tmpfs=/fixtures:rw,exec,nosuid,nodev,size=16m,mode=0700,uid=1000,gid=1000",
+            ]);
+        } else {
+            command.args([
+                if stage == "browser" {
+                    "--pids-limit=160"
+                } else {
+                    "--pids-limit=64"
+                },
+                "--memory=512m",
+                "--memory-swap=512m",
+                "--cpus=1",
+            ]);
+        }
         command
             .args([
                 "--rm",
@@ -125,14 +155,6 @@ impl Docker {
                 "--cap-drop=ALL",
                 "--security-opt=no-new-privileges",
                 "--read-only",
-                if stage == "browser" {
-                    "--pids-limit=160"
-                } else {
-                    "--pids-limit=64"
-                },
-                "--memory=512m",
-                "--memory-swap=512m",
-                "--cpus=1",
                 "--log-driver=none",
                 "--user=1000:1000",
                 "--workdir=/work",
@@ -224,6 +246,7 @@ fn run(mut command: Command, deadline: Duration, limit: u64) -> Result<(ExitStat
 fn input(data: &str, stage: &str) -> Result<(std::fs::File, u64)> {
     let limit = match stage {
         "build" | "typecheck" | "test" => 0,
+        name if workspace(name) => 0,
         "node" | "node-tests" | "python" | "python-tests" | "browser" | "node-api"
         | "python-api" => 65536,
         name if analyzer(name) || uses_xcode(name) => 2 * 1024 * 1024,
@@ -239,6 +262,10 @@ impl Runner for Docker {
     fn execute(&self, temp: &TempDir, data: &str, stage: &str) -> Result<(ExitStatus, Vec<u8>)> {
         let (stdin, limit) = input(data, stage)?;
         ensure!(!uses_xcode(stage), "Xcode stages require the macOS worker");
+        ensure!(
+            !workspace(stage) || self.isolation == Isolation::Docker,
+            "workspace requires Docker"
+        );
         if self.isolation == Isolation::Rootless {
             let mut info = self.docker(temp);
             info.args([
@@ -259,7 +286,11 @@ impl Runner for Docker {
         command.stdin(stdin);
         let result = run(
             command,
-            Duration::from_secs(if analyzer(stage) { 60 } else { 10 }),
+            Duration::from_secs(if analyzer(stage) || workspace(stage) {
+                60
+            } else {
+                10
+            }),
             limit,
         );
         if result.is_err()
@@ -279,7 +310,7 @@ impl Runner for Docker {
 impl Runner for MacVm {
     fn execute(&self, temp: &TempDir, data: &str, stage: &str) -> Result<(ExitStatus, Vec<u8>)> {
         ensure!(
-            !analyzer(stage) && stage != "browser",
+            !analyzer(stage) && !workspace(stage) && stage != "browser",
             "stage requires a Linux guest"
         );
         let (stdin, limit) = input(data, stage)?;
@@ -362,6 +393,9 @@ mod tests {
         let temp = tempdir().unwrap();
         for stage in [
             "test",
+            "workspace-test",
+            "workspace-build",
+            "workspace-typecheck",
             "node",
             "node-tests",
             "python",
@@ -383,18 +417,33 @@ mod tests {
                 "--security-opt=no-new-privileges",
                 "--user=1000:1000",
                 "--rm",
-                if stage == "browser" {
+                if stage.starts_with("workspace-") {
+                    "--pids-limit=256"
+                } else if stage == "browser" {
                     "--pids-limit=160"
                 } else {
                     "--pids-limit=64"
                 },
-                "--memory=512m",
-                "--cpus=1",
+                if stage.starts_with("workspace-") {
+                    "--memory=3g"
+                } else {
+                    "--memory=512m"
+                },
+                if stage.starts_with("workspace-") {
+                    "--cpus=3"
+                } else {
+                    "--cpus=1"
+                },
                 "--env=npm_config_update_notifier=false",
                 &image,
             ] {
                 assert!(args.contains(&required), "missing {required}");
             }
+            assert_eq!(
+                args.iter().any(|a| a.starts_with("--tmpfs=/fixtures:")),
+                stage.starts_with("workspace-")
+            );
+            assert!(input("{}", stage).is_ok());
             assert!(!args.iter().any(|a| {
                 ["-v", "--volume", "--mount", "--privileged", "--device"]
                     .iter()

@@ -638,3 +638,78 @@ test("nightly tool evidence requires matching failed scripts and preserves all f
   writeFileSync(f.file,JSON.stringify({...record,missingTools:{build:"vite"}}));
   assert.equal(f.inbox().status,1);
 });
+
+test("scheduled workspaces require an independent pin and matching report",async t=>{
+  const f=scheduled(t);
+  f.commit(1);
+  f.pin();
+  const file=join(f.parent,"plan.json"),bytes='{"version":1}';
+  writeFileSync(file,bytes);
+  const digest=createHash("sha256").update(bytes).digest("hex");
+  const flags=[...f.flags,"--workspace",file,"--workspace-sha256",digest];
+  let calls=0;
+  const simulate=async input=>{
+    calls++;
+    assert.notEqual(input.runtime.workspace,file);
+    assert.equal(readFileSync(input.runtime.workspace,"utf8"),bytes);
+    assert.equal(statSync(input.runtime.workspace).mode & 0o777,0o600);
+    const result=await f.analyze({...input,env,runtime:undefined});
+    const report=join(input.output,"review.json"),sarif=join(input.output,"review.sarif");
+    const r=json(report),s=json(sarif);
+    const run={snapshotId:r.snapshotId,outcomes:{"A case 1":"passed"},checks:{test:"passed"}};
+    r.comparison={baseline:run,current:run,image:input.runtime.image,suiteChanged:false};
+    r.behavior=s.runs[0].properties.behavior="passed";
+    if (calls===2) r.workspaceSha256=digest;
+    writeFileSync(report,JSON.stringify(r));
+    writeFileSync(sarif,JSON.stringify(s));
+    return result;
+  };
+  assert.equal((await f.check(simulate,flags.slice(0,-2))).stage,"configuration");
+  assert.equal((await f.check(simulate,[...flags.slice(0,-1),"a".repeat(64)])).stage,"workspace");
+  assert.equal(f.inbox().status,2);
+  assert.equal(calls,0);
+  assert.equal((await f.check(simulate,flags)).stage,"evidence");
+  const result=await f.check(simulate,flags);
+  assert.equal(result.behavior,"passed");
+  assert.equal(result.workspaceSha256,digest);
+  assert.equal(JSON.parse(f.inbox().stdout).workspaceSha256,digest);
+  writeFileSync(f.file,JSON.stringify({...result,workspaceSha256:"invalid"}));
+  assert.equal(f.inbox().status,1);
+});
+
+test("nightly workspace stages see pinned Git inputs, cases retain the original snapshot",
+  {skip:process.env.ALCHEMI_ORG_RUNTIME!=="1"},async t=>{
+    const f=scheduled(t);
+    f.commit(1,"audit-store");
+    const root=join(f.parent,"1");
+    const pkg=JSON.stringify({scripts:{
+      test:"test -d node_modules && test -x /fixtures && grep -q PRIVATE_fixture data.sql && test -f nested/package.json",
+      typecheck:"test -f bun.lock && test ! -f uncommitted.js && test ! -f unrelated.sql"
+    }});
+    const source=readFileSync(join(root,"src/cart.mjs"),"utf8");
+    f.change(1,"src/cart.mjs",'import {existsSync} from "node:fs"; if (existsSync("data.sql")) throw Error();\n'+source);
+    mkdirSync(join(root,"nested"));
+    const inputs={"package.json":pkg,"nested/package.json":"{}","bun.lock":"{}","data.sql":"PRIVATE_fixture"};
+    const files=Object.entries(inputs).map(([path,data])=>{
+      f.change(1,path,data);
+      return {path,sha256:createHash("sha256").update(data).digest("hex")};
+    });
+    f.change(1,"unrelated.sql","other");
+    f.pin();
+    writeFileSync(join(root,"data.sql"),"uncommitted");
+    const file=join(f.parent,"workspace.json");
+    const plan=JSON.stringify({version:1,image:process.env.ALCHEMI_SANDBOX_IMAGE,files});
+    writeFileSync(file,plan);
+    const digest=createHash("sha256").update(plan).digest("hex");
+    const flags=[...f.flags,"--workspace",file,"--workspace-sha256",digest];
+    const run=()=>f.check(input=>f.analyze({...input,env}),flags);
+    const result=await run();
+    assert.equal(result.workspaceSha256,digest,JSON.stringify(result));
+    assert.deepEqual(result.failures,["POST-2 case 1"]);
+    assert.ok(result.passed.includes("project test") && result.passed.includes("project typecheck"));
+    assert.doesNotMatch(f.inbox().stdout,/PRIVATE_|data.sql|nested/);
+    f.change(1,"bun.lock","changed");
+    f.pin();
+    assert.equal((await run()).behavior,"unverified");
+    assert.equal(f.inbox().status,2);
+  });
