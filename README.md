@@ -2337,6 +2337,46 @@ unverified trial. Otherwise, exit 1 means at least one gap and exit 0
 means every sampled change was detected. Results apply only to the sample
 and selected files. See [selected challenges](docs/decisions/0133-selected-challenges.md).
 
+### Prove a regression test for a missed example
+
+Take the `id` of a `gap` trial or the `mutationId` from an agent's
+`test-gap` action. As the operator, rerun with the original commit,
+sampling flags, approved report, contract, image and socket. For the
+shipping example above, set `MUTATION_ID` to the missed trial's ID.
+
+```sh
+alchemi test-strengthen /path/to/shop --head "$HEAD_SHA" \
+  --report "$APPROVED_REPORT" --report-sha256 "$REPORT_SHA256" \
+  --spec "$CONTRACT" --spec-sha256 "$CONTRACT_SHA256" \
+  --sandbox-image "$ALCHEMI_PYTHON_IMAGE" --docker-socket "$ALCHEMI_DOCKER_SOCKET" \
+  --at price.py:2 --limit 1 --mutation-id "$MUTATION_ID"
+```
+
+Alchemi reproduces that one gap, picks the first missed example in contract
+order and stages a standalone Python test in memory. It checks the original
+tests and contract again with the file present. Each of these four controls
+must repeat twice in fresh guests with the same single test identity.
+
+| Assertion | Approved commit | Mutated implementation |
+| --- | --- | --- |
+| New test | Pass | Fail at the new assertion |
+| Reversed assertion | Fail at the reversed assertion | Pass |
+
+Exit 0 returns JSON with the witness position, controls and `diffId`.
+`verifiedPatch` applies only to this test and mutation. Overall behavior
+stays unverified. A missing ID, changed input, detected mutation or failed
+control returns exit 2 without a patch.
+
+**Keep the patch private.** Append `--format patch` to repeat the proof
+and print an add-only diff. It includes the function name and example
+arguments. The expected output is represented by a digest, which may be
+guessable. Inspect the inputs and assertion before sharing anything with
+an agent. Run `git apply --check` against the reviewed commit. If you
+adopt the test, include it in a fresh selection, review the new report
+and confirm that `test-challenge` now reports `detected` for the same ID.
+Alchemi never edits the repository or approves the new test for you.
+See [how the proof works](docs/decisions/0136-selected-regression.md).
+
 ### Check original assertions
 
 A change can make tests pass by editing what they expect. To check for

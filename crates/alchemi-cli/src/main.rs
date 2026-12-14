@@ -59,6 +59,8 @@ enum Command {
     TestInputReview(audit::change::run_tests::review::Args),
     /// Challenge a pinned Python test selection against independent contract examples.
     TestChallenge(audit::change::run_tests::challenge::Args),
+    /// Prove an additive regression test against a missed Python mutation.
+    TestStrengthen(audit::change::run_tests::challenge::regression::StrengthenArgs),
     /// Run selected Python test files twice in fresh isolated guests.
     RunTests(audit::change::run_tests::Args),
     /// Score local checks against versioned fixtures.
@@ -164,6 +166,7 @@ fn run() -> Result<ExitCode> {
         Command::TestPlan(args) => audit::change::trace::plan(args),
         Command::CliExamples(args) => audit::change::command_test::run(args),
         Command::RustTest(args) => audit::change::rust_test::run(args),
+        Command::TestStrengthen(args) => audit::change::run_tests::challenge::regression::run(args),
         Command::TestChallenge(args) => audit::change::run_tests::challenge::run(args),
         Command::TestInputReview(args) => audit::change::run_tests::review::run(args),
         Command::RunTests(args) => audit::change::run_tests::run(args),

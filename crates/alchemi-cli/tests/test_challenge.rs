@@ -113,7 +113,7 @@ fn rejects_stale_operator_inputs_before_execution() {
     }
 }
 
-fn exercise(body: &str, examples: &[(u32, i32, &str)]) -> String {
+fn exercise(body: &str, examples: &[(u32, i32, &str)], rejection: Option<&str>) -> String {
     use std::{io::Write, process::Stdio};
     let (repo, head) = fixture(body);
     let root = repo.path();
@@ -260,6 +260,101 @@ fn exercise(body: &str, examples: &[(u32, i32, &str)]) -> String {
             assert!(!text.contains(secret), "{text}");
         }
         id = trial["id"].as_str().unwrap().to_owned();
+        if x == 50 && matches!(status, "gap" | "detected") {
+            let strengthen = |mutation: &str, format: &str| {
+                Command::new(env!("CARGO_BIN_EXE_alchemi"))
+                    .arg("test-strengthen")
+                    .arg(root)
+                    .args(["--head", &head, "--report"])
+                    .arg(&report)
+                    .args(["--report-sha256", &digest(&approval), "--spec"])
+                    .arg(&spec)
+                    .args([
+                        "--spec-sha256",
+                        &digest(&data),
+                        "--sandbox-image",
+                        &image,
+                        "--docker-socket",
+                        &socket,
+                        "--at",
+                        "price.py:2",
+                        "--limit",
+                        "1",
+                        "--mutation-id",
+                        mutation,
+                        "--format",
+                        format,
+                    ])
+                    .output()
+                    .unwrap()
+            };
+            let wrong = strengthen(&"0".repeat(64), "patch");
+            assert_eq!(wrong.status.code(), Some(2));
+            assert!(wrong.stdout.is_empty());
+            assert!(String::from_utf8_lossy(&wrong.stderr).contains("mutation ID"));
+            let out = strengthen(&id, "patch");
+            if let Some(reason) = rejection {
+                assert_eq!(out.status.code(), Some(2));
+                assert!(out.stdout.is_empty());
+                let message = String::from_utf8_lossy(&out.stderr);
+                assert!(message.contains(reason), "{message}");
+                continue;
+            }
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let patch = String::from_utf8(out.stdout).unwrap();
+            assert!(patch.starts_with("diff --git a/test_alchemi_"));
+            assert_eq!(patch.matches("new file mode").count(), 1);
+            assert!(patch.contains("self.assertEqual("));
+            assert!(!patch.contains("assertNotEqual"));
+            assert!(!patch.contains("Private shipping"));
+            let path = private.path().join("new-test.patch");
+            fs::write(&path, &patch).unwrap();
+            git(root, &["apply", "--check", path.to_str().unwrap()]);
+            let out = strengthen(&id, "json");
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let text = String::from_utf8(out.stdout).unwrap();
+            let proof: Value = serde_json::from_str(&text).unwrap();
+            assert_eq!(proof["mutationId"], id);
+            assert_eq!(proof["diffId"], alchemi_core::fingerprint([patch.as_str()]));
+            assert_eq!(proof["verifiedPatch"], true);
+            assert_eq!(proof["contractMismatches"], 1);
+            assert_eq!(proof["originalFiles"], 1);
+            assert_eq!(proof["originalCollectionPreserved"], true);
+            assert_eq!(proof["attemptsPerControl"], 2);
+            assert_eq!(proof["assertionLine"], patch.lines().count() - 5);
+            assert_eq!(proof["behavior"], "unverified");
+            assert_eq!(proof["witness"], json!({"requirement":1,"case":1}));
+            assert_eq!(proof["controls"]["original"], "passed");
+            assert_eq!(proof["controls"]["mutant"], "failed");
+            assert_eq!(proof["controls"]["invertedOriginal"], "failed");
+            assert_eq!(proof["controls"]["invertedMutant"], "passed");
+            for secret in [
+                "Private shipping",
+                "settings.txt",
+                "assertEqual",
+                "test_price",
+                "BOUNDARY",
+                "json.loads",
+                "[50]",
+            ] {
+                assert!(!text.contains(secret), "{text}");
+            }
+            let occupied = root.join(proof["testFile"].as_str().unwrap());
+            fs::write(&occupied, "keep me").unwrap();
+            let out = strengthen(&id, "patch");
+            assert_eq!(out.status.code(), Some(2));
+            assert!(out.stdout.is_empty());
+            assert_eq!(fs::read_to_string(&occupied).unwrap(), "keep me");
+            fs::remove_file(occupied).unwrap();
+        }
     }
     assert_eq!(git(root, &["status", "--porcelain"]), "M price.py");
     assert_eq!(
@@ -275,10 +370,12 @@ fn distinguishes_missed_and_detected_boundary_with_original_tests() {
     let weak = exercise(
         "    def test_free(self): self.assertTrue(free(51))",
         &[(50, 1, "gap"), (51, 2, "unverified"), (49, 2, "baseline")],
+        None,
     );
     let strong = exercise(
         "    def test_free(self): self.assertTrue(free(50))",
         &[(50, 0, "detected")],
+        Some("confirmed gap"),
     );
     assert_eq!(weak, strong);
 }
@@ -292,6 +389,54 @@ fn changed_collection_skips_and_errors_are_inconclusive() {
         "    @unittest.skipUnless(free(50),'private')\n    def test_free(self): pass",
         "    def test_free(self):\n        if not free(50): raise RuntimeError('private')",
     ] {
-        exercise(body, &[(50, 2, "unverified")]);
+        exercise(body, &[(50, 2, "unverified")], None);
     }
+}
+
+#[test]
+fn strengthening_requires_a_mutation_and_both_pins() {
+    let (repo, head) = fixture("    pass");
+    let private = tempfile::tempdir().unwrap();
+    let report = private.path().join("approval.json");
+    let spec = private.path().join("contract.json");
+    fs::write(&report, "{}").unwrap();
+    fs::write(&spec, contract(50)).unwrap();
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_alchemi"));
+    cmd.arg("test-strengthen")
+        .arg(repo.path())
+        .args(["--head", &head, "--report"])
+        .arg(&report)
+        .args(["--report-sha256", &digest("{}"), "--spec"])
+        .arg(&spec)
+        .args([
+            "--spec-sha256",
+            &digest("stale"),
+            "--sandbox-image",
+            &format!("sha256:{}", "a".repeat(64)),
+            "--docker-socket",
+            "/absent",
+            "--format",
+            "patch",
+        ]);
+    let out = cmd.output().unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    assert!(out.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("--mutation-id"));
+    let out = cmd
+        .args(["--mutation-id", &"a".repeat(64)])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    assert!(out.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("contract digest mismatch"));
+}
+
+#[test]
+#[ignore = "uses an approved local Python image and Docker socket"]
+fn generated_file_must_not_disrupt_the_original_selection() {
+    exercise(
+        "    def test_isolated(self): self.assertFalse(list(__import__('pathlib').Path('.').glob('test_alchemi_*.py')))",
+        &[(50, 1, "gap")],
+        Some("original selection"),
+    );
 }
