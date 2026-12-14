@@ -14,28 +14,23 @@
 <body>
   <a class="skip" href="#main">Skip to content</a>
   <main id="main" class="wrap">
-    <section class="split" id="start" aria-labelledby="headline">
-      <div class="intro">
-        <h1 id="headline">alchemi</h1>
-        <p class="lead">Review AI-generated code, run tests and verify patches on your own machine.</p>
-        <div class="shell">
-          <div class="file"><span>First scan</span></div>
-          <pre><code>git clone https://github.com/<wbr>amiriteorg/alchemi.git
+    <section class="intro" id="start" aria-labelledby="headline">
+      <img alt="" src="/alchemi.webp" width="1200" height="1200" fetchpriority="high">
+      <h1 id="headline">alchemi</h1>
+      <p class="lead">Review AI-generated code, run tests and verify patches on your own machine.</p>
+      <div class="shell">
+        <div class="file"><span>First scan</span></div>
+        <pre><code>git clone https://github.com/<wbr>amiriteorg/alchemi.git
 cd alchemi
 cargo build --locked --release
 ./target/release/alchemi scan fixtures/checkout</code></pre>
-        </div>
-        <p class="note">Git, rustup and a C compiler required. This example exits 1 on <code>test.only</code>.</p>
-        <nav aria-label="Main">
-          <a href="/guide">Guide</a>
-          <a href="/guide#github">Scan a GitHub repo</a>
-          <a href="https://github.com/amiriteorg/alchemi">Source ↗</a>
-        </nav>
       </div>
-      <div class="art" aria-hidden="true">
-        <div class="dial"></div>
-        <img alt="" src="/alchemi.webp" width="1200" height="1200" fetchpriority="high">
-      </div>
+      <p class="note">Git, rustup and a C compiler required. This example exits 1 on <code>test.only</code>.</p>
+      <nav aria-label="Main">
+        <a href="/guide">Guide</a>
+        <a href="/guide#github">Scan a GitHub repo</a>
+        <a href="https://github.com/amiriteorg/alchemi">Source ↗</a>
+      </nav>
     </section>
     <details id="examples">
       <summary>Example findings</summary>
