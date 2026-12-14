@@ -48,6 +48,45 @@ fn copy_store(root: &Path) {
 }
 
 #[test]
+fn e2e_paths_keep_budget_checks_and_declarations_cannot_bridge_coverage() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    fs::create_dir(root.join("e2e")).unwrap();
+    fs::write(
+        root.join("alchemi.audit.json"),
+        r#"{"version":1,"requirements":[],"budgets":{"maxModuleBytes":55,"maxFunctionLines":2}}"#,
+    )
+    .unwrap();
+    fs::write(root.join("uncovered.ts"), "export const value=3;").unwrap();
+    fs::write(root.join("types.d.ts"), "export * from './uncovered';").unwrap();
+    fs::write(
+        root.join("e2e/cart.ts"),
+        "import '../types.d.ts';\nexport function verify() {\n  return true;\n}\n",
+    )
+    .unwrap();
+    let r = audit(root, &[], 1);
+    let modules = r["modules"].as_array().unwrap();
+    let module = |file: &str| modules.iter().find(|m| m["file"] == file).unwrap();
+    assert_eq!(module("e2e/cart.ts")["test"], true);
+    assert_eq!(module("types.d.ts")["reachedByTest"], Value::Null);
+    assert_eq!(module("uncovered.ts")["reachedByTest"], false);
+    let issues = r["issues"].as_array().unwrap();
+    assert!(
+        issues
+            .iter()
+            .any(|i| i["file"] == "uncovered.ts" && i["rule"] == "testing.no-import")
+    );
+    for rule in ["budget.function-lines", "budget.module-bytes"] {
+        assert!(
+            issues
+                .iter()
+                .any(|i| i["file"] == "e2e/cart.ts" && i["rule"] == rule),
+            "{issues:?}"
+        );
+    }
+}
+
+#[test]
 fn syntax_and_tests_do_not_prove_intent_without_execution() {
     let report = audit(&fixture(), &[], 2);
     assert_eq!(report["verdict"], "incomplete");

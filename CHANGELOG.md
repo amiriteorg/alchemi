@@ -2,6 +2,10 @@
 
 ## 0.1.0 (unreleased)
 
+- Recognize web end-to-end inputs, Cypress files and Node test names
+  when tracing affected tests. Keep TypeScript declarations out of test
+  reachability and protect these files from automated repair.
+
 - Connect a private Autopilot brief to the MCP server. Agents can see
   the last scan alongside new findings and affected tests in a checkout
   without receiving server credentials.

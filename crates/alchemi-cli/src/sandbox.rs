@@ -74,6 +74,8 @@ struct Bundle {
 fn eligible_target(file: &str) -> bool {
     let name = file.to_ascii_lowercase();
     name.starts_with("src/")
+        && !alchemi_graph::imports::test_candidate(&name)
+        && !alchemi_graph::imports::declaration(&name)
         && !name.split('/').any(|p| {
             matches!(p, "test" | "tests" | "__tests__" | "spec" | "specs")
                 || p.starts_with('.')
@@ -342,6 +344,10 @@ mod tests {
             "src/__tests__/test.ts",
             "src/a.test.js",
             "src/a.spec.jsx",
+            "src/e2e/setup.mjs",
+            "src/order.e2e.ts",
+            "src/order-test.js",
+            "src/order.d.cts",
             "src/.private/a.ts",
         ] {
             assert!(!eligible_target(path));

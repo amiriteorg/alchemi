@@ -58,6 +58,58 @@ fn review(p: &Path, args: &[&str], code: i32) -> Value {
 }
 
 #[test]
+fn web_test_candidates_follow_changes_without_claiming_execution() {
+    let dir = project(&[
+        ("src/price.ts", "export const price=3;"),
+        ("e2e/price-checks.mjs", "import '../src/price';"),
+        ("test-price.mts", "import './src/price';"),
+        ("price-test.cjs", "require('./src/price');"),
+        ("price_test.js", "import './src/price';"),
+        ("price.cy.ts", "import './src/price';"),
+        ("price.e2e.tsx", "import './src/price';"),
+    ]);
+    let p = dir.path();
+    fs::write(p.join("src/price.ts"), "export const price=4;").unwrap();
+    let r = review(p, &[], 0);
+    assert_eq!(r["behavior"], "unverified");
+    assert_eq!(r["existing"], 0);
+    assert_eq!(
+        r["impact"]["tests"],
+        serde_json::json!([
+            "e2e/price-checks.mjs",
+            "price-test.cjs",
+            "price.cy.ts",
+            "price.e2e.tsx",
+            "price_test.js",
+            "test-price.mts"
+        ])
+    );
+    fs::remove_file(p.join("e2e/price-checks.mjs")).unwrap();
+    let deleted = review(p, &[], 1);
+    assert_eq!(deleted["findings"][0]["rule"], "change.removed-test");
+    assert_eq!(deleted["findings"][0]["file"], "e2e/price-checks.mjs");
+}
+
+#[test]
+fn declarations_do_not_claim_coverage_or_hide_invalid_syntax() {
+    let dir = project(&[
+        ("src/price.ts", "export const price=3;"),
+        ("tests/index.d.ts", "export * from '../src/price';"),
+        ("api.d.mts", "export declare const amount: number;"),
+        ("api.d.cts", "export declare const fee: number;"),
+    ]);
+    let p = dir.path();
+    let r = review(p, &[], 0);
+    assert_eq!(r["existing"], 1);
+    fs::write(p.join("price.test.ts"), "import './src/price';").unwrap();
+    let r = review(p, &[], 0);
+    assert_eq!(r["resolved"], 1);
+    fs::write(p.join("api.d.mts"), "export declare const {{{").unwrap();
+    let r = review(p, &[], 2);
+    assert_eq!(r["unparsed"], serde_json::json!(["api.d.mts"]));
+}
+
+#[test]
 fn a_deleted_module_is_reported_at_the_unchanged_import_and_reaches_the_test() {
     let dir = project(&[
         ("src/fee.ts", "export const fee=1;"),

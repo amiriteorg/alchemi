@@ -8,8 +8,10 @@ pub const MAX_PATCH: usize = 65536;
 pub const MAX_FILES: usize = 4;
 
 pub fn eligible(file: &str) -> bool {
+    let lower = file.to_ascii_lowercase();
     sources::valid_relative_path(file)
-        && !graph::test_path(&file.to_ascii_lowercase())
+        && !graph::test_candidate(&lower)
+        && !graph::declaration(&lower)
         && !file
             .split('/')
             .any(|p| p.starts_with('.') || p.ends_with(' ') || p.starts_with(' '))
@@ -152,6 +154,10 @@ mod tests {
         for file in [
             "__tests__/x.js",
             "a.spec.ts",
+            "src/e2e/run.mjs",
+            "src/test-price.js",
+            "src/cart.cy.ts",
+            "src/api.d.mts",
             "src/.a.mjs",
             "src/../b.ts",
             "scripts/test.py",
