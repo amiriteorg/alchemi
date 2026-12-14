@@ -387,13 +387,17 @@ def queue_targets(a):
         if len(raw) > 65536:
             raise ValueError("Oversized selection")
         mapping = json.loads(raw, object_pairs_hook=unique_fields)
-        pins = [(repository(name), pin) for name, pin in mapping.items()]
-        ids = set()
-        for _, pin in pins:
-            if (not isinstance(pin, dict) or set(pin) != {"id", "head"} or not positive(pin["id"]) or pin["id"] in ids
-                    or not re.fullmatch(COMMIT, pin["head"])):
-                raise ValueError("Invalid head pin")
+        pins, ids = [], set()
+        for name, pin in mapping.items():
+            if not isinstance(pin, dict) or not positive(pin["id"]) or pin["id"] in ids:
+                raise ValueError("Invalid repository ID")
             ids.add(pin["id"])
+            if set(pin) == {"id", "unavailable"} and pin["unavailable"] is True:
+                pins.append((repository(name), None))
+            elif set(pin) == {"id", "head"} and re.fullmatch(COMMIT, pin["head"]):
+                pins.append((repository(name), pin))
+            else:
+                raise ValueError("Invalid head pin")
     if (not 1 <= len(pins) <= 20 or len(dict(pins)) != len(pins)
             or len({name.split("/")[0] for name, _ in pins}) != 1):
         raise ValueError("Expected 1 to 20 unique repositories for one owner")
@@ -401,6 +405,9 @@ def queue_targets(a):
 
 
 def collect(a, project, pin):
+    if not a.github and pin is None:
+        return project, None, None, None
+
     def read(brief):
         try:
             return fetch(a, *project.split("/"), brief=brief)

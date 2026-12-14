@@ -10,6 +10,10 @@ MIT OR Apache-2.0. Reviewers, work tracker, supported platform matrix and privac
 ## Repository map and invariants
 
 - `crates/alchemi-core` owns the report types, fingerprinting and configuration.
+- [ADR 0125](docs/decisions/0125-contract-batch.md) covers the host
+  batch job. Run the 0067 suites. Preserve anonymous public discovery,
+  pin the approved plan, keep the static worker separate and withhold
+  evidence for any project whose identity or branch cannot be confirmed.
 - [ADR 0124](docs/decisions/0124-agent-queue.md) covers the standalone
   multi-project queue. Run the 0067 suites. Keep GitHub lookup opt-in,
   suppress stale results and rebuild task guidance locally.

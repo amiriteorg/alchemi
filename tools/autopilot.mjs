@@ -21,11 +21,11 @@ function point(root,key,value) {
   symlinkSync(value,temp);
   renameSync(temp,join(root,key));
 }
-function status(root,value) {
+function status(root,value,log) {
   const temp=join(root,".status-"+randomUUID());
   writeFileSync(temp,JSON.stringify(value)+"\n",{flag:"wx",mode:0o600});
   renameSync(temp,join(root,"status.json"));
-  console.log(JSON.stringify(value));
+  log(JSON.stringify(value));
 }
 
 // Carry forward the last usable pin for each project independently. A missing
@@ -61,11 +61,11 @@ export function settings(args) {
   return v;
 }
 
-export async function cycle(root,v,scan=organization) {
+export async function cycle(root,v,scan=organization,log=console.log) {
   const name="scan-"+Date.now()+"-"+randomUUID();
   const output=join(root,name);
   const startedAt=new Date().toISOString();
-  status(root,{state:"running",startedAt});
+  status(root,{state:"running",startedAt},log);
   try {
     const env={PATH:process.env.PATH};
     if (v.token) env.ALCHEMI_GITHUB_TOKEN=readFileSync("/run/alchemi-token","utf8").trim();
@@ -88,12 +88,12 @@ export async function cycle(root,v,scan=organization) {
     }
     const result={state:["clean","attention","incomplete"][code],startedAt,finishedAt:new Date().toISOString(),
       report:name,repositories:report.repositories.length,exitCode:code,changes:report.changes?.exitCode,pulls:report.pulls?.exitCode};
-    status(root,result);
+    status(root,result,log);
     return result;
   } catch {
     // The last usable report stays available. A failed attempt can never look clean.
     const result={state:"failed",startedAt,finishedAt:new Date().toISOString(),exitCode:2};
-    status(root,result);
+    status(root,result,log);
     return result;
   }
 }

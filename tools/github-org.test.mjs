@@ -18,7 +18,7 @@ const metadata = (id,name,flags={}) => ({
 const repo = metadata(1,"store",{private:true});
 const json = file=>JSON.parse(readFileSync(file,"utf8"));
 
-function setup(t, repos=[repo]) {
+function setup(t, repos=[repo], authenticated=true) {
   const parent = mkdtempSync(join(tmpdir(),"org-test-"));
   t.after(()=>rmSync(parent,{recursive:true,force:true}));
   const output = join(parent,"report");
@@ -58,7 +58,7 @@ function setup(t, repos=[repo]) {
     assert.equal(u.origin,"https://api.github.com");
     assert.equal(options.method,"GET");
     assert.equal(options.redirect,"error");
-    assert.equal(options.headers.Authorization,"Bearer fixture-only");
+    assert.equal(options.headers.Authorization,authenticated?"Bearer fixture-only":undefined);
     requests.push(u.pathname);
     if (u.pathname==="/orgs/sample/repos") {
       const start = (Number(u.searchParams.get("page"))-1)*100;
@@ -77,8 +77,8 @@ function setup(t, repos=[repo]) {
     assert(!args.join(" ").includes(env.ALCHEMI_GITHUB_TOKEN));
     if (args.includes("fetch")) {
       assert.equal(command,"git");
-      assert.equal(child.GIT_CONFIG_VALUE_0,"Authorization: Basic "+
-        Buffer.from("x-access-token:fixture-only").toString("base64"));
+      assert.equal(child.GIT_CONFIG_VALUE_0,authenticated?"Authorization: Basic "+
+        Buffer.from("x-access-token:fixture-only").toString("base64"):undefined);
       assert(args.includes("--depth=1") && args.includes("--no-recurse-submodules"));
       assert.equal(args.at(-2),"https://github.com/"+input.repository+".git");
       assert([input.head,input.base].includes(args.at(-1)));
@@ -1602,4 +1602,205 @@ runpy.run_path("tools/alchemi-inbox",run_name="__main__")
   assert.equal(result.source,"github");
   assert.deepEqual(result.repositories.filter(r=>r.tests).map(r=>r.repository),["sample/one"]);
   assert.equal(result.repositories.filter(r=>r.warnings.includes("head-unavailable")).length,4);
+});
+
+function batchFixture(t,names=["store"]){
+  const f=setup(t,names.map((name,i)=>metadata(i+1,name)),false);
+  const plan=join(f.parent,"plan.json"),dir=join(f.parent,"queue");
+  const contract=resolve("fixtures/audit-store/alchemi.audit.json");
+  const hash=bytes=>createHash("sha256").update(bytes).digest("hex");
+  const projects=names.map((name,i)=>({name,id:i+1,contract,sha256:hash(readFileSync(contract)),
+    image:process.env.ALCHEMI_SANDBOX_IMAGE??"sha256:"+"c".repeat(64)}));
+  const spec={version:1,org:"sample",projects};
+  function flags(){
+    const bytes=JSON.stringify(spec);
+    writeFileSync(plan,bytes,{mode:0o600});
+    return ["--plan",plan,"--sha256",hash(bytes),"--directory",dir,
+      "--docker-socket",process.env.ALCHEMI_DOCKER_SOCKET??"/tmp/unused"];
+  }
+  async function run(request=f.request,analyze=f.analyze,args=flags()){
+    const {batch}=await import("./autopilot-batch.mjs");
+    return batch(args,request,input=>{
+      assert.deepEqual(Object.keys(input.env),["PATH"]);
+      return analyze(input);
+    },repo=>{
+      assert(names.includes(repo.split("/")[1]));
+      return f.commits.get(names.indexOf(repo.split("/")[1])+1);
+    });
+  }
+  const latest=join(dir,"latest");
+  const inbox=()=>spawnSync("tools/alchemi-inbox",["--queue","--heads",join(latest,"metadata/heads.json"),
+    "--directory",latest,"--tests","--json"],{encoding:"utf8"});
+  return {...f,spec,projects,plan,dir,flags,run,latest,inbox};
+}
+
+test("contract batch rejects scope changes, unpinned plans and overlap before discovery",async t=>{
+  const f=batchFixture(t);
+  const {batch}=await import("./autopilot-batch.mjs");
+  const never=()=>{throw Error("unexpected network");};
+  const bad=f.flags();bad[3]="0".repeat(64);
+  await assert.rejects(batch(bad,never),/plan/i);
+  const p={...f.projects[0]};
+  for(const change of [{name:".."},{name:"../foreign"},{id:0},{image:"latest"},{contract:"relative"},
+    {workspace:"/tmp/plan"},{command:"PRIVATE"},{sha256:"bad"}]){
+    f.spec.projects=[{...p,...change}];
+    await assert.rejects(batch(f.flags(),never),/plan/i);
+  }
+  for(const change of [{name:"other"},{name:"STORE",id:2}]){
+    f.spec.projects=[p,{...p,...change}];
+    await assert.rejects(batch(f.flags(),never),/plan/i);
+  }
+  f.spec.projects=[p];
+  mkdirSync(f.dir,{recursive:true,mode:0o700});
+  mkdirSync(join(f.dir,".batch-lock"));
+  await assert.rejects(batch(f.flags(),never),/EEXIST/);
+  assert(!existsSync(f.latest));
+});
+
+test("contract batch never fetches a replacement repository and never exports a missing head",async t=>{
+  const f=batchFixture(t);
+  f.projects[0].id=77;
+  let calls=0;
+  const result=await f.run(f.request,()=>{calls++;throw Error("unexpected fetch");});
+  assert.equal(calls,0);
+  assert.equal(result.exitCode,2);
+  assert.equal(result.repositories[0].reason,"identity");
+  assert.deepEqual(json(join(f.latest,"metadata/heads.json")),{"sample/store":{id:77,unavailable:true}});
+  const missing=f.inbox();
+  assert.equal(missing.status,2);
+  assert.deepEqual(JSON.parse(missing.stdout).repositories[0].warnings,["head-unavailable"]);
+  assert(!existsSync(join(f.latest,"agents/store.json")));
+  assert(!existsSync(join(f.latest,"store.json")));
+});
+
+test("contract batch invalidates old results, isolates one moving branch and rejects changed contracts",async t=>{
+  const f=batchFixture(t,["store","shop"]);
+  f.commit(1); f.commit(2);
+  f.projects[0].sha256="0".repeat(64);
+  f.projects[1].sha256="0".repeat(64);
+  let discovery=0,calls=0;
+  const result=await f.run(async(url,options)=>{
+    if(url.includes("/orgs/") && ++discovery===2)f.commits.set(2,"e".repeat(40));
+    return f.request(url,options);
+  },input=>{calls++;assert(!input.runtime);return f.analyze(input);});
+  assert.equal(calls,2);
+  assert.equal(result.exitCode,2);
+  assert.deepEqual(result.repositories.map(r=>r.reason),["contract","head-changed"]);
+  assert(!existsSync(join(f.latest,"agents/shop.json")));
+  assert(!existsSync(join(f.latest,"shop.json")));
+  assert.equal(json(join(f.latest,"store.json")).behavior,"unverified");
+  assert.equal(f.inbox().status,2);
+  let invalidated=false;
+  const fail=await f.run(async()=>{
+    invalidated=!existsSync(f.latest);
+    return new Response(null,{status:403});
+  });
+  assert.equal(fail.exitCode,2);
+  assert(invalidated);
+  assert(!existsSync(join(f.latest,"agents/store.json")));
+  assert.equal(json(join(f.latest,"metadata/heads.json"))["sample/store"].unavailable,true);
+});
+
+test("contract batch delivers a repeated failure then a fresh pass to a real queue",
+  {skip:process.env.ALCHEMI_ORG_RUNTIME!=="1"},async t=>{
+    const f=batchFixture(t);
+    f.commit(1,"audit-store");
+    const result=await f.run();
+    assert.equal(result.exitCode,1,JSON.stringify(result));
+    assert.equal(result.repositories[0].failed,1);
+    assert.doesNotMatch(JSON.stringify(result),/price|contract.json|fixture-only/);
+    const failed=f.inbox();
+    assert.equal(failed.status,3,failed.stderr);
+    const [row]=JSON.parse(failed.stdout).repositories;
+    assert.equal(row.action.reason,"test-failure");
+    assert.deepEqual(row.tests.failures,["POST-2 case 1"]);
+    assert.equal(row.head,f.commits.get(1));
+    const file=join(f.parent,"1","src/postage.mjs");
+    const source=readFileSync(file,"utf8");
+    f.change(1,"src/postage.mjs",source.replace("> 50",">= 50"));
+    const next=await f.run();
+    assert.equal(next.repositories[0].behavior,"passed",JSON.stringify(next));
+    const passed=f.inbox();
+    assert.equal(passed.status,0,passed.stderr);
+    assert.equal(JSON.parse(passed.stdout).repositories[0].head,f.commits.get(1));
+  });
+
+test("contract batch keeps account identity and metadata separate from repository names",async t=>{
+  const f=batchFixture(t,["heads","summary"]);
+  delete f.spec.org;
+  f.spec.user="Sample";
+  for(const p of f.projects){
+    f.commit(p.id);
+    p.sha256="0".repeat(64);
+  }
+  const result=await f.run((url,options)=>{
+    if(url.includes("/users/")){
+      assert.equal(new URL(url).pathname,"/users/sample/repos");
+      assert.equal(options.headers.Authorization,undefined);
+      return Response.json(f.projects.map(p=>metadata(p.id,p.name)));
+    }
+    return f.request(url,options);
+  });
+  assert.equal(result.exitCode,2);
+  assert.deepEqual(json(join(f.latest,"metadata/summary.json")),result);
+  assert.deepEqual(Object.keys(json(join(f.latest,"metadata/heads.json"))),["sample/heads","sample/summary"]);
+  for(const p of f.projects){
+    const file=join(f.latest,p.name+".json");
+    assert.equal(statSync(file).mode&0o077,0);
+    assert.equal(json(file).stage,"contract");
+  }
+  assert.equal(f.inbox().status,2);
+});
+
+test("contract batch withholds even a completed review if final public discovery fails",async t=>{
+  const f=batchFixture(t);
+  f.commit(1);
+  f.projects[0].sha256="0".repeat(64);
+  let discovery=0;
+  const result=await f.run((url,options)=>{
+    if(url.includes("/orgs/") && ++discovery===2)return new Response(null,{status:403});
+    return f.request(url,options);
+  });
+  assert.equal(discovery,2);
+  assert.equal(result.repositories[0].reason,"head-unavailable");
+  assert(!existsSync(join(f.latest,"agents/store.json")));
+  assert(!existsSync(join(f.latest,"store.json")));
+  assert.equal(json(join(f.latest,"metadata/heads.json"))["sample/store"].unavailable,true);
+});
+
+test("contract batch probes one public HEAD without credentials or repository-supplied URLs",async()=>{
+  const {publicHead}=await import("./autopilot-batch.mjs");
+  const head="a".repeat(40);
+  assert.equal(publicHead("sample/store","/tmp",(command,args,options)=>{
+    assert.equal(command,"git");
+    assert.deepEqual(args.slice(-5),["ls-remote","--exit-code","--","https://github.com/sample/store.git","HEAD"]);
+    assert(args.includes("http.followRedirects=false"));
+    assert.deepEqual(Object.keys(options.env).sort(),["GIT_ALLOW_PROTOCOL","GIT_CEILING_DIRECTORIES","GIT_CONFIG_GLOBAL",
+      "GIT_CONFIG_NOSYSTEM","GIT_TERMINAL_PROMPT","PATH"]);
+    assert.equal(options.env.GIT_ALLOW_PROTOCOL,"https");
+    assert.equal(options.env.GIT_TERMINAL_PROMPT,"0");
+    assert.equal(options.cwd,"/tmp");
+    return head+"\tHEAD\n";
+  }),head);
+  for(const output of ["",head+"\tmain\n",head+"\tHEAD\n"+head+"\tHEAD\n","0".repeat(40)+"\tHEAD\n"]){
+    assert.throws(()=>publicHead("sample/store","/tmp",()=>output));
+  }
+  assert.throws(()=>publicHead("sample/../unsafe","/tmp",assert.fail),/plan/i);
+});
+
+test("agent queue preserves all selected projects when a batch cannot confirm one HEAD",t=>{
+  const q=queueFixture(t);
+  q.add("current");q.add("old");
+  const old=q.pins["sample/old"];
+  q.pins["sample/old"]={id:old.id,unavailable:true};
+  writeFileSync(q.heads,JSON.stringify(q.pins));
+  const rows=q.read(2,"--tests");
+  assert.equal(rows[0].repository,"sample/old");
+  assert.deepEqual(rows[0].warnings,["head-unavailable"]);
+  assert(!rows[0].review && !rows[0].tests);
+  assert.equal(rows[1].tests.behavior,"passed");
+  for(const entry of [{...old,unavailable:true},{id:old.id,unavailable:false},{id:1,unavailable:true}]){
+    writeFileSync(q.heads,JSON.stringify({...q.pins,"sample/old":entry}));
+    assert.equal(q.run("--json").status,1);
+  }
 });
