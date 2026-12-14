@@ -227,6 +227,14 @@ impl Runner {
         Ok(bytes)
     }
 
+    pub fn python_helper_suite(&self, data: &str) -> Result<Vec<u8>> {
+        let (status, bytes) = self
+            .engine
+            .execute(&tempdir()?, data, "python-helper-tests")?;
+        ensure!(status.success(), "Python helper suite unavailable");
+        Ok(bytes)
+    }
+
     pub fn python_tool_suite(&self, data: &str) -> Result<Vec<u8>> {
         let (status, bytes) = self
             .engine

@@ -74,7 +74,7 @@ fn commit(root: &Path) {
     );
 }
 
-fn plan(root: &Path) -> String {
+fn plan_details(root: &Path) -> Value {
     let output = Command::new(env!("CARGO_BIN_EXE_alchemi"))
         .arg("test-plan")
         .arg(root)
@@ -82,7 +82,11 @@ fn plan(root: &Path) -> String {
         .output()
         .unwrap();
     assert!(output.status.success());
-    serde_json::from_slice::<Value>(&output.stdout).unwrap()["snapshotId"]
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+fn plan(root: &Path) -> String {
+    plan_details(root)["snapshotId"]
         .as_str()
         .unwrap()
         .to_owned()
@@ -99,6 +103,18 @@ fn run_with(
     live: bool,
     code: i32,
     extra: &[&str],
+) -> (Value, String) {
+    run_at(root, snapshot, manifest, live, code, extra, "HEAD")
+}
+
+fn run_at(
+    root: &Path,
+    snapshot: &str,
+    manifest: &str,
+    live: bool,
+    code: i32,
+    extra: &[&str],
+    head: &str,
 ) -> (Value, String) {
     let (image, socket) = if live {
         (
@@ -118,7 +134,7 @@ fn run_with(
             "--snapshot-id",
             snapshot,
             "--head",
-            "HEAD",
+            head,
             "--test",
             "test_price.py",
             "--framework",
@@ -844,4 +860,110 @@ class Versions(unittest.TestCase):
     let pinned = run(root, &id, &m.to_string(), true, 0).0;
     assert_eq!(pinned["fixtures"], m["fixtures"]);
     assert_eq!(pinned["tests"][0]["first"], pinned["tests"][0]["second"]);
+}
+
+#[test]
+fn generated_helpers_require_explicit_scope_before_execution() {
+    let dir = project();
+    let root = dir.path();
+    let details = plan_details(root);
+    let id = details["snapshotId"].as_str().unwrap();
+    let head = details["headCommit"].as_str().unwrap();
+    let m = json!({"version":1,"pythonPaths":["src","test_price.py"],"fixtures":{}}).to_string();
+    for (revision, extra, reason) in [
+        ("HEAD", vec!["--diagnose"], "full commit"),
+        (
+            head,
+            vec!["--diagnose", "--sandbox-backend", "rootless"],
+            "require Docker",
+        ),
+        (
+            head,
+            vec!["--diagnose", "--test", "other.py"],
+            "one test file",
+        ),
+        (head, vec![], "--diagnose"),
+        (
+            head,
+            vec![
+                "--diagnose",
+                "--replay-from",
+                head,
+                "--replay-snapshot-id",
+                id,
+            ],
+            "--replay-from",
+        ),
+    ] {
+        let mut flags = vec!["--generated-helpers"];
+        flags.extend(extra);
+        let (r, err) = run_at(root, id, &m, false, 2, &flags, revision);
+        assert!(r.is_null() && err.contains(reason), "{err}");
+    }
+    let raw = json!({"version":1,"pythonPaths":["src","test_price.py"],"fixtures":{},"generatedHelpers":true});
+    assert!(
+        run(root, id, &raw.to_string(), false, 2)
+            .1
+            .contains("invalid input manifest")
+    );
+}
+
+#[test]
+#[ignore = "uses the pinned Python image"]
+fn generated_helpers_are_disposable_and_require_an_operator_flag() {
+    let dir = project();
+    let root = dir.path();
+    fs::write(
+        root.join("test_price.py"),
+        r#"from pathlib import Path
+import tempfile, subprocess, unittest
+
+class Helper(unittest.TestCase):
+    def test_PRIVATE_script(self):
+        tmp = Path(tempfile.gettempdir())
+        script = tmp / "generated.sh"
+        self.assertFalse(script.exists())
+        script.write_text('#!/bin/sh\nprintf PRIVATE_RESULT')
+        script.chmod(0o700)
+        self.assertEqual(subprocess.check_output([script]), b"PRIVATE_RESULT")
+        self.assertEqual(tmp, Path("/fixtures"))
+        other = Path("/tmp/normal.sh")
+        other.write_bytes(script.read_bytes())
+        other.chmod(0o700)
+        with self.assertRaises(PermissionError):
+            subprocess.check_output([other])
+"#,
+    )
+    .unwrap();
+    commit(root);
+    let details = plan_details(root);
+    let id = details["snapshotId"].as_str().unwrap();
+    let head = details["headCommit"].as_str().unwrap();
+    let m = json!({"version":1,"pythonPaths":["src","test_price.py"],"fixtures":{}}).to_string();
+    let control = run_at(root, id, &m, true, 1, &["--diagnose"], head).0;
+    assert!(control.get("generatedHelpers").is_none());
+    assert_eq!(control["tests"][0]["first"]["failed"], 1);
+    fs::write(root.join("test_price.py"), "PRIVATE_DIRTY").unwrap();
+    let flagged = run_at(
+        root,
+        id,
+        &m,
+        true,
+        0,
+        &["--diagnose", "--generated-helpers"],
+        head,
+    )
+    .0;
+    assert_eq!(flagged["generatedHelpers"], true);
+    assert_ne!(flagged["selectionId"], control["selectionId"]);
+    assert_eq!(flagged["tests"][0]["first"], flagged["tests"][0]["second"]);
+    assert_eq!(
+        flagged["tests"][0]["first"]["suiteId"],
+        control["tests"][0]["first"]["suiteId"]
+    );
+    assert_eq!(flagged["tests"][0]["first"]["failed"], 0);
+    assert_eq!(
+        run_at(root, id, &m, true, 1, &["--diagnose"], head).0,
+        control
+    );
 }

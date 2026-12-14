@@ -2228,6 +2228,28 @@ This mode supports up to eight shell launchers and four selected test
 files on Docker. See [the image recipe and limits](docs/decisions/0106-image-tools.md).
 MCP and scheduled runs reuse the same approvals.
 
+#### Run a test that generates a temporary command
+
+If a test writes its own helper and fails with a permission error, review
+the test, its imports and its inputs. Run it once normally, then compare
+the same selection with `--generated-helpers`. Use the full commit ID,
+snapshot from `test-plan`, pinned Docker image and reviewed manifest.
+
+```sh
+alchemi run-tests . --head "$head" --snapshot-id "$snapshot" \
+  --test tests/test_installer.py --framework unittest --diagnose \
+  --input-manifest --generated-helpers --sandbox-image "$image" \
+  --docker-socket "$socket" < "$manifest"
+```
+
+This gives **all code in the guest** an executable 16 MiB temporary
+directory for one test file. The ordinary `/tmp` stays non-executable.
+Each attempt uses a new offline guest with a 60-second test limit.
+Check that the collection matches the control and investigate any skips.
+Agents can read `generatedHelpers: true` reports through MCP. Repeating
+this run requires an explicit CLI command. See the
+[profile limits and approval rules](docs/decisions/0139-generated-helpers.md).
+
 ### Give agents a test report
 
 Generate a report with `run-tests --head "$head" --diagnose` and your

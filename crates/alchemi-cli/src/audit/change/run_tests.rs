@@ -57,6 +57,9 @@ pub struct Args {
     /// Read a v1 JSON manifest of Python paths and fixture hashes from stdin.
     #[arg(long, requires = "head", conflicts_with = "fixture")]
     input_manifest: bool,
+    /// Give one committed test file a disposable executable TMPDIR in Docker.
+    #[arg(long, requires_all = ["head", "input_manifest", "diagnose"], conflicts_with = "replay_from")]
+    generated_helpers: bool,
     /// Compare the manifest against an additional pinned data file (PATH=SHA256). Repeat up to 32 times.
     #[arg(long, requires_all = ["input_manifest","head","diagnose"], conflicts_with = "replay_from")]
     probe_fixture: Vec<String>,
@@ -266,6 +269,20 @@ pub fn run(args: Args) -> Result<ExitCode> {
             .transpose()
     };
     let head_commit = resolve()?;
+    if args.generated_helpers {
+        ensure!(
+            matches!(args.sandbox_backend, Backend::Docker),
+            "generated helpers require Docker"
+        );
+        ensure!(
+            args.test.len() == 1,
+            "generated helpers require one test file"
+        );
+        ensure!(
+            head_commit.is_some() && args.head == head_commit,
+            "generated helpers require a full commit ID"
+        );
+    }
     let input = trace::snapshot(&root, head_commit.as_deref())?;
     ensure!(
         args.snapshot_id == inspect::identity(&input),
@@ -462,6 +479,9 @@ fn evaluate_staged(
             binding.push_str(name);
         }
     }
+    if args.generated_helpers {
+        binding.push_str("\0generated-helpers/v1");
+    }
     if args.pytest_asyncio {
         binding.push_str("\0pytest-asyncio/auto/function/v1");
     }
@@ -528,6 +548,8 @@ fn evaluate_staged(
         target: &'a str,
         python_root: &'a str,
         #[serde(skip_serializing_if = "std::ops::Not::not")]
+        generated_helpers: bool,
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
         pytest_asyncio: bool,
         #[serde(skip_serializing_if = "Option::is_none")]
         python_paths: Option<&'a [String]>,
@@ -557,6 +579,7 @@ fn evaluate_staged(
             framework,
             target,
             python_root: import_root,
+            generated_helpers: args.generated_helpers,
             pytest_asyncio: args.pytest_asyncio,
             python_paths: manifest.map(|m| m.python_paths.as_slice()),
             shell_sources,
@@ -583,7 +606,9 @@ fn evaluate_staged(
                 .count()
         });
         let attempt = || {
-            let bytes = if image_tools.is_some() {
+            let bytes = if args.generated_helpers {
+                runner.python_helper_suite(&data)
+            } else if image_tools.is_some() {
                 runner.python_tool_suite(&data)
             } else {
                 runner.python_suite(&data)
@@ -653,6 +678,7 @@ fn evaluate_staged(
             },
             head_commit,
             framework,
+            generated_helpers: args.generated_helpers,
             pytest_asyncio: args.pytest_asyncio,
             diagnose: args.diagnose,
             diagnose_inputs: args.diagnose_inputs,

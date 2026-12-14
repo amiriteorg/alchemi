@@ -64,6 +64,7 @@ const imageTools=z.record(visiblePath.refine(p=>Buffer.byteLength(p)<=512 &&
   /(?:^|\/)(?:bin\/[A-Za-z0-9_-]+|[A-Za-z0-9_-]+\.sh)$/.test(p)),hash).optional();
 const selected = z.strictObject({
   imageTools,
+  generatedHelpers:z.literal(true).optional(),
   fixtureProbe:groupSchema.extend({fixtures:probePins,changes:z.array(transition).min(1).max(64)}).optional(),
   testReplay:replayScope.extend({control:groupSchema.optional(),original:groupSchema.optional(),
     caseChanges:z.array(transition).min(1).max(64).optional()}).optional(),
@@ -209,6 +210,7 @@ export function parseSelected(data:unknown,approved?:Selected) {
   if (approved && r.fixtureProbe) throw Error("Cannot combine fixture and original test comparisons");
   const overall=r.fixtureProbe ? probeVerdict(r) : replayVerdict(r,approved);
   if (overall!==r.status || !consistentInputs(r) || !r.tests.every(f=>validFile(f,r.minTests,!!r.fixtureProbe || !!r.testReplay?.caseChanges)) ||
+      (r.generatedHelpers && (r.backend!=="docker" || !r.pythonPaths || r.tests.length!==1 || r.testReplay)) ||
       (r.pytestAsyncio && r.framework!=="pytest") ||
       (r.imageTools && (r.tests.length>4 || r.backend!=="docker" || !r.pythonPaths || !tools.length || tools.length>8 ||
         tools.some(p=>scripts.includes(p) || Object.hasOwn(r.fixtures,p)))) ||
@@ -252,6 +254,7 @@ export function checkInputReview(raw:unknown,code:number,head:string,pin:string,
 type ReplayMode=boolean|"cases";
 
 export function replaySelected(root:string, r:Selected, head:string, snapshot:string, socket:string, originals:ReplayMode=false) {
+  if (r.generatedHelpers) throw Error("Generated helpers require an explicit operator run");
   const args = ["run-tests",root,"--head",head,"--snapshot-id",snapshot,"--diagnose",
     "--framework",r.framework,"--min-tests",String(r.minTests),"--sandbox-image",r.image,
     "--docker-socket",socket,...r.tests.map(f=>"--test="+f.test)];
@@ -279,6 +282,7 @@ export function replaySelected(root:string, r:Selected, head:string, snapshot:st
 export function checkedReplay(data:unknown,code:number,base:Selected,head:string,snapshot:string,test?:string,originals:ReplayMode=false) {
   if (test!==undefined && originals) throw Error("Original tests require the full selection");
   const r=parseSelected(data,originals?base:undefined);
+  if (base.generatedHelpers || r.generatedHelpers) throw Error("Unexpected generated helper replay");
   if ((originals==="cases")!==!!r.testReplay?.caseChanges) throw Error("Unexpected case comparison mode");
   const scope=({testReplay,fixtureProbe,selectionId,headCommit,snapshotId,status,tests,...rest}:Selected)=>
     ({...rest,probePins:fixtureProbe?.fixtures,tests:tests.map(f=>f.test)});
@@ -305,6 +309,7 @@ function repeatedCounts(group?:z.infer<typeof groupSchema>) {
 }
 export const selectedSummary=z.strictObject({
   imageTools,
+  generatedHelpers:z.literal(true).optional(),
   fixtureProbe:z.strictObject({fixtures:probePins,baselineStatus:status,expanded:totals}).optional(),
   testReplay:replayScope.extend({
     currentStatus:status,control:totals.optional(),original:totals.optional(),
@@ -401,12 +406,13 @@ export function summarizeSelected(r:Selected, digest:string, candidate:string|nu
   });
   return selectedSummary.parse({
     ...(r.imageTools && {imageTools:r.imageTools}),
+    ...(r.generatedHelpers && {generatedHelpers:true}),
     ...(r.fixtureProbe && {fixtureProbe:{fixtures:r.fixtureProbe.fixtures,baselineStatus:aggregate(r.tests),
       expanded:repeatedCounts(r.fixtureProbe)}}),
     ...(scope && {testReplay:{...scope,currentStatus:aggregate(r.tests),
       control:repeatedCounts(r.testReplay?.control),original:repeatedCounts(r.testReplay?.original)}}),
     reportSha256:digest,baselineCommit:base?.headCommit??r.headCommit,headCommit:r.headCommit,
-    snapshotId:r.snapshotId,selectionId:r.selectionId,candidate,status:r.status,
+    snapshotId:r.snapshotId,selectionId:r.selectionId,candidate:r.generatedHelpers?null:candidate,status:r.status,
     reportFiles:base?.tests.length??files.length,partial:!!base && base.tests.length!==files.length,
     scope:"selected-python",verifiedPatch:false,observedFiles,collected,passed:collected-failed-skipped,
     failed,skipped,files,

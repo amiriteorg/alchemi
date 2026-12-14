@@ -173,8 +173,6 @@ impl Docker {
                 "--cpus=3",
                 "--env=CI=true",
                 "--env=GOMAXPROCS=3",
-                "--env=TMPDIR=/fixtures",
-                "--tmpfs=/fixtures:rw,exec,nosuid,nodev,size=16m,mode=0700,uid=1000,gid=1000",
             ]);
         } else if stage == "render-browser" {
             command.args([
@@ -193,6 +191,12 @@ impl Docker {
                 "--memory=512m",
                 "--memory-swap=512m",
                 "--cpus=1",
+            ]);
+        }
+        if workspace(stage) || stage == "python-helper-tests" {
+            command.args([
+                "--env=TMPDIR=/fixtures",
+                "--tmpfs=/fixtures:rw,exec,nosuid,nodev,size=16m,mode=0700,uid=1000,gid=1000",
             ]);
         }
         command
@@ -220,6 +224,7 @@ impl Docker {
                         "python"
                             | "python-tests"
                             | "python-tool-tests"
+                            | "python-helper-tests"
                             | "python-api"
                             | "python-generator"
                             | "render-html"
@@ -268,7 +273,7 @@ impl Docker {
                 process.exit(child.status === 0 ? 0 : 125);"#,
                 include_str!("guest/suite.cjs"),
             ]),
-            "python-tests" | "python-tool-tests" => command.args([
+            "python-tests" | "python-tool-tests" | "python-helper-tests" => command.args([
                 "-I",
                 "-B",
                 "-c",
@@ -335,8 +340,16 @@ fn input(data: &str, stage: &str) -> Result<(std::fs::File, u64)> {
         "node-command" => 512,
         "python-generator" => 160 * 1024,
         name if rust_stage(name) => 65536,
-        "node" | "node-tests" | "python" | "python-tests" | "python-tool-tests" | "browser"
-        | "node-api" | "python-api" | "render-browser" => 65536,
+        "node"
+        | "node-tests"
+        | "python"
+        | "python-tests"
+        | "python-tool-tests"
+        | "python-helper-tests"
+        | "browser"
+        | "node-api"
+        | "python-api"
+        | "render-browser" => 65536,
         "render-html" => 8 * 1024 * 1024,
         name if analyzer(name) || uses_xcode(name) => 2 * 1024 * 1024,
         _ => bail!("unsupported stage"),
@@ -353,6 +366,7 @@ fn docker_deadline(stage: &str) -> Duration {
         "rust-tests" | "render-browser" | "render-html" => 60,
         name if analyzer(name) || workspace(name) => 60,
         "python-tool-tests" => 36,
+        "python-helper-tests" => 66,
         _ => 10,
     })
 }
@@ -364,6 +378,10 @@ impl Runner for Docker {
         ensure!(
             !workspace(stage) || self.isolation == Isolation::Docker,
             "workspace requires Docker"
+        );
+        ensure!(
+            stage != "python-helper-tests" || self.isolation == Isolation::Docker,
+            "generated helpers require Docker"
         );
         if self.isolation == Isolation::Rootless {
             let mut info = self.docker(temp);
@@ -403,6 +421,7 @@ impl Runner for MacVm {
         ensure!(
             !analyzer(stage)
                 && !workspace(stage)
+                && stage != "python-helper-tests"
                 && !rust_stage(stage)
                 && !matches!(stage, "browser" | "render-html" | "render-browser"),
             "stage requires a Linux guest"
@@ -443,6 +462,25 @@ mod tests {
         assert_eq!(input("{}", "test").unwrap().1, 0);
         assert_eq!(input("{}", "python-api").unwrap().1, 65536);
         assert_eq!(input("{}", "swiftlint").unwrap().1, 2 * 1024 * 1024);
+    }
+
+    #[test]
+    fn helper_stage_rejects_other_backends_before_launch() {
+        let temp = tempdir().unwrap();
+        let image = format!("sha256:{}", "a".repeat(64));
+        for mode in [Isolation::Rootless, Isolation::Microvm] {
+            let runner = Docker::new(image.clone(), temp.path().into(), mode).unwrap();
+            let err = runner
+                .execute(&temp, "{}", "python-helper-tests")
+                .unwrap_err();
+            assert!(err.to_string().contains("require Docker"));
+        }
+        let mac = MacVm {
+            image,
+            bundle: temp.path().into(),
+        };
+        let err = mac.execute(&temp, "{}", "python-helper-tests").unwrap_err();
+        assert!(err.to_string().contains("requires a Linux guest"));
     }
 
     #[test]
@@ -497,6 +535,7 @@ mod tests {
             "python",
             "python-tests",
             "python-tool-tests",
+            "python-helper-tests",
             "python-api",
             "python-generator",
             "node-command",
@@ -555,11 +594,27 @@ mod tests {
             }
             assert_eq!(
                 args.iter().any(|a| a.starts_with("--tmpfs=/fixtures:")),
-                stage.starts_with("workspace-")
+                workspace(stage) || stage == "python-helper-tests"
             );
+            assert_eq!(
+                args.contains(&"--env=TMPDIR=/fixtures"),
+                workspace(stage) || stage == "python-helper-tests"
+            );
+            assert!(args.contains(&"--tmpfs=/tmp:rw,noexec,nosuid,nodev,size=32m,mode=1777"));
+            if stage == "python-helper-tests" {
+                assert!(args.contains(
+                    &"--tmpfs=/fixtures:rw,exec,nosuid,nodev,size=16m,mode=0700,uid=1000,gid=1000"
+                ));
+                assert_eq!(docker_deadline(stage), Duration::from_secs(66));
+                assert_eq!(input("{}", stage).unwrap().1, 65536);
+            }
             if matches!(
                 stage,
-                "python" | "python-tests" | "python-tool-tests" | "python-api"
+                "python"
+                    | "python-tests"
+                    | "python-tool-tests"
+                    | "python-helper-tests"
+                    | "python-api"
             ) {
                 let script = args.last().unwrap();
                 assert_eq!(script.matches("def load_project(target):").count(), 1);

@@ -10,6 +10,7 @@ export function approve(bytes,digest,image) {
   const raw=JSON.parse(bytes);
   if (!bytes.equals(Buffer.from(JSON.stringify(raw)+"\n"))) throw Error("Expected compact CLI report");
   const a=parseSelected(raw);
+  if (a.generatedHelpers) throw Error("Generated helpers require an explicit operator run");
   if (a.backend!=="docker" || a.image!==image || !/^(?!0{40}$)[a-f0-9]{40}$/.test(a.headCommit))
     throw Error("Different runtime");
   return a;

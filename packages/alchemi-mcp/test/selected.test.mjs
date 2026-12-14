@@ -41,6 +41,25 @@ test("agents read a pinned local report without enabling a runtime",async t=>{
   assert.equal((await call("alchemi_test_results")).isError,true);
 });
 
+test("generated helper evidence is readable but grants no replay or scheduling",async t=>{
+  const {root,report,connect}=setup(t);
+  const raw={...report,pythonPaths:["tests"],generatedHelpers:true};
+  const {call,digest}=await connect(raw,["--test-image",report.image,"--test-docker-socket","/unused.sock"]);
+  const {structuredContent:summary}=await call("alchemi_test_results");
+  assert.equal(summary.generatedHelpers,true);
+  assert.equal(summary.candidate,null);
+  assert.equal(summary.failed,1);
+  assert.equal((await call("alchemi_recheck_tests",{reportSha256:digest,candidate:raw.headCommit})).isError,true);
+  assert.throws(()=>replaySelected(root,raw,raw.headCommit,raw.snapshotId,"/unused.sock"),/operator/);
+  assert.throws(()=>checkedReplay(raw,1,raw,raw.headCommit,raw.snapshotId),/helper/);
+  const {approve}=await import("../../../tools/scheduled-selection.mjs");
+  const bytes=Buffer.from(JSON.stringify(raw)+"\n");
+  assert.throws(()=>approve(bytes,sha(bytes),report.image),/operator/);
+  for(const patch of [{backend:"rootless"},{pythonPaths:undefined},{generatedHelpers:false},
+    {tests:[...raw.tests,{...raw.tests[0],test:"tests/test_other.py"}]}])
+    assert.throws(()=>parseSelected({...raw,...patch}));
+});
+
 test("reject reports in the checkout, wrong snapshot, duplicate keys and inflated passes",async t=>{
   const {connect,root,report}=setup(t);
   for(const [data,path] of [[report,join(root,"report.json")],[{...report,snapshotId:"3".repeat(64)}],
