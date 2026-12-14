@@ -734,6 +734,9 @@ when the tests stay the same. The selection uses its own private result file. Th
 default branch writes to `~/.local/share/alchemi-selected/example/shop.json`.
 PR 56 writes to `~/.local/share/alchemi-selected/example/pulls/tests/shop/pr-56.json`.
 
+If a scheduled selection stops before it runs, [check the pinned test inputs](#review-pinned-test-inputs)
+against the commit in the brief.
+
 Give the agent the matching [static brief](#bring-autopilot-into-an-agent-session),
 baseline and latest result. Use trusted absolute paths outside the project.
 Copy the files together if the agent works on a different machine.
@@ -2143,6 +2146,35 @@ single-file pass cannot clear failures elsewhere. A new commit can change the te
 Inspect `collectionChanged` before comparing results. Even a `nowPassing`
 file requires independent checks before delivering a fix.
 See [agent test evidence](docs/decisions/0097-agent-test-results.md).
+
+### Review pinned test inputs
+
+When an approved Python suite stops running, compare its data files,
+shell helpers and image tool scripts with the reviewed commit. Both
+commits must be available locally. Use the original Docker diagnostic
+report and the digest you recorded when approving it.
+
+```sh
+alchemi test-input-review /path/to/shop --head "$HEAD_SHA" \
+  --report /private/reports/shop.json --report-sha256 "$APPROVED_SHA256"
+```
+
+Exit 0 means every pin matched. Exit 1 means at least one pinned file
+changed, disappeared or became invalid. Exit 2 means the comparison
+could not be completed. For example, an empty pin set or unavailable
+baseline cannot establish a match. The command ignores uncommitted
+edits and unpinned files. It never runs tests or updates approvals.
+
+For a private list of differences, add `--show-paths`. Review the Git
+diff and file modes before deciding whether to restore a file or prepare
+a new approval. Check any image tool against its trusted image separately.
+A match says nothing about the Python code, test outcomes or image contents.
+
+With both [inbox](#bring-autopilot-into-an-agent-session) and
+[test report](#give-agents-a-test-report) arguments configured, call
+`alchemi_test_inputs` with `{}`. The agent gets counts for the fresh
+brief commit without private paths or access to a Docker socket.
+See [input review](docs/decisions/0131-test-input-review.md) for limits.
 
 ### Check original assertions
 
@@ -4339,6 +4371,7 @@ The client starts the process. It communicates over stdin and stdout. There is n
 | `alchemi_next` (opt-in) | Optional `focus` of `all` or `reviewed` | Up to five ranked actions with evidence, recommendations and verification steps |
 | `alchemi_repo_health` (opt-in) | Optional `windowDays` | [Default branch trends](#track-recurring-findings) and optional confirmed defect metrics |
 | `alchemi_inbox` (opt-in) | None | Autopilot suggestions and a fresh static comparison of the working tree against the reviewed commit |
+| `alchemi_test_inputs` (opt-in) | None | [Compare approved inputs](#review-pinned-test-inputs) at the inbox commit without running tests |
 | `alchemi_test_results` (opt-in) | None | [Read a pinned report](#give-agents-a-test-report) with repeated counts and guidance |
 | `alchemi_recheck_tests` (opt-in) | `reportSha256`, `candidate`, optional listed `test` | Rerun selected files in isolated Docker guests and compare observations |
 | `alchemi_test_plan` | Relative source and test `paths` | [Group files by nearest candidate test](#choose-tests-for-a-change) and identify unlinked sources |

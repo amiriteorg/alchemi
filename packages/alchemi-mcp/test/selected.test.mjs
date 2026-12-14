@@ -6,8 +6,8 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { prioritize } from "../dist/next.js";
 import { compareSelection } from "../dist/scheduled.js";
-import { setup } from "./selected-fixture.mjs";
-import { checkedReplay, parseSelected, replaySelected, summarizeSelected } from "../dist/selected.js";
+import { setup, sha } from "./selected-fixture.mjs";
+import { checkInputReview, checkedReplay, parseSelected, replaySelected, summarizeSelected } from "../dist/selected.js";
 
 test("reject partial startup approvals before connecting",()=>{
   const server=fileURLToPath(new URL("../dist/server.js",import.meta.url));
@@ -27,6 +27,7 @@ test("agents read a pinned local report without enabling a runtime",async t=>{
   assert.match(client.getInstructions(),/alchemi_test_results/);
   assert.ok(names.includes("alchemi_test_results"));
   assert.ok(!names.includes("alchemi_recheck_tests"));
+  assert.ok(!names.includes("alchemi_test_inputs"));
   const result=await call("alchemi_test_results");
   assert.ok(!result.isError,JSON.stringify(result.content));
   const summary=result.structuredContent;
@@ -314,4 +315,48 @@ test("case comparisons require the approved control and reconcile exchanges befo
   for (const caseChanges of [[],[null],[delta,delta],[{...delta,nowPassing:0}],[{...delta,nowFailing:2}],
     [{nowPassing:0,nowFailing:0,stillFailing:1}],[{...delta,positions:[0]}]])
     assert.throws(()=>check({caseChanges}));
+});
+
+test("agents can check input drift at the inbox commit without a runtime or private paths",async t=>{
+  const {root,report,commit,connect,path}=setup(t);
+  const approved={...report,pythonPaths:["tests","mathlib.py"],
+    fixtures:{"sample.yaml":sha("count: 2\n")},shellSources:{"example.sh":sha("echo PRIVATE_BODY\n")}};
+  writeFileSync(join(root,"example.sh"),"echo PRIVATE_CHANGED\n");
+  const head=commit(4);
+  const inbox=join(root,"..","inbox.json");
+  const brief={version:1,repository:"example/app",head,base:null,generatedAt:new Date().toISOString(),
+    verdict:"no-new-findings",behavior:"unverified",findings:0,blockers:0,verifiedPatch:false,tasks:[]};
+  const save=patch=>writeFileSync(inbox,JSON.stringify({...brief,...patch}));
+  save({});
+  const {client,call,digest}=await connect(approved,["--inbox",inbox,"--inbox-repo",brief.repository]);
+  const name="alchemi_test_inputs";
+  assert.match(client.getInstructions(),/alchemi_test_inputs/);
+  const result=await call(name);
+  assert.ok(!result.isError,JSON.stringify(result.content));
+  assert.doesNotMatch(JSON.stringify(result),/example\.sh|sample\.yaml|tests\/|report\.json/);
+  const data=result.structuredContent;
+  assert.equal(data.headCommit,head);
+  assert.equal(data.baseCommit,report.headCommit);
+  assert.equal(data.reportSha256,digest);
+  assert.equal(data.matches,false);
+  assert.equal(data.behavior,"unverified");
+  assert.equal(data.verifiedPatch,false);
+  assert.equal(data.shellSources.changed,1);
+  assert.equal(data.fixtures.matched,1);
+  for(const patch of [{paths:[]},{matches:true},{behavior:"passed"},{verifiedPatch:true},
+      {headCommit:report.headCommit},{baseCommit:head},{reportSha256:"2".repeat(64)},
+      {fixtures:data.imageTools},{shellSources:data.fixtures}])
+    assert.throws(()=>checkInputReview({...data,...patch},1,head,digest,approved));
+  assert.throws(()=>checkInputReview(data,0,head,digest,approved));
+  assert.equal((await call(name,{showPaths:true})).isError,true);
+  save({head:report.headCommit});
+  assert.equal((await call(name)).structuredContent.matches,true);
+  for(const patch of [{repository:"wrong/app"},{warnings:["stale"]},{verdict:"incomplete"},
+    {generatedAt:new Date(0).toISOString()},{generatedAt:new Date(Date.now()+120000).toISOString()}]){
+    save(patch);
+    assert.equal((await call(name)).isError,true);
+  }
+  save({});
+  writeFileSync(path,JSON.stringify(approved)+" ");
+  assert.equal((await call(name)).isError,true);
 });

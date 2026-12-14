@@ -1,0 +1,203 @@
+//! Static comparison of the non-Python inputs from an operator-pinned report.
+use super::{
+    Manifest, base, check_script, fixture_limit, fixtures, inspect, python, sources, trace,
+    valid_mode,
+};
+use alchemi_core::strengthen::digest;
+use anyhow::{Context, Result, ensure};
+use serde::Serialize;
+use serde_json::{Value, json};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    process::ExitCode,
+};
+
+#[derive(clap::Args)]
+pub struct Args {
+    #[arg(default_value = ".")]
+    path: PathBuf,
+    /// Full local commit ID to compare with the approved inputs.
+    #[arg(long)]
+    head: String,
+    /// Absolute path to a run-tests --diagnose report outside the checkout.
+    #[arg(long)]
+    report: PathBuf,
+    /// Trusted SHA-256 of the exact approved report bytes.
+    #[arg(long)]
+    report_sha256: String,
+    /// Include private relative paths for differences. Never used by MCP.
+    #[arg(long)]
+    show_paths: bool,
+}
+
+fn commit(root: &Path, id: &str) -> Result<()> {
+    ensure!(
+        matches!(id.len(), 40 | 64)
+            && id.bytes().all(|b| b.is_ascii_hexdigit())
+            && base::resolve(root, id)? == id,
+        "expected a full local commit ID"
+    );
+    Ok(())
+}
+
+// Only the input scope is evidence here. No trial, verdict or diagnosis
+// from this report can establish behavior or authorize execution.
+fn scope(report: &Value) -> Result<(Vec<String>, Option<Manifest>)> {
+    ensure!(
+        report["version"] == 1
+            && report["backend"] == "docker"
+            && report["diagnose"] == true
+            && report.get("testReplay").is_none()
+            && report.get("fixtureProbe").is_none()
+            && report["tests"]
+                .as_array()
+                .is_some_and(|a| (1..=64).contains(&a.len())),
+        "expected an ordinary Docker diagnostic report"
+    );
+    alchemi_sandbox::validate_image(report["image"].as_str().context("missing image")?)?;
+    if let Some(paths) = report.get("pythonPaths") {
+        let mut manifest = json!({"version":1,"fixtures":report["fixtures"]});
+        manifest["pythonPaths"] = paths.clone();
+        for group in ["shellSources", "imageTools"] {
+            if let Some(pins) = report.get(group) {
+                manifest[group] = pins.clone();
+            }
+        }
+        return Ok((
+            vec![],
+            Some(Manifest::read(serde_json::to_vec(&manifest)?.as_slice())?),
+        ));
+    }
+    ensure!(
+        report.get("shellSources").is_none() && report.get("imageTools").is_none(),
+        "scripts require a manifest"
+    );
+    let pins: BTreeMap<String, String> =
+        serde_json::from_value(report["fixtures"].clone()).context("invalid fixtures")?;
+    ensure!(
+        pins.values().all(|v| !v.contains('=')),
+        "invalid fixture hash"
+    );
+    Ok((
+        pins.into_iter().map(|(p, h)| format!("{p}={h}")).collect(),
+        None,
+    ))
+}
+
+#[derive(Default, Serialize)]
+struct Counts {
+    matched: usize,
+    changed: usize,
+    missing: usize,
+    invalid: usize,
+}
+
+pub fn run(args: Args) -> Result<ExitCode> {
+    let root = args.path.canonicalize()?;
+    commit(&root, &args.head)?;
+    ensure!(
+        args.report.is_absolute() && !args.report.canonicalize()?.starts_with(&root),
+        "use an absolute report outside the checkout"
+    );
+    let text = sources::read(&args.report)?;
+    ensure!(
+        digest(&text) == args.report_sha256,
+        "report digest mismatch"
+    );
+    let report = alchemi_adapters::openapi::unique_json(&text)
+        .map_err(|_| anyhow::anyhow!("invalid diagnostic report"))?;
+    let base_id = report["headCommit"]
+        .as_str()
+        .context("missing approved commit")?;
+    commit(&root, base_id)?;
+    let (requested, manifest) = scope(&report)?;
+    let manifest = manifest.as_ref();
+    // Use the runner's role, path, digest and source selection checks.
+    let approved = fixtures(&root, Some(base_id), &requested, manifest)?;
+    ensure!(!approved.is_empty(), "no pinned inputs to review");
+    {
+        let input = trace::snapshot(&root, Some(base_id))?;
+        ensure!(
+            report["snapshotId"] == inspect::identity(&input),
+            "approved snapshot mismatch"
+        );
+        let mut files = python(&input, manifest)?;
+        let tests = report["tests"]
+            .as_array()
+            .context("missing tests")?
+            .iter()
+            .map(|t| t["test"].as_str().context("invalid test path"))
+            .collect::<Result<Vec<_>>>()?;
+        let python_root = report
+            .get("pythonRoot")
+            .map(|v| v.as_str().context("invalid Python root"))
+            .transpose()?;
+        super::select_tests(&files, &tests, python_root)?;
+        ensure!(
+            manifest.is_none_or(|m| m.image_tools.is_empty()) || tests.len() <= 4,
+            "too many tests with image tools"
+        );
+        files.extend(approved.iter().map(|(p, s)| (p.as_str(), s.as_str())));
+        super::execute::bounded_inputs(&files)?;
+    }
+
+    let tree = base::listing(&root, &["ls-tree", "-rz", &args.head])?;
+    let mut blobs = Vec::new();
+    let mut present = std::collections::BTreeSet::new();
+    for record in tree.split_terminator('\0') {
+        let (header, path) = record.split_once('\t').context("invalid tree")?;
+        if approved.contains_key(path) {
+            ensure!(present.insert(path), "ambiguous input");
+            if let Some((mode, oid)) = header.split_once(" blob ")
+                && valid_mode(manifest, path, mode)
+            {
+                blobs.push((path, oid));
+            }
+        }
+    }
+    // NUL is forbidden for every input kind. Use it to represent undecodable
+    // text without losing the comparison of other pins.
+    let current = base::read_blobs_with(&root, blobs, fixture_limit(manifest), |data, _| {
+        Ok(String::from_utf8(data).unwrap_or_else(|_| "\0".to_owned()))
+    })?;
+    let (mut data, mut shell, mut tools) =
+        (Counts::default(), Counts::default(), Counts::default());
+    let mut differences = vec![];
+    for (path, original) in &approved {
+        let (group, counts) = if manifest.is_some_and(|m| m.image_tools.contains_key(path)) {
+            ("imageTools", &mut tools)
+        } else if manifest.is_some_and(|m| m.shell_sources.contains_key(path)) {
+            ("shellSources", &mut shell)
+        } else {
+            ("fixtures", &mut data)
+        };
+        let change = match current.get(path) {
+            None if !present.contains(path.as_str()) => {
+                counts.missing += 1;
+                "missing"
+            }
+            Some(text) if text == original => {
+                counts.matched += 1;
+                continue;
+            }
+            Some(text) if !text.contains('\0') && check_script(manifest, path, text).is_ok() => {
+                counts.changed += 1;
+                "changed"
+            }
+            _ => {
+                counts.invalid += 1;
+                "invalid"
+            }
+        };
+        differences.push(json!({"group":group,"path":path,"change":change}));
+    }
+    let matches = differences.is_empty();
+    let mut result = json!({"version":1,"headCommit":args.head,"baseCommit":base_id,"reportSha256":args.report_sha256,
+        "fixtures":data,"shellSources":shell,"imageTools":tools,"matches":matches,"behavior":"unverified","verifiedPatch":false});
+    if args.show_paths {
+        result["paths"] = Value::Array(differences);
+    }
+    println!("{}", serde_json::to_string_pretty(&result)?);
+    Ok(ExitCode::from(u8::from(!matches)))
+}
