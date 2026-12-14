@@ -1248,7 +1248,9 @@ must be included. Compare collection IDs and outcomes with a control
 before drawing conclusions about a smaller source selection.
 
 The manifest supports up to 512 pinned UTF-8 files of up to 2 MiB each.
-Data fixtures can include SVG, YAML, Markdown (`.md`), TOML and `.conf` text. Alchemi
+Data fixtures can include SVG, YAML, Markdown (`.md`), TOML, `.conf` text
+and files named exactly `VERSION` (for example `kit/VERSION`). These
+additional names also work with `--probe-fixture` on a manifest. Alchemi
 excludes recognized build files such as `pyproject.toml` and `Cargo.toml`.
 The combined 1,000-file and 8 MiB limits still apply.
 Use either this option or `--fixture`. Both require `--head`.
@@ -1273,8 +1275,12 @@ the bytes `#!/bin/sh\nexit 0\n` with LF line endings.
 }
 ```
 
-Up to 32 shell sources count toward the same 512 pins. Only regular
-committed `.sh` files qualify. Alchemi stages them without executable
+Up to 32 shell sources count toward the same 512 pins. Use regular
+committed `.sh` files or [packaged hooks](docs/decisions/0107-packaged-inputs.md)
+named `hooks/pre-commit` or `hooks/pre-push` at the root or under a visible
+directory such as `kit/`. An extensionless hook must start with `#!/bin/sh`,
+`#!/bin/bash` or `#!/usr/bin/env bash` followed by LF. Hidden directories
+such as `.git` remain excluded. Alchemi stages these files without executable
 permissions inside the guest. Tests can pass files to an interpreter,
 so review them as code. Direct execution may fail. Keep the sandbox
 restrictions in place. The [same pins](docs/decisions/0098-selected-helper-sources.md)

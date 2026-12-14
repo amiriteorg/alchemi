@@ -255,3 +255,26 @@ test("image tools stay bound to the approved Docker selection and agent replay",
   for (const imageTools of [undefined,{"bin/run":pin},{"kit/bin/run":"b".repeat(64),"ops.sh":pin}])
     assert.throws(()=>checkedReplay({...base,imageTools},1,base,base.headCommit,base.snapshotId));
 });
+
+test("package hooks retain their source role and VERSION needs manifest approval",t=>{
+  const {root,report}=setup(t);
+  const pin="a".repeat(64), hook="kit/hooks/pre-commit", version="kit/VERSION";
+  const approved=parseSelected({...report,pythonPaths:["tests"],fixtures:{[version]:pin},
+    shellSources:{[hook]:pin,"hooks/pre-push":pin}});
+  const m=JSON.parse(replaySelected(root,approved,approved.headCommit,approved.snapshotId,"/socket").stdin);
+  assert.deepEqual(m.shellSources,approved.shellSources);
+  assert.deepEqual(m.fixtures,approved.fixtures);
+  for(const patch of [{fixtures:{[hook]:pin}},{fixtures:{".git/VERSION":pin}},
+    {pythonPaths:undefined,shellSources:undefined},
+    ...["hooks/other",".git/hooks/pre-commit","kit/not-hooks/pre-push",version].map(p=>({shellSources:{[p]:pin}}))])
+    assert.throws(()=>parseSelected({...approved,...patch}));
+  const row=report.tests[0];
+  const missing=(path,kind)=>parseSelected({...report,diagnoseInputs:true,tests:[{...row,
+    diagnostics:{...row.diagnostics,failures:{missingFile:1},missingInputs:[{path,kind,count:1}]}}]});
+  for (const kind of ["shellSource","executable","unsupported"]) missing(hook,kind);
+  for (const kind of ["fixture","unsupported"]) missing(version,kind);
+  assert.throws(()=>missing(hook,"fixture"));
+  assert.throws(()=>missing(version,"shellSource"));
+  assert.throws(()=>missing("hooks/unknown","shellSource"));
+  assert.throws(()=>missing("kit/BADVERSION","fixture"));
+});

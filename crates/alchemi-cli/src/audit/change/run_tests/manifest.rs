@@ -25,12 +25,29 @@ pub(super) fn allowed(path: &str) -> bool {
         })
 }
 
+pub(super) fn packaged_hook(path: &str) -> bool {
+    let mut parts = path.rsplit('/');
+    matches!(parts.next(), Some("pre-commit" | "pre-push")) && parts.next() == Some("hooks")
+}
+
+pub(super) fn shell_source(path: &str) -> bool {
+    allowed(path) && (path.ends_with(".sh") || packaged_hook(path))
+}
+
+pub(super) fn shell_header(text: &str) -> bool {
+    text.starts_with("#!/bin/sh\n")
+        || text.starts_with("#!/bin/bash\n")
+        || text.starts_with("#!/usr/bin/env bash\n")
+}
+
 pub(super) fn data_path(path: &str, manifest: bool) -> bool {
     let ext = path.rsplit_once('.').map(|(_, ext)| ext);
     allowed(path)
         && !alchemi_graph::build::metadata(path)
         && (matches!(ext, Some("txt" | "json" | "csv" | "order"))
-            || (manifest && matches!(ext, Some("svg" | "yaml" | "yml" | "md" | "toml" | "conf"))))
+            || (manifest
+                && (matches!(ext, Some("svg" | "yaml" | "yml" | "md" | "toml" | "conf"))
+                    || path.rsplit('/').next() == Some("VERSION"))))
 }
 
 fn tool_path(path: &str) -> bool {
@@ -124,6 +141,51 @@ impl Manifest {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn packaged_inputs_require_exact_names_and_roles() {
+        for name in ["hooks/pre-commit", "kit/hooks/pre-push"] {
+            assert!(packaged_hook(name));
+            assert!(shell_source(name));
+            assert!(!data_path(name, true));
+            assert!(!tool_path(name));
+        }
+        for name in [
+            "pre-commit",
+            "myhooks/pre-push",
+            "hooks/post-commit",
+            "hooks/pre-push.bak",
+            ".git/hooks/pre-commit",
+            "dist/install.sh",
+        ] {
+            assert!(!shell_source(name));
+        }
+        assert!(shell_source("install.sh"));
+        for header in ["#!/bin/sh\n", "#!/bin/bash\n", "#!/usr/bin/env bash\n"] {
+            assert!(shell_header(&format!("{header}exit 0\n")));
+        }
+        for bad in [
+            "#!/bin/sh",
+            "#!/bin/sh\r\n",
+            " #!/bin/bash\n",
+            "#!/usr/bin/python\n",
+        ] {
+            assert!(!shell_header(bad));
+        }
+        for name in ["VERSION", "kit/VERSION"] {
+            assert!(data_path(name, true));
+            assert!(!data_path(name, false));
+            assert!(!shell_source(name));
+        }
+        for name in [
+            "kit/SUBVERSION",
+            ".git/VERSION",
+            "kit/version",
+            "kit/VERSION.bak",
+        ] {
+            assert!(!data_path(name, true));
+        }
+    }
+
     #[test]
     fn path_boundaries_separate_tools_from_data() {
         let path = format!("{}bin/run", "é/".repeat(168));

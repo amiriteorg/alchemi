@@ -28,7 +28,7 @@ const lines=z.array(z.strictObject({
 const locations=z.strictObject({commit:commitId,lines}).optional();
 export const inputActions = {
   fixture: "Review the data for secrets and verify its SHA-256 before pinning it.",
-  shellSource: "Review the script. Use shellSources for text or imageTools for a matching launcher already in the trusted Docker image.",
+  shellSource: "Review the script. Use shellSources for packaged hooks and other text. Only eligible launchers already in the trusted Docker image can use imageTools.",
   python: "Review the Python paths and import root in the input manifest.",
   executable: "Check for a reviewed shell launcher under bin. Use imageTools only if the trusted Docker image contains an identical copy.",
   unsupported: "Check the prerequisite independently. Keep credentials and unsupported files out of the guest.",
@@ -54,8 +54,11 @@ const replayScope=z.strictObject({
   baseCommit:commitId,baseSnapshotId:hash,
   files:z.array(visiblePath.refine(p=>testInput(p,false))).max(256),
 });
-const probePins=z.record(visiblePath.refine(p=>Buffer.byteLength(p)<=512 &&
-  /\.(txt|json|csv|order|svg|yaml|yml|md|toml|conf)$/.test(p)),hash);
+const hook=(p:string)=>/(?:^|\/)hooks\/(?:pre-commit|pre-push)$/.test(p);
+const shellSource=(p:string)=>p.endsWith(".sh") || hook(p);
+const versionFile=(p:string)=>/(?:^|\/)VERSION$/.test(p);
+const dataFile=(p:string)=>/\.(txt|json|csv|order|svg|yaml|yml|md|toml|conf)$/.test(p) || versionFile(p);
+const probePins=z.record(visiblePath.refine(p=>Buffer.byteLength(p)<=512 && dataFile(p)),hash);
 const transition=z.strictObject({nowPassing:count,nowFailing:count,stillFailing:count}).nullable();
 const imageTools=z.record(visiblePath.refine(p=>Buffer.byteLength(p)<=512 &&
   /(?:^|\/)(?:bin\/[A-Za-z0-9_-]+|[A-Za-z0-9_-]+\.sh)$/.test(p)),hash).optional();
@@ -69,7 +72,7 @@ const selected = z.strictObject({
   framework:z.enum(["unittest","pytest"]), pytestAsyncio:z.literal(true).optional(),
   minTests:count.positive().max(1_000_000), pythonRoot:path.optional(),
   pythonPaths:z.array(path).min(1).max(512).optional(), fixtures:z.record(path,hash),
-  shellSources:z.record(visiblePath.refine(p=>p.endsWith(".sh")),hash).optional(),
+  shellSources:z.record(visiblePath.refine(shellSource),hash).optional(),
   tests, status,
 });
 export type Selected = z.infer<typeof selected>;
@@ -109,9 +112,11 @@ function consistentInputs(r:Selected) {
     let remaining=d.failures.missingFile??0;
     let previous="";
     for (const {path:p,kind,count} of d.missingInputs) {
+      // Older producers classified packaged hooks by mode.
       if (count>remaining || staged.has(p) || Buffer.compare(Buffer.from(previous),Buffer.from(p))>=0 ||
-          (kind==="python")!==p.endsWith(".py") || (kind==="shellSource")!==p.endsWith(".sh") ||
-          (kind==="fixture" && !/\.(txt|json|csv|order|svg|yaml|yml|md|toml|conf)$/.test(p))) return false;
+          (kind==="python")!==p.endsWith(".py") ||
+          (kind==="shellSource" ? !shellSource(p) : p.endsWith(".sh")) ||
+          (kind==="fixture" && !dataFile(p))) return false;
       previous=p;
       remaining-=count;
     }
@@ -198,7 +203,8 @@ export function parseSelected(data:unknown,approved?:Selected) {
       (r.imageTools && (r.tests.length>4 || r.backend!=="docker" || !r.pythonPaths || !tools.length || tools.length>8 ||
         tools.some(p=>scripts.includes(p) || Object.hasOwn(r.fixtures,p)))) ||
       (r.shellSources && (!r.pythonPaths || !scripts.length || scripts.length>32)) ||
-      Object.keys(r.fixtures).some(p=>p.endsWith(".sh")) ||
+      Object.keys(r.fixtures).some(p=>shellSource(p) ||
+        (versionFile(p) && (!r.pythonPaths || !visiblePath.safeParse(p).success))) ||
       Object.keys(r.fixtures).length+scripts.length+tools.length>(r.pythonPaths ? 512 : 32) ||
       (r.pythonPaths && new Set(r.pythonPaths).size!==r.pythonPaths.length)) throw Error("Invalid test evidence");
   return r;
