@@ -1,0 +1,304 @@
+//! Repeat an explicit selection. This cannot satisfy a full-suite or repair gate.
+use super::super::{execute, suite};
+use super::{base, trace};
+use crate::{
+    inspect,
+    sandbox::{Backend, Runner},
+    sources,
+};
+use alchemi_core::{
+    audit::{PythonTests, Runtime, Status},
+    fingerprint,
+    review::{FileRun, SelectedRuns, Trial},
+    strengthen::digest,
+};
+use anyhow::{Context, Result, ensure};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io::{self, Write},
+    path::{Path, PathBuf},
+    process::ExitCode,
+};
+
+#[derive(clap::Args)]
+pub struct Args {
+    #[arg(default_value = ".")]
+    path: PathBuf,
+    /// Snapshot ID from test-plan or trace-tests.
+    #[arg(long)]
+    snapshot_id: String,
+    /// Local revision used to prepare the plan. Defaults to working files.
+    #[arg(long)]
+    head: Option<String>,
+    /// Run one file per fresh guest. Repeat for up to 64 distinct Python test files.
+    #[arg(long, required = true)]
+    test: Vec<String>,
+    #[arg(long, value_parser = ["unittest", "pytest"])]
+    framework: String,
+    /// Optional relative Python import directory in the guest, such as src.
+    #[arg(long)]
+    python_root: Option<String>,
+    /// Include a committed data file as PATH=SHA256. Requires --head.
+    #[arg(long, requires = "head")]
+    fixture: Vec<String>,
+    /// Minimum number of collected tests in each file.
+    #[arg(long, default_value_t=1, value_parser=clap::value_parser!(u32).range(1..=1_000_000))]
+    min_tests: u32,
+    #[arg(long)]
+    sandbox_image: String,
+    #[arg(long, alias = "sandbox-endpoint")]
+    docker_socket: PathBuf,
+    #[arg(long, value_enum, default_value_t=Backend::Docker)]
+    sandbox_backend: Backend,
+}
+
+// Never read data files from the checkout or allow Git pathspec expansion.
+fn fixtures(root: &Path, head: Option<&str>, requested: &[String]) -> Result<super::Files> {
+    if requested.is_empty() {
+        return Ok(super::Files::new());
+    }
+    ensure!(requested.len() <= 32, "too many test fixtures");
+    let mut pins = BTreeMap::new();
+    for pair in requested {
+        let (path, hash) = pair
+            .rsplit_once('=')
+            .context("expected fixture PATH=SHA256")?;
+        ensure!(
+            sources::valid_relative_path(path)
+                && !path.split('/').any(|p| p.starts_with('.')
+                    || matches!(p, "node_modules" | "target" | "dist" | "coverage"))
+                && matches!(
+                    path.rsplit_once('.'),
+                    Some((_, "txt" | "json" | "csv" | "order"))
+                )
+                && !alchemi_graph::build::metadata(path)
+                && hash.len() == 64
+                && hash.bytes().all(|c| c.is_ascii_hexdigit())
+                && pins.insert(path, hash).is_none(),
+            "invalid or repeated fixture pin"
+        );
+    }
+    let tree = base::listing(
+        root,
+        &["ls-tree", "-rz", head.context("fixtures require a commit")?],
+    )?;
+    let mut blobs = Vec::new();
+    for record in tree.split_terminator('\0') {
+        let (header, path) = record.split_once('\t').context("invalid tree")?;
+        if pins.contains_key(path) {
+            let (mode, oid) = header
+                .split_once(" blob ")
+                .context("expected fixture blob")?;
+            ensure!(mode == "100644", "expected regular non-executable fixture");
+            blobs.push((path, oid));
+        }
+    }
+    let files = base::read_blobs(root, blobs, 256 * 1024)?;
+    ensure!(
+        files.len() == pins.len()
+            && files
+                .iter()
+                .all(|(p, text)| !text.contains('\0') && digest(text) == pins[p.as_str()]),
+        "fixture missing or digest mismatch"
+    );
+    Ok(files)
+}
+
+fn observed(bytes: &[u8], selection: &str, framework: PythonTests) -> Option<Trial> {
+    let mut json = alchemi_adapters::openapi::unique_json(std::str::from_utf8(bytes).ok()?).ok()?;
+    if json.as_object_mut()?.remove("selection")? != selection {
+        return None;
+    }
+    suite::trial(&serde_json::to_vec(&json).ok()?, framework.label(), None)
+}
+
+fn verdict(first: Option<&Trial>, second: Option<&Trial>, min: u32) -> Status {
+    let Some(a) = first else {
+        return Status::Unverified;
+    };
+    if first != second || a.collected < min || a.skipped != 0 {
+        Status::Unverified
+    } else if a.failed > 0 {
+        Status::Failed
+    } else {
+        Status::Passed
+    }
+}
+
+pub fn run(args: Args) -> Result<ExitCode> {
+    let root = args.path.canonicalize()?;
+    ensure!(root.is_dir(), "expected a project directory");
+    let resolve = || {
+        args.head
+            .as_deref()
+            .map(|rev| base::resolve(&root, rev))
+            .transpose()
+    };
+    let head_commit = resolve()?;
+    let input = trace::snapshot(&root, head_commit.as_deref())?;
+    ensure!(
+        args.snapshot_id == inspect::identity(&input),
+        "snapshot changed, plan tests again"
+    );
+    let data_files = fixtures(&root, head_commit.as_deref(), &args.fixture)?;
+    let mut files = execute::select_runtime(Runtime::Python, &input, true)?;
+    let selected: BTreeSet<_> = args.test.iter().map(String::as_str).collect();
+    ensure!(
+        (1..=64).contains(&selected.len())
+            && selected.len() == args.test.len()
+            && selected
+                .iter()
+                .all(|test| sources::valid_relative_path(test)
+                    && files.contains_key(test)
+                    && alchemi_graph::trace::candidate(test)),
+        "expected 1 to 64 distinct visible Python test files"
+    );
+    if let Some(dir) = &args.python_root {
+        let prefix = format!("{dir}/");
+        ensure!(
+            sources::valid_relative_path(dir) && files.keys().any(|name| name.starts_with(&prefix)),
+            "expected a relative directory containing Python sources"
+        );
+    }
+    let framework = match args.framework.as_str() {
+        "unittest" => PythonTests::Unittest,
+        "pytest" => PythonTests::Pytest,
+        _ => anyhow::bail!("unsupported framework"),
+    };
+    let mut pins = BTreeMap::new();
+    let mut binding = String::new();
+    for (name, body) in &data_files {
+        let hash = digest(body);
+        binding.push_str(&format!("\0{name}\0{hash}"));
+        pins.insert(name.clone(), hash);
+        files.insert(name.as_str(), body.as_str());
+    }
+    execute::bounded_inputs(&files)?;
+    let runner = Runner::new(args.sandbox_image, args.docker_socket, args.sandbox_backend)?;
+    let import_root = args.python_root.as_deref().unwrap_or_default();
+    let selection_id = fingerprint(
+        [
+            "selected-python/v1",
+            &args.snapshot_id,
+            &binding,
+            &runner.identity,
+            framework.label(),
+            import_root,
+            &args.min_tests.to_string(),
+        ]
+        .into_iter()
+        .chain(selected.iter().copied()),
+    );
+    let mut tests = Vec::new();
+    #[derive(serde::Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Request<'a> {
+        files: &'a std::collections::BTreeMap<&'a str, &'a str>,
+        framework: PythonTests,
+        target: &'a str,
+        python_root: &'a str,
+        replay: bool,
+    }
+    for target in selected {
+        let data = serde_json::to_string(&Request {
+            files: &files,
+            framework,
+            target,
+            python_root: import_root,
+            replay: true,
+        })?;
+        let selection = digest(&format!(
+            "{}\0{import_root}\0{target}{binding}",
+            framework.label()
+        ));
+        let attempt = || observed(&runner.python_suite(&data).ok()?, &selection, framework);
+        let first = attempt();
+        let second = attempt();
+        let status = verdict(first.as_ref(), second.as_ref(), args.min_tests);
+        tests.push(FileRun {
+            test: target.to_owned(),
+            status,
+            first,
+            second,
+        });
+    }
+    ensure!(
+        head_commit == resolve()?
+            && (head_commit.is_some() || input == trace::snapshot(&root, None)?),
+        "inputs changed during execution, plan tests again"
+    );
+    let status = if tests.iter().any(|t| t.status == Status::Unverified) {
+        Status::Unverified
+    } else {
+        Status::combine(tests.iter().map(|t| t.status))
+    };
+    let report = SelectedRuns {
+        version: 1,
+        snapshot_id: args.snapshot_id,
+        selection_id,
+        fixtures: pins,
+        backend: match args.sandbox_backend {
+            Backend::Docker => "docker",
+            Backend::Rootless => "rootless",
+            Backend::Microvm => "microvm",
+            Backend::MacosVm => "macos-vm",
+        },
+        head_commit,
+        framework,
+        python_root: args.python_root,
+        min_tests: args.min_tests,
+        image: runner.image,
+        tests,
+        status,
+    };
+    let mut out = io::stdout().lock();
+    serde_json::to_writer(&mut out, &report)?;
+    writeln!(out)?;
+    Ok(ExitCode::from(match status {
+        Status::Passed => 0,
+        Status::Failed => 1,
+        Status::Unverified => 2,
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn missing_or_inconsistent_evidence_never_passes() {
+        let framework = PythonTests::Unittest;
+        let id = "c".repeat(64);
+        let selection = digest("selection");
+        let reply = json!({"id":id,"collected":2,"failed":0,"skipped":0,"selection":selection});
+        let read = |r: &serde_json::Value| {
+            observed(&serde_json::to_vec(r).unwrap(), &selection, framework)
+        };
+        let first = read(&reply).unwrap();
+        assert_eq!(verdict(Some(&first), None, 1), Status::Unverified);
+        assert_eq!(verdict(None, None, 1), Status::Unverified);
+        assert_eq!(verdict(Some(&first), Some(&first), 1), Status::Passed);
+        let mut changed = reply.clone();
+        changed["id"] = json!("d".repeat(64));
+        assert_eq!(
+            verdict(Some(&first), read(&changed).as_ref(), 1),
+            Status::Unverified
+        );
+        changed["selection"] = json!(digest("other"));
+        assert!(read(&changed).is_none());
+        changed.as_object_mut().unwrap().remove("selection");
+        assert!(read(&changed).is_none());
+        let mut failing = reply;
+        failing["failed"] = json!(1);
+        assert!(read(&failing).is_none());
+        failing["failureId"] = json!("a".repeat(64));
+        let one = read(&failing).unwrap();
+        failing["failureId"] = json!("b".repeat(64));
+        assert_eq!(
+            verdict(Some(&one), read(&failing).as_ref(), 1),
+            Status::Unverified
+        );
+        assert_eq!(verdict(Some(&one), Some(&one), 1), Status::Failed);
+    }
+}

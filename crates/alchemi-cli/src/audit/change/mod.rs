@@ -6,6 +6,7 @@ pub mod fix;
 pub mod page;
 pub mod quarantine;
 mod replay;
+pub mod run_tests;
 mod tools;
 pub mod trace;
 pub mod triage;

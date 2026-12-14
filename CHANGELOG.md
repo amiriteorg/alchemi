@@ -2,6 +2,10 @@
 
 ## 0.1.0 (unreleased)
 
+- Run selected unittest or pytest files twice with `run-tests`. Bind
+  the selection to the current source snapshot and allow explicitly
+  pinned data files from a Git commit.
+
 - Add `test-plan` and the read-only MCP tool `alchemi_test_plan`.
   Group up to 256 files by nearest test and show unresolved paths.
 

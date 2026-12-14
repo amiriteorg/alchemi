@@ -1067,6 +1067,33 @@ changes. Success exits 0 even if every source is unlinked. Invalid input,
 unsupported syntax, changed inputs or exceeded limits exit 2 with no
 partial plan. See [limits and selection rules](docs/decisions/0092-test-plan.md).
 
+### Run selected Python tests
+
+After inspecting the plan, run individual files in the [Python sandbox](#check-python-projects).
+For this example, set the Python image ID and Docker socket as described below.
+Use `jq` to read the snapshot ID.
+
+```sh
+snapshot=$(./target/release/alchemi test-plan fixtures/python-library \
+  --focus library/checkout.py | jq -er .snapshotId)
+./target/release/alchemi run-tests fixtures/python-library \
+  --snapshot-id "$snapshot" --framework unittest --min-tests 2 \
+  --test tests/test_checkout.py --sandbox-image "$ALCHEMI_PYTHON_IMAGE" \
+  --docker-socket "$ALCHEMI_DOCKER_SOCKET"
+```
+
+Alchemi runs each selected file twice in fresh guests. Check the
+collection counts and the status for each file. A pass covers the
+selected tests only. Keep the independent contract and full-suite
+checks in place. The read-only MCP planner never starts these runs.
+
+Repeat `--test` for up to 64 files. For pytest, select `--framework pytest`
+and an image containing the required dependencies. If imports start under
+`src`, add `--python-root src`. Specify the same `--head REV` for both
+commands to work on a commit. For tests that read a committed data file,
+inspect its contents and supply `--fixture PATH=SHA256` with a trusted
+digest. Never include secrets. See [limits, examples and exit codes](docs/decisions/0093-selected-python-tests.md).
+
 ## Trace a test path
 
 Find which tests depend on an implementation before editing it. The CLI
