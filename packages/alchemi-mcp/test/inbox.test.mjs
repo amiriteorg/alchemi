@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { summarizeRender } from "../dist/render.js";
+import { approvePage, summarizePageFix, summarizeRender } from "../dist/render.js";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
@@ -327,4 +327,129 @@ test("inbox checks the exact render bytes on every call and isolates suggestions
   symlinkSync(inside,file);
   await unavailable(client);
   await unavailable(await f.start([...f.flags,flags[0],inside,...flags.slice(2)]));
+});
+
+test("page verification needs an explicit runtime separate from inbox and audit settings",async t=>{
+  const f=setup(t), image="sha256:"+"c".repeat(64);
+  const flags=[...f.flags,"--inbox-render",f.file+".page","--inbox-render-sha256","a".repeat(64)];
+  const page=["--page-plan",f.file+".plan","--page-python-image",image,
+    "--page-browser-image",image,"--page-docker-socket","/absent.sock"];
+  const name="alchemi_verify_page_fix";
+  const off=await f.start([...flags,"--sandbox-image",image,"--docker-socket","/absent.sock"]);
+  assert(!(await off.listTools()).tools.some(tool=>tool.name===name));
+  for (const args of [[...f.flags,...page],...page.filter((_,i)=>!(i%2)).map((_,i)=>
+    [...flags,...page.slice(0,2*i),...page.slice(2*i+2)]),
+    ...[1,3,5,7].map(i=>[...flags,...page.with(i,"relative")])]) {
+    const bad=spawnSync(process.execPath,[server,"--root",f.root,...args]);
+    assert.equal(bad.status,2);
+  }
+  const client=await f.start([...flags,...page]);
+  assert((await client.listTools()).tools.some(tool=>tool.name===name));
+  const args={candidateCommit:"d".repeat(40), reportSha256:"a".repeat(64)};
+  for (const extra of [{candidateCommit:"HEAD"},{candidateCommit:"b".repeat(7)},
+    {command:"true"},{plan:f.file},{dockerSocket:"/absent"},{image},{patch:"edit"}]) {
+    const result=await client.callTool({name,arguments:{...args,...extra}});
+    assert.equal(result.isError,true);
+    assert.match(result.content[0].text,/invalid|unrecognized/i);
+  }
+  const missing=await client.callTool({name,arguments:args});
+  assert.equal(missing.isError,true);
+  assert(!JSON.stringify(missing).includes(f.file));
+});
+
+test("comparison checks the original defect, evidence, candidate identity and exit together",()=>{
+  const base="e".repeat(40), head="f".repeat(40), pin="0".repeat(64);
+  const baseline=renderReport(base);
+  const plan={version:1,commit:base,files:["a.py","a.html"],followFiles:["a.html"],
+    journeys:[{viewport:"mobile",steps:[{}],expect:[{}]}]};
+  const approve=(change={})=>approvePage(baseline,base,{...plan,...change},baseline.pythonImage,baseline.browserImage);
+  for(const change of [{commit:head},{files:[]},{followFiles:[]},{journeys:[{...plan.journeys[0],steps:[]}]}])
+    assert.throws(()=>approve(change));
+  assert.throws(()=>approvePage(baseline,base,plan,baseline.pythonImage,baseline.pythonImage));
+  const approved=approve();
+  const candidate=renderReport(head);
+  candidate.status="passed";
+  candidate.pageSha256="1".repeat(64);
+  for(const [v] of candidate.attempts) {
+    Object.assign(v.result,{mismatches:[],overflowPx:0,accessibility:[],status:"passed"});
+    v.issues=[];
+  }
+  const proof={version:1,baseline,candidate,changedFiles:1,outcome:"journeysVerified"};
+  const compare=(value,code=0)=>summarizePageFix(value,code,approved,head,pin);
+  const report=compare(proof);
+  assert(!JSON.stringify(report).includes("PRIVATE"));
+  assert.equal(report.verifiedPatch,false);
+  assert.equal(report.candidate.journeys[0].findings.length,0);
+  assert.equal(report.baseline.journeys[0].findings.length,4);
+  assert.throws(()=>compare(proof,1));
+  for (const change of [
+    p=>p.baseline.commit=head,p=>p.candidate.commit=base,p=>p.candidate.pythonImage=p.candidate.browserImage,
+    p=>p.candidate.planSha256=pin,p=>p.baseline.pageSha256=pin,p=>p.candidate.pageSha256=p.baseline.pageSha256,
+    p=>p.candidate.attempts.pop(),p=>p.changedFiles=2,p=>p.changedFiles=0,
+    p=>p.candidate.attempts.forEach(([v])=>v.result.completedSteps=0),
+    p=>p.candidate.attempts.forEach(([v])=>v.result.maxLoadMs=500),
+    p=>p.baseline.attempts.forEach(([v])=>v.result.mismatches=["different"]),
+    p=>p.baseline.attempts.forEach(([v])=>v.result.accessibility[1].nodes++),
+    p=>p.candidate.attempts.forEach(([v])=>v.result.viewport="desktop"),
+    p=>p.candidate.attempts.forEach(([v])=>v.result.blockedRequests=1),
+  ]) {
+    const value=structuredClone(proof);
+    change(value);
+    assert.throws(()=>compare(value),String(change));
+  }
+  const missing=structuredClone(baseline);
+  missing.attempts.forEach(([v])=>v.result.maxLcpMs=2000);
+  assert.throws(()=>approvePage(missing,base,plan,baseline.pythonImage,baseline.browserImage));
+  const failed=renderReport(head);
+  failed.pageSha256=pin;
+  assert.equal(compare({...proof,candidate:failed,outcome:"candidateFailed"},1).outcome,"candidateFailed");
+  assert.throws(()=>compare({...proof,candidate:failed}));
+  const unchanged={...candidate,pageSha256:baseline.pageSha256};
+  assert.equal(compare({...proof,candidate:unchanged,outcome:"unchangedPage"},2).outcome,"unchangedPage");
+  for (const [v] of candidate.attempts) {
+    v.issues.push(baseline.attempts[0][0].issues[3]);
+    v.result.accessibility.push(baseline.attempts[0][0].result.accessibility[1]);
+  }
+  assert.throws(()=>compare(proof));
+  assert.equal(compare({...proof,outcome:"reviewRequired"},2).outcome,"reviewRequired");
+});
+
+test("a report rotated while the CLI was running withholds even a clean comparison",async t=>{
+  const f=setup(t), baseline=renderReport(f.head), candidateCommit="e".repeat(40);
+  const plan=f.file+".plan", report=f.file+".report", binary=f.file+".mjs";
+  const bytes=JSON.stringify({version:1,commit:f.head,files:["a.py","a.html"],followFiles:["a.html"],
+    journeys:[{viewport:"mobile",steps:[{}],expect:[{}]}]});
+  writeFileSync(plan,bytes);
+  baseline.planSha256=createHash("sha256").update(bytes).digest("hex");
+  const source=JSON.stringify(baseline);
+  const reportSha256=createHash("sha256").update(source).digest("hex");
+  writeFileSync(report,source);
+  const candidate=structuredClone(baseline);
+  Object.assign(candidate,{commit:candidateCommit,status:"passed",pageSha256:"f".repeat(64)});
+  for(const [v] of candidate.attempts) {
+    Object.assign(v.result,{mismatches:[],overflowPx:0,accessibility:[],status:"passed"});
+    v.issues=[];
+  }
+  const proof={version:1,outcome:"journeysVerified",changedFiles:1,baseline,candidate};
+  // This trusted stand-in lives outside the simulated checkout. Change the
+  // report between request and response without depending on wall time.
+  writeFileSync(binary, `#!/usr/bin/env node
+import { appendFileSync, existsSync } from "node:fs";
+import assert from "node:assert/strict";
+assert.deepEqual(process.argv.slice(2),${JSON.stringify(["render",f.root,"--verify-fix","--head",candidateCommit,
+    "--plan",plan,"--plan-sha256",baseline.planSha256,"--python-image",baseline.pythonImage,
+    "--browser-image",baseline.browserImage,"--docker-socket","/absent.sock"])});
+if(existsSync(${JSON.stringify(report+".rotate")})) appendFileSync(${JSON.stringify(report)}," ");
+console.log(${JSON.stringify(JSON.stringify(proof))});
+`,{mode:0o700});
+  const client=await f.start([...f.flags,"--binary",binary,"--inbox-render",report,"--inbox-render-sha256",reportSha256,
+    "--page-plan",plan,"--page-python-image",baseline.pythonImage,"--page-browser-image",baseline.browserImage,
+    "--page-docker-socket","/absent.sock"]);
+  const run=()=>client.callTool({name:"alchemi_verify_page_fix",arguments:{candidateCommit,reportSha256}});
+  assert.equal((await run()).structuredContent.outcome,"journeysVerified");
+  writeFileSync(report+".rotate","");
+  const result=await run();
+  assert.equal(result.isError,true);
+  assert.equal(result.structuredContent,undefined);
+  assert(!JSON.stringify(result).includes("PRIVATE"));
 });

@@ -3,7 +3,8 @@ import { api, usage, appStoreReport, consistentAppStore } from "./app-store.js";
 import { consistentTriage, runId, triageReport } from "./triage.js";
 import { bisectReport, commitId, consistentBisect, testKey } from "./bisect.js";
 import { consistentReview, reviewReport } from "./review.js";
-import { inboxReport, projectName, readBrief, summarize } from "./inbox.js";
+import { pageFixSummary, summarizePageFix } from "./render.js";
+import { inboxReport, projectName, readBrief, readPageApproval, summarize } from "./inbox.js";
 import { consistentDependencies } from "./dependency.js";
 import { execFile } from "node:child_process";
 import { isAbsolute } from "node:path";
@@ -28,6 +29,8 @@ const { values } = parseArgs({
     "bisect-good": { type: "string" }, "bisect-bad": { type: "string" }, "bisect-spec": { type: "string" },
     "review-base": { type: "string" }, "review-spec": { type: "string" },
     "inbox": { type: "string" }, "inbox-repo": { type: "string" }, "inbox-tests": { type:"string" },
+    "page-plan": { type:"string" }, "page-docker-socket": { type:"string" },
+    "page-python-image": { type:"string" }, "page-browser-image": { type:"string" },
     "inbox-render": { type:"string" }, "inbox-render-sha256": { type:"string" },
     "app-store-artifact": { type: "string" },
     "app-store-usage": { type: "string", multiple: true },
@@ -126,6 +129,18 @@ if ((inbox!==undefined || inboxRepo!==undefined) &&
   console.error("Supply an absolute --inbox path and --inbox-repo OWNER/NAME together.");
   process.exit(2);
 }
+// Page checks must never enable execution for unrelated tools.
+const pageRuntime=(()=>{
+  const plan=values["page-plan"], socket=values["page-docker-socket"];
+  const python=values["page-python-image"], browser=values["page-browser-image"];
+  if ([plan,socket,python,browser].every(v=>v===undefined)) return;
+  if (!renderFile || !plan || !isAbsolute(plan) || !socket || !isAbsolute(socket) ||
+      !python || !browser || ![python,browser].every(v=>/^sha256:[a-f0-9]{64}$/.test(v))) {
+    console.error("Supply --inbox-render with absolute --page-plan, --page-docker-socket and immutable --page-python-image and --page-browser-image.");
+    process.exit(2);
+  }
+  return {plan,socket,python,browser};
+})();
 const reviewSpec = values["review-spec"];
 if ((base!==undefined && (!base || base.startsWith("-"))) ||
     (reviewSpec!==undefined && (!base || !isAbsolute(reviewSpec) || !sandboxEnabled))) {
@@ -319,6 +334,7 @@ type Request =
   | { operation: "bisect"; test: string }
   | { operation: "review" }
   | { operation: "inbox"; commit: string }
+  | { operation: "pageFix"; commit:string; planSha256:string }
   | { operation: "explore"; page: string | undefined }
   | { operation: "audit" }
   | { operation: "repair"; diff: string; snapshot: string }
@@ -358,6 +374,13 @@ function invocation(input: Request) {
       if (!good || !bad || !bisectSpec) throw new ToolError("Bisect disabled.");
       return { args: ["bisect", root, "--good", good, "--bad", bad, "--test=" + input.test,
         "--spec", bisectSpec, ...runtimeArgs], timeout: 33 * 2 * 3 * 15_000, allowReport: true };
+    }
+    case "pageFix": {
+      if (!pageRuntime) throw new ToolError("Generated page verification disabled.");
+      const {plan,python,browser,socket}=pageRuntime;
+      return {args:["render",root,"--verify-fix","--head",input.commit,"--plan",plan,
+        "--plan-sha256",input.planSha256,"--python-image",python,"--browser-image",browser,
+        "--docker-socket",socket], timeout: 900_000, allowReport:true};
     }
     case "inbox":
       return {args:["review",root,"--base",input.commit,"--format","json"],timeout:60_000,allowReport:true};
@@ -443,7 +466,7 @@ async function request(
     });
     const data: unknown = JSON.parse(output);
     const error = z.strictObject({ error: z.string() }).safeParse(data);
-    if (error.success) return failure(error.data.error);
+    if (error.success) return failure(input.operation==="pageFix" ? "Page comparison failed." : error.data.error);
     return handle(data, code);
   } catch (error) {
     return failure(error instanceof ToolError ? error.message : "Unexpected response from the Alchemi binary.");
@@ -474,6 +497,34 @@ if (inbox && inboxRepo) server.registerTool("alchemi_inbox", {
       renderFile && renderDigest ? {root,file:renderFile,digest:renderDigest} : undefined));
   });
 });
+
+if (pageRuntime && inbox && inboxRepo && renderFile && renderDigest) {
+  const approval=()=>readPageApproval(root,inbox,inboxRepo,renderFile,renderDigest,pageRuntime);
+  server.registerTool("alchemi_verify_page_fix",{
+    description:"Use rendered.reportSha256 from alchemi_inbox and a full local candidate commit. " +
+      "Reproduce the approved failure and repeat the same isolated journeys. Covers only those page states. " +
+      "Working files, static review, project tests and patch approval remain separate.",
+    annotations:{...annotations,readOnlyHint:false},
+    inputSchema:z.strictObject({
+      candidateCommit:z.string().regex(/^(?!0{40}$)[a-f0-9]{40}$/),
+      reportSha256:z.string().regex(/^[a-f0-9]{64}$/),
+    }),
+    outputSchema:pageFixSummary,
+  },async ({candidateCommit,reportSha256},{signal})=>{
+    if (reportSha256!==renderDigest) return failure("Unknown report. Read alchemi_inbox first.");
+    let approved;
+    try { approved=approval(); }
+    catch { return failure("Check the original failure, pinned report, brief, plan and image IDs."); }
+    if (approved.page.commit===candidateCommit) return failure("Choose a different committed revision.");
+    return request({operation:"pageFix",commit:candidateCommit,planSha256:approved.page.planSha256},
+      signal,(raw,code)=>{
+        try {
+          approval();
+          return success(summarizePageFix(raw,code,approved,candidateCommit,reportSha256));
+        } catch { return failure("The original failure changed or the comparison is incomplete. Recheck the approved inputs and repeat locally."); }
+      });
+  });
+}
 
 if (artifact) server.registerTool("alchemi_app_store_check", {
   description: "Inspect the configured iOS app or IPA for usage strings, manifest gaps and signing metadata. Static only. Signature validity and App Store acceptance remain unverified.",

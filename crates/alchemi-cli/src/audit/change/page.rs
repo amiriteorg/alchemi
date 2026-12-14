@@ -33,6 +33,9 @@ pub struct Args {
     /// Absolute operator-owned JSON plan outside the repository.
     #[arg(long)]
     plan: PathBuf,
+    /// Require the exact SHA-256 of the approved plan bytes before execution.
+    #[arg(long)]
+    plan_sha256: Option<String>,
     /// Full local image ID with Python 3 and the generator's dependencies.
     #[arg(long)]
     python_image: String,
@@ -315,6 +318,13 @@ pub fn run(args: Args) -> Result<ExitCode> {
         "use an absolute render plan outside the repository"
     );
     let text = sources::read(&args.plan)?;
+    let plan_sha256 = digest(&text);
+    ensure!(
+        args.plan_sha256
+            .as_ref()
+            .is_none_or(|pin| pin == &plan_sha256),
+        "unexpected render plan digest"
+    );
     alchemi_adapters::openapi::unique_json(&text)
         .map_err(|_| anyhow::anyhow!("invalid render plan"))?;
     let plan: Plan =
@@ -345,7 +355,7 @@ pub fn run(args: Args) -> Result<ExitCode> {
         Ok(RenderReport {
             version: 1,
             commit: commit.to_owned(),
-            plan_sha256: digest(&text),
+            plan_sha256: plan_sha256.clone(),
             python_image: args.python_image.clone(),
             browser_image: args.browser_image.clone(),
             inputs: plan.files.len(),

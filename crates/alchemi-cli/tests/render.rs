@@ -59,6 +59,16 @@ fn run_head(tmp: &TempDir, plan: &Value, live: bool, head: Option<&str>) -> Outp
     invoke(tmp, plan, live, head, false)
 }
 fn invoke(tmp: &TempDir, plan: &Value, live: bool, head: Option<&str>, proof: bool) -> Output {
+    invoke_pinned(tmp, plan, live, head, proof, None)
+}
+fn invoke_pinned(
+    tmp: &TempDir,
+    plan: &Value,
+    live: bool,
+    head: Option<&str>,
+    proof: bool,
+    pin: Option<&str>,
+) -> Output {
     let path = tmp.path().join("plan.json");
     fs::write(&path, plan.to_string()).unwrap();
     let image = |key| {
@@ -76,6 +86,7 @@ fn invoke(tmp: &TempDir, plan: &Value, live: bool, head: Option<&str>, proof: bo
     clean(env!("CARGO_BIN_EXE_alchemi"))
         .arg("render")
         .args(proof.then_some("--verify-fix"))
+        .args(pin.into_iter().flat_map(|hash| ["--plan-sha256", hash]))
         .args(head.into_iter().flat_map(|id| ["--head", id]))
         .arg(tmp.path().join("repo"))
         .arg("--plan")
@@ -90,6 +101,23 @@ fn invoke(tmp: &TempDir, plan: &Value, live: bool, head: Option<&str>, proof: bo
         ])
         .output()
         .unwrap()
+}
+
+#[test]
+fn rejects_plan_drift_before_git_or_execution() {
+    let (tmp, mut plan) = fixture();
+    let pin = alchemi_core::strengthen::digest(&plan.to_string());
+    plan["commit"] = json!("PRIVATE_bad");
+    for hash in [pin.as_str(), "invalid"] {
+        let reply = invoke_pinned(&tmp, &plan, false, None, false, Some(hash));
+        assert_eq!(reply.status.code(), Some(2));
+        let error = String::from_utf8_lossy(&reply.stderr);
+        assert!(
+            error.contains("plan digest") && !error.contains("PRIVATE_"),
+            "{error}"
+        );
+        assert!(reply.stdout.is_empty());
+    }
 }
 
 #[test]
