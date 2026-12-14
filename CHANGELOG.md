@@ -2,6 +2,10 @@
 
 ## 0.1.0 (unreleased)
 
+- Find a shortest static path from each candidate test to a source file
+  with `alchemi trace-tests . --focus FILE` or `alchemi_trace_tests`
+  over MCP. The CLI can also read a local commit with `--head REV`.
+
 - Trace imports through explicit local workspace dependencies and package
   exports in Git review, the index, specialist checks and pinned npm runs.
   Changes to manifests refresh the links even when source files stay the same.

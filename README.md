@@ -1026,6 +1026,31 @@ review and CI use committed rules from the base. Running `rules test` or
 `rules compile` exits **0** on success and **2** on invalid or incomplete
 input, including an empty test directory. See [limits and trust model](docs/decisions/0052-rule-compiler.md).
 
+## Trace a test path
+
+Find which tests depend on an implementation before editing it. The CLI
+reads the working tree by default. Use `--head` for a local commit and
+`--test` for a particular test candidate.
+
+```sh
+./target/release/alchemi trace-tests fixtures/graph --focus web/price.ts
+./target/release/alchemi trace-tests . --head HEAD \
+  --focus fixtures/graph/web/price.ts --test fixtures/graph/web/tests/api.test.ts
+```
+
+In this fixture the first line of `web/tests/api.test.ts` imports
+`web/api.ts`. Line 1 of that file imports `web/price.ts` through the
+JavaScript output name. Each step gives the importing file, line, link
+kind and target. The JSON includes up to 50 paths, shortest first.
+Check `total` and `truncated` before treating the list as exhaustive.
+
+**Use these paths to choose what to run.** Check the runner's file patterns
+and run the relevant suite in isolation. A database test might be outside
+the default command. Behavior stays `unverified` even with a direct import.
+An empty list can mean an unsupported loader, package layout or alias.
+Malformed or unsupported syntax stops the trace with exit 2. A completed
+trace exits 0 even if no path was found. See [ADR 0086](docs/decisions/0086-test-paths.md).
+
 ## Index a project
 
 Use a private cache directory outside the project. The first run parses
@@ -2961,6 +2986,7 @@ The client starts the process. It communicates over stdin and stdout. There is n
 | `alchemi_bisect` (opt-in) | `{"test":"PRICE case 1"}` | [First reproducible failure](#find-the-first-failing-commit) in an operator-selected range |
 | `alchemi_review` (opt-in) | None | [Local Git review](#review-a-git-change), affected tests and optional regression evidence |
 | `alchemi_inbox` (opt-in) | None | Autopilot suggestions and a fresh static comparison of the working tree against the reviewed commit |
+| `alchemi_trace_tests` | Relative `focus` file and optional relative `test` | [Static paths from candidate tests](#trace-a-test-path) in the current working tree |
 | `alchemi_audit` | None | Requirement IDs and evidence, project checks, findings and affected tests against HEAD |
 | `alchemi_explore_site` (opt-in) | Optional relative HTML `page` | [Rendered controls and page health](#explore-a-site-without-a-contract) on mobile and desktop |
 | `alchemi_check_diff` | Optional `paths` array of exact relative file names and optional `depth` of `"fast"` | Changed file count and findings from built-in and installed rules |

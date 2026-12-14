@@ -1,6 +1,7 @@
 //! Shared graph algorithms over local, in-memory snapshots.
 pub mod build;
 pub mod imports;
+pub mod trace;
 mod workspace;
 
 use alchemi_core::audit::Impact;

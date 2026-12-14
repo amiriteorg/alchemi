@@ -135,13 +135,19 @@ impl Indexer {
     }
 
     pub fn extract(&mut self, file: &str, source: &str) -> Result<Facts> {
-        self.observe(file, source, |_, _, _| {})
+        self.observe(file, source, false, |_, _, _| {})
+    }
+
+    /// Trace only possible implementation links. Keep the normal index intact.
+    pub fn test_links(&mut self, file: &str, source: &str) -> Result<Facts> {
+        self.observe(file, source, true, |_, _, _| {})
     }
 
     pub(super) fn observe(
         &mut self,
         file: &str,
         source: &str,
+        test_links: bool,
         mut observe: impl FnMut(Node, &mut Facts, usize),
     ) -> Result<Facts> {
         if alchemi_graph::build::metadata(file) {
@@ -193,6 +199,7 @@ impl Indexer {
             } else if !python
                 && !swift
                 && let Some(name) = review::specifier(node, source)
+                && (!test_links || !review::type_only(node))
             {
                 names.push(name.to_owned());
             }
@@ -200,9 +207,9 @@ impl Indexer {
                 if name.len() <= 1024
                     && !name.is_empty()
                     && !name.starts_with('/')
-                    && name
-                        .chars()
-                        .all(|c| c.is_alphanumeric() || "_-@./$".contains(c))
+                    && name.chars().all(|c| {
+                        c.is_alphanumeric() || "_-@./$".contains(c) || test_links && c == ' '
+                    })
                 {
                     out.imports.push(Import {
                         name,
