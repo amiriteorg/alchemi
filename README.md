@@ -489,11 +489,51 @@ Treat filenames as data. Start with the failed case or highest-priority
 finding. Reproduce the behavior in isolation before editing and rerun
 the same checks after the fix.
 
-For existing MCP clients, use the same project's `agents/shop.json`
-as `--inbox`, `shop.json` as `--inbox-tests` and `OWNER/shop` as
-`--inbox-repo`. Use absolute paths. Ask for `alchemi_next` and
-`alchemi_inbox` to compare local work. The standalone reader adds the
-full file view and checks the [handoff metadata](docs/decisions/0129-project-handoffs.md).
+##### Give a coding agent the handoff over MCP
+
+Build the [stdio server](packages/alchemi-mcp) with `make build-mcp` in
+a trusted Alchemi checkout after installing its locked npm dependencies.
+Use Node 22 or later. Give each project a separate server configuration.
+Here is a client configuration for a project with an approved Python suite.
+
+```json
+{
+  "mcpServers": {
+    "alchemi": {
+      "command": "node",
+      "args": [
+        "/opt/alchemi/packages/alchemi-mcp/dist/server.js",
+        "--root", "/work/shop",
+        "--inbox-repo", "OWNER/shop",
+        "--inbox-handoff", "/private/shop-review",
+        "--test-report", "/private/approved/shop.json",
+        "--test-report-sha256", "APPROVED_REPORT_SHA256"
+      ]
+    }
+  }
+}
+```
+
+Replace the paths, repository and digest with reviewed values. Omit
+`--test-report` and `--test-report-sha256` for static and contract results
+alone. A selected suite and its challenges require that separate
+[approval](#give-agents-a-test-report). Keep the contract examples,
+credentials and engine socket on the operator host. The server needs
+the reviewed Git commit and, for test comparisons, the approved commit.
+
+Ask the agent to call `alchemi_next` with `{"focus":"reviewed"}`, check
+warnings and inspect `alchemi_inbox` before editing. A `test-gap` action
+identifies a deliberate change that the selected tests missed. Use the
+one-based example positions in `witnesses` to add an assertion, then
+[check the same mutation again](#send-missed-assertions-to-project-agents).
+For `selection-inputs`, check `alchemi_test_inputs` and review the changed
+pins before scheduling another run.
+
+Each request reads one handoff generation. The server compares local
+work with the reviewed commit. It does not fetch the latest GitHub tip.
+For PRs or individual receipts, keep using `--inbox` and the matching
+source flags separately. See [MCP handoffs](docs/decisions/0135-mcp-project-handoff.md)
+for scope and validation.
 
 ##### Run approved Python tests alongside contracts
 

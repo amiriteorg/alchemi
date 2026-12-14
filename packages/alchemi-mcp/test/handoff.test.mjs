@@ -1,0 +1,243 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {mkdirSync,readFileSync,renameSync,symlinkSync,writeFileSync} from "node:fs";
+import {join} from "node:path";
+import {fileURLToPath} from "node:url";
+import {spawnSync} from "node:child_process";
+import {Client} from "@modelcontextprotocol/sdk/client/index.js";
+import {StdioClientTransport} from "@modelcontextprotocol/sdk/client/stdio.js";
+import {setup,sha} from "./selected-fixture.mjs";
+import {schedule} from "./scheduled-fixture.mjs";
+
+const server=fileURLToPath(new URL("../dist/server.js",import.meta.url));
+test("handoff mode requires an absolute external project directory and an explicit repository",()=>{
+  for(const flags of [[],["--inbox-repo","sample/shop","--inbox","/brief"],
+    ["--inbox-repo","sample/shop","--inbox-tests","/tests"],["--inbox-repo","sample/shop","--inbox-selected","/run"]]) {
+    const child=spawnSync(process.execPath,[server,"--root","/project","--inbox-handoff","/private",...flags],{encoding:"utf8"});
+    assert.equal(child.status,2);
+    assert.match(child.stderr,/--inbox-handoff/);
+  }
+});
+
+async function project(t) {
+  const fixture=setup(t),{report,headCommit:head}=fixture;
+  const first={suiteId:"1".repeat(64),collected:1,failed:0,skipped:0};
+  Object.assign(report.tests[0],{status:"passed",first,second:first,diagnostics:{state:"repeated",failures:{},next:["PRIVATE_"]}});
+  report.status="passed";
+  const f=schedule(fixture);
+  const base={baseCommit:head,baseSnapshotId:report.snapshotId,files:[]};
+  const replay={...report,testReplay:base,selectionId:"e".repeat(64)};
+  const result=await f.check(async()=>({code:0,report:replay,changedTests:[]}),[...f.args,"--replay-original"]);
+  assert.equal(result.behavior,"passed");
+  const dir=join(f.home,"export"),repository="sample/shop",id=9;
+  for(const folder of ["agents","metadata","selected","challenges"]) mkdirSync(join(dir,folder),{recursive:true});
+  const save=(path,data)=>{
+    const bytes=JSON.stringify(data)+"\n";
+    writeFileSync(join(dir,path),bytes);
+    return sha(bytes);
+  };
+  const brief=save("agents/shop.json",f.data);
+  const selected=JSON.parse(readFileSync(f.file));
+  const selectionSha256=save("selected/shop.json",selected);
+  const contract={version:1,kind:"contract",repository,id,head,behavior:"passed",reviewedAt:f.data.generatedAt,
+    generatedAt:f.data.generatedAt,image:report.image,contractSha256:sha("spec"),total:1,failed:0,failures:[],passed:["price case 1"]};
+  const tests=save("shop.json",contract);
+  const trial={id:sha("mutation"),file:"mathlib.py",line:1,column:24,kind:"arithmetic",status:"gap",
+    witnesses:[{requirement:1,case:1}],testAttemptsPerFile:2};
+  const challenge={version:1,repository,id,head,contractAt:contract.generatedAt,selectionSha256,report:{
+    version:1,headCommit:head,image:report.image,reportSha256:f.digest,specSha256:contract.contractSha256,
+    snapshotId:report.snapshotId,selectionId:report.selectionId,baseline:{attempts:2,testFiles:1,collected:1,contractCases:1},
+    summary:{available:3,sampled:1,gaps:1,detected:0,unverified:0},trials:[trial],behavior:"unverified",verifiedPatch:false}};
+  const entry={repository,id,head,verdict:f.data.verdict,behavior:"passed",total:1,failed:0,
+    selection:{behavior:"passed",approvalSha256:f.digest,receiptSha256:selectionSha256,files:1,changedTestFiles:0},
+    challenge:{status:"gap",limit:1,selectionId:report.selectionId,receiptSha256:save("challenges/shop.json",challenge)}};
+  const metadata={version:1,scope:"handoff",generatedAt:new Date().toISOString(),embeddedPython:false,
+    digests:{brief,tests},repositories:[entry],exitCode:1};
+  save("metadata/heads.json",{[repository]:{head,id}});
+  const publish=()=>save("metadata/summary.json",metadata);
+  publish();
+  const connect=(folder=dir)=>fixture.connect(report,["--inbox-handoff",folder,"--inbox-repo",repository]);
+  return {fixture,dir,entry,metadata,contract,challenge,selected,save,publish,connect};
+}
+
+test("a private challenge reaches both MCP views with locally generated advice and no execution",async t=>{
+  const f=await project(t);
+  const {client,call}=await f.connect();
+  assert.ok(!(await client.listTools()).tools.some(x=>x.name==="alchemi_recheck_tests"));
+  const read=async()=> (await call("alchemi_inbox")).structuredContent;
+  const r=await read();
+  assert.equal(r.challenge.status,"gap");
+  assert.equal(r.challenge.gaps,1);
+  assert.equal(r.scheduled.behavior,"passed");
+  assert.equal(r.selected.behavior,"passed");
+  assert.equal(r.verifiedPatch,false);
+  const next=async()=> (await call("alchemi_next",{focus:"reviewed"})).structuredContent;
+  const task=(await next()).actions[0];
+  assert.equal(task.reason,"test-gap");
+  assert.equal(task.file,"mathlib.py");
+  assert.equal(task.column,24);
+  assert.equal(task.mutationId,sha("mutation"));
+  assert.deepEqual(task.witnesses,[{requirement:1,case:1}]);
+  assert.match(task.suggestion,/result/);
+  assert.match(task.verify,/same mutation/);
+  const report=f.challenge.report;
+  report.trials[0].status="detected";
+  Object.assign(report.summary,{gaps:0,detected:1});
+  f.entry.challenge.status="detected";
+  f.metadata.exitCode=0;
+  f.entry.challenge.receiptSha256=f.save("challenges/shop.json",f.challenge);
+  f.publish();
+  assert.equal((await read()).challenge.status,"detected");
+  assert(!(await next()).actions.some(a=>a.reason==="test-gap"));
+  report.trials[0].status="unverified";
+  report.trials[0].witnesses=[];
+  report.trials[0].testAttemptsPerFile=0;
+  Object.assign(report.summary,{detected:0,unverified:1});
+  f.entry.challenge.status="unverified";
+  f.metadata.exitCode=2;
+  f.entry.challenge.receiptSha256=f.save("challenges/shop.json",f.challenge);
+  f.publish();
+  assert.equal((await read()).challenge.unverified,1);
+  assert.equal((await next()).actions[0].reason,"challenge-inconclusive");
+});
+
+test("altered challenge records never displace independent passing controls",async t=>{
+  const f=await project(t);
+  const {call}=await f.connect();
+  for (const edit of [
+    c=>c.id++,c=>c.repository="sample/other",c=>c.head="a".repeat(40),
+    c=>c.contractAt="2020-01-01T00:00:00.000Z",c=>c.selectionSha256=sha("other"),
+    c=>c.report.selectionId=sha("different"),c=>c.report.reportSha256=sha("wrong"),
+    c=>c.report.specSha256=sha("wrong"),c=>c.report.snapshotId=sha("wrong"),
+    c=>c.report.image="sha256:"+sha("bad"),c=>c.report.baseline.collected++,
+    c=>c.report.summary.gaps=0,c=>c.report.verifiedPatch=true,
+    c=>c.report.trials[0].witnesses=[],c=>c.report.trials[0].testAttemptsPerFile=1,
+    c=>c.report.trials[0].file="../PRIVATE_.py",c=>c.report.trials[0].guidance="PRIVATE_UNTRUSTED",
+    c=>c.report.trials[0].witnesses[0].case=2,c=>c.report.trials[0].kind="PRIVATE_LOG",
+  ]) {
+    const data=structuredClone(f.challenge);
+    edit(data);
+    f.entry.challenge.receiptSha256=f.save("challenges/shop.json",data);
+    f.publish();
+    const r=(await call("alchemi_inbox")).structuredContent;
+    assert.equal(r.challenge,undefined);
+    assert(r.warnings.includes("challenge-unavailable"));
+    assert.equal(r.scheduled.behavior,"passed");
+    assert.equal(r.selected.behavior,"passed");
+  }
+  f.save("challenges/shop.json",f.challenge);
+  assert.equal((await call("alchemi_next")).structuredContent.actions[0].reason,"refresh");
+});
+
+test("handoffs reject mismatched projects and preserve unrelated evidence on receipt drift",async t=>{
+  const f=await project(t);
+  const {call}=await f.connect();
+  const read=()=>call("alchemi_inbox");
+  f.save("shop.json",{...f.contract,id:10});
+  const missing=(await read()).structuredContent;
+  assert.equal(missing.challenge,undefined);
+  assert.equal(missing.selected.behavior,"passed");
+  assert(missing.warnings.includes("tests-unavailable"));
+  f.save("shop.json",f.contract);
+  f.save("selected/shop.json",{...f.selected,id:10});
+  const drift=(await read()).structuredContent;
+  assert.equal(drift.selected,undefined);
+  assert.equal(drift.scheduled.behavior,"passed");
+  assert.equal(drift.challenge,undefined);
+  f.save("metadata/heads.json",{"sample/shop":{head:f.entry.head,id:10}});
+  assert((await read()).isError);
+  f.save("metadata/heads.json",{"sample/shop":{head:f.entry.head,id:f.entry.id}});
+  f.metadata.repositories.push(f.entry);
+  f.publish();
+  assert((await read()).isError);
+  f.metadata.repositories.pop();
+  f.publish();
+  renameSync(join(f.dir,"agents"),join(f.dir,"other"));
+  symlinkSync("other",join(f.dir,"agents"));
+  assert((await read()).isError);
+});
+
+test("changed inputs require agreement with the local Git comparison",async t=>{
+  const f=await project(t);
+  const {root,report,commit,connect}=f.fixture;
+  const approval={...report,pythonPaths:["tests","mathlib.py"],
+    fixtures:{"sample.yaml":sha("count: 2\n")},shellSources:{"example.sh":sha("echo PRIVATE_BODY\n")}};
+  writeFileSync(join(root,"example.sh"),"echo PRIVATE_CHANGED\n");
+  const head=commit(4);
+  const {repository,id,verdict}=f.entry;
+  const inputChanges={baselineCommit:report.headCommit,changed:1,total:2};
+  delete f.entry.challenge;
+  f.entry.selection={behavior:"unverified",inputChanges};
+  f.entry.head=head;
+  f.metadata.exitCode=2;
+  f.save("metadata/heads.json",{[repository]:{head,id}});
+  f.metadata.digests.brief=f.save("agents/shop.json",{version:1,repository,head,base:null,verdict,
+    generatedAt:f.contract.generatedAt,behavior:"unverified",findings:1,blockers:0,verifiedPatch:false,tasks:[]});
+  f.metadata.digests.tests=f.save("shop.json",{...f.contract,head});
+  f.publish();
+  const {call}=await connect(approval,["--inbox-handoff",f.dir,"--inbox-repo",repository]);
+  const read=async()=> (await call("alchemi_next",{focus:"reviewed"})).structuredContent;
+  const first=await read();
+  assert.equal(first.actions[0].reason,"selection-inputs");
+  assert.match(first.actions[0].suggestion,/1 of 2/);
+  assert.doesNotMatch(JSON.stringify(first),/example\.sh|sample\.yaml/);
+  assert.deepEqual((await call("alchemi_inbox")).structuredContent.selectionDrift,inputChanges);
+  inputChanges.changed=2;
+  f.publish();
+  assert.equal((await read()).actions[0].reason,"refresh");
+  assert.equal((await call("alchemi_inbox")).structuredContent.selectionDrift,undefined);
+});
+
+test("incomplete or stale generations cannot present a passing challenge",async t=>{
+  const f=await project(t);
+  const {call}=await f.connect();
+  const read=()=>call("alchemi_inbox");
+  const generatedAt=f.metadata.generatedAt;
+  f.metadata.generatedAt="2001-01-01T00:00:00.000Z";
+  f.publish();
+  assert((await read()).isError);
+  f.metadata.generatedAt=generatedAt;
+  f.metadata.digests.tests=f.save("shop.json",{...f.contract,behavior:"failed",failed:1,failures:["price case 1"],passed:[]});
+  Object.assign(f.entry,{behavior:"failed",failed:1});
+  f.publish();
+  const data=(await read()).structuredContent;
+  assert.equal(data.scheduled.failed,1);
+  assert.equal(data.challenge,undefined);
+  assert(data.warnings.includes("challenge-unavailable"));
+  assert((await call("alchemi_next")).structuredContent.actions.some(a=>a.reason==="failedChecks"));
+  f.metadata.digests.brief=sha("changed");
+  f.publish();
+  assert((await read()).isError);
+});
+
+test("a handoff cannot grant test approval and changes are picked up between requests",async t=>{
+  const f=await project(t);
+  const client=new Client({name:"no-approval",version:"1"});
+  t.after(()=>client.close());
+  await client.connect(new StdioClientTransport({command:process.execPath,stderr:"pipe",
+    args:[server,"--root",f.fixture.root,"--inbox-handoff",f.dir,"--inbox-repo",f.entry.repository]}));
+  const read=async()=> (await client.callTool({name:"alchemi_inbox",arguments:{}})).structuredContent;
+  const before=await read();
+  assert.equal(before.selected,undefined);
+  assert.equal(before.challenge,undefined);
+  assert.equal(before.scheduled.behavior,"passed");
+  assert.deepEqual(before.warnings,["selected-unavailable","challenge-unavailable"]);
+  assert(!(await client.listTools()).tools.some(t=>["alchemi_recheck_tests","alchemi_test_inputs"].includes(t.name)));
+  delete f.entry.selection;
+  delete f.entry.challenge;
+  f.metadata.exitCode=0;
+  f.publish();
+  const after=await read();
+  assert.deepEqual(after.warnings,[]);
+  assert.equal(after.scheduled.behavior,"passed");
+});
+
+test("in-tree handoffs cannot supply a trusted operator summary",async t=>{
+  const f=await project(t);
+  const nested=join(f.fixture.root,"review");
+  renameSync(f.dir,nested);
+  const {call}=await f.connect(nested);
+  assert((await call("alchemi_inbox")).isError);
+  assert((await call("alchemi_next")).isError);
+  assert((await call("alchemi_test_inputs")).isError);
+});

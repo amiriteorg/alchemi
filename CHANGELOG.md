@@ -2,6 +2,10 @@
 
 ## 0.1.0 (unreleased)
 
+- MCP agents can read one project's private export with `--inbox-handoff`.
+  `alchemi_next` prioritizes confirmed test gaps and flags changed input
+  counts after a local Git comparison. Existing inbox flags still work.
+
 - Add `--py-challenges` to an approved Python batch to send missed
   assertions to project agents. The private inbox shows the affected
   implementation line, example positions and a suggested test. A changed

@@ -1,4 +1,5 @@
 // Validation shared between the operator job and read-only agent inbox.
+import type {SelectionBinding} from "./handoff.js";
 import {isDeepStrictEqual} from "node:util";
 import {z} from "zod";
 import {checkedCommand,commandPlan,commandSummary} from "./command.js";
@@ -99,8 +100,14 @@ export function readScheduledRust(root:string,file:string,b:Brief,approved:RustR
 }
 
 export async function readScheduledSelection(root:string,file:string,b:Brief,approved:Selected,
-  digest:string,snapshotFor:(report:Selected,head:string)=>Promise<string>) {
-  const r=receipt.parse(readExternal(root,file,undefined,2*1024*1024,true));
+  digest:string,snapshotFor:(report:Selected,head:string)=>Promise<string>,binding?:SelectionBinding) {
+  const pin=binding?.entry.selection;
+  if (binding && (!pin?.receiptSha256 || pin.approvalSha256!==digest)) throw Error("Missing selection pin");
+  const r=receipt.parse(readExternal(root,file,pin?.receiptSha256,2*1024*1024,true));
+  if (binding && (r.id!==binding.entry.id || r.behavior!==pin?.behavior || !r.replayOriginal ||
+      r.compareCases!==pin.compareCases || r.changedTests.length!==pin.changedTestFiles ||
+      approved.tests.length!==pin.files || Date.parse(r.generatedAt)>binding.end))
+    throw Error("Selection outside handoff");
   checkScope(r,b,digest);
   if (approved.backend!=="docker") throw Error("Unexpected selection backend");
   const saved=await snapshotFor(approved,approved.headCommit);
