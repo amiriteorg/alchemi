@@ -13,6 +13,7 @@ pub mod review;
 mod rust_links;
 pub mod schema;
 pub mod specialists;
+mod swift_names;
 
 use alchemi_core::{Category, Config, Finding, Layer, Location, Severity, fingerprint};
 use anyhow::{Context, Result, ensure};
@@ -180,6 +181,9 @@ fn parse_source(parser: &mut Parser, file: &str, source: &str) -> Result<Tree> {
     };
     if !tree.root_node().has_error() {
         return Ok(tree);
+    }
+    if file.ends_with(".swift") {
+        return swift_names::recover(parser, tree, source);
     }
     ensure!(typescript, INVALID);
     // Retry once, only when every error is this exact grammar artifact.

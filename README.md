@@ -1092,6 +1092,20 @@ inherited configurations stay unresolved. The index also records literal
 Rust dependencies and Cargo binary links. See [ADR 0055](docs/decisions/0055-build-links.md)
 for supported layouts and limits.
 
+### Swift test paths
+
+```sh
+alchemi trace-tests fixtures/swift-context --focus Values.swift
+```
+
+The test constructs a `Reading` on line 5 and calls `number` on line 7.
+The trace reports the first direct call. The index retains both sites.
+Alchemi recognizes [specific uses of contextual identifiers](docs/decisions/0088-swift-context.md)
+while preserving original line numbers. It follows unambiguous direct
+Swift calls in the same directory. Check the project's test target for
+additional sources compiled together across directories. A successful
+parse alone cannot confirm a Swift build, test discovery or execution.
+
 ### Workspace imports
 
 Suppose a test imports `@shop/price/tax`. The root `package.json` lists

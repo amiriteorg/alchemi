@@ -53,6 +53,10 @@ MIT OR Apache-2.0. Reviewers, work tracker, supported platform matrix and privac
   Run `cargo test --locked -p alchemi-cli --test swift_build`, `make check-macos-vm` with
   the trusted test binary and `make check-swift-build` on a provisioned Mac. Keep project
   builds in the disposable VM. Never send compiler prose or declaration names to the host.
+- [ADR 0088](docs/decisions/0088-swift-context.md) covers contextual
+  identifiers in the Swift graph. Run the 0086 suites and the adapter
+  `swift_names` test. Type-check only the synthetic Swift fixture on the
+  host. Preserve original byte ranges and reject incomplete parses.
 - [ADR 0087](docs/decisions/0087-python-roots.md) covers Python source
   roots. Run the 0086 suites and `make check-python`. Keep pyproject
   metadata out of execution snapshots and refresh old Python index rows.
