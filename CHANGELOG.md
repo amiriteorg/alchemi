@@ -2,6 +2,9 @@
 
 ## 0.1.0 (unreleased)
 
+- Fix false parse errors on TypeScript tagged templates with type arguments
+  such as `rows<Row[]>` followed by a template literal. Scans and indexing
+  keep the original locations of findings and calls.
 - Inspect individual Arena findings with `--observations` and benchmark
   Node and Python fixes against additional examples with `--repairs`.
   CI checks all three suites and the recorded measurements.

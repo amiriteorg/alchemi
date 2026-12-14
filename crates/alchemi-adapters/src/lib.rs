@@ -16,7 +16,7 @@ pub mod specialists;
 use alchemi_core::{Category, Config, Finding, Layer, Location, Severity, fingerprint};
 use anyhow::{Context, Result, ensure};
 use std::collections::HashMap;
-use tree_sitter::{Node, Parser};
+use tree_sitter::{Node, Parser, Tree};
 
 pub trait AnalyzerAdapter {
     fn supports(&self, file: &str) -> bool;
@@ -133,6 +133,65 @@ fn visit(root: Node, mut f: impl FnMut(Node)) {
     }
 }
 
+// tree-sitter-typescript 0.23 can invent a missing "!" between a complete
+// instantiation and a tagged template, e.g. rows<Row[]>`...`.
+fn tag_types(missing: Node<'_>) -> Option<std::ops::Range<usize>> {
+    let wrapper = missing.parent()?;
+    let call = wrapper.parent()?;
+    let tag = wrapper.named_child(0)?;
+    let types = tag.child_by_field_name("type_arguments")?;
+    (missing.is_missing()
+        && missing.kind() == "!"
+        && wrapper.kind() == "non_null_expression"
+        && call.kind() == "call_expression"
+        && call.child_by_field_name("function")? == wrapper
+        && call.child_by_field_name("arguments")?.kind() == "template_string"
+        && tag.kind() == "instantiation_expression"
+        && types.kind() == "type_arguments"
+        && !types.has_error()
+        && types.end_byte() == missing.start_byte())
+    .then(|| types.byte_range())
+}
+
+fn parse_source(parser: &mut Parser, file: &str, source: &str) -> Result<Tree> {
+    const INVALID: &str = "syntax error or unsupported syntax";
+    let tree = parser.parse(source, None).context("parse cancelled")?;
+    if !tree.root_node().has_error() {
+        return Ok(tree);
+    }
+    ensure!(
+        matches!(
+            file.rsplit_once('.').map(|(_, ext)| ext),
+            Some("ts" | "tsx" | "cts" | "mts")
+        ),
+        INVALID
+    );
+    // Retry once, only when every error is this exact grammar artifact.
+    // Preserve byte positions and line endings for consumers of the original source.
+    let mut ranges = Vec::new();
+    let mut invalid = false;
+    visit(tree.root_node(), |node| {
+        if node.is_error() || node.is_missing() {
+            match tag_types(node) {
+                Some(range) => ranges.push(range),
+                None => invalid = true,
+            }
+        }
+    });
+    ensure!(!invalid && !ranges.is_empty(), INVALID);
+    let mut bytes = source.as_bytes().to_vec();
+    for range in ranges {
+        for byte in &mut bytes[range] {
+            if !matches!(*byte, b'\r' | b'\n') {
+                *byte = b' ';
+            }
+        }
+    }
+    let retry = parser.parse(&bytes, None).context("parse cancelled")?;
+    ensure!(!retry.root_node().has_error(), INVALID);
+    Ok(retry)
+}
+
 fn context(mut n: Node, source: &str) -> Option<String> {
     while let Some(parent) = n.parent() {
         if matches!(
@@ -173,11 +232,7 @@ impl WebSyntax {
     ) -> Result<Vec<Finding>> {
         let language = grammar(file).context("unsupported file type")?;
         self.parser.set_language(&language)?;
-        let tree = self.parser.parse(source, None).context("parse cancelled")?;
-        ensure!(
-            !tree.root_node().has_error(),
-            "syntax error or unsupported syntax"
-        );
+        let tree = parse_source(&mut self.parser, file, source)?;
         let mut findings = Vec::new();
         let mut counts = HashMap::<String, usize>::new();
         visit(tree.root_node(), |node| {
