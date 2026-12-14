@@ -241,6 +241,7 @@ impl Docker {
             }
             "render-html" => command.args(["-I", "-B", "-c", include_str!("guest/render.py")]),
             "render-browser" => command.args(["-e", include_str!("guest/browser.cjs"), "render"]),
+            "node-command" => command.args(["-e", include_str!("guest/command.cjs")]),
             "node-api" => command.args(["-e", include_str!("guest/api.cjs")]),
             "python-api" => command.args([
                 "-I",
@@ -327,6 +328,7 @@ fn input(data: &str, stage: &str) -> Result<(std::fs::File, u64)> {
     let limit = match stage {
         "build" | "typecheck" | "test" => 0,
         name if workspace(name) => 0,
+        "node-command" => 512,
         name if rust_stage(name) => 65536,
         "node" | "node-tests" | "python" | "python-tests" | "python-tool-tests" | "browser"
         | "node-api" | "python-api" | "render-browser" => 65536,

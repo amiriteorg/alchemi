@@ -10,6 +10,10 @@ MIT OR Apache-2.0. Reviewers, work tracker, supported platform matrix and privac
 ## Repository map and invariants
 
 - `crates/alchemi-core` owns the report types, fingerprinting and configuration.
+- [ADR 0119](docs/decisions/0119-command-tests.md) covers committed Node
+  commands. Run the 0048 suites and `make check-command-tests` with the Node
+  image and local socket. Keep answers on the host and require two matching
+  observations per case.
 - [ADR 0118](docs/decisions/0118-repository-health.md) covers the history
   exporter and MCP trends. Run the 0067 suites and the MCP health tests
   on Node 22. Count distinct commits, exclude gaps from comparisons and

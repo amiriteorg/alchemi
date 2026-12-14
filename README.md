@@ -1179,6 +1179,59 @@ changes. Success exits 0 even if every source is unlinked. Invalid input,
 unsupported syntax, changed inputs or exceeded limits exit 2 with no
 partial plan. See [limits and selection rules](docs/decisions/0092-test-plan.md).
 
+### Test a Node command
+
+Use `command-test` when a project promises specific terminal output. For
+example, suppose `bin/count.ts` reads a file and prints the number of unique
+lines. Save this contract outside the checkout as `$HOME/count.json`.
+
+```json
+{
+  "version": 1,
+  "entry": "bin/count.ts",
+  "cases": [{
+    "id": "duplicate-lines",
+    "args": ["input.txt"],
+    "files": [{"path": "input.txt", "text": "a\na\nb\n"}],
+    "exitCode": 0,
+    "stdout": "2\n"
+  }]
+}
+```
+
+From the project root, choose a trusted local Node 24 image and a local
+Docker socket. Use a disposable worker for untrusted code.
+
+```sh
+head=$(git rev-parse HEAD)
+image=$(docker image inspect --format '{{.Id}}' node:24-alpine)
+alchemi command-test . --head "$head" --spec "$HOME/count.json" \
+  --sandbox-image "$image" --plan
+```
+
+Review the contract, selected modules, commit and image. Copy the
+`snapshotId` into `SNAPSHOT` and set `ALCHEMI_DOCKER_SOCKET` to an absolute
+socket path. Editing even whitespace in the contract requires a new plan.
+
+```sh
+alchemi command-test . --head "$head" --spec "$HOME/count.json" \
+  --sandbox-image "$image" --snapshot "$SNAPSHOT" \
+  --docker-socket "$ALCHEMI_DOCKER_SOCKET"
+```
+
+Each case starts twice in fresh offline guests. Output must match exactly,
+including final newlines. Optional `stdin` and expected `stderr` default to
+empty strings. Use `modules` at the top level for imports, for example
+`[{"path":"src/count.ts"}]`. A module can specify a full local `commit` and
+a different guest `target` to compare two versions side by side. There is
+no install or compile step. Select only scripts Node can execute directly.
+
+A plan exits 0 with behavior unverified. Execution exits 0 when all cases
+pass, 1 for a repeatable mismatch and 2 for invalid inputs or any incomplete
+or inconsistent case. Inspect `cases[].mismatches` for the affected streams
+or exit code. Reports include case IDs and module destinations, so keep
+those labels free of sensitive data. See [limits and trust assumptions](docs/decisions/0119-command-tests.md).
+
 ### Run committed Rust tests
 
 Use `rust-test` to check a locked Cargo package or a self-contained Rust

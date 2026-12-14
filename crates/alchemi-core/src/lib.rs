@@ -4,6 +4,7 @@ pub mod app_store;
 pub mod audit;
 pub mod bisect;
 pub mod challenge;
+pub mod command_test;
 pub mod compare;
 pub mod dependency;
 pub mod explore;

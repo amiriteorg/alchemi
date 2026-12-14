@@ -50,6 +50,9 @@ enum Command {
     TraceTests(audit::change::trace::Args),
     /// Group requested files by nearest candidate test without running code.
     TestPlan(audit::change::trace::PlanArgs),
+    /// Check a committed Node command twice per case in fresh offline guests.
+    #[command(name = "command-test")]
+    NodeCli(audit::change::command_test::Args),
     /// Repeat a locked Cargo package or one standalone Rust test file in Linux guests.
     RustTest(audit::change::rust_test::Args),
     /// Run selected Python test files twice in fresh isolated guests.
@@ -153,6 +156,7 @@ fn run() -> Result<ExitCode> {
         Command::Index(args) => index::run(args),
         Command::TraceTests(args) => audit::change::trace::run(args),
         Command::TestPlan(args) => audit::change::trace::plan(args),
+        Command::NodeCli(args) => audit::change::command_test::run(args),
         Command::RustTest(args) => audit::change::rust_test::run(args),
         Command::RunTests(args) => audit::change::run_tests::run(args),
         Command::Init { path, dry_run } => {
