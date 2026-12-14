@@ -1091,3 +1091,62 @@ test("comparison advice prioritizes a new failure even when a different example 
   assert.equal(queue().actions[0].reason,"incomplete");
   assert.equal(queue().actions[0].candidateCommit,undefined);
 });
+
+test("generator drift reaches agent advice and impossible counts are rejected",
+  {skip:process.env.ALCHEMI_GENERATOR_MCP!=="1"},async t=>{
+    const f=setup(t),binary=fileURLToPath(new URL("../../../target/release/alchemi",import.meta.url));
+    const spec=f.file+".spec",approval=f.file+".plan",receipt=f.file+".receipt",file=f.file+".comparison";
+    const image=process.env.ALCHEMI_PYTHON_IMAGE,socket=process.env.ALCHEMI_DOCKER_SOCKET;
+    const hash=bytes=>createHash("sha256").update(bytes).digest("hex");
+    const save=(path,value)=>writeFileSync(path,JSON.stringify(value)+"\n");
+    const commit=value=>{
+      writeFileSync(join(f.root,"gen.py"),"from pathlib import Path\np=Path('out')\np.mkdir()\n(p/'PRIVATE.txt').write_text('"+value+"')\n");
+      f.git("add",".");
+      f.git("-c","user.name=Tests","-c","user.email=test@example.invalid","-c","commit.gpgSign=false","commit","-qm","generator");
+      return f.git("rev-parse","HEAD");
+    };
+    mkdirSync(join(f.root,"out"));
+    writeFileSync(join(f.root,"out","PRIVATE.txt"),"original");
+    const head=commit("original");
+    f.save({...f.data,head});
+    const candidate=commit("changed");
+    f.git("checkout","-q","--detach",head);
+    save(spec,{version:2,entry:"gen.py",generated:{directory:"out"},cases:[{id:"assets",exitCode:0,stdout:""}]});
+    const args=["command-test",f.root,"--head",head,"--spec",spec,"--sandbox-image",image];
+    const plan=execFileSync(binary,[...args,"--plan"]);
+    writeFileSync(approval,plan);
+    args.push("--candidate",candidate);
+    const pair=JSON.parse(execFileSync(binary,[...args,"--plan"]));
+    const run=spawnSync(binary,[...args,"--snapshot",pair.snapshotId,"--docker-socket",socket]);
+    assert.equal(run.status,1);
+    const result=JSON.parse(run.stdout);
+    assert.deepEqual(pair.original,JSON.parse(plan));
+    assert.equal(result.outcome,"regressed");
+    assert(!run.stdout.includes("PRIVATE"));
+    rmSync(spec);
+    const time=new Date().toISOString();
+    save(receipt,{version:1,kind:"command",repository:"sample/shop",id:9,head,briefAt:f.data.generatedAt,
+      reviewedAt:time,generatedAt:time,approvalSha256:hash(plan),behavior:"passed",code:0,report:result.original});
+    async function read(bytes) {
+      writeFileSync(file,bytes);
+      const client=await f.start([...f.flags,"--command-id","9","--inbox-command",receipt,"--command-plan",approval,
+        "--command-plan-sha256",hash(plan),"--command-comparison",file,"--command-comparison-sha256",hash(bytes)]);
+      try {
+        const response=await call(client);
+        assert(!response.isError,response.content[0]?.text);
+        const queue=await client.callTool({name:"alchemi_next",arguments:{focus:"reviewed"}});
+        assert(!queue.isError,queue.content[0]?.text);
+        return [response.structuredContent,queue.structuredContent];
+      } finally { await client.close(); }
+    }
+    const [report,next]=await read(run.stdout);
+    assert.equal(report.command.generatedFiles,1);
+    assert.equal(report.command.behavior,"passed");
+    assert.equal(report.command.comparison.outcome,"regressed");
+    assert.match(next.actions.find(x=>x.source==="command").suggestion,/0 missing, 1 changed, 0 unexpected/);
+    result.candidate.cases[0].drift.changed=2;
+    const [rejected]=await read(Buffer.from(JSON.stringify(result,null,2)+"\n"));
+    assert(rejected.warnings.includes("command-comparison-unavailable"));
+    assert.equal(rejected.command.comparison,undefined);
+    assert.equal(rejected.command.behavior,"passed");
+  });

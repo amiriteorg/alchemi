@@ -221,6 +221,7 @@ impl Docker {
                             | "python-tests"
                             | "python-tool-tests"
                             | "python-api"
+                            | "python-generator"
                             | "render-html"
                     )
                 {
@@ -241,6 +242,9 @@ impl Docker {
             }
             "render-html" => command.args(["-I", "-B", "-c", include_str!("guest/render.py")]),
             "render-browser" => command.args(["-e", include_str!("guest/browser.cjs"), "render"]),
+            "python-generator" => {
+                command.args(["-I", "-B", "-c", include_str!("guest/generator.py")])
+            }
             "node-command" => command.args(["-e", include_str!("guest/command.cjs")]),
             "node-api" => command.args(["-e", include_str!("guest/api.cjs")]),
             "python-api" => command.args([
@@ -329,6 +333,7 @@ fn input(data: &str, stage: &str) -> Result<(std::fs::File, u64)> {
         "build" | "typecheck" | "test" => 0,
         name if workspace(name) => 0,
         "node-command" => 512,
+        "python-generator" => 160 * 1024,
         name if rust_stage(name) => 65536,
         "node" | "node-tests" | "python" | "python-tests" | "python-tool-tests" | "browser"
         | "node-api" | "python-api" | "render-browser" => 65536,
@@ -493,6 +498,8 @@ mod tests {
             "python-tests",
             "python-tool-tests",
             "python-api",
+            "python-generator",
+            "node-command",
             "browser",
             "render-html",
             "render-browser",
@@ -558,6 +565,12 @@ mod tests {
                 assert_eq!(script.matches("def load_project(target):").count(), 1);
                 assert!(!script.contains("# insert trusted imports.py"));
                 assert!(args.windows(3).any(|a| a == ["-I", "-B", "-c"]));
+            }
+            if stage == "python-generator" {
+                assert!(args.contains(&"--entrypoint=python3"));
+                assert_eq!(*args.last().unwrap(), include_str!("guest/generator.py"));
+                assert_eq!(docker_deadline(stage), Duration::from_secs(10));
+                assert_eq!(input("{}", stage).unwrap().1, 160 * 1024);
             }
             if rust_stage(stage) {
                 let (seconds, memory, jobs, size) = if stage == "rust-tests-large" {

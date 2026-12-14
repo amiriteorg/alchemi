@@ -287,8 +287,13 @@ impl Runner {
         Ok(bytes)
     }
 
-    pub fn node_command(&self, data: &str) -> Result<Vec<u8>> {
-        let (status, bytes) = self.engine.execute(&tempdir()?, data, "node-command")?;
+    pub fn command(&self, data: &str, generator: bool) -> Result<Vec<u8>> {
+        let stage = if generator {
+            "python-generator"
+        } else {
+            "node-command"
+        };
+        let (status, bytes) = self.engine.execute(&tempdir()?, data, stage)?;
         ensure!(status.success(), "command guest unavailable");
         Ok(bytes)
     }

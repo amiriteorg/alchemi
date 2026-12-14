@@ -325,3 +325,111 @@ fn live_comparison_reproduces_failures_and_tracks_regressions() {
     assert_eq!(missing["outcome"], "incomplete");
     assert_eq!(missing["unverified"], json!(["one"]));
 }
+
+fn generator() -> Project {
+    let mut p = Project::new();
+    let root = p.dir.path().join("repo");
+    fs::create_dir(root.join("out")).unwrap();
+    fs::write(root.join("out/PRIVATE_icon.png"), [0, 255, 1]).unwrap();
+    fs::write(root.join("out/index.txt"), "PRIVATE_MANUAL").unwrap();
+    fs::write(
+        root.join("gen.py"),
+        r#"import os, sys
+from pathlib import Path
+assert not Path("out").exists()
+assert sys.stdin.read() == "PRIVATE_TEXT"
+out = Path("out")
+out.mkdir()
+file = out / "PRIVATE_icon.png"
+mode = sys.argv[1]
+if mode == "link": file.symlink_to("../gen.py")
+elif mode == "input": Path("gen.py").unlink()
+elif mode != "missing":
+    file.write_bytes(b'wrong' if mode == "changed" else bytes([0,255,1]))
+if mode == "extra": Path("other").write_text("PRIVATE_EXTRA")
+if mode == "unstable": file.write_bytes(os.urandom(16))
+print("one")
+"#,
+    )
+    .unwrap();
+    git(&root, &["add", "."]);
+    git(&root, &["commit", "-qm", "generator"]);
+    p.head = git(&root, &["rev-parse", "HEAD"]);
+    p.spec = json!({"version":2,"entry":"gen.py","generated":{"directory":"out","exclude":["index.txt"]},
+         "cases":[{"id":"good","args":["ok"],"stdin":"PRIVATE_TEXT","exitCode":0,"stdout":"one\n"}]});
+    p
+}
+
+#[test]
+fn generator_plans_bind_only_nonempty_disjoint_regular_references() {
+    let mut p = generator();
+    let image = format!("sha256:{}", "1".repeat(64));
+    let plan = p.call(&image, None, 0);
+    assert_eq!(plan["generatedFiles"], 1);
+    assert_eq!(plan["version"], 2);
+    let valid = p.spec.clone();
+    for (ptr, value) in [
+        ("/version", json!(1)),
+        ("/generated", Value::Null),
+        ("/entry", json!("main.ts")),
+        ("/generated/directory", json!("../out")),
+        ("/generated/directory", json!("missing")),
+        ("/generated/exclude", json!(["absent"])),
+        ("/generated/exclude", json!(["index.txt", "index.txt"])),
+        (
+            "/generated/exclude",
+            json!(["PRIVATE_icon.png", "index.txt"]),
+        ),
+    ] {
+        p.spec = valid.clone();
+        *p.spec.pointer_mut(ptr).unwrap() = value;
+        assert!(p.call(&image, None, 2).is_null());
+    }
+    p.spec = valid.clone();
+    p.spec["cases"][0]["files"] = json!([{"path":"out/index.txt","text":"seed"}]);
+    assert!(p.call(&image, None, 2).is_null());
+    p.spec = valid;
+    p.spec["generated"]["exclude"] = json!([]);
+    let both = p.call(&image, None, 0);
+    assert_eq!(both["generatedFiles"], 2);
+    assert_ne!(plan["snapshotId"], both["snapshotId"]);
+    let root = p.dir.path().join("repo");
+    fs::write(root.join("out/index.txt"), "wrong").unwrap();
+    git(&root, &["commit", "-qam", "change reference"]);
+    p.candidate = Some(git(&root, &["rev-parse", "HEAD"]));
+    assert!(p.call(&image, None, 2).is_null());
+}
+
+#[test]
+#[ignore = "requires the local Python image and socket"]
+fn generated_bytes_paths_missing_extras_and_incomplete_attempts() {
+    let mut p = generator();
+    let image = std::env::var("ALCHEMI_PYTHON_IMAGE").unwrap();
+    let modes = [
+        "ok", "missing", "extra", "changed", "link", "input", "unstable",
+    ];
+    p.spec["cases"] = Value::Array(
+        modes
+            .iter()
+            .map(|mode| {
+                let mut c = p.spec["cases"][0].clone();
+                c["id"] = json!(mode);
+                c["args"] = json!([mode]);
+                c
+            })
+            .collect(),
+    );
+    let plan = p.call(&image, None, 0);
+    let run = p.call(&image, plan["snapshotId"].as_str(), 2);
+    let cases = &run["cases"];
+    assert_eq!(cases[0]["reason"], "match");
+    for (i, key) in [(1, "missing"), (2, "unexpected"), (3, "changed")] {
+        assert_eq!(cases[i]["mismatches"], json!(["generatedFiles"]));
+        assert_eq!(cases[i]["drift"][key], 1);
+        assert_eq!(cases[i]["behavior"], "failed");
+    }
+    for i in [4, 5] {
+        assert_eq!(cases[i]["reason"], "incomplete");
+    }
+    assert_eq!(cases[6]["reason"], "inconsistent");
+}

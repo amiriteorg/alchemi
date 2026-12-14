@@ -168,6 +168,15 @@ pub(super) fn policy(root: &Path, id: &str) -> Result<alchemi_compiler::Scanner>
 }
 
 pub(super) fn read_blobs(root: &Path, blobs: Vec<(&str, &str)>, limit: usize) -> Result<Files> {
+    read_blobs_with(root, blobs, limit, browser::decode)
+}
+
+pub(super) fn read_blobs_with(
+    root: &Path,
+    blobs: Vec<(&str, &str)>,
+    limit: usize,
+    decode: impl Fn(Vec<u8>, &str) -> Result<String>,
+) -> Result<Files> {
     let mut child = git(root)
         .args(["cat-file", "--batch"])
         .stdin(Stdio::piped())
@@ -191,8 +200,8 @@ pub(super) fn read_blobs(root: &Path, blobs: Vec<(&str, &str)>, limit: usize) ->
             let mut data = vec![0; n + 1];
             reader.read_exact(&mut data)?;
             ensure!(data.pop() == Some(b'\n'), "invalid Git blob framing");
-            let value = browser::decode(data, path)?;
-            total += path.len() + value.len();
+            let value = decode(data, path)?;
+            total += path.len() + value.len().max(n);
             ensure!(total <= 64 * 1024 * 1024, "base snapshot exceeds 64 MiB");
             files.insert(path.to_owned(), value);
         }

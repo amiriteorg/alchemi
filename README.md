@@ -340,6 +340,8 @@ See [how the controls work](docs/decisions/0071-nightly-tools.md).
 
 #### Schedule Node command tests
 
+For [Python generators](#verify-generated-files), substitute a v2 contract and a pinned Python image in the steps below.
+
 Use [a private command contract](#test-a-node-command) to check a CLI
 after a default branch or PR scan. The worker needs anonymous access to
 the public repository. On a trusted installation with Node 22+, run
@@ -1284,6 +1286,50 @@ pass, 1 for a repeatable mismatch and 2 for invalid inputs or any incomplete
 or inconsistent case. Inspect `cases[].mismatches` for the affected streams
 or exit code. Reports include case IDs and module destinations, so keep
 those labels free of sensitive data. See [limits and trust assumptions](docs/decisions/0119-command-tests.md).
+
+#### Verify generated files
+
+Use a v2 contract to check whether a Python generator can reproduce its
+committed output from scratch. For example, suppose `tools/icons.py` creates
+SVGs in `assets/icons`, reports the count and leaves a hand-written index
+alone. Save the following outside the checkout as `$HOME/icons.json`.
+
+```json
+{
+  "version": 2,
+  "entry": "tools/icons.py",
+  "generated": {"directory": "assets/icons", "exclude": ["index.json"]},
+  "cases": [{"id": "icons", "exitCode": 0, "stdout": "12 icons\n"}]
+}
+```
+
+Choose a trusted, locally installed Python 3 image by its immutable ID.
+Review the selected scripts, contract and expected file count in the plan.
+The plan reads committed Git blobs without executing project code.
+
+```sh
+set -- command-test . --head "$(git rev-parse HEAD)" \
+  --spec "$HOME/icons.json" --sandbox-image "$PYTHON_IMAGE_ID"
+alchemi "$@" --plan
+# Set SNAPSHOT to the reviewed snapshotId.
+alchemi "$@" --snapshot "$SNAPSHOT" --docker-socket "$DOCKER_SOCKET"
+```
+
+Each example runs twice in fresh guests with no output tree staged. Alchemi
+checks all new regular files under `/work`, including unexpected paths
+outside the declared directory. Optional exclusions name tracked files
+relative to that directory. They stay on the host. A generator that writes
+an excluded file produces an unexpected output.
+
+Look for `generatedFiles` in the plan and `cases[].drift` on a repeatable
+mismatch. Check missing, unexpected and changed counts before updating
+references. A byte match establishes reproducibility. Review the reference
+itself for correctness. See [limits and examples](docs/decisions/0122-generated-files.md).
+
+The same [worker and agent setup](#schedule-node-command-tests) accepts
+this plan with the Python image. Use `--candidate` to test a generator
+change against the original reference files. The candidate must leave
+those files untouched.
 
 #### Check a proposed command fix
 
