@@ -126,3 +126,33 @@ ALCHEMI_MACOS_BUNDLE="$BASE" ALCHEMI_MACOS_IMAGE="$PIN" make check-xcode-test
 This live check expects a macOS assertion failure, skip and pass on both
 runs. Exercise simulator schemes separately inside a capable guest. See
 [ADR 0053](../../docs/decisions/0053-xcode-tests.md) for the limits.
+
+## Generated iOS journey checks
+
+The [journey option](../../docs/decisions/0063-ios-journeys.md) uses the
+existing Xcode worker protocol. From a trusted Alchemi checkout on an
+Apple silicon Mac, run `make check-ios-journeys` with XcodeGen 2.46 and
+an iOS 17+ runtime supporting both compact and Max iPhones. This check
+generates a fixed synthetic app in a temporary directory, runs the
+worker's simulator and result parser on the host and removes its devices.
+It never accepts an external project.
+
+To exercise the full transport, use your installed signed companion and a
+pinned guest with the simulator identifiers configured in the shell.
+Generate the synthetic project outside the repository.
+
+```sh
+demo=$(mktemp -d)
+cp -R fixtures/ios-journeys "$demo/App"
+mv "$demo/App/contract.json" "$demo/journeys.json"
+(cd "$demo/App" && xcodegen generate)
+target/release/alchemi xcode-test "$demo/App" --xcode-project Aurum.xcodeproj \
+    --scheme Aurum --sandbox-endpoint "$BASE" --sandbox-image "$PIN" \
+    --ios-runtime "$RUNTIME" --simulator "$PHONE" --simulator "$LARGE_PHONE" \
+    --large-text --journeys "$demo/journeys.json"
+```
+
+Expect exit 1. On each device, the two no-tap controls and first tap
+should pass twice. The second tap and the text clipping audit should fail
+twice. Missing cases, an unavailable session or a worker error leave the
+corresponding behavior unverified.

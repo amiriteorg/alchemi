@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "source": "Checks/Alchemi.swift",
+  "target": "Checks",
+  "journeys": [
+    {"tap": "pay", "appears": "success"},
+    {"tap": "refund", "appears": "refunded"}
+  ],
+  "audits": ["textClipped"]
+}

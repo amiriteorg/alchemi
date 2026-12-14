@@ -53,6 +53,10 @@ MIT OR Apache-2.0. Reviewers, work tracker, supported platform matrix and privac
   Run `cargo test --locked -p alchemi-cli --test swift_build`, `make check-macos-vm` with
   the trusted test binary and `make check-swift-build` on a provisioned Mac. Keep project
   builds in the disposable VM. Never send compiler prose or declaration names to the host.
+- [ADR 0063](docs/decisions/0063-ios-journeys.md) covers generated XCUITest checks.
+  Run the 0053 suites plus `make check-ios-journeys` with XcodeGen and compact
+  and Max simulator support. Only use the fixed synthetic app on the host.
+  Require each generated UI case on both attempts at every destination.
 - [ADR 0062](docs/decisions/0062-self-hosted-fix-delivery.md) covers GitLab
   and Forgejo repair delivery. Run `make check-forge-fix check-forgejo-fix-live`
   with the Node and Forgejo images and the socket, plus the 0060 and 0061 suites.

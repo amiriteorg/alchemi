@@ -54,11 +54,39 @@ pub enum Verdict {
     Unverified,
 }
 
+#[derive(Clone, Copy, Serialize, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub enum Audit {
+    TextClipped,
+    DynamicType,
+    Contrast,
+    HitRegion,
+    SufficientElementDescription,
+}
+
+#[derive(Clone, Copy, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum UiProbe {
+    Tap { journey: usize },
+    NoTap { journey: usize },
+    Accessibility { audit: Audit },
+}
+
+#[derive(Serialize)]
+pub struct UiCheck {
+    pub id: String,
+    #[serde(flatten)]
+    pub probe: UiProbe,
+    pub attempts: [Option<Status>; 2],
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Destination {
     pub simulator: Option<Simulator>,
     pub attempts: [Vec<Observation>; 2],
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub ui_checks: Vec<UiCheck>,
     pub suite_changed: bool,
     pub unstable: Vec<String>,
     pub slow: BTreeSet<String>,
@@ -107,10 +135,32 @@ impl Policy {
         Destination {
             simulator,
             attempts,
+            ui_checks: Vec::new(),
             suite_changed,
             unstable,
             slow,
             verdict,
+        }
+    }
+}
+
+impl Destination {
+    /// Require the generated case in a UI bundle on both attempts. Existing
+    /// failures take precedence over incomplete coverage.
+    pub fn require_probes(&mut self, probes: &[(String, UiProbe)]) {
+        for (id, probe) in probes {
+            let attempts = self
+                .attempts
+                .each_ref()
+                .map(|run| run.iter().find(|t| t.ui && t.id == *id).map(|t| t.status));
+            if self.verdict == Verdict::Passed && attempts != [Some(Status::Passed); 2] {
+                self.verdict = Verdict::Unverified;
+            }
+            self.ui_checks.push(UiCheck {
+                id: id.clone(),
+                probe: *probe,
+                attempts,
+            });
         }
     }
 }
@@ -208,6 +258,55 @@ mod tests {
         let other = policy.assess(None, [test("b", Passed, 1), test("b", Passed, 2)]);
         let report = Report::new(String::new(), String::new(), policy, vec![stable, other]);
         assert!(report.different_suites && report.verdict == Verdict::Unverified);
+    }
+
+    #[test]
+    fn exact_ui_coverage_is_required_even_for_identical_green_suites() {
+        let policy = Policy {
+            min_tests: 1,
+            require_ui: true,
+            max_test_ms: None,
+        };
+        let probes = vec![
+            ("tap".to_owned(), UiProbe::Tap { journey: 1 }),
+            ("control".to_owned(), UiProbe::NoTap { journey: 1 }),
+        ];
+        let good = || {
+            let mut rows = test("control", Passed, 1);
+            rows.extend(test("tap", Passed, 1));
+            rows
+        };
+        for mode in ["missing", "unit", "complete", "failed"] {
+            let mut attempts = [good(), good()];
+            for run in &mut attempts {
+                match mode {
+                    "missing" => {
+                        run.remove(0);
+                    }
+                    "unit" => run[0].ui = false,
+                    "failed" => {
+                        run.remove(0);
+                        run[0].status = Failed;
+                    }
+                    _ => {}
+                }
+            }
+            let mut destination = policy.assess(None, attempts);
+            destination.require_probes(&probes);
+            assert!(!destination.suite_changed);
+            assert!(
+                destination.verdict
+                    == match mode {
+                        "complete" => Verdict::Passed,
+                        "failed" => Verdict::Failed,
+                        _ => Verdict::Unverified,
+                    }
+            );
+            assert_eq!(
+                destination.ui_checks[1].attempts[0].is_some(),
+                mode == "complete"
+            );
+        }
     }
 
     #[test]

@@ -2,6 +2,9 @@
 
 ## 0.1.0 (unreleased)
 
+- Check iOS button transitions with a separate no-tap control and audit
+  launch-screen accessibility using `xcode-test --journeys`. Require the
+  generated cases on each selected simulator and both attempts.
 - Deliver verified repairs to a new GitLab or Forgejo branch and optionally
   open a stacked review. The separate job uses private `fix --format git-pack`
   output. Autopilot controls now accept nested GitLab project paths.
