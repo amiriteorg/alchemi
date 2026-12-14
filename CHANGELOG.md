@@ -2,6 +2,10 @@
 
 ## 0.1.0 (unreleased)
 
+- Share a reviewed generated-page report with `alchemi_inbox` using
+  `--inbox-render` and `--inbox-render-sha256`. Show repeated viewport
+  findings and local repair guidance alongside static review.
+
 - Verify self-contained pages produced by a committed Python script
   with `alchemi render`. Require byte-identical output from two isolated
   renders and matching journey outcomes in fresh browsers.
