@@ -1,0 +1,292 @@
+use serde_json::Value;
+use std::{fs, path::Path, process::Command};
+
+fn invoke(root: &Path, op: &str, args: &[&str], code: i32) -> Value {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_alchemi"));
+    for (name, _) in std::env::vars_os() {
+        if name.to_string_lossy().starts_with("GIT_") {
+            cmd.env_remove(name);
+        }
+    }
+    let out = cmd.arg(op).arg(root).args(args).output().unwrap();
+    let text = String::from_utf8(out.stdout).unwrap();
+    let err = String::from_utf8(out.stderr).unwrap();
+    assert!(!text.contains("PRIVATE_") && !err.contains("PRIVATE_"));
+    assert_eq!(out.status.code(), Some(code), "{err} {text}");
+    if text.is_empty() {
+        assert_eq!(code, 2);
+        Value::Null
+    } else {
+        serde_json::from_str(&text).unwrap()
+    }
+}
+
+fn plan(root: &Path) -> String {
+    invoke(root, "test-plan", &["--focus", "test_price.py"], 0)["snapshotId"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+fn run(
+    root: &Path,
+    snapshot: &str,
+    framework: &str,
+    tests: &[&str],
+    args: &[&str],
+    code: i32,
+) -> Value {
+    let image = std::env::var(if framework == "pytest" {
+        "ALCHEMI_PYTEST_IMAGE"
+    } else {
+        "ALCHEMI_PYTHON_IMAGE"
+    })
+    .unwrap();
+    let socket = std::env::var("ALCHEMI_DOCKER_SOCKET").unwrap();
+    let mut flags = vec![
+        "--snapshot-id",
+        snapshot,
+        "--framework",
+        framework,
+        "--sandbox-image",
+        &image,
+        "--docker-socket",
+        &socket,
+    ];
+    for test in tests {
+        flags.extend(["--test", test]);
+    }
+    flags.extend_from_slice(args);
+    invoke(root, "run-tests", &flags, code)
+}
+
+#[test]
+#[ignore = "uses the pinned Python and pytest images"]
+fn selected_files_require_matching_real_collections_in_fresh_guests() {
+    let tmp = tempfile::tempdir().unwrap();
+    let p = tmp.path();
+    fs::create_dir(p.join("src")).unwrap();
+    fs::write(p.join("src/amount.py"), "value = 7\n").unwrap();
+    fs::write(p.join("pyproject.toml"), "# PRIVATE_metadata").unwrap();
+    fs::write(
+        p.join("test_price.py"),
+        r#"from pathlib import Path
+import unittest
+from amount import value
+
+class Price(unittest.TestCase):
+    def test_value(self):
+        print("PRIVATE_log")
+        self.assertEqual(value, 7, "PRIVATE_assertion")
+        self.assertFalse(Path("pyproject.toml").exists())
+        self.assertFalse(Path("marker").exists())
+        Path("marker").touch()
+"#,
+    )
+    .unwrap();
+    fs::write(
+        p.join("test_broken.py"),
+        "raise RuntimeError('PRIVATE_other')\n",
+    )
+    .unwrap();
+    fs::write(p.join("test_empty.py"), "value=42\n").unwrap();
+    fs::write(p.join("test_skip.py"),"import unittest\nclass Case(unittest.TestCase):\n @unittest.skip('PRIVATE_skip')\n def test_skip(self): pass\n").unwrap();
+    let snapshot = plan(p);
+    for fw in ["unittest", "pytest"] {
+        let flags = ["--python-root", "src"];
+        let tests = ["test_price.py"];
+        let r = run(p, &snapshot, fw, &tests, &flags, 0);
+        assert_eq!(r["status"], "passed");
+        assert_eq!(r["snapshotId"], snapshot);
+        assert_eq!(r["tests"][0]["first"], r["tests"][0]["second"]);
+        assert_eq!(r["tests"][0]["first"]["collected"], 1);
+        assert!(!p.join("marker").exists());
+        let lost = run(p, &snapshot, fw, &tests, &[], 2);
+        assert_eq!(lost["status"], "unverified");
+        let under = run(
+            p,
+            &snapshot,
+            fw,
+            &tests,
+            &["--python-root", "src", "--min-tests", "2"],
+            2,
+        );
+        assert_ne!(under["selectionId"], r["selectionId"]);
+        assert_eq!(under["status"], "unverified");
+        let empty = run(
+            p,
+            &snapshot,
+            fw,
+            &["test_empty.py", "test_skip.py", "test_price.py"],
+            &flags,
+            2,
+        );
+        assert_eq!(empty["tests"][0]["status"], "unverified");
+        assert_eq!(empty["tests"][1]["status"], "passed");
+        assert_eq!(empty["tests"][2]["first"]["skipped"], 1);
+        assert_eq!(empty["tests"][2]["status"], "unverified");
+    }
+    fs::write(p.join("src/amount.py"), "value = 8\n").unwrap();
+    assert!(
+        run(
+            p,
+            &snapshot,
+            "unittest",
+            &["test_price.py"],
+            &["--python-root", "src"],
+            2
+        )
+        .is_null()
+    );
+    let current = plan(p);
+    for fw in ["unittest", "pytest"] {
+        let r = run(
+            p,
+            &current,
+            fw,
+            &["test_price.py"],
+            &["--python-root", "src"],
+            1,
+        );
+        assert_eq!(r["status"], "failed");
+        let trial = &r["tests"][0];
+        assert_eq!(trial["first"]["failed"], 1);
+        assert_eq!(trial["first"]["failureId"].as_str().unwrap().len(), 64);
+        assert_eq!(trial["first"], trial["second"]);
+    }
+}
+
+#[test]
+fn rejects_partial_or_unsupported_selections_before_execution() {
+    let tmp = tempfile::tempdir().unwrap();
+    let p = tmp.path();
+    fs::write(p.join("test_price.py"), "").unwrap();
+    fs::write(p.join("amount.py"), "").unwrap();
+    fs::write(p.join("test_price.js"), "").unwrap();
+    let snapshot = plan(p);
+    let image = format!("sha256:{}", "a".repeat(64));
+    let socket = tmp.path().join("not-a-socket");
+    for extra in [
+        vec![],
+        vec!["--test=amount.py"],
+        vec!["--test=test_price.js"],
+        vec!["--test=test_price.py", "--test=test_price.py"],
+        vec!["--test=test_price.py", "--test=missing.py"],
+        vec!["--test=test_price.py", "--python-root=.."],
+        vec!["--test=test_price.py", "--python-root=absent"],
+        vec!["--test=test_price.py", "--min-tests=0"],
+    ] {
+        let mut flags = vec![
+            "--snapshot-id",
+            &snapshot,
+            "--framework",
+            "pytest",
+            "--sandbox-image",
+            &image,
+            "--docker-socket",
+            socket.to_str().unwrap(),
+        ];
+        flags.extend(extra);
+        assert!(invoke(p, "run-tests", &flags, 2).is_null());
+    }
+}
+
+#[test]
+#[ignore = "uses the pinned Python image"]
+fn committed_data_is_explicit_pinned_and_independent_of_dirty_files() {
+    use alchemi_core::strengthen::digest;
+    let tmp = tempfile::tempdir().unwrap();
+    let p = tmp.path();
+    let git = |args: &[&str]| {
+        let mut cmd = Command::new("git");
+        for (k, _) in std::env::vars_os() {
+            if k.to_string_lossy().starts_with("GIT_") {
+                cmd.env_remove(k);
+            }
+        }
+        let out = cmd.current_dir(p).args(args).output().unwrap();
+        assert!(out.status.success());
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    };
+    fs::write(
+        p.join("test_price.py"),
+        r#"from pathlib import Path
+import unittest
+class Prices(unittest.TestCase):
+    def test_import(self):
+        self.assertEqual(Path("prices.json").read_text(), "[5]")
+        self.assertEqual(Path("tasks.order").read_text(), "PRIVATE_task")
+        self.assertFalse(Path("unselected.txt").exists())
+"#,
+    )
+    .unwrap();
+    fs::write(p.join("prices.json"), "[5]").unwrap();
+    fs::write(p.join("tasks.order"), "PRIVATE_task").unwrap();
+    fs::write(p.join("unselected.txt"), "PRIVATE_other").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("prices.json", p.join("link.json")).unwrap();
+    git(&["init", "-q"]);
+    git(&["add", "."]);
+    git(&[
+        "-c",
+        "user.name=Tests",
+        "-c",
+        "user.email=test@example.invalid",
+        "-c",
+        "commit.gpgSign=false",
+        "commit",
+        "-qm",
+        "fixture",
+    ]);
+    let sha = git(&["rev-parse", "HEAD"]);
+    let id = invoke(
+        p,
+        "test-plan",
+        &["--head", "HEAD", "--focus=test_price.py"],
+        0,
+    )["snapshotId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    fs::write(p.join("prices.json"), "[6]").unwrap();
+    fs::write(
+        p.join("test_price.py"),
+        "raise RuntimeError('PRIVATE_dirty')",
+    )
+    .unwrap();
+    let price = format!("prices.json={}", digest("[5]"));
+    let order = format!("tasks.order={}", digest("PRIVATE_task"));
+    let args = ["--head", "HEAD", "--fixture", &price, "--fixture", &order];
+    let check = |flags: &[&str], code| run(p, &id, "unittest", &["test_price.py"], flags, code);
+    let r = check(&args, 0);
+    assert_eq!(r["headCommit"], sha);
+    assert_eq!(r["fixtures"]["tasks.order"], digest("PRIVATE_task"));
+    assert_eq!(r["tests"][0]["first"]["collected"], 1);
+    let lost = check(&args[..4], 1);
+    assert_eq!(lost["tests"][0]["first"]["failed"], 1);
+    assert_ne!(lost["selectionId"], r["selectionId"]);
+    assert_eq!(lost["snapshotId"], r["snapshotId"]);
+    for bad in [
+        "prices.json",
+        "link.json",
+        "missing.json",
+        "../prices.json",
+        ".hidden.txt",
+        "package.json",
+        "test_price.py",
+    ] {
+        let pin = format!(
+            "{bad}={}",
+            digest(if bad == "prices.json" { "[6]" } else { "[5]" })
+        );
+        assert!(check(&["--head", "HEAD", "--fixture", &pin], 2).is_null());
+    }
+    assert!(check(&["--fixture", &price], 2).is_null());
+    assert!(
+        check(
+            &["--head", "HEAD", "--fixture", &price, "--fixture", &price],
+            2
+        )
+        .is_null()
+    );
+}

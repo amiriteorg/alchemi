@@ -11,7 +11,7 @@ use anyhow::{Context, Result, ensure};
 use std::{
     collections::BTreeSet,
     io::{self, Write},
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::ExitCode,
 };
 
@@ -72,6 +72,21 @@ pub fn plan(args: PlanArgs) -> Result<ExitCode> {
     execute(args.path, args.head, Query::Plan(paths))
 }
 
+pub(super) fn snapshot(root: &Path, head: Option<&str>) -> Result<super::Files> {
+    match head {
+        Some(id) => base::load(
+            root,
+            id,
+            Selection {
+                build: true,
+                swift: true,
+                ..Default::default()
+            },
+        ),
+        None => index::snapshot(root),
+    }
+}
+
 fn execute(path: PathBuf, head: Option<String>, query: Query<'_>) -> Result<ExitCode> {
     let root = path.canonicalize()?;
     ensure!(root.is_dir(), "expected a project directory");
@@ -81,18 +96,7 @@ fn execute(path: PathBuf, head: Option<String>, query: Query<'_>) -> Result<Exit
             .transpose()
     };
     let head_commit = resolve()?;
-    let input = match &head_commit {
-        Some(id) => base::load(
-            &root,
-            id,
-            Selection {
-                build: true,
-                swift: true,
-                ..Default::default()
-            },
-        )?,
-        None => index::snapshot(&root)?,
-    };
+    let input = snapshot(&root, head_commit.as_deref())?;
     let supported = |path: &str| {
         sources::valid_relative_path(path)
             && input.contains_key(path)

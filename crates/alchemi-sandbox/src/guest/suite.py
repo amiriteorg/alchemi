@@ -9,7 +9,7 @@ import sys
 import unittest
 
 
-def unittest_results(paths):
+def unittest_results(paths, target):
     loader = unittest.TestLoader()
     tests = unittest.TestSuite()
     for path in paths:
@@ -26,6 +26,8 @@ def unittest_results(paths):
             if isinstance(test, unittest.TestSuite):
                 yield from ids(test)
             else:
+                if target and type(test).__module__ != module.__name__:
+                    raise ValueError("foreign test")
                 yield test.id()
 
     class Outcomes(unittest.TestResult):
@@ -52,7 +54,7 @@ def unittest_results(paths):
     return names, failed, len(skipped - failed)
 
 
-def pytest_results(pytest):
+def pytest_results(pytest, target):
     class Outcomes:
         def __init__(self):
             self.names = []
@@ -70,6 +72,8 @@ def pytest_results(pytest):
                 self.incomplete = True
 
         def pytest_collection_finish(self, session):
+            if target and any(item.path.resolve() != target for item in session.items):
+                self.incomplete = True
             self.names = [item.nodeid for item in session.items]
 
         def pytest_runtest_logreport(self, report):
@@ -81,7 +85,10 @@ def pytest_results(pytest):
                 self.finished.add(report.nodeid)
 
     stats = Outcomes()
-    status = pytest.main(["-q", "-p", "no:cacheprovider", "--capture=no"], plugins=[stats])
+    args = ["-q", "-p", "no:cacheprovider", "--capture=no"]
+    if target:
+        args.append(str(target))
+    status = pytest.main(args, plugins=[stats])
     if status not in (0, 1, 5) or (status == 1) != bool(stats.failed):
         raise ValueError("collection or infrastructure failure")
     if stats.incomplete or set(stats.names) != stats.finished | stats.failed | stats.skipped:
@@ -91,14 +98,20 @@ def pytest_results(pytest):
 
 request = json.load(sys.stdin)
 paths = []
+fixtures = {}
 for filename, content in request["files"].items():
     path = Path(filename)
-    if path.suffix != ".py" or not path.resolve().is_relative_to("/work"):
+    if not path.resolve().is_relative_to("/work"):
+        sys.exit(125)
+    if path.suffix == ".py":
+        paths.append(path)
+    elif "target" in request and path.suffix in (".txt", ".json", ".csv", ".order"):
+        fixtures[filename] = hashlib.sha256(content.encode()).hexdigest()
+    else:
         sys.exit(125)
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("x", encoding="utf-8") as output:
         output.write(content)
-    paths.append(path)
 
 channel = os.dup(1)
 with open(os.devnull, "w") as sink:
@@ -109,10 +122,27 @@ os.environ["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] = "1"
 if request["framework"] == "pytest":
     import pytest
 sys.path.insert(0, "/work")
+target = None
+if "target" in request:
+    selected = Path(request["target"])
+    if selected not in paths or not request.get("replay") or "added" in request:
+        sys.exit(125)
+    paths = [selected]
+    target = selected.resolve()
+    root = request.get("pythonRoot", "")
+    if root:
+        directory = Path("/work", root).resolve()
+        if not directory.is_relative_to("/work") or not directory.is_dir():
+            sys.exit(125)
+        sys.path.insert(0, str(directory))
+    material = [request["framework"], root, str(selected)]
+    for path, checksum in sorted(fixtures.items()):
+        material.extend([path, checksum])
+    selection = hashlib.sha256("\0".join(material).encode()).hexdigest()
 if request["framework"] == "unittest":
-    names, failed, skipped = unittest_results(paths)
+    names, failed, skipped = unittest_results(paths, target)
 elif request["framework"] == "pytest":
-    names, failed, skipped = pytest_results(pytest)
+    names, failed, skipped = pytest_results(pytest, target)
 else:
     sys.exit(125)
 if len(set(names)) != len(names):
@@ -125,6 +155,8 @@ def digest(ids):
 
 
 reply = dict(id=digest(names), collected=len(names), failed=len(failed), skipped=skipped)
+if target:
+    reply["selection"] = selection
 if request.get("replay") and failed:
     reply["failureId"] = digest(failed)
 if "added" in request:

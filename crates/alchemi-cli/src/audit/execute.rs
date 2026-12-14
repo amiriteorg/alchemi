@@ -319,11 +319,19 @@ pub(super) fn select<'a>(
     all: &'a Files,
     bounded: bool,
 ) -> Result<BTreeMap<&'a str, &'a str>> {
+    select_runtime(spec.runtime, all, bounded)
+}
+
+pub(super) fn select_runtime(
+    runtime: Runtime,
+    all: &Files,
+    bounded: bool,
+) -> Result<BTreeMap<&str, &str>> {
     let selected: BTreeMap<_, _> = all
         .iter()
         .filter(|(path, _)| {
             !path.split('/').any(|p| p.starts_with('.'))
-                && path.ends_with(".py") == (spec.runtime == Runtime::Python)
+                && path.ends_with(".py") == (runtime == Runtime::Python)
         })
         .map(|(k, v)| (k.as_str(), v.as_str()))
         .collect();
@@ -333,7 +341,7 @@ pub(super) fn select<'a>(
     Ok(selected)
 }
 
-fn bounded_inputs(selected: &BTreeMap<&str, &str>) -> Result<()> {
+pub(super) fn bounded_inputs(selected: &BTreeMap<&str, &str>) -> Result<()> {
     ensure!(
         selected.len() <= 1000
             && selected

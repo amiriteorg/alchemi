@@ -64,6 +64,7 @@ check-challenge: build-mcp
 .PHONY: check-python
 check-python: build-mcp
 	"$(CARGO)" test --locked -p alchemi-cli --test python -- --ignored --test-threads=1
+	"$(CARGO)" test --locked -p alchemi-cli --test run_tests -- --include-ignored --test-threads=1
 	node --test packages/alchemi-mcp/test/python.mjs
 
 .PHONY: check-scaling

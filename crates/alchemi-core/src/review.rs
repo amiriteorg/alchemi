@@ -264,3 +264,31 @@ mod tests {
         assert_eq!(r.classify(&suite), Status::Unverified);
     }
 }
+
+/// Evidence for an operator-selected test file, independent of the full suite.
+#[derive(Serialize)]
+pub struct FileRun {
+    pub test: String,
+    pub status: crate::audit::Status,
+    pub first: Option<Trial>,
+    pub second: Option<Trial>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SelectedRuns {
+    pub version: u8,
+    pub snapshot_id: String,
+    pub selection_id: String,
+    pub fixtures: std::collections::BTreeMap<String, String>,
+    pub backend: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub head_commit: Option<String>,
+    pub framework: crate::audit::PythonTests,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub python_root: Option<String>,
+    pub min_tests: u32,
+    pub image: String,
+    pub tests: Vec<FileRun>,
+    pub status: crate::audit::Status,
+}

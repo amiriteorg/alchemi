@@ -66,7 +66,7 @@ pub(super) fn replay(
     trial(&bytes, label, min)
 }
 
-fn trial(bytes: &[u8], label: &'static str, min: Option<u32>) -> Option<Trial> {
+pub(super) fn trial(bytes: &[u8], label: &'static str, min: Option<u32>) -> Option<Trial> {
     let suite = identified(bytes, label, min)?;
     Some(observation(&suite))
 }
