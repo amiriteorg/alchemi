@@ -265,3 +265,11 @@ check-app-store:
 check-ios-journeys:
 	@test "$$(uname -s)-$$(uname -m)" = Darwin-arm64 || { echo "Requires Apple silicon with Xcode and XcodeGen"; exit 2; }
 	"$(CARGO)" test --locked -p alchemi-cli --bin alchemi synthetic_ios_journeys -- --ignored --nocapture
+
+.PHONY: check-github-org check-github-org-runtime
+check-github-org: build
+	node --test tools/github-org.test.mjs
+
+check-github-org-runtime: build
+	@test -n "$$ALCHEMI_SANDBOX_IMAGE" && test -n "$$ALCHEMI_DOCKER_SOCKET" || { echo "Set the Node image ID and local Docker socket"; exit 2; }
+	ALCHEMI_ORG_RUNTIME=1 node --test tools/github-org.test.mjs

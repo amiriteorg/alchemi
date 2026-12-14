@@ -127,6 +127,13 @@ cat shipping-fix.patch</code></pre>
         <section id="github">
           <p class="label">06 &nbsp; / &nbsp; Continuous review</p>
           <h2>Keep it checked on GitHub.</h2>
+          <p>Try a read-only organization scan before installing a workflow. From your built Alchemi clone with Node 22+, list the public repositories and review one default-branch commit.</p>
+          <pre><code>node tools/github-org.mjs --org amiriteorg --list
+reports=$(mktemp -d)
+node tools/github-org.mjs --org amiriteorg --repo alchemi --output "$reports/first"
+cat "$reports/first/digest.md"</code></pre>
+          <p>The Alchemi repo includes intentional findings for the scanner. Look for the focused test from step 1. Substitute your organization and repeat <code>--repo NAME</code> to compare projects. The digest ranks checks by blockers and reach. See <a href="https://github.com/amiriteorg/alchemi#review-a-github-organization">organization setup</a> for private repositories and isolated tests.</p>
+          <h3>Review every pull request</h3>
           <ol>
             <li>Start with one repository. Review the <a href="https://github.com/amiriteorg/alchemi/blob/main/packages/alchemi-action/example.yml">example workflow</a> and its pinned commits. Copy it to <code>.github/workflows/alchemi.yml</code> on a branch.</li>
             <li>Keep read-only permissions. Open a PR, inspect the job summary and review the retained reports before merging. The example scans PRs and runs a daily inventory at 03:17 UTC.</li>

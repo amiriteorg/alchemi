@@ -53,6 +53,10 @@ MIT OR Apache-2.0. Reviewers, work tracker, supported platform matrix and privac
   Run `cargo test --locked -p alchemi-cli --test swift_build`, `make check-macos-vm` with
   the trusted test binary and `make check-swift-build` on a provisioned Mac. Keep project
   builds in the disposable VM. Never send compiler prose or declaration names to the host.
+- [ADR 0064](docs/decisions/0064-github-organization.md) covers read-only organization
+  scans. Run `make check-github-org-runtime check-ci check-review check-github-review check-mcp`
+  with the documented images. Keep tokens out of the reviewer, skip checkout
+  and require a named selection with independent contracts for execution.
 - [ADR 0063](docs/decisions/0063-ios-journeys.md) covers generated XCUITest checks.
   Run the 0053 suites plus `make check-ios-journeys` with XcodeGen and compact
   and Max simulator support. Only use the fixed synthetic app on the host.
