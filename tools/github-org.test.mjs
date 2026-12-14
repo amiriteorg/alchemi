@@ -6,6 +6,7 @@ import {execFileSync,spawnSync} from "node:child_process";
 import {cpSync,existsSync,mkdirSync,mkdtempSync,readFileSync,rmSync,statSync,symlinkSync,writeFileSync} from "node:fs";
 import {join,resolve} from "node:path";
 import {tmpdir} from "node:os";
+import {item} from "./agent-brief.mjs";
 import {organization} from "./github-org.mjs";
 import {inspect,run} from "../crates/alchemi-cli/github-snapshot.mjs";
 
@@ -999,6 +1000,85 @@ test("open PRs use the current target branch, compare from the merge base and wr
   assert.equal(f.trace.filter(s=>s.endsWith("/branches/main")).length,2);
 });
 
+test("standalone pull advice agrees with the MCP task builder",()=>{
+  const guidance=JSON.parse(execFileSync("python3",["-c",
+    'import runpy,json; print(json.dumps(runpy.run_path("tools/alchemi-inbox")["PR_GUIDANCE"]))']));
+  assert(Object.hasOwn(guidance,"testing.no-import"));
+  for (const [rule,pair] of Object.entries(guidance)) {
+    const {suggestion,verify}=item({rule},"new");
+    assert.deepEqual(pair,[suggestion,verify]);
+  }
+});
+
+test("PR inbox reads just the selected PR and checks the checkout, target and task evidence",async t=>{
+  const f=pullFixture(t);
+  await f.scan();
+  const record=json(join(f.output,"summary.json")).pulls.projects[0].requests[0];
+  assert.equal(record.inbox,"pulls/inbox/store/pr-4.json");
+  const file=join(f.output,record.inbox);
+  const cwd=join(f.parent,"1");
+  const git=(...args)=>execFileSync("git",args,{cwd,encoding:"utf8"});
+  git("remote","add","origin","git@github.com:Sample/Store.git");
+  const read=(flags=[],env=process.env)=>spawnSync(resolve("tools/alchemi-inbox"),
+    ["--pr","4",...flags],{cwd,encoding:"utf8",env});
+  const local=(...flags)=>read(["--directory",f.output,"--json",...flags]);
+  assert.equal(local().status,2);
+  assert.equal(JSON.parse(local().stdout).warnings.length,2);
+  git("checkout","-q","--detach",f.head);
+  rmSync(join(cwd,"uncommitted.js"));
+  const clean=local("--target",f.target);
+  assert.equal(clean.status,0,clean.stderr);
+  const data=JSON.parse(clean.stdout);
+  assert.equal(data.head,f.head);
+  assert.deepEqual(data.pull,{number:4,id:123,repositoryId:1,target:f.target,draft:true,newBlockers:0});
+  assert.equal(data.base,f.base);
+  assert.equal(data.verifiedPatch,false);
+  assert.equal(data.behavior,"unverified");
+  assert.equal(data.checkoutChecked,true);
+  assert.equal(statSync(file).mode&0o777,0o600);
+  assert.match(read(["--directory",f.output]).stdout,/PR #4.*draft/);
+  const moved=local("--target",f.base);
+  assert.equal(moved.status,2);
+  assert.match(moved.stdout,/target commit/);
+  assert.equal(local("--tests").status,2);
+  assert.equal(local("--render").status,2);
+  assert.equal(local("--repo","sample/other").status,1);
+  assert.equal(JSON.parse(local("--repo","sample/store").stdout).checkoutChecked,false);
+  const script=resolve("tools/alchemi-inbox");
+  for (const n of ["-1","0","04","../1","9007199254740992"]) {
+    assert.equal(spawnSync(script,["--pr",n,"--directory",f.output],{cwd}).status,2);
+  }
+  assert.equal(spawnSync(script,["--target",f.target,"--directory",f.output],{cwd}).status,2);
+  assert.equal(spawnSync(script,["--pr","5","--directory",f.output],{cwd}).status,1);
+  const original=json(file);
+  const save=value=>writeFileSync(file,JSON.stringify(value));
+  const remote=join(f.parent,"ssh");
+  writeFileSync(remote,'#!/bin/sh\n[ "$*" = "-a -oBatchMode=yes -oStrictHostKeyChecking=yes -oConnectTimeout=8 trusted head -c 65537 .local/share/alchemi/sample/latest/pulls/inbox/store/pr-4.json" ] || exit 1\ncat "$ONE_REPORT"\n',{mode:0o700});
+  const ssh=read(["--host","trusted","--json"],{PATH:f.parent+":"+process.env.PATH,ONE_REPORT:file});
+  assert.equal(ssh.status,0,ssh.stderr);
+  assert.deepEqual(JSON.parse(ssh.stdout),data);
+  save({...original,comparison:"blocked",pull:{...original.pull,newBlockers:1},
+    tasks:[{...original.tasks[0],priority:"blocker"}]});
+  assert.equal(JSON.parse(local().stdout).pull.newBlockers,1);
+  save({...original,generatedAt:"2020-01-01T00:00:00Z"});
+  assert.equal(local().status,2);
+  for (const change of [{repository:"sample/other"},{pull:undefined},{behavior:"passed"},{verifiedPatch:true},
+    {base:f.head},{base:null},{newFindings:0},{comparison:"unchanged"},{comparison:"incomplete"},
+    {tasks:[{...original.tasks[0],file:"../PRIVATE"}]},{unexpected:"PRIVATE"},
+    ...[{id:0},{repositoryId:true},{number:5},{draft:1},{target:f.head},{target:"PRIVATE"},{newBlockers:1}]
+      .map(value=>({pull:{...original.pull,...value}}))]) {
+    save({...original,...change});
+    const result=local();
+    assert.equal(result.status,1,JSON.stringify(change));
+    assert.equal(result.stdout,"");
+    assert(!result.stderr.includes("PRIVATE"));
+  }
+  save({...original,tasks:[{...original.tasks[0],suggestion:"PRIVATE",verify:"PRIVATE"}]});
+  assert.deepEqual(JSON.parse(local().stdout),data);
+  rmSync(file);
+  assert.equal(local().status,1);
+});
+
 test("pull discovery never silently expands scope, accepts runtime flags or hides a missing project",async t=>{
   const f=setup(t);
   for(const args of [
@@ -1043,6 +1123,7 @@ test("moved, closed, paginated and inconsistent PRs cannot publish a stale agent
     assert(p.error || p.requests[0].error);
     assert(!p.requests.some(r=>r.brief));
     assert(!existsSync(join(f.output,"pulls/repo-1/pr-4/agents/store.json")));
+    assert(!existsSync(join(f.output,"pulls/inbox/store/pr-4.json")));
     assert.equal(json(join(f.output,"agents/store.json")).head,f.target);
   }
 });

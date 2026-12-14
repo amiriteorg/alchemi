@@ -2,6 +2,10 @@
 
 ## 0.1.0 (unreleased)
 
+- Read a single private PR review with `alchemi-inbox --pr NUMBER`.
+  Check the target with `--target SHA` and pass the same brief to MCP
+  to compare local edits with the reviewed PR head.
+
 - Add `--pull-repo NAME` to Autopilot and one-off GitHub scans to
   review open PRs and drafts with private per-PR agent briefs. Check
   the target branch and PR tips again before publishing local results.

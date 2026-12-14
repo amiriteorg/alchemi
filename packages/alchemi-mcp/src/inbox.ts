@@ -17,7 +17,12 @@ const task = z.strictObject({
   line:count.positive().nullable(), side:z.enum(["base","head"]),
   suggestion:z.string(), verify:z.string(),
 });
+const pull = z.strictObject({
+  number:count.positive(), id:count.positive(), repositoryId:count.positive(),
+  draft:z.boolean(), target:sha, newBlockers:count,
+});
 const source = z.strictObject({
+  pull:pull.optional(),
   version:z.literal(1), repository:projectName, head:sha, base:sha.nullable(),
   generatedAt:z.iso.datetime(), verdict, behavior:reviewReport.shape.behavior,
   findings:count, blockers:count, comparison:comparison.optional(),
@@ -52,6 +57,18 @@ export function readBrief(root:string, file:string, repo:string):Brief {
   const b = source.parse(readExternal(root,file));
   const inventory=b.tasks.filter(t=>t.scope==="inventory");
   const delta=b.tasks.length-inventory.length;
+  if (b.pull) {
+    const consistent=(scope:"inventory"|"new", total:number, blockers:number, status?:string)=>{
+      const tasks=b.tasks.filter(t=>t.scope===scope);
+      return blockers<=total && status===(blockers?"blocked":total?"review":"no-new-findings") &&
+        tasks.filter(t=>t.priority==="blocker").length<=blockers &&
+        tasks.filter(t=>t.priority==="review").length<=total-blockers;
+    };
+    if (b.warnings?.length || !b.base || b.head===b.base || b.head===b.pull.target || b.behavior!=="unverified" ||
+        b.regressions!==undefined || b.fixed!==undefined || b.newFindings===undefined ||
+        !consistent("inventory",b.findings,b.blockers,b.verdict) ||
+        !consistent("new",b.newFindings,b.pull.newBlockers,b.comparison)) throw Error("Inconsistent pull brief");
+  }
   if (b.repository.toLowerCase()!==repo.toLowerCase() || b.blockers>b.findings ||
       inventory.length>b.findings || inventory.filter(t=>t.priority==="blocker").length>b.blockers ||
       (b.verdict==="no-new-findings" && (b.findings || b.behavior==="failed")) ||
@@ -119,6 +136,7 @@ export function readPageApproval(root:string, brief:string, repo:string, render:
 }
 
 export const inboxReport = z.strictObject({
+  pull:pull.optional(),
   repository:projectName, reviewedCommit:sha, previousCommit:sha.nullable(), generatedAt:z.iso.datetime(),
   warnings:z.array(z.enum(["stale","clock-skew","incomplete-brief","working-changes","incomplete-review",
     "tests-unavailable","tests-stale","render-unavailable"])),
@@ -163,7 +181,7 @@ export function summarize(b:Brief, r:z.infer<typeof reviewReport>, tests?:{root:
     } catch { warnings.push("render-unavailable"); }
   }
   return inboxReport.parse({
-    scheduled:results, rendered,
+    pull:b.pull, scheduled:results, rendered,
     repository:b.repository, reviewedCommit:b.head, previousCommit:b.base, generatedAt:b.generatedAt,
     warnings, behavior:"unverified", verifiedPatch:false,
     // Rebuild every suggestion from fixed local text. Never relay input prose.
