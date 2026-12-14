@@ -204,6 +204,10 @@ with [local Git review](#review-a-git-change). Outside a checkout,
 `--repo OWNER/NAME` explicitly skips checkout checks. Each brief shows
 up to 12 items, with blockers first, and a suggested check for each fix.
 
+For agents with [MCP support](#use-with-a-coding-agent), use
+[`alchemi_inbox`](#bring-autopilot-into-an-agent-session) to see the last
+scan and new findings in the local working tree together.
+
 ### Review a GitHub organization
 
 Use Node 22+, Git and a trusted Alchemi clone on macOS or Linux. Run
@@ -2540,6 +2544,7 @@ The client starts the process. It communicates over stdin and stdout. There is n
 | `alchemi_triage_ci` (opt-in) | `runId`, `test` | [Reproduce a failed CI outcome](#triage-a-failed-ci-check) with isolated controls |
 | `alchemi_bisect` (opt-in) | `{"test":"PRICE case 1"}` | [First reproducible failure](#find-the-first-failing-commit) in an operator-selected range |
 | `alchemi_review` (opt-in) | None | [Local Git review](#review-a-git-change), affected tests and optional regression evidence |
+| `alchemi_inbox` (opt-in) | None | Autopilot suggestions and a fresh static comparison of the working tree against the reviewed commit |
 | `alchemi_audit` | None | Requirement IDs and evidence, project checks, findings and affected tests against HEAD |
 | `alchemi_explore_site` (opt-in) | Optional relative HTML `page` | [Rendered controls and page health](#explore-a-site-without-a-contract) on mobile and desktop |
 | `alchemi_check_diff` | Optional `paths` array of exact relative file names and optional `depth` of `"fast"` | Changed file count and findings from built-in and installed rules |
@@ -2566,6 +2571,43 @@ previews stay static even when the optional npm runner is configured.
 Enable `alchemi_triage_ci` with `--triage-run <sha256> --triage-report /absolute/path/to/review.json --triage-spec /absolute/path/to/acceptance.json` and the same sandbox settings as CI. Pass that digest as `runId` and a key such as `PRICE case 1` as `test`. The client cannot change the run, files or runner.
 
 Enable `alchemi_bisect` with `--bisect-good <full-commit-id> --bisect-bad <full-commit-id> --bisect-spec /absolute/path/to/acceptance.json` and the sandbox image and socket. Use two distinct local commit IDs. Only the test key comes from the client. Allow time for up to 66 isolated attempts.
+
+#### Bring Autopilot into an agent session
+
+On the machine running MCP, point the server at the private JSON brief
+for one repository. On the worker, use the absolute path to
+`~/.local/share/alchemi/OWNER/latest/agents/PROJECT.json` with lowercase
+names. For a remote worker, export a copy from a trusted operator shell
+using the [standalone reader](#give-agents-a-brief). Substitute your
+server and project. Keep the destination outside the checkout.
+
+```sh
+umask 077
+dir=$(mktemp -d)
+alchemi-inbox --host YOUR_SERVER --repo amiriteorg/alchemi --json > "$dir/alchemi.json"
+echo "$dir/alchemi.json"
+```
+
+Append these arguments to the MCP server configuration, replacing the
+example path with the absolute path above.
+
+```json
+["--inbox", "/private/reports/alchemi.json", "--inbox-repo", "amiriteorg/alchemi"]
+```
+
+The server asks the client to call `alchemi_inbox` at task start and
+before proposing a change. Clients can ignore server instructions, so
+add the same request to project instructions when needed. No SSH or
+GitHub access is required by the tool. A copied file needs refreshing
+after each scan. A brief older than two hours gets a stale warning.
+
+Check `warnings` first. The `autopilot` section describes the earlier
+commit. The `working` section compares local files to that commit, including
+committed branch changes. It lists up to 12 new issues and 20 affected
+test paths. A missing local commit stops the comparison. Update the trusted
+clone before retrying. Reproduce the issue and verify any fix independently.
+
+#### Review local changes with MCP
 
 Append `--review-base HEAD` to enable `alchemi_review` for working changes, or supply a full local commit ID for a fixed base. Ask the agent to **review the change, list new findings and explain which tests to run**. Add `--review-spec /absolute/path/to/acceptance.json` with `--sandbox-image` and `--docker-socket` to execute both snapshots and [replay changed native tests](#catch-a-changed-test-that-hides-a-regression). The operator chooses these settings at startup. The audit tool's `--audit-spec` and optional review imports do not enable execution for Git review.
 
