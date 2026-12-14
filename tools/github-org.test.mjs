@@ -751,7 +751,10 @@ function pageJob(t) {
     return run(command,args,settings,timeout,stdout);
   });
   f.pin();
-  return {...f,template,baseline,plan,digest,python,browser,output,runPage,acquire,pageFlags:flags};
+  const receipt=join(f.parent,".local/share/alchemi-render/sample/status/store.json");
+  const readPage=(args=["--repo","sample/store"],cwd=f.parent)=>spawnSync(resolve("tools/alchemi-inbox"),
+    ["--render","--json",...args],{cwd,env:{PATH:env.PATH,HOME:f.parent},encoding:"utf8"});
+  return {...f,template,baseline,plan,digest,python,browser,output,runPage,acquire,pageFlags:flags,receipt,readPage};
 }
 
 test("scheduled render requires a reviewed plan, fresh project and the exact incomplete template",async t=>{
@@ -800,6 +803,7 @@ test("scheduled render never reuses prior evidence or publishes mismatched attem
     inputs:3,pageSha256:"f".repeat(64),pageBytes:320,status:"passed",attempts:[[{result,issues:[]}],[{result,issues:[]}]]};
   const sample=(change=()=>{},code=0)=>f.runPage(async input=>{
     assert.equal(json(f.output).stage,"running");
+    assert.equal(f.readPage().status,2);
     const r=JSON.parse(JSON.stringify(report));
     change(r);
     writeFileSync(input.output,JSON.stringify(r));
@@ -807,6 +811,8 @@ test("scheduled render never reuses prior evidence or publishes mismatched attem
   });
   const first=await sample();
   assert.equal(first.behavior,"passed");
+  assert.deepEqual(json(f.receipt),first);
+  assert.equal(f.readPage().status,0);
   assert.equal(first.reportSha256,createHash("sha256").update(readFileSync(f.output)).digest("hex"));
   assert.equal(statSync(f.output).mode & 0o077,0);
   assert(!existsSync(f.file));
@@ -833,6 +839,7 @@ test("scheduled render follows only selected web blobs in fresh offline guests",
     const run=()=>f.runPage(f.acquire);
     const original=await run();
     assert.equal(original.behavior,"passed",JSON.stringify(original));
+    assert.equal(f.readPage().status,0);
     f.change(1,"page.html",readFileSync("fixtures/rendered-page/page.html","utf8").replace("@@PRICE@@","41"));
     f.pin();
     const wrong=await run();
@@ -840,11 +847,87 @@ test("scheduled render follows only selected web blobs in fresh offline guests",
     assert.equal(wrong.failed,1);
     assert.equal(wrong.head,f.commits.get(1));
     assert.equal(wrong.planSha256,f.digest);
+    const failed=f.readPage();
+    assert.equal(failed.status,3,failed.stderr);
+    const view=JSON.parse(failed.stdout);
+    assert.equal(view.reportSha256,wrong.reportSha256);
+    assert.deepEqual(view.journeys[0].overflowPx,[0,0]);
+    assert.equal(view.journeys[0].mismatches,1);
+    assert.doesNotMatch(failed.stdout,/amount|PRIVATE|evidence|fixture-only/);
     assert.doesNotMatch(JSON.stringify(wrong),/evidence|amount|render.py|fixture-only/);
     for (const [visit] of json(f.output).attempts) assert.equal(visit.issues[0].rule,"browser.result");
     f.change(1,"render.py",readFileSync("fixtures/rendered-page/render.py","utf8")+"\n# new generator");
     f.pin();
     assert.equal((await run()).stage,"render");
+    assert.equal(f.readPage().status,2);
     assert.equal(json(f.output).behavior,"unverified");
     assert(!("attempts" in json(f.output)));
   });
+
+test("render inbox validates rotation, checkout, timestamps, counts, privacy and optional pin comparison", async t=>{
+  const f=pageJob(t);
+  const result={page:"index.html",viewport:"mobile",status:"failed",blockedRequests:0,overflowPx:23,
+    pageErrors:0,completedSteps:1,assertions:1,mismatches:["PRIVATE_ID"],accessibility:[],evidence:"PRIVATE"};
+  const issues=[{rule:"browser.overflow",priority:"blocker",action:"PRIVATE"}];
+  const report={version:1,commit:f.baseline,planSha256:f.digest,pythonImage:f.python,browserImage:f.browser,
+    inputs:3,pageSha256:"f".repeat(64),pageBytes:320,status:"failed",
+    attempts:[[{result,issues}],[{result:{...result,overflowPx:25},issues}]]};
+  const receipt=await f.runPage(async input=>{
+    writeFileSync(input.output,JSON.stringify(report));
+    return {code:1};
+  });
+  const dir=join(f.parent,".local/share/alchemi-render/sample");
+  const args=["--repo","sample/store","--directory",dir];
+  const compare=pin=>f.readPage([...args,"--compare-sha256",pin]);
+  const match=compare(receipt.reportSha256);
+  assert.equal(match.status,3,match.stderr);
+  assert.equal(JSON.parse(match.stdout).sameReport,true);
+  assert.equal(JSON.parse(match.stdout).checkoutChecked,false);
+  assert.deepEqual(JSON.parse(match.stdout).journeys[0].overflowPx,[23,25]);
+  assert.doesNotMatch(match.stdout,/PRIVATE|browser.overflow/);
+  const changed=compare("e".repeat(64));
+  assert.equal(changed.status,2);
+  assert.equal(JSON.parse(changed.stdout).sameReport,false);
+  assert.equal(compare("wrong").status,2);
+  assert.equal(f.readPage([...args,"--tests"]).status,2);
+  const cwd=join(f.parent,"1");
+  execFileSync("git",["remote","add","origin","https://github.com/sample/store"],{cwd});
+  assert.equal(f.readPage([],cwd).status,2);
+  rmSync(join(cwd,"uncommitted.js"));
+  assert.equal(f.readPage([],cwd).status,3);
+  f.change(1,"page.html","changed");
+  assert.equal(f.readPage([],cwd).status,2);
+
+  const update=change=>writeFileSync(f.receipt,JSON.stringify({...receipt,...change}));
+  for (const change of [{staticIncomplete:true},{reviewedAt:"2001-01-01T00:00:00Z"},
+    {generatedAt:"2100-01-01T00:00:00Z"}]) {
+    update(change);
+    assert.equal(f.readPage().status,2);
+  }
+  const rejected=()=>{
+    const r=f.readPage();
+    assert.equal(r.status,1);
+    assert.equal(r.stdout,"");
+    assert.doesNotMatch(r.stderr,/PRIVATE/);
+  };
+  for (const change of [{head:null},{repository:"other/store"},{id:0},{total:2},{failed:false},
+    {planSha256:"a".repeat(64)},{head:"c".repeat(40)},{advice:"PRIVATE"},{staticIncomplete:"PRIVATE"},
+    {reportSha256:"1".repeat(64)},{generatedAt:"PRIVATE"},{behavior:"passed",failed:0}]) {
+    update(change);
+    rejected();
+  }
+  update({});
+  writeFileSync(f.output,JSON.stringify(report)+"\n");
+  rejected();
+  for (const change of [r=>r.attempts.pop(),r=>r.attempts[1][0].result.mismatches=[],
+    r=>r.attempts[1][0].result.blockedRequests=1,r=>r.attempts[0][0].result.viewport="PRIVATE",
+    r=>r.attempts[0][0].issues[0].priority="review",r=>r.attempts[0][0].result.overflowPx=-1]) {
+    const data=JSON.parse(JSON.stringify(report));
+    change(data);
+    writeFileSync(f.output,JSON.stringify(data));
+    update({reportSha256:createHash("sha256").update(readFileSync(f.output)).digest("hex")});
+    rejected();
+  }
+  rmSync(f.output);
+  rejected();
+});

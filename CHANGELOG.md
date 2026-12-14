@@ -2,6 +2,10 @@
 
 ## 0.1.0 (unreleased)
 
+- Read scheduled browser results with `alchemi-inbox --render` locally
+  or over SSH. Compare the exact report with a previously approved
+  digest without changing the MCP configuration.
+
 - Schedule offline generated-page checks with `tools/autopilot-checks.mjs
   --plan`. Use `alchemi render --head` and an explicit `followFiles`
   list to check revised web assets while keeping generator inputs pinned.

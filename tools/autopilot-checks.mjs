@@ -123,14 +123,27 @@ export async function checkProject(args,home=homedir(),analyze=inspect) {
     mkdirSync(dir,{recursive:true,mode:0o700});
     directory(dir);
   }
+  const receipt=join(out,"status",name+".json");
+  if (rendering) {
+    mkdirSync(join(out,"status"),{recursive:true,mode:0o700});
+    directory(join(out,"status"));
+  }
   const file=join(out,name+".json");
   const lock=file+".lock";
   mkdirSync(lock,{mode:0o700});
+  const replace=(target,data)=>{
+    const temp=target+"."+randomUUID();
+    writeFileSync(temp,data,{flag:"wx",mode:0o600});
+    renameSync(temp,target);
+  };
   const publish=(fields,bytes)=>{
-    const temp=file+"."+randomUUID();
     const result={version:1,kind:rendering?"render":"contract",repository,generatedAt:new Date().toISOString(),...fields};
-    writeFileSync(temp,bytes??(JSON.stringify(result)+"\n"),{flag:"wx",mode:0o600});
-    renameSync(temp,file);
+    const metadata=JSON.stringify(result)+"\n";
+    // Invalidate before replacing the report. Publish its digest last so
+    // interrupted and overlapping reads cannot combine different runs.
+    if (rendering && !bytes) replace(receipt,metadata);
+    replace(file,bytes??metadata);
+    if (rendering && bytes) replace(receipt,metadata);
     return result;
   };
   let work,stage="configuration";

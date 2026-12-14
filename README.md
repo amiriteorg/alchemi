@@ -340,6 +340,33 @@ run is unverified. Read the job summary for the commit, counts and
 bytes to a stable location since the next run replaces this file.
 See [operations and rollback](docs/decisions/0075-scheduled-pages.md).
 
+#### Check for a newer page report
+
+From a project checkout, ask the agent to read the scheduled results.
+
+```sh
+alchemi-inbox --host YOUR_SERVER --render --json
+```
+
+Add `--compare-sha256 PREVIOUSLY_REVIEWED_DIGEST` to compare the
+worker's report with the one approved for MCP. A false `sameReport`
+means the bytes changed. Timing alone can do that. Compare the commit,
+plan and journey outcomes before deciding whether anything regressed.
+Never copy the returned digest into your MCP configuration automatically.
+
+Read `warnings` first. The reader checks the status and report together,
+then shows step counts, assertion mismatches, overflow measurements,
+page errors, accessibility rule counts and blocker counts per journey.
+A fresh, matching run exits 0 on success or 3 for repeated failures.
+Warnings and unfinished runs exit 2, including a known incomplete static
+template. Read `behavior` to see whether the page itself failed. Missing,
+invalid or inconsistent files exit 1. Retry after the worker finishes
+if the report rotated during the read.
+
+Use `--repo OWNER/PROJECT` outside a checkout or `--directory DIR`
+for a private export containing both `NAME.json` and `status/NAME.json`
+from the worker's owner directory. See [the reader contract](docs/decisions/0076-page-report-status.md).
+
 ### Review a GitHub organization
 
 Use Node 22+, Git and a trusted Alchemi clone on macOS or Linux. Run

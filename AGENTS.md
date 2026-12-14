@@ -53,6 +53,10 @@ MIT OR Apache-2.0. Reviewers, work tracker, supported platform matrix and privac
   Run `cargo test --locked -p alchemi-cli --test swift_build`, `make check-macos-vm` with
   the trusted test binary and `make check-swift-build` on a provisioned Mac. Keep project
   builds in the disposable VM. Never send compiler prose or declaration names to the host.
+- [ADR 0076](docs/decisions/0076-page-report-status.md) covers reading
+  scheduled page results. Run the 0064 suites with `ALCHEMI_RENDER_RUNTIME=1`
+  and `make check-render`. Reject mismatched reports and retain explicit
+  operator approval for MCP.
 - [ADR 0075](docs/decisions/0075-scheduled-pages.md) covers scheduled
   pages and explicit changes to web inputs. Run the 0073 and 0064 suites
   with `ALCHEMI_RENDER_RUNTIME=1`. Retain the original static verdict.

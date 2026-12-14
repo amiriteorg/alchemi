@@ -2,6 +2,7 @@
 """Read one review from a trusted local directory or a named SSH host."""
 import argparse
 from datetime import datetime, timezone
+from hashlib import sha256
 import json
 from pathlib import Path
 import re
@@ -25,12 +26,15 @@ def origin():
     return found[1]
 
 
-def fetch(a, owner, name):
+def fetch(a, owner, name, *, report=False):
     suffix = f"agents/{name}.json"
     path = f".local/share/alchemi/{owner}/latest/{suffix}"
     if a.tests:
         suffix = f"{name}.json"
         path = f".local/share/alchemi-tests/{owner}/{suffix}"
+    if a.render:
+        suffix = f"{name}.json" if report else f"status/{name}.json"
+        path = f".local/share/alchemi-render/{owner}/{suffix}"
     if a.host:
         if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,252}", a.host):
             raise ValueError("Expected an SSH alias")
@@ -44,7 +48,7 @@ def fetch(a, owner, name):
             result = stream.read(65537)
     if len(result) > 65536:
         raise ValueError("Invalid size")
-    return json.loads(result)
+    return result if report else json.loads(result)
 
 
 def validate_tests(data):
@@ -80,22 +84,97 @@ def validate_tests(data):
             raise ValueError("Invalid tool evidence")
 
 
+def validate_render(data, raw):
+    common = {"version", "kind", "repository", "generatedAt", "head", "behavior"}
+    if data["kind"] != "render" or type(data["version"]) is not int:
+        raise ValueError("Invalid render status")
+    if data["behavior"] == "unverified":
+        if set(data) != common | {"stage"} or data["head"] is not None or data["stage"] not in (
+                "running", "configuration", "plan", "inventory", "render", "evidence"):
+            raise ValueError("Invalid incomplete render")
+        return
+    required = common | {"reviewedAt", "id", "planSha256", "reportSha256", "total", "failed"}
+    if (set(data) not in (required, required | {"staticIncomplete"})
+            or data.get("staticIncomplete", True) is not True
+            or type(data["id"]) is not int or data["id"] <= 0
+            or type(data["total"]) is not int or not 1 <= data["total"] <= 8
+            or type(data["failed"]) is not int or not 0 <= data["failed"] <= data["total"]
+            or not data["head"] or data["behavior"] != ("failed" if data["failed"] else "passed")
+            or not re.fullmatch(r"[a-f0-9]{64}", data["planSha256"])
+            or sha256(raw).hexdigest() != data["reportSha256"]):
+        raise ValueError("Invalid render evidence")
+    report = json.loads(raw)
+    if (report["version"] != 1 or report["commit"] != data["head"]
+            or report["planSha256"] != data["planSha256"] or report["status"] != data["behavior"]
+            or not re.fullmatch(r"[a-f0-9]{64}", report["pageSha256"])
+            or not all(re.fullmatch(r"sha256:[a-f0-9]{64}", report[k]) for k in ("pythonImage", "browserImage"))
+            or not isinstance(report["attempts"], list) or len(report["attempts"]) != 2):
+        raise ValueError("Unexpected render report")
+    # Keep raw targets, rule IDs, actions and evidence strings out of both output formats.
+    def visit(item):
+        v, issues = item["result"], item["issues"]
+        if (v["page"] != "index.html" or v["viewport"] not in ("desktop", "mobile")
+                or not isinstance(issues, list) or not isinstance(v["accessibility"], list)
+                or not isinstance(v["mismatches"], list)
+                or any(type(v[k]) is not int or not 0 <= v[k] <= 4294967295
+                       for k in ("blockedRequests", "pageErrors", "completedSteps", "assertions", "overflowPx"))
+                or v["blockedRequests"] or v["completedSteps"] > 16 or not 1 <= v["assertions"] <= 8
+                or len(v["mismatches"]) > v["assertions"]):
+            raise ValueError("Invalid browser visit")
+        priorities = [i["priority"] for i in issues]
+        if (any(p not in ("review", "blocker") for p in priorities)
+                or v["status"] != ("failed" if "blocker" in priorities else "passed")
+                or (v["status"] == "passed" and (v["overflowPx"] or v["pageErrors"] or v["mismatches"]
+                    or any(x["impact"] in ("critical", "serious") for x in v["accessibility"])))):
+            raise ValueError("Inconsistent browser result")
+        return v, [(i["rule"], i["priority"]) for i in issues]
+
+    attempts = report["attempts"]
+    if any(not isinstance(a, list) or len(a) != data["total"] for a in attempts):
+        raise ValueError("Missing browser visits")
+    journeys = []
+    for first, second in zip(*attempts):
+        v, rules = visit(first)
+        w, repeated = visit(second)
+        keys = ("viewport", "status", "completedSteps", "assertions", "mismatches", "pageErrors",
+                "accessibility", "selectors", "reloadChecks")
+        if (rules != repeated or any(v.get(k) != w.get(k) for k in keys)
+                or v.get("transition", {}).get("checks") != w.get("transition", {}).get("checks")):
+            raise ValueError("Different browser attempts")
+        journeys.append({"viewport": v["viewport"], "status": v["status"], "completedSteps": v["completedSteps"],
+                         "mismatches": len(v["mismatches"]), "overflowPx": [v["overflowPx"], w["overflowPx"]],
+                         "pageErrors": v["pageErrors"], "accessibilityRules": len(v["accessibility"]),
+                         "blockers": sum(priority == "blocker" for _, priority in rules)})
+    if sum(j["status"] == "failed" for j in journeys) != data["failed"]:
+        raise ValueError("Inconsistent failure count")
+    data["journeys"] = journeys
+    data["pageSha256"] = report["pageSha256"]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo", help="Explicit OWNER/NAME for inspection outside a checkout")
     parser.add_argument("--json", action="store_true")
-    parser.add_argument("--tests", action="store_true", help="Read the separate isolated contract results")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--tests", action="store_true", help="Read the separate isolated contract results")
+    mode.add_argument("--render", action="store_true", help="Read the scheduled generated-page summary")
+    parser.add_argument("--compare-sha256", help="Compare --render evidence with a previously approved report digest")
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--host", help="Trusted SSH alias for the operator account")
     group.add_argument("--directory", type=Path, help="Owner report directory or exported copy")
     a = parser.parse_args()
+    if a.compare_sha256 is not None and (not a.render or not re.fullmatch(r"[a-f0-9]{64}", a.compare_sha256)):
+        parser.error("--compare-sha256 requires --render and a lowercase SHA-256 digest")
     project = (a.repo if a.repo is not None else origin()).lower()
     if not re.fullmatch(rf"{OWNER}/{REPO}", project) or not project.split("/")[1].strip("."):
         raise ValueError("Invalid repository")
     data = fetch(a, *project.split("/"))
     if data["version"] != 1 or data["repository"].lower() != project:
         raise ValueError("Invalid repository report")
-    if a.tests:
+    if a.render:
+        raw = None if data["behavior"] == "unverified" else fetch(a, *project.split("/"), report=True)
+        validate_render(data, raw)
+    elif a.tests:
         validate_tests(data)
     elif data["verifiedPatch"] is not False or len(data["tasks"]) > 12:
         raise ValueError("Invalid brief")
@@ -104,7 +183,7 @@ def main():
         raise ValueError("Invalid head")
     warnings = []
     times = [data["generatedAt"]]
-    if a.tests and reviewed:
+    if (a.tests or a.render) and reviewed:
         times.append(data["reviewedAt"])
     for stamp in times:
         at = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
@@ -113,6 +192,13 @@ def main():
             break
     if data.get("verdict") == "incomplete" or data.get("comparison") == "incomplete" or not reviewed:
         warnings.append("Review evidence is incomplete.")
+    if a.render and reviewed:
+        if data.get("staticIncomplete"):
+            warnings.append("Static review remains incomplete for the configured template.")
+        if a.compare_sha256 is not None:
+            data["sameReport"] = data["reportSha256"] == a.compare_sha256
+            if not data["sameReport"]:
+                warnings.append("Report bytes differ from the supplied digest. Review before changing the MCP pin.")
     if not a.repo:
         if git("rev-parse", "HEAD") != reviewed:
             warnings.append("The checked-out commit differs from the reviewed commit.")
@@ -128,6 +214,17 @@ def main():
             print("Remote report only. The checkout was not checked.")
         for warning in warnings:
             print("Warning —", warning)
+    if a.render:
+        if not a.json:
+            if not reviewed:
+                print("Page unverified ·", data["stage"])
+            else:
+                print(f"Page {data['behavior']} · {data['failed']} of {data['total']} journeys failed twice")
+                for i, j in enumerate(data["journeys"], 1):
+                    print(f"{i} · {j['viewport']} · {j['status']} · {j['blockers']} blockers · "
+                          f"{j['mismatches']} mismatches · overflow {j['overflowPx']} px")
+                print("Report SHA-256", data["reportSha256"])
+        return 2 if warnings else 3 if data["behavior"] == "failed" else 0
     if a.tests:
         if not a.json:
             if not reviewed:
@@ -162,5 +259,5 @@ def main():
 if __name__ == "__main__":
     try:
         sys.exit(main())
-    except (OSError, KeyError, AttributeError, TypeError, ValueError, subprocess.SubprocessError):
+    except (OSError, KeyError, AttributeError, TypeError, ValueError, RecursionError, subprocess.SubprocessError):
         sys.exit("Review unavailable. Check GitHub origin, report access and worker status.")
