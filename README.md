@@ -453,6 +453,22 @@ rebuild the dependency image when needed and approve a new plan.
 Never generate or approve pins inside the scheduled job. The agent
 inbox includes `scheduled.workspaceSha256` for completed workspace runs.
 
+#### When a pinned workspace changes
+
+If `alchemi-inbox --tests --json` exits 2, look for `workspaceDrift`.
+It gives the attempted commit, plan digest and number of changed files.
+The job stopped before running tests. Compare the approved plan with a
+separate candidate generated at `attemptedHead` using the same image and
+extra files. Review each difference before replacing the plan or image.
+Rerun the job and check the new commit and test results.
+
+For local diagnosis, add `--workspace-diagnostics` alongside `--workspace`.
+When all files are present and some hashes differ, CI prints a count on
+stdout, exits 2 and leaves the output directory absent. For example,
+`{"workspaceDrift":{"changed":3,"total":57}}`. Invalid plans, missing
+files and unrelated errors provide no count. See the
+[diagnostic contract](docs/decisions/0114-workspace-drift.md).
+
 ### Schedule generated-page checks
 
 Use a separate job on the trusted worker with the same prerequisites
@@ -3806,6 +3822,11 @@ record produces `tests-unavailable`. Expired results produce `tests-stale`.
 In both cases the tool withholds the scheduled section and still returns
 the static comparison. A passing historical run leaves local edits
 unverified.
+
+For a matching, fresh scan with changed workspace inputs, `alchemi_inbox`
+also reports `workspaceDrift` alongside `tests-unavailable`. The first
+`alchemi_next` action asks the operator to review the plan. No scheduled
+result is available until the checks run.
 
 #### Share generated-page results
 

@@ -2,6 +2,10 @@
 
 ## 0.1.0 (unreleased)
 
+- Scheduled workspace checks explain changed inputs in the agent inbox.
+  Use `ci --workspace-diagnostics` with a pinned workspace for local
+  counts. Rejected runs still exit 2 and leave behavior unverified.
+
 - `rust-test --probe-returns FILE` checks whether native Rust tests
   reported success by exiting at their opening guard. Confirmed early
   returns and incomplete probes leave behavior unverified.

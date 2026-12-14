@@ -10,6 +10,9 @@ MIT OR Apache-2.0. Reviewers, work tracker, supported platform matrix and privac
 ## Repository map and invariants
 
 - `crates/alchemi-core` owns the report types, fingerprinting and configuration.
+- [ADR 0114](docs/decisions/0114-workspace-drift.md) covers changed workspace
+  inputs. Run the 0064 and 0104 suites plus the CLI review tests. Keep
+  diagnostics tied to the attempted scan. Never refresh pins automatically.
 - [ADR 0052](docs/decisions/0052-rule-compiler.md) covers `crates/alchemi-compiler`.
   Keep rule compilation in memory and installation explicit and create-only.
   Run `cargo test --locked -p alchemi-cli --test rules --test inspect --test scan`

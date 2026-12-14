@@ -63,13 +63,18 @@ export async function inspect({repository, head, base, output, runtime, render, 
       try { return {code:await execute(binary,args,{cwd,env:clean},1200000,fd)}; }
       finally { closeSync(fd); }
     }
-    const review = (scope,dir) => {
+    const review = async (scope,dir) => {
       const args = ["ci", cwd, ...scope, "--head", head, "--output", dir];
       if (runtime) args.push("--spec", runtime.spec, "--sandbox-image", runtime.image,
         "--docker-socket", runtime.socket);
       if (runtime?.workspace) {
         if (base) throw Error("Workspace checks require a nightly snapshot");
         args.push("--workspace",runtime.workspace);
+        if (runtime.diagnostics) {
+          const fd=openSync(runtime.diagnostics,"wx",0o600);
+          try { return await execute(binary,[...args,"--workspace-diagnostics"],{cwd,env:clean},900000,fd); }
+          finally { closeSync(fd); }
+        }
       }
       return execute(binary, args, {cwd,env:clean}, runtime ? 900000 : 120000);
     };
