@@ -1004,7 +1004,12 @@ test("the command comparison uses the current scheduled result and keeps candida
     };
     const client=await load(raw);
     const next=async c=>(await c.callTool({name:"alchemi_next",arguments:{focus:"reviewed"}})).structuredContent;
-    const inbox=async c=>(await call(c)).structuredContent;
+    const inbox=async c=>{
+      const response=await call(c);
+      assert(!response.isError,response.content[0]?.text);
+      assert(response.structuredContent,"Expected a structured inbox response");
+      return response.structuredContent;
+    };
     const checked=await inbox(client);
     assert.equal(checked.command.behavior,"failed");
     assert.equal(checked.command.comparison.outcome,"resolved");
@@ -1036,7 +1041,8 @@ test("the command comparison uses the current scheduled result and keeps candida
         {candidate:{...result.candidate,inputs:["PRIVATE.js"]}},
         {candidate:{...result.candidate,cases:[{...result.candidate.cases[0],completed:1}]}}]) {
       const bad=await load(Buffer.from(JSON.stringify({...result,...override},null,2)+"\n"));
-      await rejected(bad);
+      try { await rejected(bad); }
+      finally { await bad.close(); }
     }
     writeFileSync(file,raw);
     const stale=new Date(Date.now()-3*3600000).toISOString();
