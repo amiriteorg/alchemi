@@ -78,6 +78,13 @@ fn python_guest(source: &str) -> String {
     )
 }
 
+fn memory_stage(stage: &str) -> bool {
+    matches!(
+        stage,
+        "python-memory-512" | "python-memory-1024" | "python-memory-2048"
+    )
+}
+
 fn rust_stage(stage: &str) -> bool {
     matches!(
         stage,
@@ -216,6 +223,18 @@ impl Docker {
                 "--memory-swap=1g",
                 "--cpus=2",
             ]);
+        } else if stage == "python-memory-1024" || stage == "python-memory-2048" {
+            let large = stage == "python-memory-2048";
+            command.args([
+                "--pids-limit=64",
+                if large { "--memory=2g" } else { "--memory=1g" },
+                if large {
+                    "--memory-swap=2g"
+                } else {
+                    "--memory-swap=1g"
+                },
+                "--cpus=1",
+            ]);
         } else {
             command.args([
                 if stage == "browser" {
@@ -253,6 +272,7 @@ impl Docker {
                 "--tmpfs=/work:rw,nosuid,nodev,size=64m,mode=0700,uid=1000,gid=1000",
                 "--tmpfs=/tmp:rw,noexec,nosuid,nodev,size=32m,mode=1777",
                 if analyzer(stage)
+                    || memory_stage(stage)
                     || rust_stage(stage)
                     || matches!(
                         stage,
@@ -326,6 +346,14 @@ impl Docker {
                 "-c",
                 include_str!("guest/discovery.py"),
                 "suite",
+            ]),
+            name if memory_stage(name) => command.args([
+                "-I",
+                "-B",
+                "-c",
+                include_str!("guest/memory.py"),
+                &name["python-memory-".len()..],
+                &python_guest(include_str!("guest/suite.py")),
             ]),
             "python-image-tests" => command.args([
                 "-I",
@@ -402,6 +430,7 @@ fn input(data: &str, stage: &str) -> Result<(std::fs::File, u64)> {
         "pytest-discovery" | "pytest-suite" => 4096,
         "python-generator" => 160 * 1024,
         name if rust_stage(name) => 65536,
+        name if memory_stage(name) => 65536 + 32,
         "node"
         | "node-tests"
         | "python"
@@ -430,6 +459,7 @@ fn docker_deadline(stage: &str) -> Duration {
         name if analyzer(name) || workspace(name) => 60,
         "python-tool-tests" | "pytest-discovery" => 36,
         "pytest-suite" | "python-image-tests" => 126,
+        name if memory_stage(name) => 126,
         "python-helper-tests" => 66,
         _ => 10,
     })
@@ -442,6 +472,10 @@ impl Runner for Docker {
         ensure!(
             !workspace(stage) || self.isolation == Isolation::Docker,
             "workspace requires Docker"
+        );
+        ensure!(
+            !memory_stage(stage) || self.isolation == Isolation::Docker,
+            "memory comparisons require Docker"
         );
         ensure!(
             !matches!(
@@ -488,6 +522,7 @@ impl Runner for MacVm {
         ensure!(
             !analyzer(stage)
                 && !workspace(stage)
+                && !memory_stage(stage)
                 && !matches!(
                     stage,
                     "python-helper-tests"
@@ -546,6 +581,9 @@ mod tests {
             for stage in [
                 "python-helper-tests",
                 "python-image-tests",
+                "python-memory-512",
+                "python-memory-1024",
+                "python-memory-2048",
                 "pytest-discovery",
                 "pytest-suite",
             ] {
@@ -560,6 +598,9 @@ mod tests {
         for stage in [
             "python-helper-tests",
             "python-image-tests",
+            "python-memory-512",
+            "python-memory-1024",
+            "python-memory-2048",
             "pytest-discovery",
             "pytest-suite",
         ] {
@@ -648,6 +689,9 @@ mod tests {
             "python-tests",
             "python-tool-tests",
             "python-image-tests",
+            "python-memory-512",
+            "python-memory-1024",
+            "python-memory-2048",
             "python-helper-tests",
             "pytest-discovery",
             "pytest-suite",
@@ -689,9 +733,9 @@ mod tests {
                     "rust-tests-large" | "rust-tests-lean" | "rust-tests-release"
                 ) {
                     "--memory=6g"
-                } else if stage == "rust-tests" {
+                } else if matches!(stage, "rust-tests" | "python-memory-2048") {
                     "--memory=2g"
-                } else if stage == "render-browser" {
+                } else if matches!(stage, "render-browser" | "python-memory-1024") {
                     "--memory=1g"
                 } else {
                     "--memory=512m"
@@ -741,6 +785,27 @@ mod tests {
                 assert_eq!(script.matches("def load_project(target):").count(), 1);
                 assert!(!script.contains("# insert trusted imports.py"));
                 assert!(args.windows(3).any(|a| a == ["-I", "-B", "-c"]));
+            }
+            if memory_stage(stage) {
+                let (limit, swap) = if stage == "python-memory-512" {
+                    ("512", "--memory-swap=512m")
+                } else if stage == "python-memory-1024" {
+                    ("1024", "--memory-swap=1g")
+                } else {
+                    ("2048", "--memory-swap=2g")
+                };
+                assert!(args.contains(&"--entrypoint=python3") && args.contains(&swap));
+                let program = python_guest(include_str!("guest/suite.py"));
+                assert!(args.ends_with(&[
+                    "-I",
+                    "-B",
+                    "-c",
+                    include_str!("guest/memory.py"),
+                    limit,
+                    &program
+                ]));
+                assert_eq!(docker_deadline(stage), Duration::from_secs(126));
+                assert_eq!(input("{}", stage).unwrap().1, 65536 + 32);
             }
             if stage == "python-image-tests" {
                 assert!(args.contains(&"--entrypoint=python3"));

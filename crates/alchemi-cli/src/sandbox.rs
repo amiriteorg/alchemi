@@ -246,6 +246,18 @@ impl Runner {
         Ok(bytes)
     }
 
+    pub fn python_memory_suite(&self, data: &str, limit: u32) -> Result<Vec<u8>> {
+        let stage = match limit {
+            512 => "python-memory-512",
+            1024 => "python-memory-1024",
+            2048 => "python-memory-2048",
+            _ => anyhow::bail!("unsupported Python memory limit"),
+        };
+        let (status, bytes) = self.engine.execute(&tempdir()?, data, stage)?;
+        ensure!(status.success(), "Python memory comparison unavailable");
+        Ok(bytes)
+    }
+
     pub fn python_image_suite(&self, data: &str) -> Result<Vec<u8>> {
         let (status, bytes) = self
             .engine

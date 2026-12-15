@@ -79,6 +79,7 @@ check-challenge: build-mcp
 
 .PHONY: check-python
 check-python: build-mcp
+	python3 -IB crates/alchemi-sandbox/tests/memory_guest.py
 	"$(CARGO)" test --locked -p alchemi-cli --test python -- --ignored --test-threads=1
 	"$(CARGO)" test --locked -p alchemi-cli --test run_tests --test test_inputs --test test_input_review --test test_challenge -- --include-ignored --test-threads=1
 	node --test packages/alchemi-mcp/test/python.mjs

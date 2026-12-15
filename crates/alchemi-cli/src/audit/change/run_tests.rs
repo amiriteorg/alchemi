@@ -5,6 +5,7 @@ mod images;
 pub mod impact;
 mod inventory;
 mod manifest;
+mod memory;
 mod originals;
 mod package;
 mod prior;
@@ -98,6 +99,11 @@ pub struct Args {
     /// Compare the same committed tests in a second pinned local Docker image.
     #[arg(long, requires_all = ["head", "diagnose"], conflicts_with_all = ["generated_helpers", "probe_fixture", "prior_input", "replay_from"])]
     compare_image: Option<String>,
+    /// Compare one manifest-selected file at 512 MiB and the selected limit, 120 seconds per guest.
+    #[arg(long, value_name="MIB", value_parser=memory::limit, requires_all = ["head", "diagnose", "input_manifest"], conflicts_with_all = ["compare_image", "extended_image_check", "generated_helpers", "probe_fixture", "prior_input", "replay_from"])]
+    compare_memory: Option<u32>,
+    #[arg(skip)]
+    memory_limit: Option<u32>,
     /// Allow 120 seconds per guest on both images for one manifest-selected test file.
     #[arg(long, requires_all = ["compare_image","input_manifest"])]
     extended_image_check: bool,
@@ -330,8 +336,8 @@ pub fn run(args: Args) -> Result<ExitCode> {
             "package files require Docker, --diagnose and a full commit ID without replay"
         );
     }
-    if let Some(other) = &args.compare_image {
-        return images::compare(&args, &root, &input, manifest.as_ref(), other);
+    if args.compare_image.is_some() || args.compare_memory.is_some() {
+        return images::compare(&args, &root, &input, manifest.as_ref());
     }
     if let Some(pin) = &args.prior_input {
         return prior::compare(
@@ -573,7 +579,9 @@ fn evaluate_staged(
         binding.push_str("\0original-python/v1\0");
         binding.push_str(&originals::binding(&files));
     }
-    if args.extended_image_check {
+    if let Some(limit) = args.memory_limit {
+        binding.push_str(&format!("\0memory-comparison/{limit}/120/v1"));
+    } else if args.extended_image_check {
         binding.push_str("\0image-comparison/120/v1");
     }
     let snapshot_id = inspect::identity(input);
@@ -603,6 +611,7 @@ fn evaluate_staged(
     }
     let mut tests = Vec::new();
     let mut cases = Vec::new();
+    let mut events = [memory::Event::Unavailable; 2];
     #[derive(serde::Serialize)]
     #[serde(rename_all = "camelCase")]
     struct Request<'a> {
@@ -671,19 +680,26 @@ fn evaluate_staged(
                 .lines()
                 .count()
         });
-        let attempt = || {
-            let bytes = if args.extended_image_check {
-                runner.python_image_suite(&data)
-            } else if args.generated_helpers {
-                runner.python_helper_suite(&data)
-            } else if image_tools.is_some() {
-                runner.python_tool_suite(&data)
+        let attempt = |event: &mut memory::Event| {
+            let framed;
+            let bytes = if let Some(limit) = args.memory_limit {
+                framed = runner.python_memory_suite(&data, limit).ok()?;
+                memory::decode(&framed, limit, event)?
             } else {
-                runner.python_suite(&data)
-            }
-            .ok()?;
+                framed = if args.extended_image_check {
+                    runner.python_image_suite(&data)
+                } else if args.generated_helpers {
+                    runner.python_helper_suite(&data)
+                } else if image_tools.is_some() {
+                    runner.python_tool_suite(&data)
+                } else {
+                    runner.python_suite(&data)
+                }
+                .ok()?;
+                &framed
+            };
             observed(
-                &bytes,
+                bytes,
                 &selection,
                 framework,
                 args.diagnose,
@@ -692,8 +708,8 @@ fn evaluate_staged(
                 probing || args.compare_cases,
             )
         };
-        let mut first = attempt();
-        let second = attempt();
+        let mut first = attempt(&mut events[0]);
+        let second = attempt(&mut events[1]);
         let diagnostics = args.diagnose.then(|| {
             diagnostics::explain(
                 first.as_ref(),
@@ -727,6 +743,7 @@ fn evaluate_staged(
         Status::combine(tests.iter().map(|t| t.status))
     };
     Ok(probe::Evaluation {
+        events,
         cases,
         report: SelectedRuns {
             fixture_probe: None,
