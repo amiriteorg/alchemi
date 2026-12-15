@@ -1,4 +1,5 @@
 //! Syntax-only Python review, mutation selection and numeric boundary edits.
+pub(crate) mod appends;
 pub mod embedded;
 mod file_loads;
 pub mod inspections;

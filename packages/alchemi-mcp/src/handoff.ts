@@ -100,8 +100,9 @@ export function selectionDrift(h:Handoff,review:z.infer<typeof inputReview>) {
   return delta;
 }
 
-const category=z.enum(["boundary","equality","logic","arithmetic"]);
+const category=z.enum(["boundary","equality","logic","arithmetic","firstOnly"]);
 const suggestions={
+  firstOnly:"Assert the complete collection with multiple distinct items, including the last item.",
   boundary:"Test the exact boundary and inputs on both sides.",
   equality:"Assert both matching and non-matching inputs.",
   logic:"Exercise each condition independently and in combination.",
@@ -143,6 +144,7 @@ export function readChallenge(root:string,h:Handoff,inbox:z.infer<typeof inboxRe
       r.specSha256!==contract.contractSha256 || r.image!==approved.image || r.headCommit!==entry.head ||
       r.selectionId!==approved.selectionId || r.snapshotId!==approved.snapshotId ||
       baseline.collected!==selected.results.collected || baseline.testFiles!==approved.tests.length ||
+      (trials.some(t=>t.kind==="firstOnly") && (pin.limit!==1 || summary.available!==1)) ||
       summary.sampled!==trials.length || summary.sampled!==Math.min(pin.limit,summary.available) ||
       new Set(trials.map(t=>t.id)).size!==trials.length ||
       summary.gaps!==trials.filter(t=>t.status==="gap").length ||

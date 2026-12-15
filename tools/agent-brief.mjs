@@ -10,6 +10,7 @@ const advice = new Map([
   ["testing.zero-fallback",["Require both readings to succeed before computing the decrease. Propagate missing values instead of using zero.","Make the second read fail and check that the test rejects it. Keep a passing example and an insufficient decrease."]],
   ["testing.unchecked-snapshot",["Validate both snapshots against the expected document format before accepting equality.","Reject two missing, empty or identically malformed snapshots. Keep valid unchanged and updated examples passing."]],
   ["testing.skipped",["Find why this test is skipped and restore its prerequisites.","Run the test twice and check the executed test count."]],
+  ["quality.partial-collection",["Check whether a failed item may be omitted. Preserve valid items and report any loss.","Fail one item among several and assert the complete output or an explicit diagnostic."]],
   ["quality.empty-catch",["Check what a caller sees on failure. Handle expected errors explicitly and propagate unexpected ones.","Test a failing operation and confirm the caller receives the expected outcome."]],
   ["quality.stub",["Check for an intentional abstract method. Implement missing behavior in the concrete class.","Exercise a concrete implementation through its public interface."]],
   ["change.removed-test",["Locate equivalent coverage or restore the removed test.","Reproduce the original failure with the replacement test."]],

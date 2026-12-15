@@ -1247,6 +1247,12 @@ plan and review the new plan digest.
 ```
 
 The example targets the [shipping boundary](#would-these-tests-catch-a-wrong-answer).
+To test whether a suite would catch a partial list, use
+`"challenge": {"at":"items.py:4","limit":1,"firstAppendOnly":true}`.
+This mode requires one location and a limit of one. Use the same
+[collection check](#would-these-tests-catch-a-partial-list) when proving a test.
+For ordinary operator changes, follow the sampling options below.
+
 Omit `at` to sample across implementation modules named in the Python
 contract. Choose a limit of 1–6. The operator must supply a passing
 diagnostic report at the same commit. A branch update requires a new
@@ -3560,6 +3566,33 @@ Exit 2 takes precedence for invalid input, a failed baseline or any
 unverified trial. Otherwise, exit 1 means at least one gap and exit 0
 means every sampled change was detected. Results apply only to the sample
 and selected files. See [selected challenges](docs/decisions/0133-selected-challenges.md).
+
+### Would these tests catch a partial list?
+
+Suppose a test only checks `assert collect([1, 2])`. It passes even if
+the function drops the second item. Put an independent example in the
+operator contract for `collect([1, 2])` with expected output `[1, 2]`.
+
+```python
+def collect(rows):
+    out = []
+    for row in rows:
+        out.append(row)
+    return out
+```
+
+For this example in `items.py`, use the pinned command above with
+`--first-append-only --at items.py:4 --limit 1` in place of the shipping
+selector. Alchemi evaluates the argument on every visit and skips this
+append while the list is nonempty. A `firstOnly` gap means the selected
+tests missed a repeated wrong answer. Keep these flags for
+`test-strengthen` and any adoption check. A one-item example alone
+cannot expose this truncation.
+
+Static review also flags a loop append guarded by a broad, pass-only
+exception handler as `quality.partial-collection`. Check whether the
+caller needs all items or a diagnostic. The warning alone cannot establish
+a lost item. See [eligibility and limits](docs/decisions/0188-partial-collections.md).
 
 ### Prove a regression test for a missed example
 

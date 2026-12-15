@@ -3,12 +3,12 @@ use super::{Config, WebSyntax};
 use anyhow::Result;
 use std::ops::Range;
 
-pub struct Mutation {
+pub struct Mutation<R = &'static str> {
     pub span: Range<usize>,
     pub line: usize,
     pub column: usize,
     pub kind: &'static str,
-    pub replacement: &'static str,
+    pub replacement: R,
     pub guidance: &'static str,
 }
 
@@ -39,6 +39,17 @@ fn operator(token: &str) -> Option<(&'static str, &'static str, &'static str)> {
 }
 
 impl Mutation {
+    pub fn into_owned(self) -> Mutation<String> {
+        Mutation {
+            span: self.span,
+            line: self.line,
+            column: self.column,
+            kind: self.kind,
+            replacement: self.replacement.to_owned(),
+            guidance: self.guidance,
+        }
+    }
+
     pub(super) fn at(node: tree_sitter::Node, source: &str) -> Option<Self> {
         let (kind, replacement, guidance) = operator(&source[node.byte_range()])?;
         let pos = node.start_position();

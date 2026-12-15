@@ -40,6 +40,9 @@ pub struct Args {
     /// Restrict sampling to a one-based line in a contract module.
     #[arg(long,value_name="FILE:LINE",value_parser=trial::target)]
     at: Option<trial::Target>,
+    /// At the selected loop append, skip adding to a nonempty Python list.
+    #[arg(long, requires = "at")]
+    first_append_only: bool,
     /// Maximum number of independent mutations to try.
     #[arg(long,default_value_t=2,value_parser=clap::value_parser!(u8).range(1..=6))]
     limit: u8,
@@ -240,13 +243,31 @@ fn run_sample(args: Args, request: Option<regression::Request>) -> Result<ExitCo
     )?
     .spec;
     let scope = modules(&contract, &input, manifest)?;
-    let (available, sites) = challenge::sample(
-        &input,
-        Some(&scope),
-        Runtime::Python,
-        args.at.as_ref(),
-        args.limit.into(),
-    )?;
+    let (available, sites) = if args.first_append_only {
+        let target = args.at.as_ref().context("missing append location")?;
+        ensure!(
+            scope.contains(&target.file),
+            "select an approved contract module"
+        );
+        let site = alchemi_adapters::python::PythonSyntax::default()
+            .first_append_only(&input[&target.file], target.line)?;
+        (1, vec![(target.file.clone(), site)])
+    } else {
+        let (available, sites) = challenge::sample(
+            &input,
+            Some(&scope),
+            Runtime::Python,
+            args.at.as_ref(),
+            args.limit.into(),
+        )?;
+        (
+            available,
+            sites
+                .into_iter()
+                .map(|(f, m)| (f, m.into_owned()))
+                .collect(),
+        )
+    };
     ensure!(
         !sites.is_empty(),
         "no eligible mutation in contract modules"
@@ -255,11 +276,15 @@ fn run_sample(args: Args, request: Option<regression::Request>) -> Result<ExitCo
         .into_iter()
         .filter_map(|(file, site)| {
             let id = fingerprint([
-                "mutation/v1",
+                if args.first_append_only {
+                    "mutation/first-append/v1"
+                } else {
+                    "mutation/v1"
+                },
                 &file,
                 &input[&file],
                 &site.span.start.to_string(),
-                site.replacement,
+                &site.replacement,
             ]);
             request
                 .as_ref()
@@ -311,7 +336,7 @@ fn run_sample(args: Args, request: Option<regression::Request>) -> Result<ExitCo
         changed
             .get_mut(&file)
             .context("missing mutation target")?
-            .replace_range(site.span, site.replacement);
+            .replace_range(site.span, &site.replacement);
         let wrong = witnesses(&contract, &changed, manifest, &runner)?;
         let (status, attempts) = match &wrong {
             Some(w) if !w.is_empty() => (classify(&baseline, &run_tests(&changed)?), 2),

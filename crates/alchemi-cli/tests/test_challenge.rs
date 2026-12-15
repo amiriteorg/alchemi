@@ -1103,3 +1103,136 @@ def test_shared_skip(private_case, private_fixture): pass
         }
     }
 }
+
+#[test]
+fn first_append_requires_an_explicit_line() {
+    let output = cli(Path::new("."))
+        .args([
+            "--first-append-only",
+            "--head",
+            "HEAD",
+            "--report",
+            "r",
+            "--spec",
+            "s",
+            "--spec-sha256",
+            "s",
+            "--report-sha256",
+            "r",
+            "--sandbox-image",
+            "i",
+            "--docker-socket",
+            "socket",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("--at <FILE:LINE>"));
+    assert!(output.stdout.is_empty());
+}
+
+#[test]
+#[ignore = "uses an approved local Python image and Docker socket"]
+fn truncated_collections_require_a_repeated_wrong_answer() {
+    let image = std::env::var("ALCHEMI_PYTHON_IMAGE").unwrap();
+    let socket = std::env::var("ALCHEMI_DOCKER_SOCKET").unwrap();
+    let private = tempfile::tempdir().unwrap();
+    let report = private.path().join("approval.json");
+    let spec = private.path().join("contract.json");
+    let mut previous = None;
+    for (assertion, status, code) in [
+        ("self.assertTrue(free([1,2]))", "gap", 1),
+        ("self.assertEqual(free([1,2]),[1,2])", "detected", 0),
+    ] {
+        let (repo, _) = fixture(&format!("    def test_free(self): {assertion}"));
+        let root = repo.path();
+        fs::write(root.join("price.py"),"def free(rows):\n    out = []\n    for row in rows:\n        out.append(row)\n    return out\n").unwrap();
+        git(root, &["add", "price.py"]);
+        let head = commit(root);
+        let plan = Command::new(env!("CARGO_BIN_EXE_alchemi"))
+            .arg("test-plan")
+            .arg(root)
+            .args(["--head", &head, "--focus", "test_price.py"])
+            .output()
+            .unwrap();
+        let plan: Value = serde_json::from_slice(&plan.stdout).unwrap();
+        let run = Command::new(env!("CARGO_BIN_EXE_alchemi"))
+            .arg("run-tests")
+            .arg(root)
+            .args([
+                "--head",
+                &head,
+                "--snapshot-id",
+                plan["snapshotId"].as_str().unwrap(),
+                "--framework",
+                "unittest",
+                "--test",
+                "test_price.py",
+                "--diagnose",
+                "--sandbox-image",
+                &image,
+                "--docker-socket",
+                &socket,
+            ])
+            .output()
+            .unwrap();
+        assert!(run.status.success(), "{run:?}");
+        let bytes = String::from_utf8(run.stdout).unwrap();
+        fs::write(&report, &bytes).unwrap();
+        fs::write(root.join("price.py"), "raise Exception('dirty')").unwrap();
+        let challenge = |values: Value, flags: &[&str]| {
+            let contract=json!({"version":1,"runtime":"python","requirements":[{
+                "id":"ALL","title":"Private collection","cases":[{"module":"price.py","export":"free",
+                "args":[values],"expect":values}]}]}).to_string();
+            fs::write(&spec, &contract).unwrap();
+            cli(root)
+                .args(["--head", &head, "--report"])
+                .arg(&report)
+                .args(["--report-sha256", &digest(&bytes), "--spec"])
+                .arg(&spec)
+                .args([
+                    "--spec-sha256",
+                    &digest(&contract),
+                    "--sandbox-image",
+                    &image,
+                    "--docker-socket",
+                    &socket,
+                ])
+                .args(flags)
+                .output()
+                .unwrap()
+        };
+        let flags = ["--at", "price.py:4", "--first-append-only"];
+        if status == "gap" {
+            for bad in [
+                &flags[..2],
+                &["--at", "price.py:3", "--first-append-only"],
+                &["--at", "test_price.py:4", "--first-append-only"],
+            ] {
+                let out = challenge(json!([1, 2]), bad);
+                assert!(
+                    out.stdout.is_empty() && out.status.code() == Some(2),
+                    "{out:?}"
+                );
+            }
+            let out = challenge(json!([1]), &flags);
+            assert_eq!(out.status.code(), Some(2), "{out:?}");
+            let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+            assert_eq!(doc["trials"][0]["status"], "unverified");
+            assert_eq!(doc["trials"][0]["testAttemptsPerFile"], 0);
+        }
+        let out = challenge(json!([1, 2]), &flags);
+        assert_eq!(out.status.code(), Some(code), "{out:?}");
+        let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+        let trial = &doc["trials"][0];
+        assert_eq!(doc["summary"]["available"], 1);
+        assert_eq!(trial["kind"], "firstOnly");
+        assert_eq!(trial["status"], status);
+        assert_eq!(trial["testAttemptsPerFile"], 2);
+        assert_eq!(trial["witnesses"], json!([{"requirement":1,"case":1}]));
+        if let Some(id) = previous.replace(trial["id"].clone()) {
+            assert_eq!(trial["id"], id);
+        }
+        assert!(!doc.to_string().contains("Private collection"));
+    }
+}

@@ -2,6 +2,10 @@
 
 ## 0.1.0 (unreleased)
 
+- Flag silent omissions in Python loops and challenge a selected list append
+  with `test-challenge --first-append-only --at FILE:LINE`. Prove a regression
+  test for a missed result and share the evidence with a coding agent.
+
 - Give a coding agent the full static PR review with
   `--autopilot --pr NUMBER --pr-review`. Page through new findings, affected tests and
   growth at the reviewed commits without giving the agent forge access.
