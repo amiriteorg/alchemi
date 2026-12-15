@@ -1028,18 +1028,22 @@ def print_challenge(challenge):
 
 def isolation_results(options, name, pin, digest, base):
     raw = read_export(options.directory / "isolation" / (name + ".json"), 65536)
-    if (set(pin) != {"status", "factors", "receiptSha256"} or base["behavior"] != "passed"
+    has_source = "sourceCommit" in pin
+    if (set(pin) != ({"status", "factors", "receiptSha256"} | ({"sourceCommit"} if has_source else set()))
+            or base["behavior"] != "passed"
             or sha256(raw).hexdigest() != pin["receiptSha256"]):
         raise ValueError("Unexpected comparison")
     r = json.loads(raw, object_pairs_hook=unique_fields)
-    allowed = {"image", "generatedHelpers", "packageFiles", "fixture1", "fixture2", "fixture3", "fixture4"}
+    allowed = {"image", "generatedHelpers", "packageFiles", "fixture1", "fixture2", "fixture3", "fixture4", "priorFixture", "priorShell"}
     factors = pin["factors"]
     if (set(r) != {"version", "integrationSha256", "referenceId", "trials"}
             or type(r["version"]) is not int or r["version"] != 1 or r["integrationSha256"] != digest
-            or not isinstance(r["trials"], list) or not 1 <= len(r["trials"]) <= 7
+            or not isinstance(r["trials"], list) or not 1 <= len(r["trials"]) <= 8
             or factors != [t["factor"] for t in r["trials"]]
             or len(set(factors)) != len(factors) or set(factors) - allowed):
         raise ValueError("Invalid comparison scope")
+    if sum(k.startswith("prior") for k in factors) != int(has_source):
+        raise ValueError("Invalid input source")
     control, = [f for f in base["files"] if f["selectionId"] == r["referenceId"]]
     plans = {base["planSha256"]}
     selections = {f["selectionId"] for f in base["files"]}
@@ -1054,7 +1058,14 @@ def isolation_results(options, name, pin, digest, base):
                 raise ValueError("Invalid fixture position")
         helpers = k == "generatedHelpers"
         packages = k == "packageFiles"
-        if (set(t) != {"factor", "image", "generatedHelpers", "packageFileCount", "planSha256", "result"}
+        keys = {"factor", "image", "generatedHelpers", "packageFileCount", "planSha256", "result"}
+        if k.startswith("prior"):
+            keys.add("sourceCommit")
+            source = t["sourceCommit"]
+            if (source != pin["sourceCommit"] or source == base["head"]
+                    or not re.fullmatch(r"(?!0{40})[a-f0-9]{40}", source)):
+                raise ValueError("Mismatched prior input")
+        if (set(t) != keys
                 or t["planSha256"] in plans or not re.fullmatch(r"[a-f0-9]{64}", t["planSha256"])
                 or not re.fullmatch(r"sha256:[a-f0-9]{64}", t["image"])
                 or (k == "image") != (t["image"] != base["image"])
@@ -1080,6 +1091,8 @@ def isolation_results(options, name, pin, digest, base):
         selections.add(f["selectionId"])
         reports.add(f["reportSha256"])
         trial = dict(factor=k, failed=a["failed"], skipped=a["skipped"])
+        if k.startswith("prior"):
+            trial["sourceCommit"] = t["sourceCommit"]
         if options.file_review:
             trial["lines"] = d["lines"]
         trials.append(trial)
@@ -1265,6 +1278,12 @@ def queue_action(row):
     if row.get("challenge", {}).get("gaps"):
         return 2, "test-gap", "Add assertions for the missed examples and repeat the same mutations with a fresh test report."
     comparison = row.get("integration", {}).get("isolation", {})
+    for trial in comparison.get("trials", []):
+        if "sourceCommit" in trial and (trial["failed"] or trial["skipped"]):
+            role = "shell helper" if trial["factor"] == "priorShell" else "fixture"
+            return 2, "integration-sensitivity", (
+                f"The current test passed. Using the {role} from {trial['sourceCommit'][:12]} produced "
+                f"{trial['failed']} failures and {trial['skipped']} skips. Review both inputs before changing pins.")
     if any(t["failed"] or t["skipped"] for t in comparison.get("trials", [])):
         return 2, "integration-sensitivity", "Compare each setting with the passing integration before changing assertions."
     if row["warnings"]:
@@ -1504,7 +1523,8 @@ def print_queue(a, rows, now):
                 if "isolation" in suite:
                     print("    One setting changed per trial against the passing integration")
                     for t in suite["isolation"]["trials"]:
-                        print(f"      {t['factor']} · {t['failed']} failed · {t['skipped']} skipped")
+                        source = " at " + t["sourceCommit"][:12] if "sourceCommit" in t else ""
+                        print(f"      {t['factor']}{source} · {t['failed']} failed · {t['skipped']} skipped")
                     for factor in suite["isolation"]["unavailable"]:
                         print(f"      {factor} · unavailable")
             if "challenge" in row:

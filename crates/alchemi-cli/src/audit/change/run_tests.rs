@@ -6,6 +6,7 @@ mod inventory;
 mod manifest;
 mod originals;
 mod package;
+mod prior;
 mod probe;
 pub mod review;
 use super::super::{execute, suite};
@@ -64,6 +65,12 @@ pub struct Args {
     /// Compare the manifest against an additional pinned data file (PATH=SHA256). Repeat up to 32 times.
     #[arg(long, requires_all = ["input_manifest","head","diagnose"], conflicts_with = "replay_from")]
     probe_fixture: Vec<String>,
+    /// Compare one existing shell or fixture pin with a reviewed version from another commit.
+    #[arg(long, value_name="PATH=SHA256", requires_all=["input_from","input_manifest","failure_lines"], conflicts_with_all=["replay_from","probe_fixture"])]
+    prior_input: Option<String>,
+    /// Full commit ID supplying exactly one prior input. Python and all other inputs stay at head.
+    #[arg(long, requires = "prior_input")]
+    input_from: Option<String>,
     /// Report repeated failure categories with local guidance, without raw test output.
     #[arg(long)]
     diagnose: bool,
@@ -314,6 +321,15 @@ pub fn run(args: Args) -> Result<ExitCode> {
                 && args.head == head_commit
                 && args.replay_from.is_none(),
             "package files require Docker, --diagnose and a full commit ID without replay"
+        );
+    }
+    if let Some(pin) = &args.prior_input {
+        return prior::compare(
+            &args,
+            &root,
+            &input,
+            manifest.as_ref().context("missing manifest")?,
+            pin,
         );
     }
     let original = args

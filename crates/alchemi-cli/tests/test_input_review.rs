@@ -536,3 +536,194 @@ fn package_changes_require_a_new_review_and_keep_paths_private() {
         assert!(!details.to_string().contains("PRIVATE_PACKAGE"));
     }
 }
+
+fn prior(
+    root: &Path,
+    report: &Value,
+    head: &str,
+    source: &str,
+    name: &str,
+    text: &str,
+    pins: &Value,
+) -> std::process::Output {
+    use std::{io::Write, process::Stdio};
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_alchemi"));
+    let mut child = cmd
+        .arg("run-tests")
+        .arg(root)
+        .args([
+            "--head",
+            head,
+            "--snapshot-id",
+            report["snapshotId"].as_str().unwrap(),
+            "--test",
+            "test_example.py",
+            "--framework",
+            "unittest",
+            "--input-manifest",
+            "--diagnose",
+            "--failure-lines",
+            "--prior-input",
+            &format!("{name}={}", digest(text)),
+            "--input-from",
+            source,
+            "--sandbox-image",
+            report["image"].as_str().unwrap(),
+            "--docker-socket",
+            &std::env::var("ALCHEMI_DOCKER_SOCKET").unwrap_or_else(|_| "/absent".into()),
+        ])
+        .stdin(Stdio::piped())
+        .stderr(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(pins.to_string().as_bytes())
+        .unwrap();
+    child.wait_with_output().unwrap()
+}
+
+#[test]
+fn prior_input_requires_a_distinct_pinned_blob_in_the_same_role() {
+    let (repo, report) = setup();
+    let root = repo.path();
+    let base = report["headCommit"].as_str().unwrap();
+    fs::write(root.join("helper.sh"), "replacement").unwrap();
+    git(root, &["add", "helper.sh"]);
+    let head = commit(root);
+    let mut manifest = json!({"version":1,"pythonPaths":["test_example.py"],"fixtures":{"other.json":digest("{}")},
+        "shellSources":{"helper.sh":digest("replacement")},"imageTools":report["imageTools"]});
+    let bad = |source: &str, name: &str, text: &str, pins: &Value, expected: &str| {
+        let out = prior(root, &report, &head, source, name, text, pins);
+        assert_eq!(out.status.code(), Some(2));
+        assert!(out.stdout.is_empty());
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains(expected), "{err}");
+    };
+    bad(
+        &head,
+        "helper.sh",
+        "echo original",
+        &manifest,
+        "different commit",
+    );
+    bad(
+        "HEAD",
+        "helper.sh",
+        "echo original",
+        &manifest,
+        "full local commit",
+    );
+    bad(base, "helper.sh", "replacement", &manifest, "unchanged");
+    bad(
+        base,
+        "helper.sh",
+        "unreviewed",
+        &manifest,
+        "digest mismatch",
+    );
+    for name in ["test_example.py", "build.sh", "../private", "missing.txt"] {
+        bad(base, name, "echo original", &manifest, "fixture or shell");
+    }
+    manifest["fixtures"]["other.json"] = json!(digest("stale"));
+    bad(
+        base,
+        "helper.sh",
+        "echo original",
+        &manifest,
+        "digest mismatch",
+    );
+}
+
+#[test]
+#[ignore = "uses the approved local Docker image and socket"]
+fn prior_input_keeps_all_other_files_at_head_and_requires_matching_cases() {
+    let (repo, mut report) = setup();
+    let root = repo.path();
+    let source = report["headCommit"].as_str().unwrap().to_owned();
+    report["image"] = json!(std::env::var("ALCHEMI_PYTHON_IMAGE").unwrap());
+    // Neither the selected tests nor the current sibling fixture existed at source.
+    let script = r#"from pathlib import Path
+import unittest
+current=Path("helper.sh").read_text()=="replacement"
+class Check(unittest.TestCase):
+    def test_sibling(self): self.assertEqual(Path("new.txt").read_text(),"current")
+    def test_value(self): self.assertTrue(current)
+"#;
+    fs::write(root.join("helper.sh"), "replacement").unwrap();
+    fs::write(root.join("new.txt"), "current").unwrap();
+    let pins = json!({"version":1,"pythonPaths":["test_example.py"],"fixtures":{"new.txt":digest("current")},
+        "shellSources":{"helper.sh":digest("replacement")}});
+    let run = |text: &str| {
+        fs::write(root.join("test_example.py"), text).unwrap();
+        git(root, &["add", "."]);
+        let head = commit(root);
+        fs::write(root.join("helper.sh"), "DIRTY_PRIVATE").unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_alchemi"))
+            .arg("test-plan")
+            .arg(root)
+            .args(["--head", &head, "--focus", "test_example.py"])
+            .output()
+            .unwrap();
+        let mut plan: Value = serde_json::from_slice(&out.stdout).unwrap();
+        plan["image"] = report["image"].clone();
+        let out = prior(
+            root,
+            &plan,
+            &head,
+            &source,
+            "helper.sh",
+            "echo original",
+            &pins,
+        );
+        fs::write(root.join("helper.sh"), "replacement").unwrap();
+        out
+    };
+    let out = run(script);
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let raw = String::from_utf8(out.stdout).unwrap();
+    for secret in [
+        "helper.sh",
+        "new.txt",
+        "DIRTY_PRIVATE",
+        "echo original",
+        &digest("replacement"),
+        "missingInputs",
+    ] {
+        assert!(!raw.contains(secret));
+    }
+    let control: Value = serde_json::from_str(&raw).unwrap();
+    assert_eq!(control["kind"], "inputControl");
+    assert_eq!(control["inputRole"], "shell");
+    assert_eq!(control["behavior"], "unverified");
+    assert_eq!(control["verifiedPatch"], false);
+    assert_eq!(control["sourceCommit"], source);
+    let result = &control["result"];
+    assert_eq!(result["first"], result["second"]);
+    assert_eq!(result["first"]["collected"], 2);
+    assert_eq!(result["first"]["failed"], 1);
+    assert_eq!(result["diagnostics"]["failures"]["assertion"], 1);
+    for (extra, msg) in [
+        (
+            "    if not current:\n        def test_more(self): pass\n",
+            "collection",
+        ),
+        (
+            "    def test_bad(self): self.fail()\n",
+            "current test must pass",
+        ),
+    ] {
+        let rejected = run(&format!("{script}{extra}"));
+        assert_eq!(rejected.status.code(), Some(2));
+        assert!(rejected.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&rejected.stderr).contains(msg));
+    }
+}

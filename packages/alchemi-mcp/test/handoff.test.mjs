@@ -385,6 +385,41 @@ test("one-setting comparisons require repeated results tied to the same passing 
     assert.equal(rejected.integration.isolation,undefined);
     assert(rejected.warnings.includes("isolation-unavailable"));
   }
+  const sourceCommit="c".repeat(40);
+  const prior={...trial,factor:"priorShell",generatedHelpers:true,sourceCommit};
+  const {validatePrior}=await import("../dist/isolation.js");
+  const {reportSha256,...result}=trial.result;
+  const sampleRun={code:2,report:{version:1,kind:"inputControl",headCommit:head,sourceCommit,
+    referenceId:selectionId,snapshotId,inputRole:"shell",behavior:"unverified",verifiedPatch:false,result}};
+  const validate=run=>validatePrior(run,r.files[0],head,snapshotId,sourceCommit,true);
+  assert.deepEqual(validate(sampleRun),result);
+  for(const edit of [x=>x.report.referenceId=sha("wrong"),x=>x.report.headCommit=sourceCommit,x=>x.code=0,
+    x=>x.report.sourceCommit=head,x=>x.report.snapshotId=sha("bad"),x=>x.report.inputRole="fixture",
+    x=>x.report.verifiedPatch=true,x=>x.report.result.second.failed++,x=>x.report.result.selectionId=selectionId,
+    x=>x.report.result.diagnostics.next=[],x=>x.report.result.test="other.py",
+    x=>{for(const t of ["first","second"])x.report.result[t].suiteId=sha("different");}]) {
+    const bad=structuredClone(sampleRun);
+    edit(bad);
+    assert.throws(()=>validate(bad));
+  }
+  const publishPrior=(t,source=sourceCommit)=>{
+    f.entry.isolation={status:"observed",factors:[t.factor],sourceCommit:source,
+      receiptSha256:f.save("isolation/shop.json",{...evidence,trials:[t]})};
+    f.publish();
+  };
+  publishPrior(prior);
+  assert.equal((await read()).integration.isolation.trials[0].sourceCommit,sourceCommit);
+  const advice=(await next()).actions.find(x=>x.reason==="integration-sensitivity");
+  assert.match(advice.suggestion,/shell helper from c{12} produced 1 failure and 1 skip/);
+  for(const [t,pin] of [[prior,"d".repeat(40)],[{...prior,sourceCommit:head},head],
+    [{...prior,sourceCommit:undefined},sourceCommit],[{...prior,generatedHelpers:false},sourceCommit],
+    [{...prior,factor:"fixture1"},sourceCommit],[{...prior,path:"private.sh"},sourceCommit]]) {
+    publishPrior(t,pin);
+    const rejected=await read();
+    assert.equal(rejected.integration.passed,3);
+    assert(rejected.warnings.includes("isolation-unavailable"));
+    assert(!rejected.integration.isolation);
+  }
   publish({...evidence,trials:[{...trial,result:null}]},"unverified");
   const incomplete=await read();
   assert.equal(incomplete.integration.passed,3);
