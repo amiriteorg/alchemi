@@ -10,6 +10,10 @@ MIT OR Apache-2.0. Reviewers, work tracker, supported platform matrix and privac
 ## Repository map and invariants
 
 - `crates/alchemi-core` owns the report types, fingerprinting and configuration.
+- [ADR 0179](docs/decisions/0179-agent-report-setup.md) covers report
+  pins in agent setup. Run the 0144, 0169 and 0178 suites. Probe both
+  report tools when configured. Bind hourly reads to the live review
+  and preserve scheduled approvals and independent results.
 - [ADR 0178](docs/decisions/0178-python-comparison-evidence.md) covers
   read-only Python comparisons in MCP. Run the 0141 suites and the
   Python comparison MCP tests. Preserve both verdicts, replan each

@@ -2,6 +2,10 @@
 
 ## 0.1.0 (unreleased)
 
+- Attach reviewed test results and Python comparisons to local, hourly
+  and scheduled agent configurations with `tools/alchemi-agent`.
+  Setup verifies the reports before writing JSON or Codex settings.
+
 - Give agents pinned Python image and memory comparisons with
   `--python-comparison`. Inspect repeated outcomes in MCP and get one
   investigation per file without granting execution access.

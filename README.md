@@ -5893,6 +5893,39 @@ command from the project's Git root using the absolute path to the
 trusted tool. On systems without a POSIX shell, use
 `node /opt/alchemi/packages/alchemi-mcp/dist/setup.js`.
 
+#### Attach test results during setup
+
+Give the agent reviewed [test reports](#give-an-agent-several-test-reports-without-execution-access)
+and [Python comparisons](#give-an-agent-python-image-and-memory-comparisons)
+with one command. Keep the original compact JSON outside the checkout.
+Use SHA-256 digests recorded independently when you reviewed the reports.
+
+```sh
+./tools/alchemi-agent --root /work/shop --autopilot \
+  --test-evidence "$tests_sha=/private/reports/tests.json" \
+  --python-comparison "$images_sha=/private/reports/images.json" \
+  --python-comparison "$memory_sha=/private/reports/memory.json" \
+  --format codex --output "$HOME/shop-review.toml"
+```
+
+Use either flag up to 16 times. Setup checks the reports through the
+running MCP server before creating settings. All reports must describe
+the same commit and snapshot. With `--autopilot` or `--handoff`, they
+must match the reviewed commit. Leave out `--autopilot` for historical
+reports alone. Omit `--format codex` for JSON.
+
+Ask the agent to read `alchemi_next` and `alchemi_inbox` for the
+reviewed commit. For historical reads use `alchemi_test_evidence` or
+`alchemi_python_comparisons` with `{}` and check `headCommit`. The two
+sources may overlap. Keep their counts separate.
+
+An hourly review can advance while pins stay fixed. The inbox then
+withholds the old results and warns. Direct report reads on that hourly
+connection also require a matching review. Repeat setup with new pins
+or omit them to keep the static review alone. These options never grant
+execution or replace the approvals required by a scheduled test handoff.
+See [ADR 0179](docs/decisions/0179-agent-report-setup.md).
+
 #### Connect an agent to hourly scans
 
 After [installing Autopilot](#install-autopilot), use the same local
