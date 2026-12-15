@@ -69,6 +69,7 @@ fn accepted_sites_compile_to_a_standalone_layer_one_rule() {
     run(root, &args, 2);
     assert_eq!(run(root, &["rules", "test"], 0)["testsPassed"], 2);
     fs::remove_file(root.join("inventory.ts")).unwrap();
+    fs::write(root.join("baseline.test.js"), "const baseline = 1;").unwrap();
     git(root, &["init", "-q"]);
     git(root, &["add", "."]);
     git(
@@ -131,6 +132,20 @@ fn accepted_sites_compile_to_a_standalone_layer_one_rule() {
             .filter(|f| f["rule"] == rule["id"] && f["file"] == "repeat.ts" && f["line"] == 3)
             .count(),
         1
+    );
+    let head = Command::new("git")
+        .current_dir(root)
+        .args(["rev-parse", "HEAD"])
+        .output()
+        .unwrap();
+    let head = String::from_utf8(head.stdout).unwrap();
+    let replay = run(root, &["inventory", "--head", head.trim(), "--working"], 1);
+    assert!(
+        replay["working"]["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["rule"] == rule["id"] && f["file"] == "repeat.ts" && f["line"] == 3)
     );
     git(root, &["add", "-A"]);
     git(

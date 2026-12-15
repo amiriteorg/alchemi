@@ -1793,7 +1793,39 @@ fn inventory_replays_only_the_exact_static_nightly_commit() {
     ] {
         run(args, 2);
     }
+    let working = ["--head", &head, "--working"];
+    let result = run(&working, 1);
+    assert_eq!(result["findings"], inventory["findings"]);
+    assert_eq!(result["snapshotId"], inventory["snapshotId"]);
+    assert_ne!(result["working"]["snapshotId"], inventory["snapshotId"]);
+    assert_eq!(result["working"]["behavior"], "unverified");
+    assert_eq!(result["working"]["findings"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        result["working"]["findings"][1]["rule"],
+        "testing.no-import"
+    );
+    fs::write(root.join("other.test.js"), "import './src/app.js';").unwrap();
+    fs::remove_file(root.join("test.js")).unwrap();
+    let result = run(&working, 0);
+    assert_eq!(
+        result["working"]["removedFiles"],
+        serde_json::json!(["test.js"])
+    );
+    assert_eq!(result["working"]["findings"], serde_json::json!([]));
+    assert_eq!(result["verdict"], "blocked");
+    fs::write(root.join("new.js"), "try { PRIVATE_NEW() } catch {}").unwrap();
+    let added = run(&["--head", &clean, "--working"], 1);
+    assert_eq!(added["working"]["findings"][0]["file"], "new.js");
+    fs::remove_file(root.join("new.js")).unwrap();
+    fs::remove_file(root.join("other.test.js")).unwrap();
+    fs::write(root.join(".gitignore"), "src/app.js\n").unwrap();
+    run(&working, 2);
+    fs::remove_file(root.join(".gitignore")).unwrap();
+    fs::remove_file(root.join("src/app.js")).unwrap();
+    run(&working, 2);
     fs::write(root.join("src/app.js"), "function {").unwrap();
+    run(&working, 2);
+    assert_eq!(run(&["--head", &head], 1), inventory);
     commit(root);
     run(&["--head", &oid(root, "HEAD")], 2);
 }

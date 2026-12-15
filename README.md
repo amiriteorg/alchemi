@@ -110,7 +110,14 @@ The JSON lists each rule, path, line and priority in scan order, including
 repeated occurrences. It ignores working changes and never runs project
 code. Exit 0 means no findings, 1 means findings and 2 means no usable
 inventory. The limits are 10,000 findings and 2 MiB. Keep paths private.
-Use [agent inventory pages](#look-beyond-the-hourly-brief) for suggestions.
+Add `--working` to include a second inventory under `working`. Both
+use the commit's rules. The exit code then describes current files.
+Each inventory can have 10,000 findings within the same combined 2 MiB
+limit. The working inventory includes eligible untracked files.
+`working.removedFiles` lists missing paths that had findings at the
+commit. Run `alchemi review` separately to check changes such as
+deleted tests. Use [agent inventory pages](#look-beyond-the-hourly-brief)
+for suggestions.
 
 ### Run suggest-only CI
 
@@ -5837,6 +5844,32 @@ without a cursor after rotation. A mismatch with the brief requires a
 fresh review or matching tool versions. Use `alchemi_inbox` separately
 for working changes and the PR comparison. Static findings cannot
 establish runtime behavior. See [ADR 0173](docs/decisions/0173-agent-inventory.md).
+
+#### Recheck a finding after editing
+
+For local edits, allow the agent to read current locations too. This
+can share paths of untracked files with the agent. Keep `--inventory`
+if you only want the reviewed inventory.
+
+```sh
+./tools/alchemi-agent --root /work/shop --autopilot --working-inventory --format codex
+```
+
+Call `alchemi_inventory` again with the same filters and `working` enabled.
+
+```json
+{"working":true,"file":"src/checkout.ts","rule":"quality.empty-catch"}
+```
+
+Read `matched` and the current lines. If three catches fell to one,
+`comparison.reviewedMatched` is 3 and `comparison.fewer` is 2. Increases
+appear in `more`. Missing files contribute to `removedFileFindings`.
+These counts use the filters and group by file, rule and priority.
+The reviewed verdict and blocker count remain in `comparison`.
+Equal counts can hide different issues. Repeat `working` on every
+page and start over after an edit. Check `alchemi_inbox` for new
+regressions and run the relevant tests before claiming a fix.
+See [ADR 0174](docs/decisions/0174-working-inventory.md).
 
 #### Teach the agent which findings to prioritize
 

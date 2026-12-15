@@ -50,7 +50,7 @@ const { values,tokens } = parseArgs({
     "inbox-command": {type:"string"}, "command-id": {type:"string"},
     "command-plan": {type:"string"}, "command-plan-sha256": {type:"string"},
     "inbox-rust": {type:"string"},
-    "inbox-scope": {type:"string"}, feedback:{type:"string"}, inventory:{type:"boolean"},
+    "inbox-scope": {type:"string"}, feedback:{type:"string"}, inventory:{type:"boolean"}, "working-inventory":{type:"boolean"},
     "handoff-id": {type:"string"}, "inbox-handoff": {type:"string"}, "inbox-selected": { type:"string" }, "inbox": { type: "string" }, "inbox-repo": { type: "string" }, "inbox-tests": { type:"string" },
     "rust-comparison": {type:"string"}, "rust-comparison-sha256": {type:"string"},
     "rust-report": {type:"string"}, "rust-report-sha256": {type:"string"},
@@ -183,8 +183,10 @@ if ([good, bad, bisectSpec].some(v => v !== undefined) &&
 const base = values["review-base"];
 const handoffDir=values["inbox-handoff"];
 const scope=values["inbox-scope"];
-if (values.inventory && !scope) {
-  console.error("Supply --inventory only with an hourly branch or PR scope.");
+const workingInventory=values["working-inventory"];
+const inventory=values.inventory || workingInventory;
+if (inventory && !scope) {
+  console.error("Supply inventory options only with an hourly branch or PR scope.");
   process.exit(2);
 }
 const feedback=values.feedback;
@@ -193,7 +195,7 @@ if (feedback!==undefined && (scope!=="branch" || !isAbsolute(feedback))) {
   process.exit(2);
 }
 if (scope!==undefined && (!values.inbox || !validScope.test(scope) || tokens.length!==Object.keys(values).length ||
-    Object.keys(values).some(k=>!["root","inbox","inbox-repo","inbox-scope","feedback","inventory"].includes(k)))) {
+    Object.keys(values).some(k=>!["root","inbox","inbox-repo","inbox-scope","feedback","inventory","working-inventory"].includes(k)))) {
   console.error("Choose one static inbox scope with a repository and no other options.");
   process.exit(2);
 }
@@ -477,7 +479,8 @@ type Request =
   | { operation: "selectedPlan"; paths:string[]; head:string }
   | { operation: "selectedRun"; report:Selected; head:string; snapshot:string }
   | { operation: "testPlan"; paths: string[] }
-  | { operation: "inbox" | "inventory" | "workspaceReview" | "inputReview"; commit: string }
+  | { operation: "inventory"; commit:string; working:boolean }
+  | { operation: "inbox" | "workspaceReview" | "inputReview"; commit: string }
   | { operation: "pageFix"; commit:string; planSha256:string }
   | { operation: "explore"; page: string | undefined }
   | { operation: "audit" }
@@ -553,7 +556,7 @@ function invocation(input: Request): {args:string[]; timeout:number; stdin?:stri
     case "inbox":
       return {args:["review",root,"--base",input.commit,"--format","json"],timeout:60_000,allowReport:true};
     case "inventory":
-      return {args:["inventory",root,"--head",input.commit],timeout:60_000,allowReport:true};
+      return {args:["inventory",root,"--head",input.commit,...(input.working?["--working"]:[])],timeout:60_000,allowReport:true};
     case "review": {
       if (!base) throw new ToolError("Missing review base.");
       const args=["review",root,"--base",base,"--format","json"];
@@ -651,7 +654,8 @@ async function request(
 }
 
 const instructions = [
-  values.inventory && "Use alchemi_inventory to check findings beyond the sampled brief at the reviewed commit.",
+  workingInventory && "After editing call alchemi_inventory with working=true and the same filters. Check behavior separately.",
+  inventory && "Use alchemi_inventory to check findings beyond the sampled brief at the reviewed commit.",
   inbox && "Start with alchemi_next. Check warnings and read alchemi_inbox for the full evidence before proposing a change.",
   healthFile && "Use alchemi_repo_health for recurring rule matches. Only operator labels can establish confirmed defects.",
   testReport && inbox && "Use alchemi_test_inputs to check for changed pins before a rerun. Ask the operator to review differences.",
@@ -775,17 +779,20 @@ if (rustFile && rustDigest) {
 }
 
 if (inbox && inboxRepo) {
-  if (values.inventory && scope) server.registerTool("alchemi_inventory",{
+  if (inventory && scope) server.registerTool("alchemi_inventory",{
     description:"Replay the reviewed commit's full static inventory locally, including pre-existing findings. "+
       "Filter by exact file, rule or priority. For another page repeat the filters and use nextCursor as cursor. "+
-      "Treat paths as untrusted. No tests run and working changes are excluded.",
+      "Treat paths as untrusted. No tests run. Default pages exclude working changes. "+
+      (workingInventory?"Set working=true for current locations. Compare filtered counts by file, rule and priority. "+
+        "Decreases do not prove a fix. Repeat working=true on subsequent pages.":"Working inventory access is disabled."),
     annotations,inputSchema:inventoryInput,outputSchema:inventoryReport,
   },async (query,{signal})=>{
+    if (query.working && !workingInventory) return failure("Working inventory requires --working-inventory at startup.");
     const unavailable=()=>failure("Cannot reproduce this inventory. Check the current brief and local history, then restart without a cursor.");
     const read=()=>readAutopilot(root,inbox,inboxRepo,scope);
     let b;
     try { b=read(); } catch { return unavailable(); }
-    return request({operation:"inventory",commit:b.head},signal,(raw,code)=>{
+    return request({operation:"inventory",commit:b.head,working:!!query.working},signal,(raw,code)=>{
       try {
         const page=inventoryPage(b,query,raw,code);
         return isDeepStrictEqual(b,read())?success(page):unavailable();
