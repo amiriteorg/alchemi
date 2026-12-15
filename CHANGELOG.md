@@ -2,6 +2,10 @@
 
 ## 0.1.0 (unreleased)
 
+- Reject Semgrep exports with skipped rules or inconsistent declared
+  targets in `scan` and `audit`. Repository checks require fresh JSON
+  from file-based scanners and retain finding counts on partial runs.
+
 - Flag paired Rust test readings where a failed second read can make a
   minimum decrease check pass. Static Git reviews and agent briefs
   report the fallback line with a regression check. This advisory can

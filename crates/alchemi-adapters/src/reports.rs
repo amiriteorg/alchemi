@@ -8,7 +8,7 @@ mod swift_build;
 use alchemi_core::{Category, Finding, Layer, Location, Severity, fingerprint};
 use anyhow::{Result, bail, ensure};
 use serde::{Deserialize, de::DeserializeOwned};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 pub use suggestions::Proposal;
 
 fn decode<T: DeserializeOwned>(data: &str) -> Result<T> {
@@ -45,6 +45,8 @@ impl Failures {
 
 #[derive(Default)]
 pub struct Reports {
+    // Consume every declared target during inventory, including files with no hits.
+    semgrep_targets: BTreeSet<String>,
     swift: swift::Checks,
     by_file: BTreeMap<String, Vec<Finding>>,
     total: usize,
@@ -106,10 +108,11 @@ impl Reports {
         self.by_file.contains_key(file)
     }
     pub fn is_empty(&self) -> bool {
-        self.by_file.is_empty()
+        self.by_file.is_empty() && self.semgrep_targets.is_empty()
     }
 
     pub fn take(&mut self, file: &str) -> Vec<Finding> {
+        self.semgrep_targets.remove(file);
         let mut rows = self.by_file.remove(file).unwrap_or_default();
         rows.sort_by(|a, b| {
             (
@@ -182,6 +185,21 @@ impl Reports {
         struct Report {
             results: Vec<Hit>,
             errors: Vec<serde::de::IgnoredAny>,
+            error: Option<serde::de::IgnoredAny>,
+            #[serde(default)]
+            skipped_rules: Vec<serde::de::IgnoredAny>,
+            // Minimal historical exports omit paths. An explicit null is invalid.
+            #[serde(default, deserialize_with = "paths")]
+            paths: Option<Paths>,
+        }
+        #[derive(Deserialize)]
+        struct Paths {
+            scanned: Vec<String>,
+            #[serde(flatten)]
+            failures: Failures,
+        }
+        fn paths<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Paths>, D::Error> {
+            Paths::deserialize(d).map(Some)
         }
         #[derive(Deserialize)]
         struct Hit {
@@ -205,11 +223,35 @@ impl Reports {
         struct Metadata {
             category: Option<String>,
         }
+        // Serde also accepts positional arrays for ordinary structs.
+        ensure!(
+            data.trim_start().starts_with('{'),
+            "expected a Semgrep object"
+        );
         let report: Report = decode(data)?;
         ensure!(
-            report.errors.is_empty(),
-            "Semgrep reported errors, refusing partial results"
+            report.errors.is_empty() && report.error.is_none() && report.skipped_rules.is_empty(),
+            "Semgrep reported errors or skipped rules, refusing partial results"
         );
+        let mut targets = BTreeSet::new();
+        if let Some(paths) = report.paths {
+            paths.failures.check()?;
+            ensure!(!paths.scanned.is_empty(), "Semgrep scanned no targets");
+            for path in paths.scanned {
+                ensure!(
+                    targets.insert(normalize(&path)?),
+                    "duplicate Semgrep target"
+                );
+            }
+        }
+        let checked = |raw: &str| {
+            let path = normalize(raw)?;
+            ensure!(
+                targets.is_empty() || targets.contains(&path),
+                "Semgrep finding outside declared targets"
+            );
+            Ok(path)
+        };
         for item in report.results {
             ensure!(valid_id(&item.check_id), "invalid Semgrep check ID");
             let severity = match item.extra.severity.as_str() {
@@ -237,9 +279,10 @@ impl Reports {
                     evidence: format!("Semgrep reported {}.", item.check_id),
                     impact: "Check the original rule for its impact on this project.",
                 },
-                &normalize,
+                &checked,
             )?;
         }
+        self.semgrep_targets.extend(targets);
         Ok(())
     }
 

@@ -10,6 +10,10 @@ MIT OR Apache-2.0. Reviewers, work tracker, supported platform matrix and privac
 ## Repository map and invariants
 
 - `crates/alchemi-core` owns the report types, fingerprinting and configuration.
+- [ADR 0171](docs/decisions/0171-scanner-evidence.md) covers scanner
+  evidence. Run `python3 -IB tools/test_scanner_evidence.py` with Python 3.9+,
+  `./.agents/bin/eng security --require` and the 0042 suites. Preserve
+  incomplete status and counted findings across kit upgrades.
 - [ADR 0170](docs/decisions/0170-rust-measurement-fallbacks.md) covers
   static Rust measurement checks. Run the adapter, CLI review and
   Rust return tests plus `make check-github-org check-mcp check-review`.

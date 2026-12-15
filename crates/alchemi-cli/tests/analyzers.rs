@@ -258,3 +258,56 @@ fn live_selection_combines_distinct_sources_and_rejects_repeated_ones() {
     fs::remove_dir_all(root.join("math")).unwrap();
     live(root, "scan", &["--run-analyzer", "semgrep"], &[], 2);
 }
+
+#[test]
+fn semgrep_requires_consistent_coverage_including_clean_exports() {
+    let dir = repo();
+    let root = dir.path();
+    let input = root.join("semgrep.json");
+    let clean = serde_json::json!({"results":[],"errors":[]});
+    let hit: Value =
+        serde_json::from_str(include_str!("../../../fixtures/reports/semgrep.json")).unwrap();
+    let path = "checkout/checkout.test.js";
+    for mode in ["scan", "audit"] {
+        let flags = ["--semgrep-report", "semgrep.json", "--format", "json"];
+        for malformed in [
+            r#"[[],[],null,[],{"scanned":["math/sum.ts"]}]"#,
+            r#"{"results":[],"errors":[],"paths":{"scanned":[],"scanned":["math/sum.ts"]}}"#,
+        ] {
+            fs::write(&input, malformed).unwrap();
+            cli(root, mode, &flags, 2);
+        }
+        for extra in [
+            serde_json::json!({"error":"PRIVATE_FAILURE"}),
+            serde_json::json!({"skipped_rules":[{"reason":"PRIVATE_RULE"}]}),
+            serde_json::json!({"skipped_rules":null}),
+            serde_json::json!({"paths":null}),
+            serde_json::json!({"paths":[[path]]}),
+            serde_json::json!({"paths":{"scanned":[path],"error":"PRIVATE_FAILURE"}}),
+            serde_json::json!({"paths":{}}),
+            serde_json::json!({"paths":{"scanned":[]}}),
+            serde_json::json!({"paths":{"scanned":"PRIVATE_TEXT"}}),
+            serde_json::json!({"paths":{"scanned":[path,"./checkout/checkout.test.js"]}}),
+            serde_json::json!({"paths":{"scanned":["../PRIVATE_OUTSIDE"]}}),
+            serde_json::json!({"paths":{"scanned":["PRIVATE_MISSING.py"]}}),
+            serde_json::json!({"paths":{"scanned":["math/sum.ts"]},"results":hit["results"]}),
+        ] {
+            let mut report = clean.clone();
+            report
+                .as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            fs::write(&input, report.to_string()).unwrap();
+            cli(root, mode, &flags, 2);
+        }
+        for mut report in [clean.clone(), hit.clone()] {
+            fs::write(&input, report.to_string()).unwrap();
+            let original = cli(root, mode, &flags, 1);
+            report["paths"] =
+                serde_json::json!({"scanned":[path,"math/sum.ts","package-lock.json"]});
+            report["skipped_rules"] = serde_json::json!([]);
+            fs::write(&input, report.to_string()).unwrap();
+            assert_eq!(cli(root, mode, &flags, 1), original);
+        }
+    }
+}
