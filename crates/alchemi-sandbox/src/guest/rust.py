@@ -51,13 +51,14 @@ def memory_sample():
 def build_space():
     try:
         fs = os.statvfs(BUILD)
-        capacity = fs.f_frsize * fs.f_blocks
-        if (capacity in (1 << 30, 3 << 30) and
-                0 <= fs.f_bavail == fs.f_bfree <= fs.f_blocks):
-            return capacity, fs.f_frsize * fs.f_bavail
     except OSError:
-        pass
-    return None
+        # A missing sample must not mask a memory event or stop compilation.
+        return None
+    capacity = fs.f_frsize * fs.f_blocks
+    if (capacity not in (1 << 30, 3 << 30)
+            or not 0 <= fs.f_bavail == fs.f_bfree <= fs.f_blocks):
+        return None
+    return capacity, fs.f_frsize * fs.f_bavail
 
 
 class BuildFailed(Exception):

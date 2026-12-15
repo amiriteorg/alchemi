@@ -73,8 +73,9 @@ class RustBuildTests(unittest.TestCase):
 
     def test_success_never_uses_an_oom_diagnosis(self):
         compile_tests = guest["compile_tests"]
-        with patch.dict(compile_tests.__globals__, capture=lambda args: (0, ["ok"]),
-                        memory_sample=lambda: None):
+        with patch("os.statvfs", side_effect=PermissionError()), \
+                patch.dict(compile_tests.__globals__, capture=lambda args: (0, ["ok"]),
+                           memory_sample=lambda: None):
             self.assertEqual(compile_tests([]), ["ok"])
 
     def test_build_space_requires_a_fresh_volume_and_a_failed_command(self):
@@ -99,6 +100,9 @@ class RustBuildTests(unittest.TestCase):
         with patch("os.statvfs", side_effect=[volume(), volume(free=1)]):
             self.assertEqual(self.attempt(sample() + sample(b"oom 2\noom_kill 3")),
                              dict(plain, oomLimitMiB=2048, lowSpaceLimitMiB=1024))
+        with patch("os.statvfs", side_effect=[volume(), OSError()]):
+            self.assertEqual(self.attempt(sample() + sample(b"oom 2\noom_kill 3")),
+                             dict(plain, oomLimitMiB=2048))
 
 
 if __name__ == "__main__":
