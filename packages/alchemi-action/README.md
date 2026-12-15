@@ -41,6 +41,7 @@ serialization per PR are required for predictable publication.
 | `max-annotations` | 10 | Show 1–10 findings on the current revision |
 | `max-source-growth-bytes` | Empty | Limit the sum of positive byte increases per source path on PRs |
 | `max-unreached-growth-bytes` | Empty | Limit added web and Python bytes outside recognized test import paths on PRs |
+| `growth-test-hints` | `false` | Show indirect Python test references on PRs with an unreached growth limit |
 | `spec`, `sandbox-image`, `sandbox-endpoint` | Empty | Supply all three to run isolated acceptance checks with a local Docker socket and pinned image |
 
 Start with `contents: read`. To enable comments, grant the job
@@ -76,6 +77,16 @@ Scheduled and manual inventories skip both limits. On a budgeted PR,
 read the `growth` output (`within`, `exceeded` or `incomplete`) alongside
 the original `verdict`. A PR can have no new findings and still exceed
 the limit. The job summary and `growth.json` show both exit codes.
+
+For [indirect test references](../../docs/decisions/0186-growth-test-hints.md),
+use a matching Action and CLI that include ADR 0186. Set
+`growth-test-hints: 'true'` alongside `max-unreached-growth-bytes`.
+In the example, set the Actions variable `ALCHEMI_GROWTH_TEST_HINTS`
+to `true` after configuring `ALCHEMI_MAX_UNREACHED_GROWTH_BYTES`.
+Read `growth-tests.json` in the output directory for the test paths
+and line numbers. The summary and optional comment show a sample.
+Inspect the assertions and run the tests separately. The search
+leaves the verdict and limits unchanged.
 
 Only supported web and Python inputs are reviewed. Behavior is unverified
 without an external contract. See [ADR 0050](../../docs/decisions/0050-suggest-only-ci.md)

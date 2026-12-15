@@ -2120,3 +2120,101 @@ fn growth_includes_swift_without_adding_it_to_raw_review_or_treating_it_as_cover
     assert_eq!(d["changes"][0].get("reachedByTest"), Some(&Value::Null));
     assert_eq!(d["status"], "exceeded");
 }
+
+#[test]
+fn growth_test_leads_bind_only_the_head_and_preserve_every_gate() {
+    let source = r#"import subprocess
+from pathlib import Path
+subprocess.run(["python", "-c", r"""
+import sys
+sys.path.insert(0,sys.argv[1])
+import price
+raise Exception("PRIVATE_BODY")
+""", str(Path(__file__).parent / "lib")])
+
+def test_PRIVATE_READ():
+    import ast
+    from pathlib import Path
+    source = Path(__file__).parent / "lib" / "price.py"
+    assert ast.parse(source.read_text()).body
+"#;
+    let dir = project(&[
+        ("lib/price.py", "value=0"),
+        ("lib/other.py", "value=0"),
+        ("lib/stable.py", "value=0"),
+        ("test_batch.py", "pass"),
+    ]);
+    let root = dir.path();
+    fs::write(root.join("lib/price.py"), "value=1234").unwrap();
+    fs::write(root.join("lib/other.py"), "value=10").unwrap();
+    fs::write(root.join("test_batch.py"), source).unwrap();
+    commit(root);
+    fs::write(root.join("test_batch.py"), "pass").unwrap();
+    let dest = tempfile::tempdir().unwrap();
+    let run = |name: &str, flags: &[&str], code| {
+        let path = dest.path().join(name);
+        let result = command(root, env!("CARGO_BIN_EXE_alchemi"))
+            .args(["ci", "--base", "HEAD^", "--output"])
+            .arg(&path)
+            .args(flags)
+            .output()
+            .unwrap();
+        assert_eq!(
+            result.status.code(),
+            Some(code),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        path
+    };
+    let plain = run("plain", &["--max-unreached-growth-bytes", "0"], 1);
+    let rich = run(
+        "rich",
+        &["--max-unreached-growth-bytes", "0", "--growth-test-hints"],
+        1,
+    );
+    assert!(!plain.join("growth-tests.json").exists());
+    for name in ["review.json", "review.sarif", "growth.json"] {
+        assert_eq!(
+            fs::read(plain.join(name)).unwrap(),
+            fs::read(rich.join(name)).unwrap()
+        );
+    }
+    let digest = fs::read_to_string(rich.join("digest.md")).unwrap();
+    assert!(digest.contains("test_batch.py:14") && digest.contains("test_batch.py:6"));
+    let text = fs::read_to_string(rich.join("growth-tests.json")).unwrap();
+    assert!(!digest.contains("PRIVATE_") && !text.contains("PRIVATE_"));
+    let data: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(data["headCommit"], oid(root, "HEAD"));
+    assert_eq!(
+        data["growthSha256"],
+        alchemi_core::strengthen::digest(&fs::read_to_string(rich.join("growth.json")).unwrap())
+    );
+    assert_eq!(data["behavior"], "unverified");
+    let rows = data["modules"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0]["file"], "lib/price.py");
+    assert_eq!(
+        rows[0]["embedded"]["sites"][0],
+        serde_json::json!({"test":"test_batch.py","callLine":3,"launchLine":3,"importLine":6})
+    );
+    assert_eq!(
+        rows[0]["inspections"][0],
+        serde_json::json!({"test":"test_batch.py","pathLine":13,"parseLine":14})
+    );
+    assert_eq!(rows[1]["file"], "lib/other.py");
+    assert_eq!(rows[1]["inspectionCount"], 0);
+    assert_eq!(rows[1]["embedded"]["total"], 0);
+    assert!(!run("missing", &["--growth-test-hints"], 2).exists());
+    fs::write(root.join("lib/price.py"), "def price(").unwrap();
+    commit(root);
+    let invalid = run(
+        "invalid",
+        &["--max-unreached-growth-bytes", "0", "--growth-test-hints"],
+        2,
+    );
+    let data: Value =
+        serde_json::from_slice(&fs::read(invalid.join("growth-tests.json")).unwrap()).unwrap();
+    assert_eq!(data.get("modules"), Some(&Value::Null));
+    assert_eq!(data["behavior"], "unverified");
+}

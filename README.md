@@ -184,6 +184,27 @@ prove that a test ran or asserted anything. The original review remains in
 Incomplete evidence still exits 2. See [the budget rules](docs/decisions/0185-ci-growth.md)
 for exclusions, unsupported inputs and the GitHub Action.
 
+#### Find indirect Python tests before writing a new case
+
+When Python code grows outside the usual test import paths, add
+`--growth-test-hints` to a review with `--max-unreached-growth-bytes`.
+
+```sh
+alchemi ci . --base origin/main --head HEAD --merge-base \
+  --max-unreached-growth-bytes 0 --growth-test-hints \
+  --output "$reports/test-leads"
+```
+
+Open `digest.md` for the first matches. For each file in `growth-tests.json`,
+check what the test actually asserts. A test that reads a module with
+`ast.parse` can check its structure while missing an incorrect return value.
+For a subprocess import, follow the call and check how the parent handles
+failure. Run the relevant tests in isolation before claiming the change works.
+
+These [optional references](docs/decisions/0186-growth-test-hints.md) leave
+the growth budget and review verdict unchanged. Missing references do
+not establish a test gap.
+
 ### Install Autopilot
 
 On Linux with Git, Python 3.9+ and local Docker Engine, use a regular

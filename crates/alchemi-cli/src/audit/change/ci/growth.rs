@@ -87,6 +87,12 @@ pub(in crate::audit::change) struct Growth {
     has_reach: bool,
 }
 
+pub(super) struct Decision {
+    pub bytes: Vec<u8>,
+    pub exit: u8,
+    pub focuses: Option<Vec<String>>,
+}
+
 impl Growth {
     pub(super) fn new(limits: Limits) -> Option<Self> {
         (limits.max_source_growth_bytes.is_some() || limits.max_unreached_growth_bytes.is_some())
@@ -127,7 +133,7 @@ impl Growth {
         review: &Report,
         raw: u8,
         summary: &mut String,
-    ) -> Result<(Vec<u8>, u8)> {
+    ) -> Result<Decision> {
         let before = sizes(root, &review.base_commit)?;
         let after = sizes(root, review.head_commit.as_deref().context("missing head")?)?;
         let has_source = !before.is_empty() || !after.is_empty();
@@ -226,6 +232,17 @@ impl Growth {
             "unreachedBytes":reason.is_none().then_some(unreached)
         }))?;
         println!("Alchemi · source growth {status} · raw exit {raw} · gate exit {exit}");
-        Ok((bytes, exit))
+        let focuses = reason.is_none().then(|| {
+            changes
+                .into_iter()
+                .filter(|m| m.reach.unreached_bytes > 0 && m.file.ends_with(".py"))
+                .map(|m| m.file)
+                .collect()
+        });
+        Ok(Decision {
+            bytes,
+            exit,
+            focuses,
+        })
     }
 }

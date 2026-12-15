@@ -2,6 +2,10 @@
 
 ## 0.1.0 (unreleased)
 
+- Find Python tests that inspect source or import code in a subprocess
+  with `alchemi ci --growth-test-hints`. Follow test locations from the
+  PR summary without giving static references credit for execution.
+
 - Set per-repository source growth limits in `alchemi ci` and the GitHub
   Action. Identify modules that lost test imports and keep the original
   review verdict alongside the growth decision.

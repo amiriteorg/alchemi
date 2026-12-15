@@ -10,6 +10,10 @@ MIT OR Apache-2.0. Reviewers, work tracker, supported platform matrix and privac
 ## Repository map and invariants
 
 - `crates/alchemi-core` owns the report types, fingerprinting and configuration.
+- [ADR 0186](docs/decisions/0186-growth-test-hints.md) covers indirect
+  Python test references in CI. Run the 0185 and 0127 suites and
+  `cargo test --locked -p alchemi-adapters inspections`. Keep hints
+  separate from test selection, reachability, budgets and proof.
 - [ADR 0185](docs/decisions/0185-ci-growth.md) covers opt-in PR growth
   budgets. Run `cargo test --locked -p alchemi-cli --test review growth_`
   and the 0050 suites. Compare pinned Git sizes and each snapshot's

@@ -290,3 +290,62 @@ process.exitCode=result.status;
     assert.deepEqual(p.logs, []);
   }
 });
+
+function indirect(t) {
+  const p = fixture(t, "indirect", "price.py", "value=0", "value=1");
+  writeFileSync(join(p.env.GITHUB_WORKSPACE, "test_@price.py"), `def test_PRIVATE_METHOD():
+    import ast
+    from pathlib import Path
+    source = Path(__file__).parent / "price.py"
+    assert ast.parse(source.read_text()).body
+`);
+  p.push("value=1234");
+  p.env.ALCHEMI_MAX_UNREACHED_GROWTH_BYTES = "0";
+  p.env.ALCHEMI_GROWTH_TEST_HINTS = "true";
+  return p;
+}
+
+test("growth test references show escaped locations once, separate from import reach", async t => {
+  const p = indirect(t);
+  assert.equal(await p.act(), 1);
+  assert.equal(await p.act(), 1);
+  assert.deepEqual(p.writes, ["POST"]);
+  const body = p.comments[0].body;
+  assert.match(body, /Indirect test references · unverified/);
+  assert.match(body, /Source inspection at .test_%40price.py:5/);
+  assert.doesNotMatch(body, /PRIVATE_|@price/);
+  assert.match(read(p.env.GITHUB_OUTPUT), /growth=exceeded/);
+  p.env.ALCHEMI_GROWTH_TEST_HINTS = "false";
+  assert.equal(await p.act(), 1);
+  assert.doesNotMatch(p.comments[0].body, /Source inspection/);
+  assert.deepEqual(p.writes, ["POST", "PATCH"]);
+  p.env.ALCHEMI_GROWTH_TEST_HINTS = "true";
+  delete p.env.ALCHEMI_MAX_UNREACHED_GROWTH_BYTES;
+  await assert.rejects(p.act(offline), /unreached budget/);
+  p.env.GITHUB_EVENT_NAME = "schedule";
+  p.env.GITHUB_SHA = p.pull.head.sha;
+  assert.equal(await p.act(offline), 1);
+});
+
+test("stale, mixed and malformed growth test references stop before publication", async t => {
+  const p = indirect(t);
+  const wrapper = join(p.env.RUNNER_TEMP, "test-reviewer");
+  p.env.ALCHEMI_BIN = wrapper;
+  for (const edit of ["d.headCommit='0'.repeat(40)", "d.growthSha256='1'.repeat(64)",
+    "d.modules=[]", "d.modules[0].inspections[0].parseLine=0",
+    "d.modules[0].inspections[0].test='../test_other.py'"]) {
+    writeFileSync(wrapper, `#!/usr/bin/env node
+const fs=require("node:fs");
+const args=process.argv.slice(2);
+const result=require("node:child_process").spawnSync(${JSON.stringify(cli)},args);
+const path=args[args.indexOf("--output")+1]+"/growth-tests.json";
+const d=JSON.parse(fs.readFileSync(path));
+${edit};
+fs.writeFileSync(path,JSON.stringify(d));
+process.exitCode=result.status;
+`,{mode:0o700});
+    await assert.rejects(p.act(), /growth test hints|test reference/);
+    assert.deepEqual(p.writes, []);
+    assert.deepEqual(p.logs, []);
+  }
+});

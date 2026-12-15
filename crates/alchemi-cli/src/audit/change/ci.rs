@@ -1,5 +1,6 @@
 //! Forge-neutral, suggest-only CI artifacts. No credentials or network client.
 mod growth;
+mod hints;
 use super::{Format, Priority, Report, Runtime, Status};
 use crate::report::PATH;
 use alchemi_core::fingerprint;
@@ -30,6 +31,9 @@ pub struct Args {
     /// Write separate static Python subprocess hints for missing test imports.
     #[arg(long, requires = "nightly", conflicts_with_all = ["spec","base"])]
     embedded_python: bool,
+    /// Locate indirect Python tests for growth outside ordinary test import paths.
+    #[arg(long, requires = "max_unreached_growth_bytes")]
+    growth_test_hints: bool,
     /// Trusted JSON file pins for nightly npm checks in a preprovisioned image.
     #[arg(long, requires_all = ["nightly", "spec"])]
     workspace: Option<PathBuf>,
@@ -263,9 +267,13 @@ pub fn run(args: Args) -> Result<ExitCode> {
     }
     let mut exit = code;
     if let Some(growth) = growth {
-        let (decision, effective) = growth.decision(&root, &report, code, &mut summary)?;
-        exit = effective;
-        files.push(("growth.json", decision));
+        let decision = growth.decision(&root, &report, code, &mut summary)?;
+        exit = decision.exit;
+        if args.growth_test_hints {
+            let bytes = hints::artifact(&inputs, &report, &decision, &mut summary);
+            files.push(("growth-tests.json", bytes));
+        }
+        files.push(("growth.json", decision.bytes));
     }
     if let Some(gate) = gate {
         let (decision, result) = gate.decision(&root, code)?;
