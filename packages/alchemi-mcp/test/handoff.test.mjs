@@ -314,6 +314,7 @@ test("only a bound regression proof guides the agent and a missing proof retains
   assert.doesNotMatch(task.suggestion,/run test-strengthen/);
   assert.match(task.verify,/test-strengthen --adopted-head .*--diff-id/);
   assert.match(task.verify,/discovery/);
+  assert.match(task.verify,/--verify-pytest-discovery after reviewing the full tracked tree/);
   assert.doesNotMatch(task.verify,/--test-directory/);
   save({...proof,testFile:"tests/"+proof.testFile});
   const nested=(await next()).actions[0];

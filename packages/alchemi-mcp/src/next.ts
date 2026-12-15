@@ -334,7 +334,8 @@ export function prioritize(r:Inbox, selection:Selection|undefined, focus:z.infer
           : " Ask the operator to run test-strengthen --mutation-id with this ID and review the private regression test."),
         verify:regression
           ? "For a commit adding only this test, ask the operator to rerun test-strengthen --adopted-head COMMIT --diff-id ID"+
-            (directory?" --test-directory "+directory:"")+" with the original pins and mutation. Confirm normal test discovery separately."
+            (directory?" --test-directory "+directory:"")+" with the original pins and mutation. Check CI discovery separately. "+
+            "For pytest, the operator can add --verify-pytest-discovery after reviewing the full tracked tree."
           : "Repeat the same mutation with a newly approved test report. Require detection and a passing unchanged implementation."});
     }
     if (challenge?.unverified) add(Rank.Coverage,{source:"challenge",priority:"investigate",reason:"challenge-inconclusive",

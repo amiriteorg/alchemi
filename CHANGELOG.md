@@ -2,6 +2,10 @@
 
 ## 0.1.0 (unreleased)
 
+- Check whether pytest discovers a committed regression test with
+  `test-strengthen --verify-pytest-discovery`. Verify that collection
+  keeps every original case and the new case catches the mutation.
+
 - Generate and verify a regression test beside an approved Python test
   with `test-strengthen --test-directory`. Autopilot accepts a directory
   in the regression plan and both agent readers show how to verify it.

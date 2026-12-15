@@ -227,6 +227,15 @@ impl Runner {
         Ok(bytes)
     }
 
+    pub fn pytest_discovery(&self, data: &str) -> Result<Vec<u8>> {
+        let (status, bytes) = self.engine.execute(&tempdir()?, data, "pytest-discovery")?;
+        ensure!(
+            status.success(),
+            "pytest discovery unavailable or incomplete"
+        );
+        Ok(bytes)
+    }
+
     pub fn python_helper_suite(&self, data: &str) -> Result<Vec<u8>> {
         let (status, bytes) = self
             .engine

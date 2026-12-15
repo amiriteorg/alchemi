@@ -1157,6 +1157,7 @@ gap visible, withholds the patch and returns exit 2.
   action or under `challenge` in the inbox. Match the diff ID with the
   operator before reviewing the test. The handoff excludes the patch.
   Ask the operator to [verify a committed regression test](#verify-a-committed-regression-test).
+  For pytest, the operator can also [check discovery](#check-pytest-discovery).
   Then check the same mutation with a newly approved suite.
 
 See [private regression proposals](docs/decisions/0145-autopilot-regressions.md)
@@ -3203,6 +3204,32 @@ The counts cover the selected tests plus one explicitly run test.
 Confirm that your regular CI command discovers the file and approve a
 fresh selection before changing the schedule. See the
 [adoption checks](docs/decisions/0150-test-adoption.md).
+
+##### Check pytest discovery
+
+A test can pass by filename and still be invisible to pytest. For an
+approved pytest selection, review the **entire tracked tree** first.
+Collection loads project configuration, imports modules and can execute
+project hooks in the isolated Docker guest. Use the adoption command
+above with your pinned pytest image and add `--verify-pytest-discovery`.
+For a proposal generated in `tests/`, the final arguments are
+
+```sh
+--test-directory tests --adopted-head "$TEST_COMMIT" --diff-id "$DIFF_ID" \
+  --verify-pytest-discovery
+```
+
+Look at `adoption.pytestDiscovery` for the separate collection counts
+and suite digests. Alchemi runs pytest without path arguments twice per
+snapshot. It requires every old case plus exactly the generated test.
+Only the new test runs after collection. It must pass on the child and
+fail at its assertion with the mutation. If pytest misses the test,
+review `testpaths` and `python_files`, then regenerate the proposal in
+an approved directory and review its new diff ID.
+
+Other test outcomes remain unknown. Check your actual CI invocation
+separately, especially if it adds plugins, filters or explicit paths.
+See [discovery limits and evidence](docs/decisions/0159-pytest-discovery.md).
 
 ### Check original assertions
 
