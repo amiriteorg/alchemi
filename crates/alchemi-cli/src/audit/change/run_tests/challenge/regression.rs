@@ -1,5 +1,6 @@
 //! Prove a single additional assertion for a reproducible selected-suite gap.
 mod adoption;
+mod discovery;
 use super::{
     Manifest, Runner, SelectedRuns, Status, Witness, classify, evaluate, python, witnesses,
 };
@@ -35,6 +36,9 @@ pub(super) struct Request {
     /// Verify a local child commit containing only the reviewed new test. JSON only.
     #[arg(long, requires = "diff_id")]
     adopted_head: Option<String>,
+    /// Also collect all tracked files with pytest in Docker and replay the new case.
+    #[arg(long, requires = "adopted_head")]
+    pub(super) verify_pytest_discovery: bool,
     /// Exact diffId of the privately reviewed test proposal.
     #[arg(long, requires = "adopted_head")]
     diff_id: Option<String>,
@@ -276,6 +280,10 @@ impl Proof<'_> {
                 "regression collection changed"
             );
             controls.insert(name.to_string(), json!(observed.status));
+        }
+        if request.verify_pytest_discovery {
+            let receipt = adoption.as_mut().context("missing adoption proof")?;
+            receipt["pytestDiscovery"] = self.discover(clean, mutant, file, &candidate.source)?;
         }
         self.args.check(self.root)?;
         if adopted.is_some() {

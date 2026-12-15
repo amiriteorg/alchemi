@@ -10,6 +10,9 @@ MIT OR Apache-2.0. Reviewers, work tracker, supported platform matrix and privac
 ## Repository map and invariants
 
 - `crates/alchemi-core` owns the report types, fingerprinting and configuration.
+- [ADR 0159](docs/decisions/0159-pytest-discovery.md) covers opt-in pytest
+  discovery. Run the 0158 and 0048 suites and the CLI discovery unit tests.
+  Preserve every original ID and limit test execution to the generated case.
 - [ADR 0158](docs/decisions/0158-regression-directories.md) covers
   regression test destinations. Run the 0150 suites. Require a selected
   sibling test, compare every ancestor and keep private patches out of handoffs.

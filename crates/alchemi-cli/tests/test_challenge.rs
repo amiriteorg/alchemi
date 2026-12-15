@@ -435,6 +435,7 @@ fn exercise(body: &str, examples: &[(u32, i32, &str)], rejection: Option<&str>) 
             assert_eq!(verified["adoption"]["afterCollected"], 2);
             assert_eq!(verified["adoption"]["mutation"], "detected");
             assert_eq!(verified["adoption"]["original"], "passed");
+            assert!(verified["adoption"].get("pytestDiscovery").is_none());
             assert_eq!(verified["verifiedPatch"], false);
             assert_eq!(verified["behavior"], "unverified");
             for key in [
@@ -598,6 +599,7 @@ fn adoption_requires_the_reviewed_diff_and_an_isolated_child_commit() {
         let err = String::from_utf8_lossy(&out.stderr);
         assert!(err.contains(reason), "{err}");
     };
+    check(&["--verify-pytest-discovery"], "--adopted-head");
     check(&["--adopted-head", &base], "--diff-id");
     check(&["--diff-id", &id], "--adopted-head");
     let candidate = |name: &str, body: &str, extra: bool, executable: bool| {
@@ -730,5 +732,156 @@ fn adoption_requires_the_reviewed_diff_and_an_isolated_child_commit() {
             ],
             "JSON only",
         );
+    }
+}
+
+#[test]
+#[ignore = "uses a trusted local pytest image and Docker socket"]
+fn pytest_discovery_requires_a_new_default_case_and_retains_all_old_cases() {
+    let (repo, _) = fixture("    def test_free(self): self.assertTrue(free(51))");
+    let root = repo.path();
+    fs::create_dir(root.join("tests")).unwrap();
+    let test = "tests/test_price.py";
+    fs::rename(root.join("test_price.py"), root.join(test)).unwrap();
+    fs::write(root.join("pytest.ini"), "[pytest]\ntestpaths = tests\n").unwrap();
+    fs::write(
+        root.join("tests/test_private.py"),
+        "def test_NEVER_EXECUTE(): raise RuntimeError('PRIVATE_ERROR')\n",
+    )
+    .unwrap();
+    git(root, &["add", "-A"]);
+    let head = commit(root);
+    let home = tempfile::tempdir().unwrap();
+    let image = std::env::var("ALCHEMI_PYTEST_IMAGE").unwrap();
+    let socket = std::env::var("ALCHEMI_DOCKER_SOCKET").unwrap();
+    let runner = ["--sandbox-image", &image, "--docker-socket", &socket];
+    let command = |name: &str| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_alchemi"));
+        cmd.arg(name).arg(root).args(["--head", &head]);
+        cmd
+    };
+    let plan = command("test-plan")
+        .args(["--focus", test])
+        .output()
+        .unwrap();
+    let plan: Value = serde_json::from_slice(&plan.stdout).unwrap();
+    let report = command("run-tests")
+        .args(runner)
+        .args([
+            "--snapshot-id",
+            plan["snapshotId"].as_str().unwrap(),
+            "--test",
+            test,
+            "--framework",
+            "pytest",
+            "--diagnose",
+        ])
+        .output()
+        .unwrap();
+    assert!(report.status.success());
+    let report = String::from_utf8(report.stdout).unwrap();
+    let spec = contract(50);
+    let approval = home.path().join("report.json");
+    let contract = home.path().join("spec.json");
+    fs::write(&approval, &report).unwrap();
+    fs::write(&contract, &spec).unwrap();
+    let pinned = |name: &str| {
+        let mut cmd = command(name);
+        cmd.args(runner)
+            .arg("--report")
+            .arg(&approval)
+            .args(["--report-sha256", &digest(&report), "--spec"])
+            .arg(&contract)
+            .args([
+                "--spec-sha256",
+                &digest(&spec),
+                "--at",
+                "price.py:2",
+                "--limit",
+                "1",
+            ]);
+        cmd
+    };
+    let challenge = pinned("test-challenge").output().unwrap();
+    assert_eq!(challenge.status.code(), Some(1));
+    let challenge: Value = serde_json::from_slice(&challenge.stdout).unwrap();
+    let mutation = challenge["trials"][0]["id"].as_str().unwrap();
+
+    // A dirty local configuration cannot expand the reviewed discovery paths.
+    fs::write(root.join("pytest.ini"), "[pytest]\ntestpaths = .\n").unwrap();
+    for nested in [false, true] {
+        let strengthen = || {
+            let mut cmd = pinned("test-strengthen");
+            cmd.args(["--mutation-id", mutation]);
+            if nested {
+                cmd.args(["--test-directory", "tests"]);
+            }
+            cmd
+        };
+        let bundle = strengthen().args(["--format", "bundle"]).output().unwrap();
+        assert!(
+            bundle.status.success(),
+            "{}",
+            String::from_utf8_lossy(&bundle.stderr)
+        );
+        let proposal: Value = serde_json::from_slice(&bundle.stdout).unwrap();
+        let patch = home.path().join("candidate.patch");
+        fs::write(&patch, proposal["patch"].as_str().unwrap()).unwrap();
+        git(root, &["apply", "--cached", patch.to_str().unwrap()]);
+        let tree = git(root, &["write-tree"]);
+        let child = git(
+            root,
+            &[
+                "-c",
+                "user.name=Tests",
+                "-c",
+                "user.email=test@example.invalid",
+                "commit-tree",
+                &tree,
+                "-p",
+                &head,
+                "-m",
+                "propose",
+            ],
+        );
+        git(root, &["read-tree", &head]);
+        let out = strengthen()
+            .args([
+                "--adopted-head",
+                &child,
+                "--diff-id",
+                proposal["proof"]["diffId"].as_str().unwrap(),
+                "--verify-pytest-discovery",
+            ])
+            .output()
+            .unwrap();
+        let error = String::from_utf8_lossy(&out.stderr);
+        if nested {
+            assert!(out.status.success(), "{error}");
+            let receipt: Value = serde_json::from_slice(&out.stdout).unwrap();
+            let proof = &receipt["adoption"]["pytestDiscovery"];
+            assert_eq!(proof["beforeCollected"], 2);
+            assert_eq!(proof["afterCollected"], 3);
+            assert_eq!(proof["mutation"], "detected");
+            assert_eq!(proof["otherTestsExecuted"], false);
+            assert_eq!(receipt["verifiedPatch"], false);
+            assert_eq!(receipt["behavior"], "unverified");
+        } else {
+            assert_eq!(out.status.code(), Some(2));
+            assert!(out.stdout.is_empty());
+            assert!(
+                error.contains("pytest did not discover") && error.contains("--test-directory"),
+                "{error}"
+            );
+        }
+        for secret in [
+            "NEVER_EXECUTE",
+            "PRIVATE_ERROR",
+            "tests/test_private.py",
+            "diff --git",
+        ] {
+            assert!(!String::from_utf8_lossy(&out.stdout).contains(secret));
+            assert!(!error.contains(secret));
+        }
     }
 }
