@@ -61,8 +61,10 @@ failure when available. It contains `digest.md`, `review.json` and
 identifiers and findings. Keep retention short and control reader access.
 
 For [source growth budgets](../../docs/decisions/0185-ci-growth.md), pin
-an action revision that includes ADR 0185 and use a matching CLI. Add
-the following inputs under `with` in the trusted review step. Each accepts
+an action revision that includes ADR 0185 and use a matching CLI.
+The example reads `ALCHEMI_MAX_SOURCE_GROWTH_BYTES` and
+`ALCHEMI_MAX_UNREACHED_GROWTH_BYTES` from Actions variables. To use
+fixed settings, replace those two entries under `with`. Each accepts
 a decimal integer from 0 to 67108864. Omit either to disable that limit.
 
 ```yaml

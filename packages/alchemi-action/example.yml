@@ -26,12 +26,15 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - name: Review the proposed commit or nightly inventory
         id: alchemi
-        uses: amiriteorg/alchemi/packages/alchemi-action@b997136734bf214b514619e93870e382ea8422d4
+        uses: amiriteorg/alchemi/packages/alchemi-action@eb6d01468b8a80c35c75c117a8bad36f46689758
         with:
           paused: ${{ vars.ALCHEMI_PAUSED || 'false' }}
           max-reviews: '20'
           max-minutes: '15'
           max-annotations: '10'
+          # Optional PR limits in bytes. Leave the variables unset to disable.
+          max-source-growth-bytes: ${{ vars.ALCHEMI_MAX_SOURCE_GROWTH_BYTES }}
+          max-unreached-growth-bytes: ${{ vars.ALCHEMI_MAX_UNREACHED_GROWTH_BYTES }}
       - name: Retain the report even when findings block the check
         if: ${{ !cancelled() && steps.alchemi.outputs.directory != '' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
