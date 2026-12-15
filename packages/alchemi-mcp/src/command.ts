@@ -1,5 +1,5 @@
 // Validate the exact CLI plan and verdict on both sides of the worker boundary.
-import {createHash} from "node:crypto";
+import {fingerprint} from "./fingerprint.js";
 import {isDeepStrictEqual} from "node:util";
 import {z} from "zod";
 
@@ -95,17 +95,6 @@ export function commandAdvice(c:z.infer<typeof item>) {
   return c.mismatches.map(f=>advice[f]).join(" ");
 }
 
-// Same length-prefixed UTF-8 bytes as alchemi_core::fingerprint.
-function pairId(version:number,original:string,candidate:string) {
-  const hash=createHash("sha256");
-  for (const value of [version===2?"python-generator-comparison/v2":"node-command-comparison/v1",original,candidate]) {
-    const length=Buffer.alloc(8);
-    length.writeBigUInt64BE(BigInt(Buffer.byteLength(value)));
-    hash.update(length).update(value);
-  }
-  return hash.digest("hex");
-}
-
 export function summarizeComparison(raw:unknown,plan:CommandPlan,scheduled:z.infer<typeof commandSummary>) {
   const {original,candidate,version,...fields}=pair.parse(raw);
   validatedRun(original,plan);
@@ -113,7 +102,7 @@ export function summarizeComparison(raw:unknown,plan:CommandPlan,scheduled:z.inf
   if (version!==plan.version || original.headCommit!==scheduled.headCommit || original.snapshotId!==scheduled.snapshotId ||
       original.behavior!==scheduled.behavior || !isDeepStrictEqual(original.cases,scheduled.cases) ||
       candidate.headCommit===original.headCommit || candidate.snapshotId===original.snapshotId ||
-      fields.changedFiles>original.inputs.length || fields.snapshotId!==pairId(version,original.snapshotId,candidate.snapshotId))
+      fields.changedFiles>original.inputs.length || fields.snapshotId!==fingerprint(version===2?"python-generator-comparison/v2":"node-command-comparison/v1",original.snapshotId,candidate.snapshotId))
     throw Error("Command comparison does not match the reviewed run");
 
   const changes={resolved:[] as string[],regressed:[] as string[],stillFailing:[] as string[],unverified:[] as string[]};

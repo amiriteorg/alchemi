@@ -3286,6 +3286,36 @@ fails and a second run passes in a larger image, repeat with only one
 prerequisite changed. Preserve the failing assertion and the scheduled
 verdict. See [evidence limits and interpretation](docs/decisions/0141-operator-evidence.md).
 
+#### Give an agent Python image and memory comparisons
+
+Save the original compact JSON from [image comparisons](docs/decisions/0176-python-image-comparison.md)
+or [memory comparisons](docs/decisions/0177-python-memory-comparison.md)
+outside the project. Review the origin of each report and keep its SHA-256
+in trusted settings. The digest detects changes to the report. It cannot
+establish who ran the tests.
+
+```sh
+node packages/alchemi-mcp/dist/server.js --root "$project" \
+  --python-comparison "$image_sha=/private/reports/images.json" \
+  --python-comparison "$memory_sha=/private/reports/memory.json"
+```
+
+Ask the agent to call `alchemi_python_comparisons` with `{}`. Check
+`headCommit` first. For each file, inspect `transitions.fromSkipped` to
+see how many cases started passing or failing. A memory comparison can
+show that the same cases passed at a higher limit while the original
+failure still stands. Profile memory use before proposing a change.
+The reader grants no test execution and cannot verify a patch.
+
+Supply up to 16 reports for one local commit and snapshot, with up to
+64 file entries in total. Files can recur across reports. Never add
+their counts together. With a [fresh matching handoff](#give-a-coding-agent-the-handoff-over-mcp),
+`alchemi_next` groups comparison actions by file. The first ID in
+`comparisonIds` identifies the report behind the advice and count.
+Use `alchemi_inbox.pythonComparisons` to inspect every control. If any
+report fails validation, the inbox warns `python-comparisons-unavailable`
+and keeps independent results. See [validation and limits](docs/decisions/0178-python-comparison-evidence.md).
+
 ### Review pinned test inputs
 
 When an approved Python suite stops running, compare its data files,
@@ -6063,6 +6093,7 @@ The client starts the process. It communicates over stdin and stdout. There is n
 | `alchemi_inbox` (opt-in) | None | Autopilot suggestions and a fresh static comparison of the working tree against the reviewed commit |
 | `alchemi_test_inputs` (opt-in) | None | [Compare approved inputs](#review-pinned-test-inputs) at the inbox commit without running tests |
 | `alchemi_test_evidence` (opt-in) | None | [Read independent test reports](#give-an-agent-several-test-reports-without-execution-access) at one commit |
+| `alchemi_python_comparisons` (opt-in) | None | [Compare Python outcomes](#give-an-agent-python-image-and-memory-comparisons) across images or memory limits at one commit |
 | `alchemi_test_results` (opt-in) | None | [Read a pinned report](#give-agents-a-test-report) with repeated counts and guidance |
 | `alchemi_recheck_tests` (opt-in) | `reportSha256`, `candidate`, optional listed `test` | Rerun selected files in isolated Docker guests and compare observations |
 | `alchemi_test_plan` | Relative source and test `paths` | [Group files by nearest candidate test](#choose-tests-for-a-change) and identify unlinked sources |

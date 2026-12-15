@@ -10,6 +10,10 @@ MIT OR Apache-2.0. Reviewers, work tracker, supported platform matrix and privac
 ## Repository map and invariants
 
 - `crates/alchemi-core` owns the report types, fingerprinting and configuration.
+- [ADR 0178](docs/decisions/0178-python-comparison-evidence.md) covers
+  read-only Python comparisons in MCP. Run the 0141 suites and the
+  Python comparison MCP tests. Preserve both verdicts, replan each
+  distinct path and never grant execution from these reports.
 - [ADR 0177](docs/decisions/0177-python-memory-comparison.md) covers
   explicit Python memory comparisons. Run the 0176 suites on Docker
   with private cgroup v2 counters. Keep the image fixed, require two
