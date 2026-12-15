@@ -9,15 +9,19 @@ import {Client} from "@modelcontextprotocol/sdk/client/index.js";
 import {StdioClientTransport} from "@modelcontextprotocol/sdk/client/stdio.js";
 import {z} from "zod";
 import {autopilotConnection} from "./autopilot.js";
+import {evidencePins,evidenceSummary,optionCount} from "./evidence.js";
+import {pythonComparisons} from "./python-comparisons.js";
 import {feedbackTemplate,feedbackSummary} from "./feedback.js";
 import {inventoryReport} from "./inventory.js";
 import {commitId} from "./bisect.js";
 import {isolationSummary} from "./isolation.js";
 import {regressionSummary} from "./regression.js";
-import {inboxReport,projectName} from "./inbox.js";
+import {inboxReport,projectName,readExternal} from "./inbox.js";
 import {rustSummary,scheduledRustPair} from "./rust.js";
 
 const usage=`Usage: alchemi-agent [--root DIR] [--format json|codex] [--output FILE]
+                     [--test-evidence SHA256=/absolute/report.json]...
+                     [--python-comparison SHA256=/absolute/comparison.json]...
                      [--autopilot [--directory DIR] [--inventory | --working-inventory] [--pr NUMBER [--target SHA] | --feedback FILE]]
                      [--handoff DIR [--test-report FILE --test-report-sha256 SHA256]
                                     [--rust-report FILE --rust-report-sha256 SHA256]]
@@ -27,6 +31,7 @@ files and the handoff. Choose either the hourly Autopilot worker or a
 test handoff. --directory overrides the hourly worker's latest directory.
 Use --inventory for read-only access to all static findings at the reviewed commit.
 Use --working-inventory to also allow rechecks of current files, including untracked inputs.
+Supply up to 16 pins of each kind at one commit. Reports never grant test execution.
 For a branch use --autopilot --feedback-template FILE to create private
 review labels instead of settings. Edit decisions and use --feedback FILE.
 Output defaults to mcpServers JSON on stdout.
@@ -108,7 +113,37 @@ type Project=ReturnType<typeof inspect>;
 type Options={command:string,args:string[]};
 
 type StaticReview=ReturnType<typeof autopilotConnection>;
-async function probe(options:Options,project?:Project,review?:StaticReview,feedback?:string,inventory?:"inventory"|"working-inventory") {
+type Pins=ReturnType<typeof evidencePins>;
+type Reports={tests:Pins,comparisons:Pins};
+const attached=z.object({operatorTests:z.unknown().optional(),pythonComparisons:z.unknown().optional()});
+type Read=(name:string)=>Promise<unknown>;
+
+// Verify the exact ordered pins through the running server. A scheduled
+// selection may annotate operator tests with additional setting differences.
+async function probeReports(read:Read,{tests,comparisons}:Reports,head?:string,inbox?:unknown) {
+  if (!tests.length && !comparisons.length) return;
+  const linked=inbox===undefined?undefined:attached.parse(inbox);
+  let snapshot:string|undefined;
+  function check(pins:Pins,data:{headCommit:string,snapshotId:string,reports:{reportSha256:string}[]}) {
+    head??=data.headCommit;
+    snapshot??=data.snapshotId;
+    requireValid(head===data.headCommit && snapshot===data.snapshotId &&
+      isDeepStrictEqual(pins.map(p=>p.digest),data.reports.map(r=>r.reportSha256)));
+  }
+  if (tests.length) {
+    check(tests,evidenceSummary.parse(await read("alchemi_test_evidence")));
+    if (linked) check(tests,evidenceSummary.parse(linked.operatorTests));
+  }
+  if (comparisons.length) {
+    check(comparisons,pythonComparisons.parse(await read("alchemi_python_comparisons")));
+    if (linked) check(comparisons,pythonComparisons.parse(linked.pythonComparisons));
+  }
+}
+
+type Sources={
+  reports:Reports,project?:Project,review?:StaticReview,feedback?:string,inventory?:"inventory"|"working-inventory",
+};
+async function probe(options:Options,{reports,project,review,feedback,inventory}:Sources) {
   const client=new Client({name:"alchemi-setup",version:"1"});
   const transport=new StdioClientTransport({...options,stderr:"ignore"});
   try {
@@ -125,7 +160,8 @@ async function probe(options:Options,project?:Project,review?:StaticReview,feedb
       const identity=z.object({repository:z.literal(b.repository),reviewedCommit:z.literal(b.head),
         previousCommit:z.literal(b.base),generatedAt:z.literal(b.generatedAt),verifiedPatch:z.literal(false),
         behavior:z.literal("unverified"),pull:inboxReport.shape.pull,warnings:z.array(z.literal("working-changes"))});
-      const inbox=identity.extend({autopilot:inboxReport.shape.autopilot,working:inboxReport.shape.working}).parse(await read("alchemi_inbox"));
+      const raw=await read("alchemi_inbox");
+      const inbox=identity.extend({autopilot:inboxReport.shape.autopilot,working:inboxReport.shape.working}).parse(raw);
       const next=identity.extend({reviewedFindings:count,feedback:feedbackSummary.optional()})
         .parse(await read("alchemi_next",{focus:"reviewed"}));
       if (inventory) {
@@ -148,10 +184,12 @@ async function probe(options:Options,project?:Project,review?:StaticReview,feedb
         inbox.autopilot.verdict===b.verdict && inbox.autopilot.blockers===b.blockers &&
         inbox.autopilot.findings===b.findings && next.reviewedFindings===b.findings &&
         inbox.autopilot.comparison===b.comparison && inbox.autopilot.newFindings===b.newFindings);
+      await probeReports(read,reports,b.head,raw);
       return;
     }
     if (!project) {
       await read("alchemi_check_diff");
+      await probeReports(read,reports);
       return;
     }
     const inbox=await read("alchemi_inbox");
@@ -191,6 +229,7 @@ async function probe(options:Options,project?:Project,review?:StaticReview,feedb
         (w==="selected-unavailable" && !!drift)));
     if (project.selected) await read("alchemi_test_results");
     if (project.rust) await read("alchemi_rust_results");
+    await probeReports(read,reports,project.head,inbox);
   } finally { await client.close(); }
 }
 
@@ -198,15 +237,20 @@ let message=usage;
 async function setup() {
   const s={type:"string"} as const;
   const {tokens,values:v}=parseArgs({tokens:true,options:{
+    "test-evidence":{...s,multiple:true},"python-comparison":{...s,multiple:true},
     autopilot:{type:"boolean"},inventory:{type:"boolean"},"working-inventory":{type:"boolean"},directory:s,pr:s,target:s,feedback:s,"feedback-template":s,
     root:s,format:s,output:s,handoff:s,"test-report":s,"test-report-sha256":s,help:{type:"boolean"},
     "rust-report":s,"rust-report-sha256":s,
   }});
-  requireValid(tokens.length===Object.keys(v).length);
+  requireValid(tokens.length===optionCount(v));
   if (v.help && tokens.length===1) return console.log(usage);
   const format=v.format??"json",report=v["test-report"],digest=v["test-report-sha256"];
   const rust=v["rust-report"],rustDigest=v["rust-report-sha256"];
   const template=v["feedback-template"];
+  const tests=v["test-evidence"]??[],comparisons=v["python-comparison"]??[];
+  const reports={tests:evidencePins(tests),comparisons:evidencePins(comparisons)};
+  const pins=[...reports.tests,...reports.comparisons];
+  requireValid(template===undefined || !pins.length);
   const inventory=v["working-inventory"]?"working-inventory":v.inventory?"inventory":undefined;
   if (inventory) requireValid(v.autopilot && template===undefined && !(v.inventory && v["working-inventory"]));
   if (v.feedback!==undefined || template!==undefined) {
@@ -224,10 +268,12 @@ async function setup() {
   const git=lstatSync(join(root,".git"));
   requireValid(git.isDirectory() || git.isFile());
   message="Keep handoffs, approvals and client settings outside the project.";
-  for (const path of [v.handoff,report,rust,v.output,v.feedback,template]) {
+  for (const path of [v.handoff,report,rust,v.output,v.feedback,template,...pins.map(p=>p.file)]) {
     if (path) requireValid(external(root,path) && external(root,realpathSync(dirname(path))));
   }
   const args=[server,"--root",root];
+  for (const pin of tests) args.push("--test-evidence",pin);
+  for (const pin of comparisons) args.push("--python-comparison",pin);
   const options={command:process.execPath,args};
   let project:Project|undefined,review:StaticReview|undefined;
   const inspectStatic=()=>autopilotConnection(root,v.directory,v.pr,v.target);
@@ -251,8 +297,8 @@ async function setup() {
     if (rust && rustDigest) args.push("--rust-report",rust,"--rust-report-sha256",rustDigest);
   }
   requireValid([options.command,...args].every(a=>!/[\p{Cc}]/u.test(a)));
-  message="The read-only MCP check failed. Verify the trusted build, local commits and any separate approval digest.";
-  await probe(options,project,review,v.feedback,inventory);
+  message="The read-only MCP check failed. Verify the trusted build, local commits, report pins and any separate approval digest.";
+  await probe(options,{reports,project,review,feedback:v.feedback,inventory});
   if (review) {
     message="The project or hourly report changed during setup. Retry with a consistent review.";
     requireValid(isDeepStrictEqual(review,inspectStatic()));
@@ -261,6 +307,8 @@ async function setup() {
     message="The handoff or checkout changed during setup. Retry with a consistent review.";
     requireValid(isDeepStrictEqual(project,inspect(root,v.handoff)));
   }
+  message="A pinned report changed during setup. Review the report and its digest.";
+  for (const pin of pins) readExternal(root,pin.file,pin.digest,1024*1024,true);
   const config=format==="json"?JSON.stringify({mcpServers:{alchemi:options}},null,2)+"\n":
     "[mcp_servers.alchemi]\ncommand = "+JSON.stringify(options.command)+"\nargs = "+JSON.stringify(args)+"\n";
   const output=template??v.output;
@@ -274,6 +322,8 @@ async function setup() {
   } else process.stdout.write(config);
   if (project?.warnings.includes("rust-approval-required"))
     console.error("New Rust approval required. Rust results are disabled. Repeat setup with the approved report after the worker reruns.");
+  if (tests.length) console.error("Read alchemi_test_evidence and check headCommit before using the results.");
+  if (comparisons.length) console.error("Read alchemi_python_comparisons and check headCommit before using the results.");
   console.error(project || review?"MCP connected. Start with alchemi_next and read alchemi_inbox for the reviewed commit.":
     "MCP connected. Start with alchemi_check_diff to inspect local changes.");
 }

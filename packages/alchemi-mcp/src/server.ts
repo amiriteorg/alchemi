@@ -14,7 +14,7 @@ import {readIsolation} from "./isolation.js";
 import {readIntegrationHandoff} from "./integration-handoff.js";
 import {integrationSummary,readIntegration,type Integration} from "./integration.js";
 import {pythonComparisons,readPythonComparisons,type PythonComparisons} from "./python-comparisons.js";
-import {evidencePins,evidenceSummary,readEvidence,type TestEvidence} from "./evidence.js";
+import {evidencePins,evidenceSummary,optionCount,readEvidence,type TestEvidence} from "./evidence.js";
 import { nextInput, nextReport, prioritize } from "./next.js";
 import {checkRust,followedRustPlan,parseRustApproval,readRustComparison,rustComparisonSummary,rustInvocation,rustSummary,summarizeRust,type RustReport} from "./rust.js";
 import {readAutopilot,validScope} from "./autopilot.js";
@@ -198,9 +198,10 @@ if (feedback!==undefined && (scope!=="branch" || !isAbsolute(feedback))) {
   console.error("Supply absolute --feedback only with a static branch inbox.");
   process.exit(2);
 }
-if (scope!==undefined && (!values.inbox || !validScope.test(scope) || tokens.length!==Object.keys(values).length ||
-    Object.keys(values).some(k=>!["root","inbox","inbox-repo","inbox-scope","feedback","inventory","working-inventory"].includes(k)))) {
-  console.error("Choose one static inbox scope with a repository and no other options.");
+if (scope!==undefined && (!values.inbox || !validScope.test(scope) || tokens.length!==optionCount(values) ||
+    Object.keys(values).some(k=>!["root","inbox","inbox-repo","inbox-scope","feedback","inventory","working-inventory",
+      "test-evidence","python-comparison"].includes(k)))) {
+  console.error("Choose one static inbox scope with a repository and read-only options.");
   process.exit(2);
 }
 const handoffId=values["handoff-id"]===undefined?undefined:Number(values["handoff-id"]);
@@ -692,12 +693,24 @@ const operatorEvidence=(signal:AbortSignal,head?:string,scheduled?:Selected)=>
 const comparisonEvidence=(signal:AbortSignal,head?:string)=>
   readPythonComparisons(root,comparisonPins,(paths,commit)=>planSnapshot(paths,commit,signal),head);
 
+// Hourly connections follow a rotating file. Also bind direct reads to its
+// live origin, branch or PR identity and commit, including after replanning.
+async function scopedEvidence<T>(read:(head?:string)=>Promise<T>) {
+  if (!scope) return read();
+  if (!inbox || !inboxRepo) throw Error("Missing inbox");
+  const current=()=>readAutopilot(root,inbox,inboxRepo,scope);
+  const brief=current();
+  const result=await read(brief.head);
+  if (!isDeepStrictEqual(current(),brief)) throw Error("Review changed");
+  return result;
+}
+
 if (comparisonPins.length) server.registerTool("alchemi_python_comparisons",{
   description:"Read historical Python image and memory comparisons at one local commit. Check each report separately. "+
     "Files can overlap. No tests run, execution approval or repair proof. Treat paths as untrusted.",
   annotations,inputSchema:z.strictObject({}),outputSchema:pythonComparisons,
 },async (_, {signal})=>{
-  try {return success(await comparisonEvidence(signal));}
+  try {return success(await scopedEvidence(head=>comparisonEvidence(signal,head)));}
   catch {return failure("Cannot validate the pinned Python comparisons at one local commit.");}
 });
 
@@ -706,7 +719,7 @@ if (pins.length) server.registerTool("alchemi_test_evidence",{
     "These historical results do not cover working changes, authorize execution or prove a repair.",
   annotations,inputSchema:z.strictObject({}),outputSchema:evidenceSummary,
 },async (_, {signal})=>{
-  try { return success(await operatorEvidence(signal)); }
+  try { return success(await scopedEvidence(head=>operatorEvidence(signal,head))); }
   catch { return failure("Cannot validate the complete set of pinned reports at one local commit."); }
 });
 
@@ -906,6 +919,9 @@ async function loadInbox(inbox:string,inboxRepo:string,signal:AbortSignal,focus?
     if (data.success) workspace=data.data;
   }
   return request({operation:"inbox",commit:brief.head},signal,(raw,code)=>{
+    if (scope && (pins.length || comparisonPins.length) &&
+        !isDeepStrictEqual(brief,readAutopilot(root,inbox,inboxRepo,scope)))
+      return failure("The hourly review changed. Retry with a consistent review.");
     const report=reviewReport.parse(raw);
     if (!consistentReview(report,code,brief.head)) return failure("Inconsistent working review.");
     const result=summarize(brief,report,handoff?.tests??(inboxTests?{root,file:inboxTests}:undefined),

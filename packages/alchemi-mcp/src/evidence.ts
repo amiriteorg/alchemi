@@ -7,6 +7,12 @@ import {planInput} from "./trace.js";
 
 const maxReports=16;
 const maxFiles=64;
+// Only report pins may repeat in a generated configuration or a scoped launch.
+export function optionCount(values:{"test-evidence"?:string[],"python-comparison"?:string[]}) {
+  const extra=(args?:string[])=>Math.max(0,(args?.length??0)-1);
+  return Object.keys(values).length+extra(values["test-evidence"])+extra(values["python-comparison"]);
+}
+
 export function evidencePins(args:string[]) {
   if (args.length>maxReports) throw Error("Too many reports");
   return args.map(arg=>{

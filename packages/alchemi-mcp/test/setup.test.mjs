@@ -1,4 +1,5 @@
 import {autopilotConnection,readAutopilot} from "../dist/autopilot.js";
+import {fingerprint} from "../dist/fingerprint.js";
 import {brief,writeBrief} from "../../../tools/agent-brief.mjs";
 import {pullBrief} from "../../../tools/github-pulls.mjs";
 import test from "node:test";
@@ -16,6 +17,31 @@ const server=fileURLToPath(new URL("../dist/server.js",import.meta.url));
 const env={PATH:process.env.PATH,ALCHEMI_GITHUB_TOKEN:"PRIVATE_TOKEN"};
 const run=(cwd,...args)=>spawnSync(tool,args,{cwd,encoding:"utf8",env,timeout:30000});
 const encode=r=>JSON.stringify(r)+"\n";
+function reportPins(root,report) {
+  const pin=(flag,name,data)=>{
+    const file=join(dirname(root),name),bytes=encode(data);
+    writeFileSync(file,bytes);
+    return [flag,sha(bytes)+"="+file];
+  };
+  const test=(name,data)=>pin("--test-evidence",name,data);
+  const compare=(name,afterId)=>{
+    const {headCommit,snapshotId,framework,backend,minTests,fixtures,image,selectionId,status}=report;
+    const before={image,selectionId,status};
+    const after={image:"sha256:"+sha(afterId),selectionId:sha(afterId),status};
+    const same={passed:0,failed:1,skipped:0},empty={passed:0,failed:0,skipped:0};
+    const transitions={fromPassed:empty,fromFailed:same,fromSkipped:empty};
+    const file=report.tests[0];
+    return pin("--python-comparison",name,{version:1,kind:"pythonImageComparison",headCommit,snapshotId,
+      framework,backend,minTests,fixtures,extendedImageCheck:false,diagnoseInputs:false,pytestAsyncio:false,
+      failureLines:false,pythonRoot:null,pythonPaths:null,imageTools:{},packageFiles:{},shellSources:{},
+      before,after,status,verifiedPatch:false,files:[{test:file.test,before:file,after:file,transitions}],
+      comparisonId:fingerprint("python-image-comparison/v1",headCommit,selectionId,after.selectionId)});
+  };
+  const first=test("one file=1.json",report);
+  const second=test("two.json",{...report,selectionId:sha("second"),tests:[{...report.tests[0],test:"tests/test_other.py"}]});
+  const pair=compare("pair.json","after");
+  return {first,second,pair,all:[...first,...second,...pair,...compare("pair2.json","other")]};
+}
 function failed(r) {
   assert.equal(r.status,2,r.stderr);
   assert.equal(r.stdout,"");
@@ -133,6 +159,26 @@ test("a real failure reaches the agent and a replacement project cannot inherit 
   deliver(10);
   assert.equal((await call("alchemi_next")).isError,true);
   assert.equal((await call("alchemi_inbox")).isError,true);
+});
+
+test("operator reports travel with a handoff without replacing its scheduled failure",async t=>{
+  const {root,report,deliver,current}=handoffs(t);
+  deliver(9);
+  const {all}=reportPins(root,report);
+  const flags=["--handoff",current,...all];
+  const result=run(root,...flags);
+  assert.equal(result.status,0,result.stderr);
+  const call=await connect(t,JSON.parse(result.stdout).mcpServers.alchemi);
+  const inbox=async()=> (await call("alchemi_inbox")).structuredContent;
+  assert.equal((await inbox()).scheduled.failed,1);
+  assert.equal((await inbox()).operatorTests.failed,2);
+  writeFileSync(join(dirname(root),"pair.json"),"PRIVATE_TEXT");
+  failed(run(root,...flags));
+  const r=await inbox();
+  assert.equal(r.scheduled.failed,1);
+  assert.equal(r.operatorTests.failed,2);
+  assert.equal(r.pythonComparisons,undefined);
+  assert.ok(r.warnings.includes("python-comparisons-unavailable"));
 });
 
 test("a pending Rust approval connects to independent evidence without granting a Rust tool",async t=>{
@@ -255,7 +301,7 @@ test("setup refuses stale generations, missing approvals, damaged receipts and c
 });
 
 function hourly(t) {
-  const {root,headCommit,commit}=setup(t);
+  const {root,headCommit,commit,report}=setup(t);
   const home=dirname(root),reports=join(home,".local/share/alchemi/sample");
   const latest=join(reports,"latest");
   mkdirSync(reports,{recursive:true});
@@ -274,8 +320,67 @@ function hourly(t) {
     symlinkSync(dir,latest);
     return join(dir,"agents/shop.json");
   }
-  return {root,home,git,commit,run,publish,latest,row,full};
+  return {root,home,git,commit,run,publish,latest,row,full,report};
 }
+
+test("local JSON and Codex setup verify each report and reject mixed revisions or ambiguous flags",async t=>{
+  const {root,report,commit}=setup(t),{first,pair,all}=reportPins(root,report);
+  const result=run(root,...all);
+  assert.equal(result.status,0,result.stderr);
+  assert.doesNotMatch(result.stdout+result.stderr,/PRIVATE_|--test-report|--test-candidate|socket/);
+  const opts=JSON.parse(result.stdout).mcpServers.alchemi;
+  assert.deepEqual(opts.args.slice(3),all);
+  const codex=run(root,"--format","codex",...all);
+  assert.equal(codex.status,0,codex.stderr);
+  assert.ok(codex.stdout.includes(JSON.stringify(opts.args)));
+  const call=await connect(t,opts);
+  assert.equal((await call("alchemi_python_comparisons")).structuredContent.reports.length,2);
+  assert.equal((await call("alchemi_test_evidence")).structuredContent.failed,2);
+  const out=join(dirname(root),"settings");
+  const otherHead=commit(8);
+  const other=encode({...report,headCommit:otherHead,snapshotId:JSON.parse(
+    execFileSync(binary,["test-plan",root,"--head",otherHead,"--focus",report.tests[0].test])).snapshotId});
+  const otherFile=join(dirname(root),"other.json");
+  writeFileSync(otherFile,other);
+  const otherFlags=["--test-evidence",sha(other)+"="+otherFile];
+  assert.equal(run(root,...otherFlags).status,0);
+  for (const flags of [[...otherFlags,...pair],[...first,...first],[...all,"--root",root,"--root",root],
+    [first[0],sha("bad")+"="+otherFile],[pair[0],sha(other)+"=relative"],
+    Array.from({length:17},()=>first).flat()]) failed(run(root,...flags,"--output",out));
+  assert.throws(()=>statSync(out),/ENOENT/);
+});
+
+test("hourly connections validate both report tools across origin and commit changes",async t=>{
+  const {root,git,run,report,publish,commit,row,home}=hourly(t);
+  const {all}=reportPins(root,report);
+  publish();
+  failed(run(...all,"--feedback-template",join(home,"template")));
+  const result=run(...all);
+  assert.equal(result.status,0,result.stderr);
+  const opts=JSON.parse(result.stdout).mcpServers.alchemi;
+  const call=await connect(t,opts);
+  const tools=["alchemi_test_evidence","alchemi_python_comparisons"];
+  for (const name of tools) assert.equal((await call(name)).structuredContent.headCommit,row.head);
+  const next=(await call("alchemi_next")).structuredContent;
+  assert.ok(next.actions.some(a=>a.comparisonIds?.length===2));
+  git("config","remote.origin.url","git@github.com:Other/Shop.git");
+  for (const name of tools) assert.equal((await call(name)).isError,true);
+  git("config","remote.origin.url","git@github.com:Sample/Shop.git");
+  const head=commit(7);
+  publish({...row,head});
+  for (const name of tools) assert.equal((await call(name)).isError,true);
+  const inbox=(await call("alchemi_inbox")).structuredContent;
+  assert.equal(inbox.reviewedCommit,head);
+  assert.equal(inbox.operatorTests,undefined);
+  assert.equal(inbox.pythonComparisons,undefined);
+  assert.ok(inbox.warnings.includes("operator-tests-unavailable"));
+  assert.ok(inbox.warnings.includes("python-comparisons-unavailable"));
+  failed(run(...all));
+  for (const flags of [["--inbox-scope","branch"],["--enable-repairs"],["--test-report","/unused"]]) {
+    const p=spawnSync(opts.command,[...opts.args,...flags],{timeout:10000,env,encoding:"utf8"});
+    assert.equal(p.status,2);
+  }
+});
 
 test("hourly reads cannot reuse a good result after a stale or inconsistent replacement",t=>{
   const {root,publish,latest,row,commit}=hourly(t);
@@ -341,7 +446,7 @@ test("hourly setup follows the project's latest scan and rechecks origin and loc
 });
 
 test("hourly PR setup binds both numeric identities and checks the requested target on rotation",async t=>{
-  const {root,home,commit,publish,latest,row,full}=hourly(t);
+  const {root,home,commit,publish,latest,row,full,report}=hourly(t);
   const head=commit(4),target="b".repeat(40);
   const branch=publish({...row,head});
   const folder=join(latest,"pulls/inbox/shop");
@@ -355,9 +460,13 @@ test("hourly PR setup binds both numeric identities and checks the requested tar
   data.tasks[0].rule="CUSTOM.Rule";
   write(data);
   failed(run(root,...flags,"--target",row.head));
-  const generated=run(root,...flags,"--target",target);
+  const plan=JSON.parse(execFileSync(binary,["test-plan",root,"--head",head,"--focus",report.tests[0].test]));
+  const {pair}=reportPins(root,{...report,headCommit:head,snapshotId:plan.snapshotId});
+  const generated=run(root,...flags,"--target",target,...pair);
   assert.equal(generated.status,0,generated.stderr);
   const call=await connect(t,JSON.parse(generated.stdout).mcpServers.alchemi);
+  const controls=()=>call("alchemi_python_comparisons");
+  assert.equal((await controls()).structuredContent.headCommit,head);
   assert.equal((await call("alchemi_inbox")).structuredContent.autopilot.tasks[0].rule,"CUSTOM.Rule");
   const next=()=>call("alchemi_next",{focus:"reviewed"});
   assert.deepEqual((await next()).structuredContent.pull,data.pull);
@@ -367,9 +476,11 @@ test("hourly PR setup binds both numeric identities and checks the requested tar
   const rotating=await connect(t,JSON.parse(run(root,...flags).stdout).mcpServers.alchemi);
   for (const change of [{repositoryId:10},{id:83},{number:8}]) {
     write({...data,pull:{...data.pull,...change}});
+    assert.equal((await controls()).isError,true);
     for (const read of [call,rotating]) assert.equal((await read("alchemi_inbox")).isError,true);
   }
   write({...data,pull:{...data.pull,target:row.head}});
+  assert.equal((await controls()).isError,true);
   assert.equal((await next()).isError,true);
   assert.equal((await rotating("alchemi_inbox")).structuredContent.pull.target,row.head);
   write(JSON.parse(readFileSync(branch)));
