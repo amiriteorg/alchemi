@@ -2,6 +2,10 @@
 
 ## 0.1.0 (unreleased)
 
+- Check a monitor's pinned Docker images locally with `--check-images`.
+  Unavailable inventories and unlisted images are visible in affected
+  agent handoffs. The monitor retries those projects on recovery.
+
 - Generate a Linux user service with `--systemd-unit`. Its worker holds
   kernel locks so a restart can publish fresh agent reviews after a crash.
   Installation and activation remain explicit.

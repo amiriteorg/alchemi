@@ -3,7 +3,7 @@
 import {lstatSync,realpathSync} from "node:fs";
 import {join} from "node:path";
 import {z} from "zod";
-import {projectName,readBrief,readExternal,type inboxReport} from "./inbox.js";
+import {imageIssue,projectName,readBrief,readExternal,type inboxReport} from "./inbox.js";
 import type {scheduledSelection} from "./scheduled.js";
 import type {inputReview,Selected} from "./selected.js";
 import {checkRegression,regressionPin,regressionSummary} from "./regression.js";
@@ -23,6 +23,7 @@ const project=z.strictObject({
   repository:projectName,id:positive,head:commitId,behavior,verdict:z.string(),
   total:positive.optional(),failed:count.optional(),reason:z.string().optional(),
   filesSha256:digest.optional(),pythonHintsSha256:digest.optional(),pythonSnapshotId:digest.optional(),
+  imageIssue:imageIssue.optional(),
   selection:selection.optional(),
   rust:z.union([
     z.strictObject({behavior:z.literal("unverified"),approvalRequired:z.literal(true).optional()}),
@@ -52,6 +53,18 @@ export function openHandoff(root:string,directory:string,repository:string,expec
   const target=heads.parse(meta("heads.json"));
   const brief=readBrief(root,join(dir,"agents",name),repo,summary.digests.brief);
   const {id,head,selection,challenge,integration,rust}=entry;
+  if (entry.imageIssue) {
+    const {roles}=entry.imageIssue;
+    const allowed={
+      contract:entry.behavior==="unverified" && entry.reason==="review",
+      selection:selection?.behavior==="unverified" && !selection.receiptSha256 && !selection.inputChanges,
+      integration:integration?.behavior==="unverified" && !integration.receiptSha256,
+      isolation:integration?.behavior==="passed" && entry.isolation?.status==="unverified" && !("receiptSha256" in entry.isolation),
+      rust:rust?.behavior==="unverified" && !("receiptSha256" in rust) && !rust.approvalRequired,
+    };
+    if (new Set(roles).size!==roles.length || roles.some(role=>!allowed[role==="comparison"?"rust":role]))
+      throw Error("Inconsistent image observation");
+  }
   const incomplete=rust?.behavior==="unverified" || entry.isolation?.status==="unverified" || entry.reason!==undefined || selection?.behavior==="unverified" ||
     integration?.behavior==="unverified" || challenge?.status==="unverified" || challenge?.regression?.status==="unverified";
   const failed=rust?.behavior==="failed" || entry.behavior==="failed" || entry.verdict==="blocked" || selection?.behavior==="failed" ||

@@ -10,6 +10,10 @@ MIT OR Apache-2.0. Reviewers, work tracker, supported platform matrix and privac
 ## Repository map and invariants
 
 - `crates/alchemi-core` owns the report types, fingerprinting and configuration.
+- [ADR 0157](docs/decisions/0157-image-inventory.md) covers image
+  availability and recovery. Run the 0155 suites with a real Docker
+  socket and both listed and absent images. Keep image inventory
+  separate from execution proof and keep unrelated IDs out of reports.
 - [ADR 0156](docs/decisions/0156-watch-service.md) covers the optional
   Linux user service. Run the 0155 suites and the watch service tests
   on Linux with util-linux flock. Verify the unit offline and test both

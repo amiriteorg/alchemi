@@ -1398,6 +1398,39 @@ def rust_tests(options, row, now):
         row["warnings"].append("rust-unverified")
 
 
+def image_issue(options, row, now):
+    # This observation belongs to one generation. Never read advice,
+    # image IDs, commands or socket paths from it.
+    if not options.tests or "review" not in row or not options.directory:
+        return
+    summary = options.summary if options.handoff else json.loads(
+        read_export(options.directory / "metadata/summary.json", 65536), object_pairs_hook=unique_fields)
+    if summary["version"] != 1 or not 1 <= len(summary["repositories"]) <= 20:
+        return
+    entry, = [e for e in summary["repositories"]
+              if e["repository"] == row["repository"] or e["id"] == row["id"]]
+    issue = entry.get("imageIssue")
+    if (not issue or set(issue) != {"status", "roles"} or issue["status"] not in ("unavailable", "unlisted")
+            or type(issue["roles"]) is not list or not 1 <= len(issue["roles"]) <= 6
+            or len(set(issue["roles"])) != len(issue["roles"]) or not positive(entry["id"])
+            or any(entry[k] != row[k] for k in ("repository", "id", "head"))
+            or timestamp(summary["generatedAt"], now) < timestamp(row["review"]["generatedAt"], now)):
+        return
+    pending = {"behavior": "unverified"}
+    allowed = {
+        "contract": entry["behavior"] == "unverified" and entry.get("reason") == "review" and "tests" not in row,
+        "selection": entry.get("selection") == pending and "selected" not in row,
+        "integration": entry.get("integration") == pending and "integration" not in row,
+        "isolation": entry.get("integration", {}).get("behavior") == "passed"
+                     and entry.get("isolation") == {"status": "unverified"},
+        "rust": entry.get("rust") == pending and "rust" not in row,
+    }
+    allowed["comparison"] = allowed["rust"]
+    if all(allowed.get(role) for role in issue["roles"]):
+        row["imageIssue"] = issue
+        row["warnings"].append("image-" + issue["status"])
+
+
 def queue_action(row):
     tests, review = row.get("tests", {}), row.get("review", {})
     task = review.get("task")
@@ -1427,6 +1460,12 @@ def queue_action(row):
                               else "Inspect the full review for blockers before editing.")
     if not review:
         return 2, "refresh-review", "Confirm the current branch tip and run a fresh static review."
+    if "imageIssue" in row:
+        issue = row["imageIssue"]
+        if issue["status"] == "unavailable":
+            return 2, "image-unavailable", "Ask the operator to check local Docker access and rerun --check-images."
+        roles = ", ".join(issue["roles"])
+        return 2, "image-unlisted", f"Ask the operator to restore the approved Docker images for {roles} and repeat the checks."
     if "comparison" in rust and rust["behavior"] == "unverified":
         comparison = rust["comparison"]
         if comparison["status"] == "differentSuite":
@@ -1553,6 +1592,10 @@ def queue_row(project, pin, brief, receipt, hashes, options, now):
             rust_tests(options, row, now)
         except READ_ERRORS:
             warnings.append("rust-unavailable")
+    try:
+        image_issue(options, row, now)
+    except READ_ERRORS:
+        pass
     rank, reason, suggestion = queue_action(row)
     row["action"] = {"reason": reason, "suggestion": suggestion} if reason else None
     return rank, project, row

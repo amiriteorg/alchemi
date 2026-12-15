@@ -3747,3 +3747,139 @@ test("watch service refuses foreign locks and unmarked data before discovery",
       assert(!existsSync(f.agents));
     }
   });
+
+test("watch image inventory checks every approved role without executing or publishing",async t=>{
+  const f=watchFixture(t),[p]=f.projects;
+  const job={image:"sha256:"+"d".repeat(64),sha256:p.sha256,report:p.contract};
+  p.selection=job;
+  p.rust={...job,compareImage:"sha256:"+"e".repeat(64)};
+  p.integration={plan:p.contract,image:p.image,sha256:p.sha256,generatedHelpers:false,packageFiles:false};
+  p.isolation={image:job.image};
+  const args=[...f.args(),"--rust-suites","--rust-comparisons","--py-suites","--py-integrations","--py-isolation"];
+  const cli=flags=>spawnSync(process.execPath,["tools/autopilot-watch.mjs","--check-images",...flags],
+    {encoding:"utf8",timeout:15000});
+  const result=cli(args.map(a=>a===args[8]?join(f.parent,"absent.sock"):a));
+  assert.equal(result.status,2);
+  const report=JSON.parse(result.stdout);
+  assert.deepEqual(report.projects[0].images.map(i=>i.role),
+    ["contract","selection","integration","isolation","rust","comparison"]);
+  assert(report.projects[0].images.every(i=>i.status==="unavailable"));
+  assert(!result.stdout.includes(f.parent));
+  for (const flags of [["--service",...args],["--cycles","1",...args],["--systemd-unit",...args],
+    ["--check-images",...args],args.map(a=>a===args[4]?"0".repeat(64):a)]) {
+    const bad=cli(flags);
+    assert.equal(bad.status,2);
+    assert.equal(bad.stdout,"");
+  }
+  assert(!existsSync(f.dir) && !existsSync(f.agents));
+  const {imageReport,imageIssue,inventory}=await import("./image-health.mjs");
+  const present=new Set([p.image,job.image]);
+  const config={projects:[p],owner:"sample"};
+  const partial=imageReport(config,present);
+  assert.equal(partial.exitCode,2);
+  assert.equal(partial.projects[0].images.at(-1).status,"unlisted");
+  assert.equal(imageReport(config,new Set([...present,p.rust.compareImage])).exitCode,0);
+  assert.deepEqual(imageIssue(p,{verdict:"review",rust:{behavior:"unverified"}},present),
+    {status:"unlisted",roles:["comparison"]});
+  assert.equal(imageIssue(p,{verdict:"review",rust:{behavior:"unverified",approvalRequired:true}},present),undefined);
+  assert.equal(imageIssue(p,{verdict:"review",reason:"workspace-drift",behavior:"unverified",
+    selection:{behavior:"unverified",inputChanges:{changed:1}}},new Set()),undefined);
+  for (const failure of [{status:1,stdout:""},{status:0,stdout:"PRIVATE\n"},{status:null},
+    {status:0,stdout:p.image+"\n",error:Error("overflow")}])
+    assert.equal(inventory("/private.sock",f.parent,(command,argv,options)=>{
+      assert.equal(command,"docker");
+      assert.deepEqual(argv,["--host","unix:///private.sock","image","ls","--all","--quiet","--no-trunc"]);
+      assert.deepEqual(options.env,{PATH:process.env.PATH,HOME:f.parent});
+      return failure;
+    }),null);
+});
+
+test("watch image recovery retries only the affected project and updates a connected agent",
+  {skip:process.env.ALCHEMI_ORG_RUNTIME!=="1"},async t=>{
+    const f=watchFixture(t,["store","shop"]),[p]=f.projects;
+    for (const id of [1,2]) f.commit(id,"audit-store");
+    handoffCheckout(f,1,"store");
+    const checkout=join(f.parent,"1"),current=f.review(1);
+    const script=resolve("tools/autopilot-watch.mjs");
+    const preflight=()=>spawnSync(process.execPath,[script,"--check-images",...f.args()],{encoding:"utf8"});
+    const available=preflight();
+    assert.equal(available.status,0,available.stderr);
+    assert.equal(JSON.parse(available.stdout).projects[0].images[0].status,"listed");
+    const approved=p.image;
+    p.image="sha256:"+"f".repeat(64);
+    assert.equal(JSON.parse(preflight().stdout).projects[0].images[0].status,"unlisted");
+    p.image=approved;
+    const sdk=createRequire(new URL("../packages/alchemi-mcp/package.json",import.meta.url));
+    const {Client}=sdk("@modelcontextprotocol/sdk/client/index.js");
+    const {StdioClientTransport}=sdk("@modelcontextprotocol/sdk/client/stdio.js");
+    const client=new Client({name:"recovery-test",version:"1"});
+    t.after(()=>client.close());
+    const next=()=>client.callTool({name:"alchemi_next",arguments:{focus:"reviewed"}});
+    const executions=[];
+    // Simulate the missing image on the first attempt only. Keep the same
+    // approved plan and use the real isolated runner on recovery.
+    const result=await f.watch(3,{
+      inventory:()=>new Set(f.events.length<2?[]:[approved]),
+      analyze:input=>{
+        if (input.runtime) {
+          executions.push(input.repository);
+          if (!f.events.length && input.repository==="sample/store") return {code:2};
+        }
+        return f.analyze(input);
+      },
+      sleep:async()=>{
+        if (f.events.length!==1) return;
+        await client.connect(new StdioClientTransport({command:process.execPath,cwd:checkout,
+          env:{PATH:process.env.PATH},stderr:"pipe",args:[resolve("packages/alchemi-mcp/dist/server.js"),
+            "--root",checkout,"--binary",resolve("target/release/alchemi"),"--inbox-repo","sample/store",
+            "--inbox-handoff",current,"--handoff-id","1"]}));
+        const first=(await next()).structuredContent;
+        assert.equal(first.actions[0].reason,"image-unlisted");
+        assert.equal(first.contract,undefined);
+        const queue=()=>spawnSync(resolve("tools/alchemi-inbox"),["--handoff",current,"--json"],{cwd:checkout,encoding:"utf8"});
+        const row=JSON.parse(queue().stdout).repositories[0];
+        assert.equal(row.action.reason,"image-unlisted");
+        assert.deepEqual(row.imageIssue,{status:"unlisted",roles:["contract"]});
+        assert(!JSON.stringify(row).includes(approved));
+        const file=join(current,"metadata/summary.json"),saved=readFileSync(file);
+        for (const issue of [{status:"PRIVATE",roles:["contract"]},{status:"unlisted",roles:["rust"]},
+          {...row.imageIssue,command:"PRIVATE"},{...row.imageIssue,roles:["contract","contract"]}]) {
+          const data=JSON.parse(saved);
+          data.repositories[0].imageIssue=issue;
+          writeFileSync(file,JSON.stringify(data));
+          assert((await next()).isError);
+          assert(!queue().stdout.includes("PRIVATE"));
+        }
+        writeFileSync(file,saved);
+      }
+    });
+    assert.deepEqual(executions,["sample/store","sample/shop","sample/store"]);
+    assert.deepEqual(f.events.map(e=>e.refreshed),[2,0,1]);
+    assert.equal(result.projects[0].trigger,"image-recovery");
+    assert.equal(result.projects[0].imageIssue,undefined);
+    assert.equal(f.events[0].projects[1].imageIssue,undefined);
+    assert.equal((await next()).structuredContent.contract,"failed");
+    assert.equal(result.exitCode,1);
+  });
+
+test("watch image inventory identifies an absent Docker image without disclosing its pin to the agent",
+  {skip:process.env.ALCHEMI_ORG_RUNTIME!=="1"},async t=>{
+    const f=watchFixture(t),[p]=f.projects;
+    f.commit(1,"audit-store");
+    handoffCheckout(f,1,"store");
+    p.image="sha256:"+createHash("sha256").update(f.parent).digest("hex");
+    const result=await f.watch(1);
+    const [row]=result.projects;
+    assert.equal(result.exitCode,2);
+    assert.deepEqual(row.imageIssue,{status:"unlisted",roles:["contract"]});
+    assert.equal(row.reason,"review");
+    const handoff=f.review(1);
+    const meta=json(join(handoff,"metadata/summary.json"));
+    assert.deepEqual(meta.repositories[0].imageIssue,row.imageIssue);
+    assert(!JSON.stringify([result,meta,json(join(handoff,"store.json"))]).includes(p.image));
+    const batch=join(f.dir,"updates",row.batch);
+    const queue=spawnSync(resolve("tools/alchemi-inbox"),["--queue","--heads",join(batch,"metadata/heads.json"),
+      "--directory",batch,"--tests","--json"],{encoding:"utf8"});
+    assert.equal(queue.status,2,queue.stderr);
+    assert.equal(JSON.parse(queue.stdout).repositories[0].action.reason,"image-unlisted");
+  });

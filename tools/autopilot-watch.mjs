@@ -9,6 +9,7 @@ import {setTimeout as delay} from "node:timers/promises";
 import {fileURLToPath} from "node:url";
 import {parseArgs} from "node:util";
 import {inspect} from "../crates/alchemi-cli/github-snapshot.mjs";
+import {inventory as listImages,imageReport,recovered} from "./image-health.mjs";
 import {workerLock} from "./worker-lock.mjs";
 import {startDelivery} from "./agent-delivery.mjs";
 import {batchStatus,collect,configuration,invalidate,publicHead,publicTips,publish} from "./autopilot-batch.mjs";
@@ -24,7 +25,7 @@ function options(argv) {
   const split=argv.indexOf("--");
   requireWatch(split>=0);
   const {tokens,values}=parseArgs({args:argv.slice(0,split),tokens:true,options:{
-    "systemd-unit":{type:"boolean"},service:{type:"boolean"},
+    "check-images":{type:"boolean"},"systemd-unit":{type:"boolean"},service:{type:"boolean"},
     "interval-minutes":{type:"string"},cycles:{type:"string"},
   }});
   const interval=values["interval-minutes"]??"10";
@@ -33,8 +34,10 @@ function options(argv) {
     /^[1-9]\d?$/.test(interval) && +interval>=5 && +interval<=60 &&
     (cycles===undefined || /^[1-9]\d{0,3}$/.test(cycles)));
   const unit=values["systemd-unit"],service=values.service;
-  requireWatch(!(unit && service) && (!(unit || service) || cycles===undefined));
-  return {args:argv.slice(split+1),unit,service,ms:+interval*60000,limit:cycles===undefined?Infinity:+cycles};
+  const check=values["check-images"];
+  const modes=[unit,service,check].filter(Boolean).length;
+  requireWatch(modes<=1 && (!modes || cycles===undefined));
+  return {args:argv.slice(split+1),unit,service,check,ms:+interval*60000,limit:cycles===undefined?Infinity:+cycles};
 }
 
 function directory(dir) {
@@ -81,29 +84,33 @@ function approvals(p) {
   } catch { return false; }
 }
 
-function trigger(project,tip,last,now,delivery) {
+function trigger(project,tip,last,now,delivery,images) {
   if (!tip?.head) return tip?.reason??"head-unavailable";
   if (!approvals(project)) return "approval-changed";
   if (!last) return "initial";
   if (last.head!==tip.head) return "changed";
   if (last.retry || delivery.current(project.id)!==last.link) return "retry";
+  if (recovered(project,last.summary.imageIssue,images)) return "image-recovery";
   if (now<last.started || now-last.started>=3600000) return "hourly";
 }
 
-async function poll(config,previous,home,delivery,{request,analyze,head,now,read}) {
+async function poll(config,previous,home,delivery,{request,analyze,head,now,read,inventory}) {
   const lookup=head??(repo=>publicHead(repo,home));
   const initial=await publicTips(config,request,lookup).catch(()=>new Map());
+  const images=[...previous.values()].some(p=>p.summary.imageIssue)?inventory(config.socket,home):undefined;
   const started=now();
   const reasons=new Map(),due=[];
   for (const p of config.projects) {
-    const reason=trigger(p,initial.get(p.name),previous.get(p.id),started,delivery);
+    const reason=trigger(p,initial.get(p.name),previous.get(p.id),started,delivery,images);
     if (!reason) continue;
     reasons.set(p.id,reason);
-    if (["initial","changed","retry","hourly"].includes(reason)) due.push(p);
+    if (["initial","changed","retry","hourly","image-recovery"].includes(reason)) due.push(p);
   }
   const scope={...config.scope,repo:due.map(p=>p.name)};
   const work=due.length?await collect({...config,projects:due,scope},home,request,analyze,lookup)
     :{results:new Map(),tips:initial};
+
+  if (work.results.size) work.images=inventory(config.socket,home);
 
   // collect() resamples the entire owner after execution. Drop results
   // on any access loss, including changes to projects idle at poll start.
@@ -147,6 +154,7 @@ async function poll(config,previous,home,delivery,{request,analyze,head,now,read
       const reason=reasons.get(row.id);
       previous.set(row.id,{started,link:delivery.current(row.id),retry:!row.head || !row.verdict || row.reason==="stale",
         reason,head:row.head,summary:{repository:row.repository,id:row.id,head:row.head,
+          ...(row.imageIssue && {imageIssue:row.imageIssue}),
           generatedAt:fresh.generatedAt,batch,trigger:reason,exitCode:batchStatus([row]),...(row.reason && {reason:row.reason})}});
     }
   }
@@ -200,9 +208,9 @@ WantedBy=default.target`;
 }
 
 export async function watch(argv,{request=fetch,analyze=inspect,head,now=Date.now,
-  signal,emit=()=>{},sleep:wait=sleep}={}) {
-  const {args,ms,limit,service,unit}=options(argv);
-  requireWatch(!unit && (!service || process.platform==="linux"));
+  signal,emit=()=>{},sleep:wait=sleep,inventory=listImages}={}) {
+  const {args,ms,limit,service,unit,check}=options(argv);
+  requireWatch(!unit && !check && (!service || process.platform==="linux"));
   const read=()=>approved(args);
   const config=read();
   const dir=directory(config.dir);
@@ -227,7 +235,7 @@ export async function watch(argv,{request=fetch,analyze=inspect,head,now=Date.no
           save(dir,{...checking,state:"checking"});
           const home=mkdtempSync(join(tmpdir(),"alchemi-watch-"));
           try {
-            const result=await poll(current,previous,home,delivery,{request,analyze,head,now,read});
+            const result=await poll(current,previous,home,delivery,{request,analyze,head,now,read,inventory});
             latest={...checking,state:"complete",finishedAt:new Date().toISOString(),...result};
             save(dir,latest);
             emit(latest);
@@ -249,7 +257,17 @@ if (process.argv[1] && resolve(process.argv[1])===fileURLToPath(import.meta.url)
   for (const name of ["SIGINT","SIGTERM"]) process.on(name,()=>stop.abort());
   try {
     const args=process.argv.slice(2);
-    if (args.includes("--systemd-unit")) console.log(renderUnit(args));
+    if (args.includes("--check-images")) {
+      const flags=options(args);
+      requireWatch(flags.check);
+      const config=approved(flags.args);
+      const home=mkdtempSync(join(tmpdir(),"alchemi-images-"));
+      try {
+        const report=imageReport(config,listImages(config.socket,home));
+        console.log(JSON.stringify(report));
+        process.exitCode=report.exitCode;
+      } finally { rmSync(home,{recursive:true,force:true}); }
+    } else if (args.includes("--systemd-unit")) console.log(renderUnit(args));
     else {
       const last=await watch(args,{signal:stop.signal,emit:result=>console.log(JSON.stringify(result))});
       process.exitCode=last?.exitCode??2;
