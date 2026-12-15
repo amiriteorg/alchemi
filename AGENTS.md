@@ -10,6 +10,10 @@ MIT OR Apache-2.0. Reviewers, work tracker, supported platform matrix and privac
 ## Repository map and invariants
 
 - `crates/alchemi-core` owns the report types, fingerprinting and configuration.
+- [ADR 0176](docs/decisions/0176-python-image-comparison.md) covers
+  two-image Python comparisons. Run the 0096 suites with distinct Python
+  and pytest images. Keep case positions private and require repeated
+  observations on each image before matching outcomes.
 - [ADR 0175](docs/decisions/0175-pytest-skip-sites.md) covers private
   skip locations. Run the 0166 suites. Keep skip reasons and test names
   private. Count ordinary skips once and preserve all suite verdicts.

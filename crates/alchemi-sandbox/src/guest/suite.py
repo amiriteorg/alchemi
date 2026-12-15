@@ -233,7 +233,15 @@ def package_input(path, content):
     return False
 
 
+# Only the fixed Docker entry point can select the longer deadline.
+extended = sys.argv[1:] == ["image-comparison"]
+if extended:
+    del sys.argv[1:]
 request = json.load(sys.stdin)
+if extended and (not request.get("compareCases") or not request.get("diagnose")
+                 or not request.get("target") or not request.get("pythonPaths")
+                 or request.get("generatedHelpers") or request.get("original") or request.get("probe")):
+    sys.exit(125)
 package_files = request.get("packageFiles", {})
 if package_files and (not request.get("target") or not request.get("pythonPaths")
                       or not request.get("diagnose") or request.get("original")
@@ -320,7 +328,7 @@ channel = os.dup(1)
 with open(os.devnull, "w") as sink:
     for fd in (1, 2):
         os.dup2(sink.fileno(), fd)
-signal.alarm(60 if helpers else 30 if staged_tools else 6)
+signal.alarm(120 if extended else 60 if helpers else 30 if staged_tools else 6)
 os.environ["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] = "1"
 if request["framework"] == "pytest":
     import pytest
@@ -395,6 +403,8 @@ if "target" in request:
         entries = [item for path in original_paths for item in
                    (path, hashlib.sha256(request["files"][path].encode()).hexdigest())]
         material.extend(["original-python/v1", hashlib.sha256("\0".join(entries).encode()).hexdigest()])
+    if extended:
+        material.append("image-comparison/120/v1")
     if request.get("compareCases"):
         if not diagnose or request.get("probe"):
             sys.exit(125)

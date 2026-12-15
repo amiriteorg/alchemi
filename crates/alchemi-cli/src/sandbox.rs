@@ -246,6 +246,14 @@ impl Runner {
         Ok(bytes)
     }
 
+    pub fn python_image_suite(&self, data: &str) -> Result<Vec<u8>> {
+        let (status, bytes) = self
+            .engine
+            .execute(&tempdir()?, data, "python-image-tests")?;
+        ensure!(status.success(), "Python image comparison unavailable");
+        Ok(bytes)
+    }
+
     pub fn python_helper_suite(&self, data: &str) -> Result<Vec<u8>> {
         let (status, bytes) = self
             .engine

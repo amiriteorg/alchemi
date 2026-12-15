@@ -1,6 +1,7 @@
 //! Repeat an explicit selection. This cannot satisfy a full-suite or repair gate.
 pub mod challenge;
 mod diagnostics;
+mod images;
 pub mod impact;
 mod inventory;
 mod manifest;
@@ -94,6 +95,12 @@ pub struct Args {
     min_tests: u32,
     #[arg(long)]
     sandbox_image: String,
+    /// Compare the same committed tests in a second pinned local Docker image.
+    #[arg(long, requires_all = ["head", "diagnose"], conflicts_with_all = ["generated_helpers", "probe_fixture", "prior_input", "replay_from"])]
+    compare_image: Option<String>,
+    /// Allow 120 seconds per guest on both images for one manifest-selected test file.
+    #[arg(long, requires_all = ["compare_image","input_manifest"])]
+    extended_image_check: bool,
     #[arg(long, alias = "sandbox-endpoint")]
     docker_socket: PathBuf,
     #[arg(long, value_enum, default_value_t=Backend::Docker)]
@@ -322,6 +329,9 @@ pub fn run(args: Args) -> Result<ExitCode> {
                 && args.replay_from.is_none(),
             "package files require Docker, --diagnose and a full commit ID without replay"
         );
+    }
+    if let Some(other) = &args.compare_image {
+        return images::compare(&args, &root, &input, manifest.as_ref(), other);
     }
     if let Some(pin) = &args.prior_input {
         return prior::compare(
@@ -563,6 +573,9 @@ fn evaluate_staged(
         binding.push_str("\0original-python/v1\0");
         binding.push_str(&originals::binding(&files));
     }
+    if args.extended_image_check {
+        binding.push_str("\0image-comparison/120/v1");
+    }
     let snapshot_id = inspect::identity(input);
     let runner = Runner::new(
         args.sandbox_image.clone(),
@@ -659,7 +672,9 @@ fn evaluate_staged(
                 .count()
         });
         let attempt = || {
-            let bytes = if args.generated_helpers {
+            let bytes = if args.extended_image_check {
+                runner.python_image_suite(&data)
+            } else if args.generated_helpers {
                 runner.python_helper_suite(&data)
             } else if image_tools.is_some() {
                 runner.python_tool_suite(&data)

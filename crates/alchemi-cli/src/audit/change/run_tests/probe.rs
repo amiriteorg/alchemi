@@ -11,8 +11,8 @@ use anyhow::{Context, Result, ensure};
 #[derive(serde::Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Cases {
-    failed: Vec<u32>,
-    skipped: Vec<u32>,
+    pub(super) failed: Vec<u32>,
+    pub(super) skipped: Vec<u32>,
 }
 
 impl Cases {
