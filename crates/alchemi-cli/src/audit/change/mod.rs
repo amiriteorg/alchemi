@@ -4,6 +4,7 @@ pub mod bisect;
 pub mod ci;
 pub mod command_test;
 pub mod fix;
+pub mod inventory;
 pub mod page;
 pub mod quarantine;
 mod replay;
@@ -52,7 +53,7 @@ pub struct Args {
     format: Format,
 }
 
-#[derive(clap::Args)]
+#[derive(clap::Args, Default)]
 pub(crate) struct Runtime {
     /// Also run both snapshots against this independent JSON contract.
     #[arg(long,requires_all=["sandbox_image","docker_socket"])]

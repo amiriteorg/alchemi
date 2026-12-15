@@ -2,6 +2,10 @@
 
 ## 0.1.0 (unreleased)
 
+- Replay every static finding at a local commit with `alchemi inventory`.
+  Add `--inventory` to hourly agent setup for filtered, read-only MCP
+  pages beyond the twelve sampled tasks.
+
 - Use private reviewer decisions to rank hourly branch advice in
   `alchemi_next`. The optional feedback file expires on a changed commit.
   The original findings and verification gates are unchanged.

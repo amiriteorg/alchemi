@@ -89,6 +89,8 @@ enum Command {
     Bisect(audit::change::bisect::Args),
     /// Review committed changes or a full nightly snapshot and write a CI bundle.
     Ci(audit::change::ci::Args),
+    /// Print static finding locations for one exact local commit as JSON.
+    Inventory(audit::change::inventory::Args),
     /// Render a committed Python-generated page twice and verify it in offline browsers.
     Render(audit::change::page::Args),
     /// Print file and image pins for review before enabling nightly npm checks.
@@ -183,6 +185,7 @@ fn run() -> Result<ExitCode> {
         Command::Triage(args) => audit::change::triage::run(args),
         Command::Bisect(args) => audit::change::bisect::run(args),
         Command::Ci(args) => audit::change::ci::run(args),
+        Command::Inventory(args) => audit::change::inventory::run(args),
         Command::Render(args) => audit::change::page::run(args),
         Command::WorkspacePlan(args) => audit::change::workspace::run(args),
         Command::WorkspaceReview(args) => audit::change::workspace::review(args),

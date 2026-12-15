@@ -1719,3 +1719,81 @@ fn PRIVATE_probe() {
     fs::write(&file, checked).unwrap();
     assert_eq!(review(p, &[], 0)["resolved"], 1);
 }
+
+#[test]
+fn inventory_replays_only_the_exact_static_nightly_commit() {
+    let dir = project(&[
+        (
+            "src/app.js",
+            "try { PRIVATE_BODY() } catch {}\ntry {} catch {}",
+        ),
+        ("test.js", "test.only('PRIVATE_LABEL', () => {});"),
+    ]);
+    let root = dir.path();
+    let head = oid(root, "HEAD");
+    let run = |args: &[&str], code| {
+        let out = command(root, env!("CARGO_BIN_EXE_alchemi"))
+            .arg("inventory")
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(
+            out.status.code(),
+            Some(code),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(!String::from_utf8_lossy(&out.stdout).contains("PRIVATE_"));
+        if code == 2 {
+            assert!(out.stdout.is_empty());
+            Value::Null
+        } else {
+            serde_json::from_slice(&out.stdout).unwrap()
+        }
+    };
+    fs::write(root.join("src/app.js"), "export const safe=1;").unwrap();
+    fs::write(root.join("test.js"), "import './src/app.js';").unwrap();
+    commit(root);
+    let clean = oid(root, "HEAD");
+    fs::write(root.join("test.js"), "test.only('PRIVATE_DIRTY',()=>{});").unwrap();
+    let inventory = run(&["--head", &head], 1);
+    let dest = tempfile::tempdir().unwrap();
+    let bundle = dest.path().join("nightly");
+    let output = command(root, env!("CARGO_BIN_EXE_alchemi"))
+        .args(["ci", "--nightly", "--head", &head, "--output"])
+        .arg(&bundle)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let nightly: Value =
+        serde_json::from_slice(&fs::read(bundle.join("review.json")).unwrap()).unwrap();
+    assert_eq!(inventory["headCommit"], head);
+    assert_eq!(inventory["snapshotId"], nightly["snapshotId"]);
+    assert_eq!(inventory["behavior"], "unverified");
+    assert_eq!(inventory["verdict"], "blocked");
+    let rows = inventory["findings"].as_array().unwrap();
+    let all = nightly["findings"].as_array().unwrap();
+    assert_eq!(all.len(), rows.len());
+    assert!(all.len() >= 3);
+    for (row, f) in rows.iter().zip(all) {
+        assert_eq!(row.as_object().unwrap().len(), 4);
+        for key in ["file", "rule", "priority", "line"] {
+            assert_eq!(row[key], f[key]);
+        }
+    }
+    assert_eq!(
+        run(&["--head", &clean], 0)["findings"],
+        serde_json::json!([])
+    );
+    for args in [
+        &[][..],
+        &["--head", "HEAD"],
+        &["--head", &head[..10]],
+        &["--head", &head, "--spec", "bad"],
+    ] {
+        run(args, 2);
+    }
+    fs::write(root.join("src/app.js"), "function {").unwrap();
+    commit(root);
+    run(&["--head", &oid(root, "HEAD")], 2);
+}

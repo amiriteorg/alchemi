@@ -97,6 +97,21 @@ The adapter preserves the review exit status. Invalid input, stale or closed PRs
 
 Alchemi compares built-in findings across both snapshots, flags removed exports and tests, and checks for broken local imports even in unchanged callers. It follows imports in both versions to find dependent files and affected tests. Import paths estimate reachability. They cannot establish which lines a test executes.
 
+### List every static finding at a commit
+
+From the repository root, use a full local commit ID to reproduce the
+static nightly inventory without writing a CI bundle.
+
+```sh
+alchemi inventory . --head "$(git rev-parse HEAD)" > /private/shop-inventory.json
+```
+
+The JSON lists each rule, path, line and priority in scan order, including
+repeated occurrences. It ignores working changes and never runs project
+code. Exit 0 means no findings, 1 means findings and 2 means no usable
+inventory. The limits are 10,000 findings and 2 MiB. Keep paths private.
+Use [agent inventory pages](#look-beyond-the-hourly-brief) for suggestions.
+
 ### Run suggest-only CI
 
 Use a trusted Alchemi installation and a local checkout with full history.
@@ -5799,6 +5814,29 @@ Only a fresh static report is accepted. A report cannot confirm the
 current remote tip or prove that tests passed. Keep worker credentials
 and other repositories' results off the agent machine. See
 [ADR 0169](docs/decisions/0169-hourly-agent-setup.md) for limitations.
+
+#### Look beyond the hourly brief
+
+The brief samples up to twelve tasks. To investigate another file,
+enable a read-only replay of the full reviewed commit. This works for
+a branch or a monitored PR. Add `--directory` or `--pr` as above.
+
+```sh
+./tools/alchemi-agent --root /work/shop --autopilot --inventory --format codex
+```
+
+Ask the agent to call `alchemi_inventory` with `{}` or exact filters such as
+`{"file":"src/checkout.ts","rule":"quality.empty-catch","priority":"review"}`.
+Read `matched` for the filtered count. The totals and rule breakdown
+describe the entire commit. Each page contains up to twenty findings,
+with their original ordinals, local suggestions and verification steps.
+Repeat the same filters and pass `nextCursor` as `cursor` until absent.
+
+The tool rechecks the brief and rescans the commit on every page. Restart
+without a cursor after rotation. A mismatch with the brief requires a
+fresh review or matching tool versions. Use `alchemi_inbox` separately
+for working changes and the PR comparison. Static findings cannot
+establish runtime behavior. See [ADR 0173](docs/decisions/0173-agent-inventory.md).
 
 #### Teach the agent which findings to prioritize
 

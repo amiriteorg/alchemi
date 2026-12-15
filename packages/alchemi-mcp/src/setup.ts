@@ -10,6 +10,7 @@ import {StdioClientTransport} from "@modelcontextprotocol/sdk/client/stdio.js";
 import {z} from "zod";
 import {autopilotConnection} from "./autopilot.js";
 import {feedbackTemplate,feedbackSummary} from "./feedback.js";
+import {inventoryReport} from "./inventory.js";
 import {commitId} from "./bisect.js";
 import {isolationSummary} from "./isolation.js";
 import {regressionSummary} from "./regression.js";
@@ -17,13 +18,14 @@ import {inboxReport,projectName} from "./inbox.js";
 import {rustSummary,scheduledRustPair} from "./rust.js";
 
 const usage=`Usage: alchemi-agent [--root DIR] [--format json|codex] [--output FILE]
-                     [--autopilot [--directory DIR] [--pr NUMBER [--target SHA] | --feedback FILE]]
+                     [--autopilot [--directory DIR] [--inventory] [--pr NUMBER [--target SHA] | --feedback FILE]]
                      [--handoff DIR [--test-report FILE --test-report-sha256 SHA256]
                                     [--rust-report FILE --rust-report-sha256 SHA256]]
 
 Run in the Git root or specify --root. Use absolute paths for external
 files and the handoff. Choose either the hourly Autopilot worker or a
 test handoff. --directory overrides the hourly worker's latest directory.
+Use --inventory for read-only access to all static findings at the reviewed commit.
 For a branch use --autopilot --feedback-template FILE to create private
 review labels instead of settings. Edit decisions and use --feedback FILE.
 Output defaults to mcpServers JSON on stdout.
@@ -105,7 +107,7 @@ type Project=ReturnType<typeof inspect>;
 type Options={command:string,args:string[]};
 
 type StaticReview=ReturnType<typeof autopilotConnection>;
-async function probe(options:Options,project?:Project,review?:StaticReview,feedback?:string) {
+async function probe(options:Options,project?:Project,review?:StaticReview,feedback?:string,inventory?:boolean) {
   const client=new Client({name:"alchemi-setup",version:"1"});
   const transport=new StdioClientTransport({...options,stderr:"ignore"});
   try {
@@ -125,6 +127,12 @@ async function probe(options:Options,project?:Project,review?:StaticReview,feedb
       const inbox=identity.extend({autopilot:inboxReport.shape.autopilot}).parse(await read("alchemi_inbox"));
       const next=identity.extend({reviewedFindings:count,feedback:feedbackSummary.optional()})
         .parse(await read("alchemi_next",{focus:"reviewed"}));
+      if (inventory) {
+        const page=inventoryReport.parse(await read("alchemi_inventory"));
+        requireValid(page.repository===b.repository && page.reviewedCommit===b.head && page.generatedAt===b.generatedAt &&
+          isDeepStrictEqual(page.pull,b.pull) && page.total===b.findings && page.blockers===b.blockers &&
+          page.verdict===b.verdict && page.matched===page.total && page.findings.length===Math.min(page.total,20));
+      }
       if (feedback && next.feedback?.status!=="applied") {
         message="Check feedback formatting, repository, commit and current sites. Generate a fresh template if needed.";
         throw Error();
@@ -183,7 +191,7 @@ let message=usage;
 async function setup() {
   const s={type:"string"} as const;
   const {tokens,values:v}=parseArgs({tokens:true,options:{
-    autopilot:{type:"boolean"},directory:s,pr:s,target:s,feedback:s,"feedback-template":s,
+    autopilot:{type:"boolean"},inventory:{type:"boolean"},directory:s,pr:s,target:s,feedback:s,"feedback-template":s,
     root:s,format:s,output:s,handoff:s,"test-report":s,"test-report-sha256":s,help:{type:"boolean"},
     "rust-report":s,"rust-report-sha256":s,
   }});
@@ -192,6 +200,7 @@ async function setup() {
   const format=v.format??"json",report=v["test-report"],digest=v["test-report-sha256"];
   const rust=v["rust-report"],rustDigest=v["rust-report-sha256"];
   const template=v["feedback-template"];
+  if (v.inventory) requireValid(v.autopilot && template===undefined);
   if (v.feedback!==undefined || template!==undefined) {
     requireValid(v.autopilot && v.pr===undefined && (template===undefined ||
       (v.feedback===undefined && v.output===undefined && v.format===undefined)));
@@ -220,6 +229,7 @@ async function setup() {
     requireValid(external(root,review.file));
     args.push("--inbox-repo",review.repository,"--inbox",review.file,"--inbox-scope",review.scope);
     if (v.feedback) args.push("--feedback",v.feedback);
+    if (v.inventory) args.push("--inventory");
   }
   if (v.handoff) {
     message="Check Python 3, the private handoff, its age, the local origin and HEAD. Refresh unavailable receipts.";
@@ -234,7 +244,7 @@ async function setup() {
   }
   requireValid([options.command,...args].every(a=>!/[\p{Cc}]/u.test(a)));
   message="The read-only MCP check failed. Verify the trusted build, local commits and any separate approval digest.";
-  await probe(options,project,review,v.feedback);
+  await probe(options,project,review,v.feedback,v.inventory);
   if (review) {
     message="The project or hourly report changed during setup. Retry with a consistent review.";
     requireValid(isDeepStrictEqual(review,inspectStatic()));

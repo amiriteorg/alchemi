@@ -10,6 +10,10 @@ MIT OR Apache-2.0. Reviewers, work tracker, supported platform matrix and privac
 ## Repository map and invariants
 
 - `crates/alchemi-core` owns the report types, fingerprinting and configuration.
+- [ADR 0173](docs/decisions/0173-agent-inventory.md) covers full static
+  replay for agents. Run the 0067 suites, CLI review tests and inventory
+  and setup MCP tests. Recheck the brief on every page, preserve duplicate
+  locations and keep runtime settings out of the replay.
 - [ADR 0172](docs/decisions/0172-agent-review-feedback.md) covers private
   inventory feedback. Run the 0104 and 0169 suites. Keep ranking local,
   preserve raw findings and require exact sites at the reviewed commit.

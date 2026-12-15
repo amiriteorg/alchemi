@@ -533,3 +533,111 @@ test("feedback setup is branch only and cannot overwrite files or enable executi
   failed(run(...flags));
   assert.equal(readFileSync(out,"utf8"),"existing");
 });
+
+test("hourly inventory replays every location and binds pages to filters and generation",async t=>{
+  const {root,run,publish,row,full,commit,git}=hourly(t);
+  const input="try { PRIVATE_CODE() } catch {}\n";
+  writeFileSync(join(root,"app.ts"),input.repeat(45));
+  writeFileSync(join(root,"test.js"),"test.only('PRIVATE_LABEL',()=>{});");
+  const head=commit(8);
+  const bundle=join(dirname(root),"inventory");
+  const ci=spawnSync(binary,["ci","--nightly","--head",head,"--output",bundle],{cwd:root,env});
+  assert.equal(ci.status,1);
+  const nightly=JSON.parse(readFileSync(join(bundle,"review.json")));
+  full.findings=nightly.findings;
+  const n=full.findings.length;
+  const batch={...row,head,findings:n,blockers:full.findings.filter(f=>f.priority==="blocker").length,
+    verdict:nightly.verdict};
+  const file=publish(batch);
+  const saved=JSON.parse(readFileSync(file));
+  assert.equal(saved.tasks.length,12);
+  saved.tasks[0].suggestion="PRIVATE_ADVICE";
+  writeFileSync(file,JSON.stringify(saved,null,2)+"\n");
+  writeFileSync(join(root,"app.ts"),"const changed = 0;");
+  const generated=run("--inventory");
+  assert.equal(generated.status,0,generated.stderr);
+  const options=JSON.parse(generated.stdout).mcpServers.alchemi;
+  const call=await connect(t,options);
+  const read=async args=>{
+    const r=await call("alchemi_inventory",args);
+    assert.equal(r.isError,undefined,JSON.stringify(r.content));
+    assert.doesNotMatch(JSON.stringify(r),/PRIVATE_|PRIVATE_ADVICE/);
+    return r.structuredContent;
+  };
+  const page=await read({});
+  assert.equal(page.total,n);
+  assert.equal(page.matched,n);
+  assert.equal(page.findings.length,20);
+  assert.equal(page.snapshotId,nightly.snapshotId);
+  assert.equal(page.reviewedCommit,head);
+  assert.equal(page.behavior,"unverified");
+  assert.equal(page.verifiedPatch,false);
+  const rows=[...page.findings];
+  let cursor=page.nextCursor;
+  for(let i=0;cursor && i<4;i++) {
+    const more=await read({cursor});
+    rows.push(...more.findings);
+    cursor=more.nextCursor;
+  }
+  assert.equal(cursor,undefined);
+  assert.deepEqual(rows.map(({ordinal,rule,file,line,priority})=>({ordinal,rule,file,line,priority})),
+    nightly.findings.map(({rule,file,line,priority},i)=>({ordinal:i+1,rule,file,line,priority})));
+  const filters={file:"app.ts",rule:"quality.empty-catch",priority:"review"};
+  const subset=await read(filters);
+  assert.equal(subset.matched,45);
+  assert.equal((await read({...filters,cursor:subset.nextCursor})).findings[0].line,21);
+  assert.equal((await read({priority:"blocker"})).matched,batch.blockers);
+  assert.equal((await read({file:"none.ts"})).matched,0);
+  const reject=async q=>assert.equal((await call("alchemi_inventory",q)).isError,true);
+  await reject({cursor:subset.nextCursor});
+  await reject({cursor:page.nextCursor.replace(/^20:/,"40:")});
+  await reject({cursor:page.nextCursor,rule:"quality.empty-catch"});
+  await reject({file:"../bad"});
+  await reject({head:row.head});
+  const rotated=publish({...batch,base:head,changes:{verdict:"unchanged"}});
+  await reject({cursor:page.nextCursor});
+  assert.equal((await read({})).total,n);
+  const latest=JSON.parse(readFileSync(rotated));
+  const change=v=>writeFileSync(rotated,JSON.stringify({...latest,...v},null,2)+"\n");
+  change({findings:n+1});
+  await reject({});
+  failed(run("--inventory"));
+  assert.equal((await call("alchemi_inbox")).structuredContent.autopilot.findings,n+1);
+  change({tasks:latest.tasks.map(t=>({...t,line:t.line+1}))});
+  await reject({});
+  change({generatedAt:new Date(Date.now()-7300000).toISOString()});
+  await reject({});
+  change({});
+  git("config","remote.origin.url","https://github.com/sample/other");
+  await reject({});
+});
+
+test("inventory requires explicit hourly setup and retains PR identity",async t=>{
+  const {root,run:hourlyRun,latest,publish,row,commit}=hourly(t);
+  failed(run(root,"--inventory"));
+  failed(hourlyRun("--inventory","--feedback-template",join(root,"bad")));
+  const head=commit(6);
+  const bundle=join(dirname(root),"inventory");
+  const ci=spawnSync(binary,["ci","--nightly","--head",head,"--output",bundle],{cwd:root,env});
+  assert.equal(ci.status,0,ci.stderr.toString());
+  publish({...row,head});
+  const folder=join(latest,"pulls/inbox/shop");
+  mkdirSync(folder,{recursive:true});
+  const file=join(folder,"pr-5.json");
+  const pr={number:5,id:91,draft:false,base:row.head,target:"b".repeat(40),head,
+    changes:{findings:0,verdict:"no-new-findings",blockers:0}};
+  const data=pullBrief("sample",{name:"Shop",id:9},pr,brief("sample",
+    {...row,...pr,verdict:"no-new-findings",findings:0},{findings:[]},{findings:[]},new Date().toISOString()));
+  const write=()=>writeFileSync(file,JSON.stringify(data,null,2)+"\n");
+  write();
+  const configured=hourlyRun("--pr","5","--inventory");
+  assert.equal(configured.status,0,configured.stderr);
+  const call=await connect(t,JSON.parse(configured.stdout).mcpServers.alchemi);
+  const result=(await call("alchemi_inventory")).structuredContent;
+  assert.deepEqual(result.pull,data.pull);
+  assert.equal(result.total,0);
+  assert.deepEqual(result.findings,[]);
+  data.pull.id++;
+  write();
+  assert.equal((await call("alchemi_inventory")).isError,true);
+});
