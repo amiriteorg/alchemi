@@ -87,29 +87,51 @@ def compiler_package(packages, labels):
     return None
 
 
-def sample_compilers(stop, labels):
+def large_compilers():
     # Only the disposable guest PID namespace is visible. A build may
     # influence these observations. Never forward a command or a PID.
-    while not stop.wait(0.5):
-        for proc in Path("/proc").glob("[0-9]*"):
-            try:
-                if (proc / "comm").read_bytes() != b"rustc\n":
-                    continue
-                pages = (proc / "statm").read_bytes().split()[1]
-                with (proc / "cmdline").open("rb") as f:
-                    label = compiler_label(pages, f.read(4096))
-                if label:
-                    labels.add(label)
-                    if len(labels) > 1:
-                        return
-            except (OSError, ValueError, IndexError):
+    try:
+        current = int(Path("/sys/fs/cgroup/memory.current").read_bytes())
+    except (OSError, ValueError):
+        return set()
+    if current * 100 < 95 * (6 << 30):
+        return set()
+    labels = set()
+    for proc in Path("/proc").glob("[0-9]*"):
+        try:
+            if (proc / "comm").read_bytes() != b"rustc\n":
                 continue
+            pages = (proc / "statm").read_bytes().split()[1]
+            with (proc / "cmdline").open("rb") as f:
+                label = compiler_label(pages, f.read(4096))
+            if label:
+                labels.add(label)
+        except (OSError, ValueError, IndexError):
+            continue
+    return labels
 
 
-def check_capture(args, labels):
+def sample_compilers(stop, labels, before):
+    # A previous dependency can finish successfully even near the cap.
+    # Retain only the last four polls before a kill or Cargo completion.
+    from collections import deque
+    recent = deque(maxlen=4)
+    while not stop.wait(0.5):
+        reading = memory_sample()
+        if not reading or reading[0] != before[0]:
+            return
+        if reading[2] > before[2]:
+            break
+        recent.append(large_compilers())
+    labels.update(*recent)
+
+
+def check_capture(args, labels, before):
+    if not before or before[0] != 6144:
+        return capture(args)
     import threading
     stop = threading.Event()
-    sampler = threading.Thread(target=sample_compilers, args=(stop, labels), daemon=True)
+    sampler = threading.Thread(target=sample_compilers, args=(stop, labels, before), daemon=True)
     try:
         sampler.start()
     except RuntimeError:
@@ -125,7 +147,7 @@ def compile_tests(args, check=None):
     initial = build_space()
     before = memory_sample()
     labels = set()
-    code, lines = check_capture(args, labels) if check is not None else capture(args)
+    code, lines = check_capture(args, labels, before) if check is not None else capture(args)
     if code != 0:
         after = memory_sample()
         final = build_space()

@@ -8,9 +8,13 @@ have little effect if one process accounts for much of the guest budget.
 Give the operator a lead for profiling while preserving the original
 memory observation and unverified verdict.
 
-Only the check guest samples its own Linux process namespace, every
-half second during Cargo execution. Look for a process named `rustc`
-with at least 3 GiB resident, half the 6 GiB limit. Match the first
+Only the check guest samples cgroup v2 `memory.current` every half
+second during Cargo execution. Inspect its own Linux process namespace
+only when usage reaches 95% of the 6 GiB limit. This excludes many
+earlier large processes that finished while memory was available.
+A large dependency can finish even near the limit. Use only the
+last four polls before the first observed kill or Cargo completion.
+Look for a process named `rustc` with at least 3 GiB resident, half the 6 GiB limit. Match the first
 `--crate-name` argument in a bounded command prefix. Keep all process
 details inside the guest. Ignore incomplete reads, short-lived processes
 and missing observations. Sampling does not change the outer deadline.

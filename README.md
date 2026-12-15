@@ -2639,10 +2639,12 @@ macros can execute inside the guest.
 | `unverified` | 2 | Check both attempt stages. If `unreadableRegistrySource` is present, inspect that locked package as UID 1000 in the offline image. Review a new plan for any replacement image. |
 
 A repeated memory kill or low storage observation sets `oomLimitMiB`
-or `lowSpaceLimitMiB` respectively. When both guests also observe a
-`rustc` process with at least 3 GiB resident and a crate name matching
-the same unique external dependency, `largeCompilerCandidate` gives
-its locked name and version. Check which features pull it in and
+or `lowSpaceLimitMiB` respectively. When memory usage reaches 95% of
+the guest limit, Alchemi looks for a `rustc` process with at least
+3 GiB resident. It keeps the last four samples before a kill or Cargo
+completion. If both builds record memory kills and the crate name
+matches the same unique external dependency, `largeCompilerCandidate`
+gives its locked name and version. Check which features pull it in and
 profile that dependency in isolation. Shared pages count toward the
 threshold and crate names can be aliases. This observation alone
 cannot identify the killed process or establish a cause.

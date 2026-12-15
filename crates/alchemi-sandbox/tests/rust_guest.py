@@ -34,19 +34,36 @@ class RustBuildTests(unittest.TestCase):
                 self.assertEqual(sample(str(pages).encode(), command), expected)
 
     def test_sampler_ignores_disappearing_processes_and_keeps_only_the_label(self):
-        stop = unittest.mock.Mock()
-        stop.wait.side_effect = [False, True]
         data = io.BytesIO(b"/private/bin/rustc\0--crate-name\0example\0private.rs\0")
-        labels = set()
         with patch.object(Path, "glob", return_value=[Path("/proc/1"), Path("/proc/2")]), \
-                patch.object(Path, "read_bytes", side_effect=[FileNotFoundError(), b"rustc\n", b"999999 786432"]), \
+                patch.object(Path, "read_bytes", side_effect=[b"6400000000", FileNotFoundError(), b"rustc\n", b"999999 786432"]), \
                 patch.object(Path, "open", return_value=data), patch("os.sysconf", return_value=4096):
-            guest["sample_compilers"](stop, labels)
+            labels = guest["large_compilers"]()
         self.assertEqual(labels, {b"example"})
+
+    def test_sampler_does_not_count_an_earlier_large_dependency_with_headroom(self):
+        with patch.object(Path, "read_bytes", side_effect=[b"5600000000", b"bad", PermissionError()]), \
+                patch.object(Path, "glob", return_value=[]) as pids:
+            for _ in range(3):
+                self.assertEqual(guest["large_compilers"](), set())
+        pids.assert_not_called()
+
+    def test_pressure_samples_expire_and_stop_at_the_first_memory_kill(self):
+        stop = unittest.mock.Mock()
+        stop.wait.return_value = False
+        before = (6144, 0, 0)
+        samples = [before] * 6 + [(6144, 1, 1)]
+        labels = set()
+        with patch.dict(guest["sample_compilers"].__globals__,
+                        memory_sample=unittest.mock.Mock(side_effect=samples),
+                        large_compilers=unittest.mock.Mock(side_effect=[{b"earlier"}, set(), set(),
+                                                                      set(), set(), {b"recent"}])):
+            guest["sample_compilers"](stop, labels, before)
+        self.assertEqual(labels, {b"recent"})
 
     def test_only_a_memory_kill_can_export_the_locked_index(self):
         def observe(events, lock, labels):
-            def check_capture(args, collected):
+            def check_capture(args, collected, before):
                 collected.update(labels)
                 return 101, ["PRIVATE"]
             parser = SimpleNamespace(loads=lambda text: lock)
