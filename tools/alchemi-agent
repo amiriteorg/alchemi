@@ -1,0 +1,11 @@
+#!/bin/sh
+# Use the built server from this trusted Alchemi checkout. Preserve the
+# caller's working directory so the project can be selected implicitly.
+set -eu
+home=$(CDPATH='' cd -P "$(dirname "$0")/.." && pwd -P)
+setup="$home/packages/alchemi-mcp/dist/setup.js"
+if [ ! -f "$setup" ]; then
+  echo 'Build the trusted Alchemi installation with npm ci --prefix packages/alchemi-mcp --ignore-scripts and make build-mcp.' >&2
+  exit 2
+fi
+exec node "$setup" "$@"

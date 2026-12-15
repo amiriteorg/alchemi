@@ -33,7 +33,7 @@ const metadata=z.strictObject({
 });
 const heads=z.record(projectName,z.strictObject({id:positive,head:commitId}));
 
-export function openHandoff(root:string,directory:string,repository:string) {
+export function openHandoff(root:string,directory:string,repository:string,expectedId?:number) {
   const dir=realpathSync(directory);
   const repo=repository.toLowerCase(),name=repo.split("/")[1]+".json";
   for (const folder of ["metadata","agents","selected","challenges","integrations"]) {
@@ -50,7 +50,8 @@ export function openHandoff(root:string,directory:string,repository:string) {
   const failed=entry.behavior==="failed" || entry.verdict==="blocked" || selection?.behavior==="failed" ||
     integration?.behavior==="failed" || challenge?.status==="gap";
   const end=Date.parse(summary.generatedAt),age=Date.now()-end;
-  if (Object.keys(target).length!==1 || target[repo]?.id!==id || target[repo].head!==head ||
+  if ((expectedId!==undefined && id!==expectedId) ||
+      Object.keys(target).length!==1 || target[repo]?.id!==id || target[repo].head!==head ||
       entry.repository!==repo || brief.head!==head || brief.pull || brief.verdict!==entry.verdict ||
       brief.verdict==="incomplete" || brief.warnings?.length || (challenge && !selection) ||
       age>7200000 || age< -60000 || Date.parse(brief.generatedAt)>end ||

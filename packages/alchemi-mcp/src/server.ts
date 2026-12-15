@@ -46,7 +46,7 @@ const { values } = parseArgs({
     "inbox-command": {type:"string"}, "command-id": {type:"string"},
     "command-plan": {type:"string"}, "command-plan-sha256": {type:"string"},
     "inbox-rust": {type:"string"},
-    "inbox-handoff": {type:"string"}, "inbox-selected": { type:"string" }, "inbox": { type: "string" }, "inbox-repo": { type: "string" }, "inbox-tests": { type:"string" },
+    "handoff-id": {type:"string"}, "inbox-handoff": {type:"string"}, "inbox-selected": { type:"string" }, "inbox": { type: "string" }, "inbox-repo": { type: "string" }, "inbox-tests": { type:"string" },
     "rust-report": {type:"string"}, "rust-report-sha256": {type:"string"},
     "rust-image": {type:"string"}, "rust-docker-socket": {type:"string"},
     "test-replay-original": { type:"boolean" },
@@ -169,6 +169,12 @@ if ([good, bad, bisectSpec].some(v => v !== undefined) &&
 
 const base = values["review-base"];
 const handoffDir=values["inbox-handoff"];
+const handoffId=values["handoff-id"]===undefined?undefined:Number(values["handoff-id"]);
+if (handoffId!==undefined && (!handoffDir || !Number.isSafeInteger(handoffId) || handoffId<=0 ||
+    String(handoffId)!==values["handoff-id"])) {
+  console.error("Supply --handoff-id as a positive repository ID with --inbox-handoff.");
+  process.exit(2);
+}
 if (handoffDir!==undefined && (!isAbsolute(handoffDir) || !projectName.safeParse(values["inbox-repo"]).success ||
     Object.keys(values).some(k=>k==="inbox" || (k.startsWith("inbox-") && !["inbox-handoff","inbox-repo"].includes(k))))) {
   console.error("Supply --inbox-handoff as an absolute directory with --inbox-repo and no other inbox sources.");
@@ -724,7 +730,7 @@ if (inbox && inboxRepo) {
 async function loadInbox(inbox:string,inboxRepo:string,signal:AbortSignal,focus?:z.infer<typeof nextInput>["focus"]) {
   let brief, handoff;
   try {
-    handoff=handoffDir?openHandoff(root,handoffDir,inboxRepo):undefined;
+    handoff=handoffDir?openHandoff(root,handoffDir,inboxRepo,handoffId):undefined;
     brief=handoff?.brief??readBrief(root,inbox,inboxRepo);
   }
   catch { return failure("Invalid or unavailable Autopilot brief. Check the operator file and repository."); }
@@ -920,7 +926,7 @@ if (testReport && testDigest) {
     annotations,inputSchema:z.strictObject({}),outputSchema:inputReview,
   }, async (_, {signal})=>{
     try {
-      const brief=handoffDir?openHandoff(root,handoffDir,inboxRepo).brief:readBrief(root,inbox,inboxRepo);
+      const brief=handoffDir?openHandoff(root,handoffDir,inboxRepo,handoffId).brief:readBrief(root,inbox,inboxRepo);
       const age=Date.now()-Date.parse(brief.generatedAt);
       if (age>7200000 || age< -60000 || brief.warnings?.length || brief.verdict==="incomplete")
         return failure("A fresh, complete Autopilot brief is required.");
