@@ -29,6 +29,9 @@ pub(super) struct Request {
     /// Exact ID from test-challenge. Use the same sampling arguments.
     #[arg(long)]
     pub(super) mutation_id: String,
+    /// Place the proposal beside an approved test, e.g. tests/unit. Defaults to the root.
+    #[arg(long, value_parser = test_directory)]
+    pub(super) test_directory: Option<String>,
     /// Verify a local child commit containing only the reviewed new test. JSON only.
     #[arg(long, requires = "diff_id")]
     adopted_head: Option<String>,
@@ -38,6 +41,23 @@ pub(super) struct Request {
     /// Patch and bundle output contain private example inputs. Review before sharing.
     #[arg(long, value_enum, default_value = "json")]
     format: Format,
+}
+
+// These components also appear in unquoted patch headers and agent advice.
+fn test_directory(value: &str) -> Result<String, String> {
+    let mut parts = value.split('/');
+    if parts.clone().count() > 8
+        || !parts.all(|part| {
+            (1..=32).contains(&part.len())
+                && !part.starts_with('-')
+                && part
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
+        })
+    {
+        return Err("expected a safe relative test directory".into());
+    }
+    Ok(value.to_owned())
 }
 
 #[derive(Clone, Copy, clap::ValueEnum)]
@@ -104,6 +124,19 @@ fn check(runs: &SelectedRuns, expected: Status, line: u32) -> Result<&str> {
 
 impl Proof<'_> {
     fn vacant(&self, file: &str) -> Result<()> {
+        // Object-only workers have no checkout. If parents do exist, never
+        // follow a link outside the checkout to check the destination.
+        let mut path = self.root.to_owned();
+        if let Some((parent, _)) = file.rsplit_once('/') {
+            for part in parent.split('/') {
+                path.push(part);
+                match path.symlink_metadata() {
+                    Ok(info) => ensure!(info.is_dir(), "expected a real test directory"),
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => break,
+                    Err(e) => return Err(e.into()),
+                }
+            }
+        }
         // A directory or gitlink may be absent from the source inventory.
         ensure!(
             base::listing(self.root, &["ls-tree", "-z", &self.args.head, "--", file])?.is_empty()
@@ -127,6 +160,7 @@ impl Proof<'_> {
             case,
             python(clean, self.manifest)?,
             self.runner,
+            request.test_directory.as_deref(),
         )?;
         let file = &candidate.evidence.file;
         let patch = strengthen::patch(std::slice::from_ref(&candidate))?;

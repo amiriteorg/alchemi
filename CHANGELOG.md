@@ -2,6 +2,10 @@
 
 ## 0.1.0 (unreleased)
 
+- Generate and verify a regression test beside an approved Python test
+  with `test-strengthen --test-directory`. Autopilot accepts a directory
+  in the regression plan and both agent readers show how to verify it.
+
 - Check a monitor's pinned Docker images locally with `--check-images`.
   Unavailable inventories and unlisted images are visible in affected
   agent handoffs. The monitor retries those projects on recovery.

@@ -277,11 +277,16 @@ pub(in crate::audit) fn selected_candidate(
     case: &Case<Value>,
     files: std::collections::BTreeMap<&str, &str>,
     runner: &crate::sandbox::Runner,
+    directory: Option<&str>,
 ) -> Result<Candidate> {
     let subject = Subject::Function(case);
     let program = subject.program(Runtime::Python)?;
     let id = fingerprint(["regression/v1", &program]);
     let file = format!("test_alchemi_{}.py", &id[..16]);
+    let file = match directory {
+        Some(dir) => format!("{dir}/{file}"),
+        None => file,
+    };
     let mut scoped = files;
     ensure!(
         scoped.insert(&file, &program).is_none(),

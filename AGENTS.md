@@ -10,6 +10,9 @@ MIT OR Apache-2.0. Reviewers, work tracker, supported platform matrix and privac
 ## Repository map and invariants
 
 - `crates/alchemi-core` owns the report types, fingerprinting and configuration.
+- [ADR 0158](docs/decisions/0158-regression-directories.md) covers
+  regression test destinations. Run the 0150 suites. Require a selected
+  sibling test, compare every ancestor and keep private patches out of handoffs.
 - [ADR 0157](docs/decisions/0157-image-inventory.md) covers image
   availability and recovery. Run the 0155 suites with a real Docker
   socket and both listed and absent images. Keep image inventory

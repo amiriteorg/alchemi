@@ -13,9 +13,39 @@ fn generated(name: &str) -> bool {
         })
 }
 
-// A root-level addition leaves every existing root entry identical, including
-// subtree IDs, modes, gitlinks and files outside the Python source inventory.
-fn addition(root: &Path, original: &str, head: &str) -> Result<(String, String)> {
+// Every ancestor must already be a tree. Only its object ID may differ.
+// Comparing all siblings at each level also covers empty trees, gitlinks,
+// modes and paths excluded from the execution snapshot.
+fn descend(before: &str, after: &str, part: &str) -> Result<(String, String)> {
+    let old = before.split_terminator('\0');
+    let mut new = after.split_terminator('\0');
+    let mut child = None;
+    let message = "expected only one new test under an existing directory";
+    for a in old {
+        let b = new.next().context(message)?;
+        if a == b {
+            continue;
+        }
+        let tree = |entry: &str| {
+            let (header, name) = entry.split_once('\t')?;
+            if name != part {
+                return None;
+            }
+            header.strip_prefix("040000 tree ").map(str::to_owned)
+        };
+        ensure!(child.is_none(), "{message}");
+        child = Some((tree(a).context(message)?, tree(b).context(message)?));
+    }
+    ensure!(new.next().is_none(), "{message}");
+    child.context(message)
+}
+
+fn addition(
+    root: &Path,
+    original: &str,
+    head: &str,
+    dir: Option<&str>,
+) -> Result<(String, String)> {
     let commit = base::listing(root, &["cat-file", "commit", head])?;
     let mut headers = commit.lines().skip(1);
     ensure!(
@@ -25,8 +55,14 @@ fn addition(root: &Path, original: &str, head: &str) -> Result<(String, String)>
                 .is_some_and(|line| line.starts_with("author ")),
         "expected the approved commit as single parent"
     );
-    let before = base::listing(root, &["ls-tree", "-z", original])?;
-    let after = base::listing(root, &["ls-tree", "-z", head])?;
+    let list = |id: &str| base::listing(root, &["ls-tree", "-z", id]);
+    let (mut before, mut after) = (list(original)?, list(head)?);
+    if let Some(path) = dir {
+        for part in path.split('/') {
+            let (a, b) = descend(&before, &after, part)?;
+            (before, after) = (list(&a)?, list(&b)?);
+        }
+    }
     let mut existing = before.split_terminator('\0').peekable();
     let mut added = None;
     let message = "expected only one new test with regular mode 100644";
@@ -44,7 +80,11 @@ fn addition(root: &Path, original: &str, head: &str) -> Result<(String, String)>
     let source = base::read_blobs(root, vec![(file, oid)], 64 * 1024)?
         .remove(file)
         .context(message)?;
-    Ok((file.to_owned(), source))
+    let file = match dir {
+        Some(path) => format!("{path}/{file}"),
+        None => file.to_owned(),
+    };
+    Ok((file, source))
 }
 
 impl Request {
@@ -54,7 +94,7 @@ impl Request {
         };
         review::commit(root, original)?;
         review::commit(root, head)?;
-        let (file, source) = addition(root, original, head)?;
+        let (file, source) = addition(root, original, head, self.test_directory.as_deref())?;
         let mut patch = String::new();
         strengthen::append_patch(&mut patch, &file, &source)?;
         // lines() normalizes CRLF and an absent final LF. Never let a

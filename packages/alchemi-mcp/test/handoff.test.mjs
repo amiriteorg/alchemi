@@ -314,9 +314,14 @@ test("only a bound regression proof guides the agent and a missing proof retains
   assert.doesNotMatch(task.suggestion,/run test-strengthen/);
   assert.match(task.verify,/test-strengthen --adopted-head .*--diff-id/);
   assert.match(task.verify,/discovery/);
+  assert.doesNotMatch(task.verify,/--test-directory/);
+  save({...proof,testFile:"tests/"+proof.testFile});
+  const nested=(await next()).actions[0];
+  assert.equal(nested.regression.testFile,"tests/"+proof.testFile);
+  assert.match(nested.verify,/--test-directory tests /);
   for(const edit of [p=>p.mutationId=sha("wrong"),p=>p.image="sha256:"+sha("other"),p=>p.snapshotId=sha("other"),
     p=>p.witness.case++,p=>p.originalFiles++,p=>p.controls.invertedOriginal="passed",p=>p.diffId=sha("wrong"),
-    p=>p.testFile="../PRIVATE_.py",p=>p.patch="PRIVATE_",p=>p.originalCollectionPreserved=false]) {
+    p=>p.testFile="../PRIVATE_.py",p=>p.testFile="PRIVATE_/"+proof.testFile,p=>p.testFile="tests/../"+proof.testFile,p=>p.patch="PRIVATE_",p=>p.originalCollectionPreserved=false]) {
     const bad=structuredClone(proof);
     edit(bad);
     save(bad);

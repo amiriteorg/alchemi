@@ -2657,6 +2657,10 @@ test("batch challenges require an explicit operator target and execution flag",a
   await assert.rejects(batch([...f.flags(),"--py-suites"],never),/plan/i);
   await assert.rejects(batch([...args(),"--py-challenges"],never),/plan/i);
   await assert.rejects(batch([...args(),"--py-regressions"],never),/plan/i);
+  for (const directory of ["","/tests","tests/","../tests","tests/../x",".git","a//b","tests;exit","a".repeat(33),"a/".repeat(8)+"b",1,null,["tests"]]) {
+    project.regression={directory};
+    await assert.rejects(batch([...args(),"--py-regressions"],never),/plan/i);
+  }
   project.regression=true;
   await assert.rejects(batch(args(),never),/plan/i);
   await assert.rejects(batch([...args(),"--py-regressions","--py-regressions"],never),/plan/i);
@@ -2699,10 +2703,10 @@ test("private challenge receipts distinguish missed answers, detected changes an
       writeFileSync(contract,spec,{mode:0o600});
       Object.assign(project,{contract,sha256:digest(spec),image,challenge:{at:"price.py:2",limit:1}});
     }
-    function approve() {
+    function approve(file=test) {
       const head=f.commits.get(1);
-      const plan=JSON.parse(cli("test-plan",dir,"--head",head,"--focus",test));
-      const bytes=cli("run-tests",dir,"--test",test,"--head",head,"--diagnose","--framework","unittest",
+      const plan=JSON.parse(cli("test-plan",dir,"--head",head,"--focus",file));
+      const bytes=cli("run-tests",dir,"--test",file,"--head",head,"--diagnose","--framework","unittest",
         "--snapshot-id",plan.snapshotId,"--sandbox-image",image,"--docker-socket",process.env.ALCHEMI_DOCKER_SOCKET);
       writeFileSync(report,bytes,{mode:0o600});
       project.selection={report,image,sha256:digest(bytes)};
@@ -2819,6 +2823,46 @@ test("private challenge receipts distinguish missed answers, detected changes an
       assert.doesNotMatch(response.stdout,/untrusted/);
     }
     assert.equal(setup().status,2);
+    // Keep the original root-level proof and rejection cases. Opt in to
+    // a second destination only after approving a test in that directory.
+    mkdirSync(join(dir,"tests/unit"),{recursive:true});
+    f.change(1,"tests/unit/test_price.py",body(51));
+    project.regression={directory:"tests/unit"};
+    approve();
+    const wrongFolder=await run("--py-regressions");
+    assert.equal(wrongFolder.exitCode,2);
+    assert.equal(wrongFolder.repositories[0].challenge.status,"gap");
+    assert(!existsSync(patch));
+    approve("tests/unit/test_price.py");
+    const nested=await run("--py-regressions");
+    assert.equal(nested.exitCode,1,JSON.stringify(nested));
+    const nestedProof=json(proofPath);
+    assert.equal(nestedProof.testFile,"tests/unit/"+proof.testFile);
+    assert.notEqual(nestedProof.diffId,proof.diffId);
+    execFileSync("git",["apply","--check",patch],{cwd:dir});
+    const nestedRow=JSON.parse(read().stdout).repositories[0];
+    assert.equal(nestedRow.challenge.regression.testFile,nestedProof.testFile);
+    assert(nestedRow.action.suggestion.includes("--test-directory tests/unit "));
+    assert.equal(setup().status,0);
+    const git=(...args)=>execFileSync("git",args,{cwd:dir,encoding:"utf8",
+      env:{PATH:env.PATH,GIT_INDEX_FILE:join(f.parent,"adoption.index"),GIT_CONFIG_GLOBAL:"/dev/null",GIT_CONFIG_NOSYSTEM:"1"}}).trim();
+    const base=f.commits.get(1);
+    git("read-tree",base);
+    git("apply","--cached",patch);
+    const child=git("-c","user.name=Tests","-c","user.email=test@example.invalid",
+      "commit-tree",git("write-tree"),"-p",base,"-m","test-only");
+    const adopted=JSON.parse(cli("test-strengthen",dir,"--head",base,
+      "--report",report,"--report-sha256",project.selection.sha256,"--spec",contract,
+      "--spec-sha256",project.sha256,"--sandbox-image",image,"--docker-socket",process.env.ALCHEMI_DOCKER_SOCKET,
+      "--at",project.challenge.at,"--limit","1","--mutation-id",nestedProof.mutationId,
+      "--adopted-head",child,"--diff-id",nestedProof.diffId,"--test-directory","tests/unit"));
+    assert.equal(adopted.adoption.headCommit,child);
+    assert.equal(adopted.adoption.mutation,"detected");
+    assert.equal(adopted.adoption.afterCollected,2);
+    assert.equal(adopted.verifiedPatch,false);
+    assert(!existsSync(join(dir,nestedProof.testFile)));
+    f.change(1,"tests/unit/test_price.py",null);
+    approve();
     delete project.regression;
     examples(51);
     assert.equal((await run()).exitCode,2);

@@ -107,7 +107,10 @@ export function configuration(args) {
       keys.push(key);
     }
     if (p?.regression!==undefined) {
-      requirePlan(regressions && p.regression===true && p.challenge);
+      const dest=p.regression;
+      requirePlan(regressions && p.challenge && (dest===true ||
+        fields(dest,["directory"]) && typeof dest.directory==="string" &&
+        /^[A-Za-z0-9_][A-Za-z0-9_-]{0,31}(?:\/[A-Za-z0-9_][A-Za-z0-9_-]{0,31}){0,7}$/.test(dest.directory)));
       keys.push("regression");
     }
     if (p?.challenge!==undefined) {
@@ -370,7 +373,7 @@ async function challengeSuite(p,config,analyze,{brief,tests,selected}) {
     if (p.regression && gap) {
       result.pin.regression={status:"unverified"};
       try {
-        result.regression=await generateRegression({binary,cwd,env},args,result.receipt.report,gap.id);
+        result.regression=await generateRegression({binary,cwd,env},args,result.receipt.report,gap.id,approved.tests,p.regression.directory);
         const {proof}=result.regression;
         result.pin.regression={status:"proven",diffId:proof.diffId,receiptSha256:hash(JSON.stringify(proof)+"\n")};
       } catch { /* A missing proposal must not erase the observed gap. */ }
@@ -381,9 +384,10 @@ async function challengeSuite(p,config,analyze,{brief,tests,selected}) {
 
 // Only this process receives the private examples embedded in the patch.
 // Check the Rust fingerprint and the entire add-only envelope before saving.
-async function generateRegression({binary,cwd,env},args,challenge,id) {
+async function generateRegression({binary,cwd,env},args,challenge,id,tests,directory) {
   const {checkRegression}=await import("../packages/alchemi-mcp/dist/regression.js");
-  const child=spawnSync(binary,["test-strengthen",...args,"--mutation-id",id,"--format","bundle"],
+  const destination=directory?["--test-directory",directory]:[];
+  const child=spawnSync(binary,["test-strengthen",...args,...destination,"--mutation-id",id,"--format","bundle"],
     {cwd,env,timeout:900000,killSignal:"SIGKILL",maxBuffer:524288,stdio:["ignore","pipe","ignore"]});
   requirePlan(!child.error && child.status===0);
   const bundle=JSON.parse(child.stdout);
@@ -392,9 +396,10 @@ async function generateRegression({binary,cwd,env},args,challenge,id) {
   const size=Buffer.alloc(8);
   size.writeBigUInt64BE(BigInt(Buffer.byteLength(patch)));
   const diffId=createHash("sha256").update(size).update(patch).digest("hex");
-  const {proof}=checkRegression(bundle.proof,challenge,diffId);
+  const {proof}=checkRegression(bundle.proof,challenge,diffId,tests);
   const file=proof.testFile,lines=patch.split("\n");
-  requirePlan(lines.pop()==="" && lines.length===5+proof.assertionLine &&
+  requirePlan(file.slice(0,file.lastIndexOf("/")+1)===(directory?directory+"/":"") &&
+    lines.pop()==="" && lines.length===5+proof.assertionLine &&
     isDeepStrictEqual(lines.slice(0,5),["diff --git a/"+file+" b/"+file,"new file mode 100644",
       "--- /dev/null","+++ b/"+file,"@@ -0,0 +1,"+proof.assertionLine+" @@"]) &&
     lines.slice(5).every(line=>line.startsWith("+")));
