@@ -18,10 +18,12 @@ import {commitId} from "./bisect.js";
 import {isolationSummary} from "./isolation.js";
 import {regressionSummary} from "./regression.js";
 import {inboxReport,projectName,readExternal} from "./inbox.js";
+import {rustCheckSummary} from "./rust-check.js";
 import {rustSummary,scheduledRustPair} from "./rust.js";
 
 const usage=`Usage: alchemi-agent [--root DIR] [--format json|codex] [--output FILE]
                      [--test-evidence SHA256=/absolute/report.json]...
+                     [--rust-check-evidence SHA256=/absolute/check.json]
                      [--python-comparison SHA256=/absolute/comparison.json]...
                      [--autopilot [--directory DIR] [--inventory | --working-inventory] [--pr NUMBER [--target SHA] [--pr-review] | --feedback FILE]]
                      [--handoff DIR [--test-report FILE --test-report-sha256 SHA256]
@@ -33,7 +35,7 @@ test handoff. --directory overrides the hourly worker's latest directory.
 Use --inventory for read-only access to all static findings at the reviewed commit.
 Use --pr-review with --pr to replay the PR diff, growth and affected tests from local commits.
 Use --working-inventory to also allow rechecks of current files, including untracked inputs.
-Supply up to 16 pins of each kind at one commit. Reports never grant test execution.
+Use one Cargo check and up to 16 of each Python report at one commit. Reports never grant test execution.
 For a branch use --autopilot --feedback-template FILE to create private
 review labels instead of settings. Edit decisions and use --feedback FILE.
 Add --inventory to both commands to review sites beyond the sampled brief.
@@ -117,14 +119,14 @@ type Options={command:string,args:string[]};
 
 type StaticReview=ReturnType<typeof autopilotConnection>;
 type Pins=ReturnType<typeof evidencePins>;
-type Reports={tests:Pins,comparisons:Pins};
-const attached=z.object({operatorTests:z.unknown().optional(),pythonComparisons:z.unknown().optional()});
+type Reports={tests:Pins,comparisons:Pins,compiler:Pins[number]|undefined};
+const attached=z.object({rustCheck:z.unknown().optional(),operatorTests:z.unknown().optional(),pythonComparisons:z.unknown().optional()});
 type Read=(name:string)=>Promise<unknown>;
 
 // Verify the exact ordered pins through the running server. A scheduled
 // selection may annotate operator tests with additional setting differences.
-async function probeReports(read:Read,{tests,comparisons}:Reports,head?:string,inbox?:unknown) {
-  if (!tests.length && !comparisons.length) return;
+async function probeReports(read:Read,{tests,comparisons,compiler}:Reports,head?:string,inbox?:unknown) {
+  if (!tests.length && !comparisons.length && !compiler) return;
   const linked=inbox===undefined?undefined:attached.parse(inbox);
   let snapshot:string|undefined;
   function check(pins:Pins,data:{headCommit:string,snapshotId:string,reports:{reportSha256:string}[]}) {
@@ -140,6 +142,12 @@ async function probeReports(read:Read,{tests,comparisons}:Reports,head?:string,i
   if (comparisons.length) {
     check(comparisons,pythonComparisons.parse(await read("alchemi_python_comparisons")));
     if (linked) check(comparisons,pythonComparisons.parse(linked.pythonComparisons));
+  }
+  if (compiler) {
+    // Compiler snapshots use their own domain and inputs. Only the commit is shared.
+    const r=rustCheckSummary.parse(await read("alchemi_rust_check"));
+    requireValid(r.reportSha256===compiler.digest && (!head || head===r.headCommit) &&
+      (!linked || isDeepStrictEqual(linked.rustCheck,r)));
   }
 }
 
@@ -266,7 +274,7 @@ async function setup() {
     "test-evidence":{...s,multiple:true},"python-comparison":{...s,multiple:true},
     autopilot:{type:"boolean"},inventory:{type:"boolean"},"working-inventory":{type:"boolean"},directory:s,pr:s,target:s,feedback:s,"feedback-template":s,
     root:s,format:s,output:s,handoff:s,"test-report":s,"test-report-sha256":s,help:{type:"boolean"},"pr-review":{type:"boolean"},
-    "rust-report":s,"rust-report-sha256":s,
+    "rust-check-evidence":s,"rust-report":s,"rust-report-sha256":s,
   }});
   requireValid(tokens.length===optionCount(v));
   if (v.help && tokens.length===1) return console.log(usage);
@@ -274,9 +282,11 @@ async function setup() {
   const rust=v["rust-report"],rustDigest=v["rust-report-sha256"];
   const template=v["feedback-template"];
   const tests=v["test-evidence"]??[],comparisons=v["python-comparison"]??[];
-  const reports={tests:evidencePins(tests),comparisons:evidencePins(comparisons)};
+  const cargo=v["rust-check-evidence"];
+  const compiler=cargo===undefined?undefined:evidencePins([cargo])[0];
+  const reports={tests:evidencePins(tests),comparisons:evidencePins(comparisons),compiler};
   const pins=[...reports.tests,...reports.comparisons];
-  requireValid(template===undefined || !pins.length);
+  requireValid(template===undefined || (!pins.length && !compiler));
   const inventory=v["working-inventory"]?"working-inventory":v.inventory?"inventory":undefined;
   if (v["pr-review"]) requireValid(v.autopilot && v.pr!==undefined);
   if (inventory) requireValid(v.autopilot && !(v["working-inventory"] && (v.inventory || template!==undefined)));
@@ -295,10 +305,11 @@ async function setup() {
   const git=lstatSync(join(root,".git"));
   requireValid(git.isDirectory() || git.isFile());
   message="Keep handoffs, approvals and client settings outside the project.";
-  for (const path of [v.handoff,report,rust,v.output,v.feedback,template,...pins.map(p=>p.file)]) {
+  for (const path of [v.handoff,report,rust,v.output,v.feedback,template,compiler?.file,...pins.map(p=>p.file)]) {
     if (path) requireValid(external(root,path) && external(root,realpathSync(dirname(path))));
   }
   const args=[server,"--root",root];
+  if (cargo) args.push("--rust-check-evidence",cargo);
   for (const pin of tests) args.push("--test-evidence",pin);
   for (const pin of comparisons) args.push("--python-comparison",pin);
   const options={command:process.execPath,args};
@@ -337,6 +348,7 @@ async function setup() {
     requireValid(isDeepStrictEqual(project,inspect(root,v.handoff)));
   }
   message="A pinned report changed during setup. Review the report and its digest.";
+  if (compiler) readExternal(root,compiler.file,compiler.digest,1024*1024,"pretty");
   for (const pin of pins) readExternal(root,pin.file,pin.digest,1024*1024,true);
   const config=format==="json"?JSON.stringify({mcpServers:{alchemi:options}},null,2)+"\n":
     "[mcp_servers.alchemi]\ncommand = "+JSON.stringify(options.command)+"\nargs = "+JSON.stringify(args)+"\n";
@@ -353,6 +365,7 @@ async function setup() {
   } else process.stdout.write(config);
   if (project?.warnings.includes("rust-approval-required"))
     console.error("New Rust approval required. Rust results are disabled. Repeat setup with the approved report after the worker reruns.");
+  if (compiler) console.error("Read alchemi_rust_check for compiler evidence. Test behavior remains unverified.");
   if (tests.length) console.error("Read alchemi_test_evidence and check headCommit before using the results.");
   if (comparisons.length) console.error("Read alchemi_python_comparisons and check headCommit before using the results.");
   if (v["pr-review"]) console.error("Use alchemi_pr_review for new findings, growth and affected tests at the reviewed commits.");

@@ -1059,6 +1059,19 @@ fn rust_check_compares_test_targets_and_reports_only_local_compiler_locations() 
         );
         assert_eq!(report["snapshotId"], pin);
         assert_eq!(report["attempts"].as_array().unwrap().len(), 2);
+        let text = serde_json::to_string_pretty(&report).unwrap() + "\n";
+        let pin = alchemi_core::strengthen::digest(&text);
+        let read = read_check(root, &text, &pin, 0);
+        for key in [
+            "attempts",
+            "status",
+            "diagnostics",
+            "targets",
+            "snapshotId",
+            "behavior",
+        ] {
+            assert_eq!(read[key], report[key]);
+        }
         report
     };
     fs::write(
@@ -1087,4 +1100,141 @@ fn rust_check_compares_test_targets_and_reports_only_local_compiler_locations() 
     let unavailable = run(&git(root, &["rev-parse", "HEAD"]), 2);
     assert_eq!(unavailable["status"], "unverified");
     assert_eq!(unavailable["diagnostics"], serde_json::json!([]));
+}
+
+fn read_check(root: &Path, text: &str, pin: &str, exit: i32) -> Value {
+    use std::{io::Write, process::Stdio};
+    let mut child = clean(env!("CARGO_BIN_EXE_alchemi"))
+        .arg("rust-check-read")
+        .arg(root)
+        .args(["--report-sha256", pin])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(text.as_bytes())
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    for stream in [&out.stdout, &out.stderr] {
+        assert!(!String::from_utf8_lossy(stream).contains("PRIVATE"));
+    }
+    assert_eq!(
+        out.status.code(),
+        Some(exit),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    if exit == 0 {
+        serde_json::from_slice(&out.stdout).unwrap()
+    } else {
+        assert!(out.stdout.is_empty());
+        Value::Null
+    }
+}
+
+#[test]
+fn rust_check_reader_reconstructs_locked_observations_and_rejects_relabeling() {
+    use alchemi_core::strengthen::digest;
+    use serde_json::json;
+    let (dir, _) = fixture("fn helper(){}");
+    let root = dir.path();
+    let lock = format!(
+        "version = 4\n[[package]]\nname = \"dep\"\nversion = \"1.0.0\"\nsource = \"registry+https://PRIVATE.invalid\"\nchecksum = \"{}\"\n",
+        "a".repeat(64)
+    );
+    fs::write(root.join("Cargo.lock"), lock).unwrap();
+    git(root, &["add", "."]);
+    git(root, &["commit", "-qm", "locked source"]);
+    let head = git(root, &["rev-parse", "HEAD"]);
+    let plan = check(
+        root,
+        &head,
+        &format!("sha256:{}", "b".repeat(64)),
+        &["--plan"],
+        0,
+    );
+    let encoded = |r: &Value| serde_json::to_string_pretty(r).unwrap() + "\n";
+    let read = |r: &Value, exit| {
+        let text = encoded(r);
+        read_check(root, &text, &digest(&text), exit)
+    };
+    read(&plan, 2);
+    let mut r = plan.clone();
+    r["attempts"] = json!(["diagnostics", "diagnostics"]);
+    r["status"] = json!("diagnostics");
+    r["diagnostics"] = json!([{"file":"tests/public.rs","line":1,"code":"E0308"}]);
+    fs::write(root.join("tests/public.rs"), "\nPRIVATE\n").unwrap();
+    let summary = read(&r, 0);
+    assert_eq!(summary["diagnostics"], r["diagnostics"]);
+    assert_eq!(summary["behavior"], "unverified");
+    assert_eq!(summary["verifiedPatch"], false);
+    assert_eq!(summary["reportSha256"], digest(&encoded(&r)));
+    for key in ["fixtures", "inputs", "image"] {
+        assert!(summary.get(key).is_none());
+    }
+    for (field, bad) in [
+        ("diagnostics", json!([])),
+        ("behavior", json!("passed")),
+        ("status", json!("checked")),
+        ("inputs", json!(["Cargo.toml"])),
+        ("image", json!(format!("sha256:{}", "1".repeat(64)))),
+        ("package", json!("other")),
+        ("snapshotId", json!("a".repeat(64))),
+        ("message", json!("PRIVATE")),
+        ("attempts", json!(["diagnostics", "runnerDeadline"])),
+        ("targets", json!(1)),
+    ] {
+        let mut bad_report = r.clone();
+        bad_report[field] = bad;
+        read(&bad_report, 2);
+    }
+    for (field, bad) in [
+        ("line", json!(2)),
+        ("code", json!("PRIVATE")),
+        ("file", json!("Cargo.toml")),
+        ("file", json!("missing.rs")),
+    ] {
+        let mut b = r.clone();
+        b["diagnostics"][0][field] = bad;
+        read(&b, 2);
+    }
+    let bytes = encoded(&r);
+    read_check(root, &bytes, &"0".repeat(64), 2);
+    let duplicate = bytes.replacen('{', "{\n  \"version\": 1,", 1);
+    read_check(root, &duplicate, &digest(&duplicate), 2);
+    let mut r = plan;
+    r["attempts"] = json!(["checked", "checked"]);
+    r["status"] = json!("checked");
+    r["targets"] = json!(2);
+    read(&r, 0);
+    r["targets"] = json!(65);
+    read(&r, 2);
+    r["status"] = json!("unverified");
+    r["targets"] = Value::Null;
+    read(&r, 0);
+    r["attempts"] = json!(["registryUnavailable", "registryUnavailable"]);
+    r["unreadableRegistrySource"] = json!({"line":2,"name":"dep","version":"1.0.0"});
+    read(&r, 0);
+    r["unreadableRegistrySource"]["line"] = json!(3);
+    read(&r, 2);
+    r["unreadableRegistrySource"] = Value::Null;
+    r["attempts"] = json!(["buildUnavailable", "buildUnavailable"]);
+    r["largeCompilerCandidate"] = json!({"name":"dep","version":"1.0.0"});
+    read(&r, 2);
+    r["oomLimitMiB"] = json!(6144);
+    r["lowSpaceLimitMiB"] = json!(3072);
+    read(&r, 0);
+    r["largeCompilerCandidate"]["version"] = json!("1.0.1");
+    read(&r, 2);
+    r.as_object_mut().unwrap().remove("largeCompilerCandidate");
+    r["attempts"][0] = json!("runnerDeadline");
+    read(&r, 2);
+    r["lowSpaceLimitMiB"] = Value::Null;
+    r["oomLimitMiB"] = Value::Null;
+    read(&r, 0);
 }

@@ -2653,6 +2653,39 @@ Invalid arguments and rejected pins also exit 2. Compiler messages
 and process details stay in the guest. See [check evidence and limits](docs/decisions/0189-cargo-test-check.md)
 and [compiler memory sampling](docs/decisions/0190-compiler-memory.md).
 
+#### Share a Cargo check without giving the agent Docker access
+
+Save the original pretty JSON from a completed `rust-check` outside the
+checkout. Review the report and retain its SHA-256 separately. A check
+that exited 1 or 2 can still give an agent useful evidence. A plan alone
+has no observations.
+
+```sh
+# Set check_sha to the independently reviewed digest.
+alchemi rust-check-read /work/shop --report-sha256 "$check_sha" \
+  < /private/reports/shop-check.json
+
+./tools/alchemi-agent --root /work/shop --autopilot \
+  --rust-check-evidence "$check_sha=/private/reports/shop-check.json" \
+  --format codex --output "$HOME/shop-compiler.toml"
+```
+
+The reader exits 0 for a validated report and 2 for invalid evidence.
+It reconstructs the snapshot from local Git, checks source coordinates
+and resolves any reported dependency against the pinned lockfile.
+The digest binds the reviewed bytes. Only the operator can attest to
+the original execution. Compiler observations never establish a test
+pass or verify a patch.
+
+Call `alchemi_rust_check` with `{}` and compare `headCommit` with the
+revision you intend to change. Check `alchemi_next` for the first
+location or build investigation and `alchemi_inbox.rustCheck` for details.
+For example, profile the reported dependency with the same enabled
+features before proposing a change. Verify behavior separately with
+`rust-test`. If the pin becomes invalid, the inbox warns
+`rust-check-unavailable` and keeps independent results. See
+[report scope and rotation](docs/decisions/0191-compiler-handoff.md).
+
 ### Run committed Rust tests
 
 Use `rust-test` to check a locked Cargo package or a self-contained Rust
@@ -6172,9 +6205,10 @@ Use SHA-256 digests recorded independently when you reviewed the reports.
   --format codex --output "$HOME/shop-review.toml"
 ```
 
-Use either flag up to 16 times. Setup checks the reports through the
-running MCP server before creating settings. All reports must describe
-the same candidate commit and snapshot. With `--autopilot` or `--handoff`, they
+Use either Python flag up to 16 times for the same candidate snapshot.
+You can also attach one [Cargo check](#share-a-cargo-check-without-giving-the-agent-docker-access)
+with its own snapshot. Setup checks all reports through the running MCP
+server and requires one commit. With `--autopilot` or `--handoff`, they
 must match the reviewed commit. Leave out `--autopilot` for historical
 reports alone. Omit `--format codex` for JSON.
 

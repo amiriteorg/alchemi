@@ -957,3 +957,91 @@ test("PR replay pages the exact diff, shows growth and refuses a rotated compari
   unlinkSync(file);
   await rejected();
 });
+
+function cargoCheck(root,head,changes) {
+  const plan=JSON.parse(execFileSync(binary,["rust-check",root,"--head",head,"--package","shop",
+    "--sandbox-image","sha256:"+sha("image"),"--plan"],{env}));
+  const file=join(dirname(root),"compiler.json");
+  const merged={...plan,...changes};
+  const text=JSON.stringify(Object.fromEntries(Object.keys(merged).sort().map(k=>[k,merged[k]])),null,2)+"\n";
+  writeFileSync(file,text);
+  return {file,text,flags:["--rust-check-evidence",sha(text)+"="+file]};
+}
+
+test("pinned Cargo diagnostics reach setup, inbox and actions without replacing test failures",async t=>{
+  const {root,head,current,deliver}=handoffs(t,true);
+  deliver(9);
+  const diagnostics=[{code:"E0308",file:"src/lib.rs",line:1}];
+  const {flags,file,text}=cargoCheck(root,head,{attempts:["diagnostics","diagnostics"],status:"diagnostics",diagnostics});
+  const result=run(root,"--handoff",current,...flags);
+  assert.equal(result.status,0,result.stderr);
+  assert.match(result.stderr,/alchemi_rust_check/);
+  const options=JSON.parse(result.stdout).mcpServers.alchemi;
+  assert.ok(!options.args.some(a=>a.includes("docker") || a.includes("--rust-report")));
+  const call=await connect(t,options);
+  const direct=(await call("alchemi_rust_check")).structuredContent;
+  assert.deepEqual(direct.diagnostics,diagnostics);
+  assert.equal(direct.behavior,"unverified");
+  assert.equal(direct.verifiedPatch,false);
+  for(const key of ["inputs","fixtures","image","canRun"]) assert.ok(!(key in direct));
+  const inbox=async()=> (await call("alchemi_inbox")).structuredContent;
+  const r=await inbox();
+  assert.equal(r.scheduled.failed,1);
+  assert.equal(r.rust,undefined);
+  assert.deepEqual(r.rustCheck,direct);
+  const next=(await call("alchemi_next",{focus:"reviewed"})).structuredContent;
+  const action=next.actions.find(a=>a.source==="rust-check");
+  assert.equal(action.file,"src/lib.rs");
+  assert.equal(action.line,1);
+  assert.match(action.suggestion,/E0308/);
+  assert.equal(next.rustCheck.reportSha256,sha(text));
+  assert.equal(next.contract,"failed");
+  assert.equal((await call("alchemi_rust_check",{run:true})).isError,true);
+  writeFileSync(file,text+"PRIVATE_DATA");
+  const error=await call("alchemi_rust_check");
+  assert.equal(error.isError,true);
+  assert.doesNotMatch(JSON.stringify(error),/PRIVATE_DATA|compiler\.json/);
+  const after=await inbox();
+  assert.equal(after.scheduled.failed,1);
+  assert.equal(after.rustCheck,undefined);
+  assert.ok(after.warnings.includes("rust-check-unavailable"));
+  assert.equal((await call("alchemi_next")).structuredContent.actions.some(a=>a.source==="rust-check"),false);
+  failed(run(root,...flags));
+  writeFileSync(file,text);
+  const local=run(root,"--format","codex",...flags);
+  assert.equal(local.status,0,local.stderr);
+  assert.match(local.stdout,/--rust-check-evidence/);
+  failed(run(root,...flags,...flags));
+  failed(run(root,...cargoCheck(root,head,{}).flags));
+});
+
+test("hourly Cargo evidence follows origin and commit checks across rotation",async t=>{
+  const {root,git,run,publish,commit,row}=hourly(t);
+  writeFileSync(join(root,"Cargo.toml"),'[package]\nname="shop"\nversion="1.0.0"\n');
+  writeFileSync(join(root,"Cargo.lock"),'version=4\n[[package]]\nname="dep"\nversion="1.0.0"\nsource="git+PRIVATE_REMOTE"\n');
+  writeFileSync(join(root,"build.rs"),'fn main(){panic!("PRIVATE_CODE")}');
+  const head=commit(8);
+  publish({...row,head});
+  const {flags}=cargoCheck(root,head,{attempts:["buildUnavailable","buildUnavailable"],status:"unverified",
+    oomLimitMiB:6144,largeCompilerCandidate:{name:"dep",version:"1.0.0"}});
+  const result=run(...flags);
+  assert.equal(result.status,0,result.stderr);
+  const call=await connect(t,JSON.parse(result.stdout).mcpServers.alchemi);
+  const r=await call("alchemi_rust_check");
+  assert.equal(r.structuredContent.headCommit,head);
+  assert.match(r.structuredContent.nextStep,/candidate dependency/);
+  const next=(await call("alchemi_next")).structuredContent;
+  const action=next.actions.find(a=>a.source==="rust-check");
+  assert.equal(action.reason,"compilerMemory");
+  assert.match(action.suggestion,/dep 1\.0\.0/);
+  assert.doesNotMatch(JSON.stringify(r),/PRIVATE/);
+  git("config","remote.origin.url","git@github.com:Other/Shop.git");
+  assert.equal((await call("alchemi_rust_check")).isError,true);
+  git("config","remote.origin.url","git@github.com:Sample/Shop.git");
+  publish({...row,head:commit(9)});
+  assert.equal((await call("alchemi_rust_check")).isError,true);
+  const inbox=(await call("alchemi_inbox")).structuredContent;
+  assert.equal(inbox.rustCheck,undefined);
+  assert.ok(inbox.warnings.includes("rust-check-unavailable"));
+  failed(run(...flags));
+});

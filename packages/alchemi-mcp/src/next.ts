@@ -18,7 +18,7 @@ type Selection=z.infer<typeof scheduledSelection>;
 const count=z.number().int().nonnegative();
 const status=z.enum(["passed","failed","unverified"]);
 const action=z.strictObject({
-  source:z.enum(["workspace","evidence","working","autopilot","contract","render","selected","original","fixtureProbe","rust","command","challenge","operator","integration","python-comparison"]),
+  source:z.enum(["workspace","evidence","working","autopilot","contract","render","selected","original","fixtureProbe","rust","rust-check","command","challenge","operator","integration","python-comparison"]),
   priority:z.enum(["blocker","investigate","review"]),
   reviewState:z.enum(["confirmed","lowered","dismissed"]).optional(),
   reason:z.string(),suggestion:z.string(),verify:z.string(),
@@ -46,6 +46,7 @@ export const nextReport=inboxReport.pick({
   commandComparison:commandComparison.pick({candidateCommit:true,outcome:true}).optional(),
   command:status.optional(),rust:status.optional(),rustApprovedHead:commitId.optional(),contract:status.optional(),render:status.optional(),selected:status.optional(),
   challenge:challengeSummary.shape.status.optional(),
+  rustCheck:inboxReport.shape.rustCheck.unwrap().pick({status:true,reportSha256:true}).optional(),
   operatorTests:evidenceTotals.optional(),integration:evidenceTotals.optional(),
   originalCommit:inboxReport.shape.reviewedCommit.optional(),
   actions:z.array(action).max(5),omittedActions:count,nextCursor:cursorToken.optional(),
@@ -257,6 +258,8 @@ export function prioritize(r:Inbox, selection:Selection|undefined, focus:z.infer
       ? "Confirm the integration plan covers this commit, check its digest and repeat the job after a fresh scan."
       : !stale && warnings.includes("python-comparisons-unavailable")
       ? "Confirm the comparison digests, test files and exact inbox commit before using the reports."
+      : !stale && warnings.includes("rust-check-unavailable")
+      ? "Ask the operator to attach the original Cargo check result and digest for this commit."
       : !stale && warnings.includes("operator-tests-unavailable")
       ? "Check every --test-evidence digest and confirm all test files belong to the reviewed commit."
       : !stale && warnings.includes("command-approval-required")
@@ -304,6 +307,17 @@ export function prioritize(r:Inbox, selection:Selection|undefined, focus:z.infer
         reason:comparison?.regressed.includes(c.id)?"regressed":comparison?.stillFailing.includes(c.id)?"stillFailing":c.reason,
         verify:"Keep the private examples fixed. Review the candidate plan and repeat each case in two fresh guests.",
       });
+    }
+    if (r.rustCheck && r.rustCheck.status!=="checked") {
+      const c=r.rustCheck, first=c.diagnostics[0],registry=c.unreadableRegistrySource;
+      const dep=c.largeCompilerCandidate??registry;
+      add(Rank.Evidence,{source:"rust-check",priority:"investigate",
+        reason:first?"compilerDiagnostics":registry?"registryUnavailable":c.oomLimitMiB?"compilerMemory":
+          c.lowSpaceLimitMiB?"compilerStorage":"compilerUnverified",
+        ...(first && {file:first.file,line:first.line,side:"head",cases:c.diagnostics.length}),
+        ...(registry && {file:"Cargo.lock",line:registry.line,side:"head"}),
+        suggestion:(dep?dep.name+" "+dep.version+". ":first?.code?first.code+". ":"")+c.nextStep,
+        verify:"Review alchemi_rust_check. Repeat the check in isolation and run rust-test separately to verify behavior."});
     }
     if (r.rust && r.rust.behavior!=="passed") {
       const rust=r.rust;
@@ -430,6 +444,7 @@ export function prioritize(r:Inbox, selection:Selection|undefined, focus:z.infer
     focus,snapshotId:working.snapshotId,changedFiles:working.changedFiles,
     reviewedFindings:autopilot.findings,workingFindings:working.findings,
     ...(!stale && feedback && {feedback:feedback.summary}),
+    ...(!stale && r.rustCheck && {rustCheck:{status:r.rustCheck.status,reportSha256:r.rustCheck.reportSha256}}),
     ...(!stale && integration && {integration:operatorTotals(integration)}),
     ...(!stale && operator && {operatorTests:operatorTotals(operator)}),
     ...(!stale && pair && {commandComparison:{candidateCommit:pair.candidateCommit,outcome:pair.outcome}}),
