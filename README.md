@@ -2432,6 +2432,47 @@ snapshot. Review a repeated failure against those same inputs. A build
 or runner problem requires investigation before drawing a conclusion
 about project behavior. See [ADR 0110](docs/decisions/0110-rust-tests.md).
 
+#### Run ignored Rust tests
+
+If the result says `ignoredTests`, first check why the tests were skipped.
+Review the resources they require. Alchemi keeps the same isolated,
+offline environment. Add `--check-ignored` to a new plan for the selected
+package or standalone file. Set the minimum to the full expected count.
+
+```sh
+set -- rust-test "$repo" --head "$head" --package shop --min-tests 8 \
+  --sandbox-image "$ALCHEMI_RUST_IMAGE" --check-ignored
+alchemi "$@" --plan > replay-plan.json
+cat replay-plan.json
+```
+
+Check the inputs, image, commit, test minimum and `ignoredReplay` field.
+If the tests require Cargo's release profile, include `--release-build`
+in the arguments above and review that new plan. Then run the same selection.
+
+```sh
+result=0
+alchemi "$@" --snapshot "$(jq -er .snapshotId replay-plan.json)" \
+  --docker-socket "$ALCHEMI_DOCKER_SOCKET" > replay.json || result=$?
+jq '{behavior, reason, attempts, ignoredReplay}' replay.json
+echo "$result"
+```
+
+Only two matching default runs with ignored tests and no failures
+trigger the expanded pair. Budget for up to four successive fresh
+guests. The replay runs the whole suite including ignored tests and
+checks the original identities and skipped subset privately.
+
+| Replay status | What to do |
+| --- | --- |
+| `notRun` | Read the original result. No extra guests ran. |
+| `passed` | Both expanded runs met the minimum. Investigate the default skips, which still give exit 2. |
+| `inconclusive` | Check collection, prerequisites and the minimum. The default result stays unverified. |
+| `failed` | Reproduce the expanded failure (exit 1). Any test in that suite could have failed. |
+
+Use a separate plan for return probes. Update the worker and agent
+readers before scheduling a replay. See [ADR 0161](docs/decisions/0161-ignored-rust-tests.md).
+
 #### Detect a test that silently returns success
 
 A test can return `Ok(())` when a device is missing. The harness counts a
@@ -2590,7 +2631,11 @@ alchemi rust-test "$repo" --head "$head" --package shop --min-tests 8 \
   --snapshot "$(jq -er .snapshotId lean-plan.json)" --docker-socket "$ALCHEMI_DOCKER_SOCKET"
 ```
 
-| Per attempt | Standard | Large | Lean |
+For Cargo's release profile use `--release-build` on both commands.
+Review the separate snapshot and `"buildProfile": "release"`. Choose
+one profile per plan. Release settings can change assertions and behavior.
+
+| Per attempt | Standard | Large or release | Lean |
 | --- | ---: | ---: | ---: |
 | Memory including temporary files | 2 GiB | 6 GiB | 6 GiB |
 | Temporary build directory | 1 GiB | 3 GiB | 3 GiB |

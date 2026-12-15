@@ -22,6 +22,8 @@ pub enum Attempt {
         #[serde(skip_serializing)]
         signature: String,
         #[serde(default, skip_serializing)]
+        control: Option<String>,
+        #[serde(default, skip_serializing)]
         returns: Option<Vec<bool>>,
     },
 }
@@ -44,6 +46,7 @@ impl Attempt {
                 failed,
                 ignored,
                 signature,
+                control,
                 returns,
             } => {
                 returns
@@ -51,10 +54,12 @@ impl Attempt {
                     .is_none_or(|v| (1..=128).contains(&v.len()))
                     && (1..=64).contains(harnesses)
                     && u64::from(*passed) + u64::from(*failed) + u64::from(*ignored) <= 10000
-                    && signature.len() == 64
-                    && signature
-                        .bytes()
-                        .all(|c| c.is_ascii_digit() || matches!(c, b'a'..=b'f'))
+                    && std::iter::once(signature).chain(control).all(|s| {
+                        s.len() == 64
+                            && s.bytes()
+                                .all(|c| c.is_ascii_digit() || matches!(c, b'a'..=b'f'))
+                    })
+                    && !(control.is_some() && returns.is_some())
             }
             _ => true,
         }
@@ -78,6 +83,8 @@ pub struct Report {
     pub fixtures: std::collections::BTreeMap<String, String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub return_probe: Option<ReturnProbe>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ignored_replay: Option<IgnoredReplay>,
     pub attempts: Vec<Attempt>,
     pub behavior: Status,
     pub reason: &'static str,
@@ -90,6 +97,60 @@ pub struct ReturnProbe {
     pub lines: Vec<usize>,
     pub attempts: Vec<Attempt>,
     pub returned_early: Vec<usize>,
+}
+
+#[derive(Serialize)]
+pub struct IgnoredReplay {
+    pub status: &'static str,
+    pub attempts: Vec<Attempt>,
+}
+
+impl IgnoredReplay {
+    pub fn evaluate(&mut self, original: &[Attempt], minimum: u32) -> (Status, &'static str) {
+        let baseline = verdict(original, minimum);
+        if baseline.1 != "ignoredTests" {
+            self.status = "notRun";
+            return baseline;
+        }
+        self.status = "inconclusive";
+        let result = verdict(&self.attempts, minimum);
+        if result.0 == Status::Unverified {
+            return baseline;
+        }
+        // The masked replay signature contains every harness and test, with
+        // exactly the originally ignored identities marked as ignored.
+        if let (
+            Attempt::Complete {
+                signature,
+                harnesses,
+                passed,
+                ignored,
+                control: None,
+                returns: None,
+                ..
+            },
+            Attempt::Complete {
+                control: Some(control),
+                harnesses: actual,
+                passed: ok,
+                failed,
+                ignored: 0,
+                returns: None,
+                ..
+            },
+        ) = (&original[0], &self.attempts[0])
+            && signature == control
+            && harnesses == actual
+            && passed + ignored == ok + failed
+        {
+            if result.0 == Status::Failed {
+                self.status = "failed";
+                return (Status::Failed, "ignoredReplayFailure");
+            }
+            self.status = "passed";
+        }
+        baseline
+    }
 }
 
 /// Only the process holding both private harness signatures can make this comparison.
@@ -119,6 +180,8 @@ impl GuardComparison {
             || left.min_tests != right.min_tests
             || left.package != right.package
             || left.standalone != right.standalone
+            || left.ignored_replay.is_some()
+            || right.ignored_replay.is_some()
             || left.build_profile != right.build_profile
             || left.inputs != right.inputs
             || left.fixtures != right.fixtures
@@ -275,6 +338,64 @@ pub fn verdict(attempts: &[Attempt], minimum: u32) -> (Status, &'static str) {
 mod tests {
     use super::*;
     #[test]
+    fn replay_needs_the_original_partition_and_matching_expanded_outcomes() {
+        let run = |passed, failed, ignored, id: &str, mask: Option<&str>| Attempt::Complete {
+            harnesses: 1,
+            passed,
+            failed,
+            ignored,
+            signature: id.repeat(64),
+            control: mask.map(|m| m.repeat(64)),
+            returns: None,
+        };
+        let original = || run(1, 0, 1, "a", None);
+        let baseline = [original(), original()];
+        let full = || run(2, 0, 0, "b", Some("a"));
+        let failed = || run(1, 1, 0, "c", Some("a"));
+        let mut replay = IgnoredReplay {
+            status: "notRun",
+            attempts: vec![full(), full()],
+        };
+        assert_eq!(
+            replay.evaluate(&baseline, 2),
+            (Status::Unverified, "ignoredTests")
+        );
+        assert_eq!(replay.status, "passed");
+        let text = serde_json::to_string(&replay).unwrap();
+        assert!(!text.contains("signature") && !text.contains("control"));
+        assert_eq!(
+            replay.evaluate(&baseline, 3),
+            (Status::Unverified, "ignoredTests")
+        );
+        assert_eq!(replay.status, "inconclusive");
+        replay.attempts = vec![failed(), failed()];
+        assert_eq!(
+            replay.evaluate(&baseline, 3),
+            (Status::Failed, "ignoredReplayFailure")
+        );
+        assert_eq!(replay.status, "failed");
+        for attempts in [
+            vec![full()],
+            vec![full(), failed()],
+            vec![full(), run(2, 0, 0, "c", Some("a"))],
+            vec![original(), original()],
+            vec![Attempt::RunnerUnavailable, Attempt::RunnerUnavailable],
+            (0..2).map(|_| run(2, 0, 0, "b", Some("d"))).collect(),
+            (0..2).map(|_| run(1, 1, 0, "b", Some("d"))).collect(),
+            (0..2).map(|_| run(1, 0, 0, "b", Some("a"))).collect(),
+            (0..2).map(|_| run(0, 1, 1, "b", Some("a"))).collect(),
+        ] {
+            replay.attempts = attempts;
+            assert_eq!(
+                replay.evaluate(&baseline, 1),
+                (Status::Unverified, "ignoredTests")
+            );
+            assert_eq!(replay.status, "inconclusive");
+        }
+        assert!(!run(2, 0, 0, "b", Some("x")).valid());
+    }
+
+    #[test]
     fn memory_evidence_is_scoped_to_the_build_and_guest_limit() {
         let read = |s: &str| serde_json::from_str::<Attempt>(s).unwrap();
         let legacy = r#"{"stage":"buildUnavailable"}"#;
@@ -314,6 +435,7 @@ mod tests {
             failed: 0,
             ignored: 0,
             signature: id.repeat(64),
+            control: None,
             returns,
         };
         let original = [run("a", None), run("a", None)];
@@ -368,6 +490,7 @@ mod tests {
                 failed: 0,
                 ignored: 0,
                 signature: id.repeat(64),
+                control: None,
                 returns,
             };
             let marked = || run(Some(vec![early]));
@@ -383,6 +506,7 @@ mod tests {
                 fixtures: Default::default(),
                 build_profile: None,
                 attempts: vec![run(None), run(None)],
+                ignored_replay: None,
                 return_probe: Some(ReturnProbe {
                     file: "tests.rs".into(),
                     lines: vec![7],
@@ -425,6 +549,7 @@ mod tests {
             failed: 1,
             ignored: 0,
             signature: s.repeat(64),
+            control: None,
             returns: None,
         };
         for (a, b, expected) in [

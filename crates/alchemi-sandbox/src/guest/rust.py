@@ -84,7 +84,10 @@ def build(request):
     if sys.argv[1:] == ["lean"]:
         cargo.extend(["--config", "profile.test.opt-level=0",
                       "--config", 'profile.test.package."*".opt-level=0'])
-    lines = compile_tests([*cargo, "test", "--frozen", "--tests", "--no-run",
+    cargo.append("test")
+    if sys.argv[1:] == ["release"]:
+        cargo.append("--release")
+    lines = compile_tests([*cargo, "--frozen", "--tests", "--no-run",
                            "--message-format=json", "--package", request["package"]])
     require(lines)
     artifacts = {}
@@ -105,16 +108,18 @@ def build(request):
     return artifacts
 
 
-def collect(exe, cwd):
-    code, lines = capture([exe, "--list", "--format=terse"], cwd)
+def collect(exe, cwd, ignored=False):
+    flags = ["--ignored"] if ignored else []
+    code, lines = capture([exe, "--list", "--format=terse", *flags], cwd)
     require(code == 0 and all(line.endswith(": test") for line in lines))
     names = {line[:-6] for line in lines}
     require(len(names) == len(lines) and "" not in names)
     return names
 
 
-def execute(exe, cwd, names):
-    code, lines = capture([exe, "--test-threads=1", "--format=pretty", "--color=never"], cwd)
+def execute(exe, cwd, names, replay=False):
+    flags = ["--include-ignored"] if replay else []
+    code, lines = capture([exe, "--test-threads=1", "--format=pretty", "--color=never", *flags], cwd)
     count = len(names)
     require(len(lines) >= count + 2)
     require(lines[0] == f"running {count} test" + ("" if count == 1 else "s"))
@@ -158,6 +163,10 @@ def return_markers(count):
     return outcomes
 
 
+def signature(records):
+    return hashlib.sha256(json.dumps(records, sort_keys=True).encode()).hexdigest()
+
+
 def main():
     stage = "buildUnavailable"
     try:
@@ -165,23 +174,33 @@ def main():
         artifacts = build(request)
         stage = "collectionUnavailable"
         require(artifacts)
+        replay = request.get("checkIgnored") is True
         suites = {}
+        control = []
         count = 0
-        for key, (exe, cwd) in artifacts.items():
+        for key, (exe, cwd) in sorted(artifacts.items()):
             suites[key] = collect(exe, cwd)
             count += len(suites[key])
             require(count <= 10000)
+            if replay:
+                # The host accepts a replay only after two matching original
+                # runs with ignored cases and zero failures. Reconstruct that
+                # exact partition independently in each fresh guest.
+                ignored = collect(exe, cwd, ignored=True)
+                require(ignored <= suites[key])
+                control.append([key, {n: "ignored" if n in ignored else "ok" for n in suites[key]}])
         stage = "executionUnavailable"
         outcomes = []
         totals = []
         for key, (exe, cwd) in sorted(artifacts.items()):
-            statuses = execute(exe, cwd, suites[key])
+            statuses = execute(exe, cwd, suites[key], replay)
             outcomes.append([key, statuses])
             totals.extend(statuses.values())
-        signature = hashlib.sha256(json.dumps(outcomes, sort_keys=True).encode()).hexdigest()
         result = dict(stage="complete", harnesses=len(artifacts), passed=totals.count("ok"),
                       failed=totals.count("FAILED"), ignored=totals.count("ignored"),
-                      signature=signature)
+                      signature=signature(outcomes))
+        if replay:
+            result["control"] = signature(control)
         if "returnProbe" in request:
             result["returns"] = return_markers(request["returnProbe"])
         return result

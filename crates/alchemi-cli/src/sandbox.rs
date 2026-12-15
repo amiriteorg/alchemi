@@ -45,6 +45,7 @@ pub enum RustBuild {
     Standard,
     Large,
     Lean,
+    Release,
 }
 
 #[derive(Default, Debug, Clone, Copy, clap::ValueEnum)]
@@ -327,6 +328,7 @@ impl Runner {
             RustBuild::Standard => "rust-tests",
             RustBuild::Large => "rust-tests-large",
             RustBuild::Lean => "rust-tests-lean",
+            RustBuild::Release => "rust-tests-release",
         };
         let (status, bytes) = self.engine.execute(&tempdir()?, data, stage)?;
         ensure!(status.success(), "Rust guest unavailable");

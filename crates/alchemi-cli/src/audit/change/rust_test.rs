@@ -7,7 +7,7 @@ use crate::{
 use alchemi_core::{
     audit::Status,
     fingerprint,
-    rust_test::{Attempt, GuardComparison, Report, ReturnProbe, verdict},
+    rust_test::{Attempt, GuardComparison, IgnoredReplay, Report, ReturnProbe, verdict},
     strengthen::digest,
 };
 use anyhow::{Context, Result, ensure};
@@ -33,6 +33,12 @@ pub struct Args {
     /// Use a 6 GiB guest with one Cargo job and reduced optimization. Requires its own snapshot.
     #[arg(long, requires = "package", conflicts_with_all = ["standalone", "large_build"])]
     lean_build: bool,
+    /// Use Cargo's release profile in a 6 GiB guest. Requires its own snapshot.
+    #[arg(long, requires = "package", conflicts_with_all = ["standalone", "large_build", "lean_build"])]
+    release_build: bool,
+    /// Replay the full suite including ignored tests twice. Requires its own snapshot.
+    #[arg(long, conflicts_with = "probe_returns")]
+    check_ignored: bool,
     /// Stage a reviewed text fixture from the same commit (Cargo only, repeatable).
     #[arg(
         long,
@@ -192,7 +198,13 @@ pub fn run(args: Args) -> Result<ExitCode> {
             "execution requires a reviewed --compare-snapshot"
         );
     }
-    let (profile, build_profile, domain) = if args.lean_build {
+    ensure!(
+        !args.check_ignored || args.plan || args.snapshot.is_some(),
+        "--check-ignored execution requires a reviewed --snapshot"
+    );
+    let (profile, build_profile, domain) = if args.release_build {
+        (RustBuild::Release, Some("release"), "rust-tests/release/v1")
+    } else if args.lean_build {
         (RustBuild::Lean, Some("lean"), "rust-tests/lean/v1")
     } else if args.large_build {
         (RustBuild::Large, Some("large"), "rust-tests/large/v1")
@@ -226,6 +238,15 @@ pub fn run(args: Args) -> Result<ExitCode> {
     }
     let data =
         json!({"files":files,"package":args.package,"standalone":args.standalone}).to_string();
+    let replay_data = args.check_ignored.then(|| {
+        json!({
+            "files":files,
+            "package":args.package,
+            "standalone":args.standalone,
+            "checkIgnored":true
+        })
+        .to_string()
+    });
     let probe = if let Some(file) = &args.probe_returns {
         let source = files
             .get(file)
@@ -253,6 +274,9 @@ pub fn run(args: Args) -> Result<ExitCode> {
     let plan = |image: &str, head: &str| {
         let mut snapshot_id =
             fingerprint([domain, head, image, &args.min_tests.to_string(), &data]);
+        if args.check_ignored {
+            snapshot_id = fingerprint(["rust-ignored-replay/v1", &snapshot_id]);
+        }
         let return_probe = probe.as_ref().map(|(file, lines, payload)| {
             snapshot_id = fingerprint(["rust-return-probe/v1", &snapshot_id, file, payload]);
             ReturnProbe {
@@ -274,6 +298,10 @@ pub fn run(args: Args) -> Result<ExitCode> {
             inputs: files.keys().cloned().collect(),
             fixtures: fixtures.clone(),
             return_probe,
+            ignored_replay: args.check_ignored.then(|| IgnoredReplay {
+                status: "notRun",
+                attempts: vec![],
+            }),
             attempts: vec![],
             behavior: Status::Unverified,
             reason: "notRun",
@@ -306,7 +334,12 @@ pub fn run(args: Args) -> Result<ExitCode> {
             return Ok(());
         };
         let runner = Runner::new(report.image.clone(), socket.clone(), Backend::Docker)?;
-        let pair = |input: &str, probing: bool| {
+        enum Phase {
+            Original,
+            Probe,
+            Replay,
+        }
+        let pair = |input: &str, phase: Phase| {
             (0..2)
                 .map(|_| {
                     runner
@@ -315,30 +348,36 @@ pub fn run(args: Args) -> Result<ExitCode> {
                         .and_then(|bytes| serde_json::from_slice::<Attempt>(&bytes).ok())
                         .filter(Attempt::valid)
                         .filter(|a| a.matches_budget(build_profile.is_some()))
-                        .filter(|a| {
-                            probing
-                                || !matches!(
-                                    a,
-                                    Attempt::Complete {
-                                        returns: Some(_),
-                                        ..
-                                    }
-                                )
+                        .filter(|a| match a {
+                            Attempt::Complete {
+                                control, returns, ..
+                            } => {
+                                control.is_some() == matches!(phase, Phase::Replay)
+                                    && (matches!(phase, Phase::Probe) || returns.is_none())
+                            }
+                            _ => true,
                         })
                         .unwrap_or(Attempt::RunnerUnavailable)
                 })
                 .collect::<Vec<_>>()
         };
-        report.attempts = pair(&data, false);
+        report.attempts = pair(&data, Phase::Original);
         if let (Some(probe), Some((_, _, input))) = (&mut report.return_probe, &probe)
             && verdict(&report.attempts, args.min_tests).0 == Status::Passed
         {
-            probe.attempts = pair(input, true);
+            probe.attempts = pair(input, Phase::Probe);
         }
-        (report.behavior, report.reason) = match &mut report.return_probe {
-            Some(probe) => probe.evaluate(&report.attempts, args.min_tests),
-            None => verdict(&report.attempts, args.min_tests),
-        };
+        if let (Some(replay), Some(input)) = (&mut report.ignored_replay, &replay_data)
+            && verdict(&report.attempts, args.min_tests).1 == "ignoredTests"
+        {
+            replay.attempts = pair(input, Phase::Replay);
+        }
+        (report.behavior, report.reason) =
+            match (&mut report.return_probe, &mut report.ignored_replay) {
+                (Some(probe), _) => probe.evaluate(&report.attempts, args.min_tests),
+                (_, Some(replay)) => replay.evaluate(&report.attempts, args.min_tests),
+                _ => verdict(&report.attempts, args.min_tests),
+            };
         Ok(())
     };
     execute(&mut original)?;

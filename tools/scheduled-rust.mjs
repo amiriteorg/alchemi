@@ -48,5 +48,6 @@ export function validateRust(trial,approved,followHead) {
 export function rustJobSummary(report) {
   if (report.alternative) return {reason:report.comparison.status,
     original:rustJobSummary(report.original),alternative:rustJobSummary(report.alternative)};
-  return {reason:report.reason,earlyReturns:report.returnProbe?.returnedEarly.length,buildOom:repeatedBuildOom(report)};
+  return {reason:report.reason,...(report.ignoredReplay && {ignoredReplay:report.ignoredReplay.status}),
+    earlyReturns:report.returnProbe?.returnedEarly.length,buildOom:repeatedBuildOom(report)};
 }
