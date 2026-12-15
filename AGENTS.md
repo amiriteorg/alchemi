@@ -10,6 +10,11 @@ MIT OR Apache-2.0. Reviewers, work tracker, supported platform matrix and privac
 ## Repository map and invariants
 
 - `crates/alchemi-core` owns the report types, fingerprinting and configuration.
+- [ADR 0184](docs/decisions/0184-watch-telemetry.md) covers opt-in watch
+  telemetry. Run the 0155 and 0156 suites, including `make check-github-org`
+  and `make check-github-org-runtime`, plus the local collector smoke test.
+  Keep the destination on loopback and project identifiers out of exports.
+  Verify that receiver failures leave project verdicts intact.
 - [ADR 0183](docs/decisions/0183-agent-regression-evidence.md) covers
   regression evidence in agent setup and MCP. Run the 0131, 0178 and 0182
   suites. Reconstruct both selections without execution. Check assertion

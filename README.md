@@ -557,6 +557,39 @@ visible. Approval changes require operator review. Stop with SIGTERM,
 let the current poll finish, then restart with the new digest. Monitor
 disk usage and review age. See [operations and recovery](docs/decisions/0155-project-watch.md).
 
+##### Monitor the worker with OpenTelemetry
+
+Telemetry is off by default. To try it locally, run a trusted OpenTelemetry
+Collector in a separate terminal with the [debug configuration](fixtures/watch-otel/collector.yaml).
+It prints metrics and traces locally. Keep its output private.
+
+```sh
+otelcol --config=fixtures/watch-otel/collector.yaml
+```
+
+Add `--otlp-port 4318` before the separator in your approved watch command.
+Keep all your existing batch options. For example, run one poll with
+the basic contract plan above.
+
+```sh
+node tools/autopilot-watch.mjs --cycles 1 --otlp-port 4318 -- \
+  --plan /private/projects.json --sha256 "$APPROVED_PLAN_SHA256" \
+  --directory /private/watch --agent-directory /private/projects \
+  --docker-socket /var/run/docker.sock --handoffs --recheck-moved
+```
+
+Check `otlp.metrics` and `otlp.traces` in `status.json`. Each can be
+`accepted`, `partial` or `unavailable`. The worker sends only to
+`127.0.0.1` on the chosen port (1024–65535). You can also pass the flag
+when generating a systemd unit. Leave it out for `--check-images`.
+
+Use `alchemi.watch.poll.failed` to detect worker errors and
+`alchemi.watch.projects` to count projects needing attention or missing
+evidence. A completed poll can still have incomplete reviews. Match the
+one-based `alchemi.slot` to the project order in that worker's status file.
+No project names or commits are sent. See the [signal guide](docs/decisions/0184-watch-telemetry.md)
+for timing, privacy and alerting limits.
+
 ##### Check the test images before starting
 
 On the worker host, repeat the monitor command with `--check-images`

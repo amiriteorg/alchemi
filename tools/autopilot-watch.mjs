@@ -10,6 +10,7 @@ import {fileURLToPath} from "node:url";
 import {parseArgs} from "node:util";
 import {inspect} from "../crates/alchemi-cli/github-snapshot.mjs";
 import {inventory as listImages,imageReport,recovered} from "./image-health.mjs";
+import {startPoll} from "./watch-otel.mjs";
 import {workerLock} from "./worker-lock.mjs";
 import {startDelivery} from "./agent-delivery.mjs";
 import {batchStatus,collect,configuration,invalidate,publicHead,publicTips,publish} from "./autopilot-batch.mjs";
@@ -26,7 +27,7 @@ function options(argv) {
   requireWatch(split>=0);
   const {tokens,values}=parseArgs({args:argv.slice(0,split),tokens:true,options:{
     "check-images":{type:"boolean"},"systemd-unit":{type:"boolean"},service:{type:"boolean"},
-    "interval-minutes":{type:"string"},cycles:{type:"string"},
+    "interval-minutes":{type:"string"},"otlp-port":{type:"string"},cycles:{type:"string"},
   }});
   const interval=values["interval-minutes"]??"10";
   const cycles=values.cycles;
@@ -37,7 +38,9 @@ function options(argv) {
   const check=values["check-images"];
   const modes=[unit,service,check].filter(Boolean).length;
   requireWatch(modes<=1 && (!modes || cycles===undefined));
-  return {args:argv.slice(split+1),unit,service,check,ms:+interval*60000,limit:cycles===undefined?Infinity:+cycles};
+  const port=values["otlp-port"];
+  requireWatch(port===undefined || (!check && /^[1-9]\d{3,4}$/.test(port) && +port>=1024 && +port<=65535));
+  return {args:argv.slice(split+1),unit,service,check,port:port===undefined?undefined:+port,ms:+interval*60000,limit:cycles===undefined?Infinity:+cycles};
 }
 
 function directory(dir) {
@@ -94,7 +97,8 @@ function trigger(project,tip,last,now,delivery,images) {
   if (now<last.started || now-last.started>=3600000) return "hourly";
 }
 
-async function poll(config,previous,home,delivery,{request,analyze,head,now,read,inventory}) {
+async function poll(config,previous,home,delivery,{request,analyze,head,now,read,inventory,trace}) {
+  trace?.phase("discovery");
   const lookup=head??(repo=>publicHead(repo,home));
   const initial=await publicTips(config,request,lookup).catch(()=>new Map());
   const images=[...previous.values()].some(p=>p.summary.imageIssue)?inventory(config.socket,home):undefined;
@@ -107,11 +111,13 @@ async function poll(config,previous,home,delivery,{request,analyze,head,now,read
     if (["initial","changed","retry","hourly","image-recovery"].includes(reason)) due.push(p);
   }
   const scope={...config.scope,repo:due.map(p=>p.name)};
+  if (due.length) trace?.phase("review");
   const work=due.length?await collect({...config,projects:due,scope},home,request,analyze,lookup)
     :{results:new Map(),tips:initial};
 
   if (work.results.size) work.images=inventory(config.socket,home);
 
+  trace?.phase("delivery");
   // collect() resamples the entire owner after execution. Drop results
   // on any access loss, including changes to projects idle at poll start.
   read(); // Revalidate the pinned batch plan before changing any delivery link.
@@ -177,11 +183,12 @@ function approved(args) {
 // Emit only a unit. No systemctl, network, directory creation or polling.
 // Restrict every argument to literal characters in systemd command lines.
 function renderUnit(argv) {
-  const {args,unit,ms}=options(argv);
+  const {args,unit,ms,port}=options(argv);
   requireWatch(unit);
   approved(args);
   const script=fileURLToPath(import.meta.url);
-  const command=[process.execPath,script,"--service","--interval-minutes",String(ms/60000),"--",...args];
+  const command=[process.execPath,script,"--service","--interval-minutes",String(ms/60000),
+    ...(port?["--otlp-port",String(port)]:[]),"--",...args];
   requireWatch(command.every(arg=>/^[-a-zA-Z0-9_./=]+$/.test(arg)));
   return `[Unit]
 Description=Alchemi project monitor
@@ -209,7 +216,7 @@ WantedBy=default.target`;
 
 export async function watch(argv,{request=fetch,analyze=inspect,head,now=Date.now,
   signal,emit=()=>{},sleep:wait=sleep,inventory=listImages}={}) {
-  const {args,ms,limit,service,unit,check}=options(argv);
+  const {args,ms,limit,service,unit,check,port}=options(argv);
   requireWatch(!unit && !check && (!service || process.platform==="linux"));
   const read=()=>approved(args);
   const config=read();
@@ -221,11 +228,12 @@ export async function watch(argv,{request=fetch,analyze=inspect,head,now=Date.no
   const release=workerLock(join(dir,".batch-lock"),service);
   const previous=new Map();
   const common={version:1,kind:"watch",planSha256:config.planSha256};
-  let latest;
+  let latest,trace;
   try {
     bind(dir,config);
     try {
       for (let cycle=1;cycle<=limit && !signal?.aborted;cycle++) {
+        trace=port?startPoll(port):undefined;
         const current=read();
         requireWatch(owned(stat(dir)) && realpathSync(current.dir)===dir);
         bind(dir,current);
@@ -235,8 +243,12 @@ export async function watch(argv,{request=fetch,analyze=inspect,head,now=Date.no
           save(dir,{...checking,state:"checking"});
           const home=mkdtempSync(join(tmpdir(),"alchemi-watch-"));
           try {
-            const result=await poll(current,previous,home,delivery,{request,analyze,head,now,read,inventory});
+            const result=await poll(current,previous,home,delivery,{request,analyze,head,now,read,inventory,trace});
             latest={...checking,state:"complete",finishedAt:new Date().toISOString(),...result};
+            if (trace) {
+              latest.otlp=await trace.finish(latest);
+              trace=undefined;
+            }
             save(dir,latest);
             emit(latest);
           } finally { rmSync(home,{recursive:true,force:true}); }
@@ -244,7 +256,9 @@ export async function watch(argv,{request=fetch,analyze=inspect,head,now=Date.no
         if (cycle<limit && !signal?.aborted) await wait(ms,signal);
       }
     } catch (error) {
-      save(dir,{...common,state:"failed",finishedAt:new Date().toISOString(),exitCode:2});
+      const failed={...common,state:"failed",finishedAt:new Date().toISOString(),exitCode:2};
+      if (trace) failed.otlp=await trace.finish();
+      save(dir,failed);
       throw error;
     }
   } finally { release(); }
