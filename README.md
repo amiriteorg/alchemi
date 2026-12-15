@@ -672,6 +672,48 @@ Ask the agent to read `alchemi_next` and check for `rust.source` set to
 reads the approval. Refresh the configuration when its digest changes.
 See [Rust batch checks](docs/decisions/0151-rust-batches.md) for limits and rollback.
 
+##### Schedule Rust guard comparisons
+
+When a prerequisite can silently skip a test, compare the ordinary
+worker image with one that provides or requires it. Create and review a
+[paired plan](#compare-the-same-tests-in-two-environments) for that exact
+commit. Keep the original `--plan` output private. A completed report is
+only for [historical reads](#compare-the-same-tests-in-two-environments).
+
+Replace the project's `rust` field with the following and recalculate
+the batch digest. Single-image projects can stay in the same batch.
+
+```json
+{
+  "rust": {
+    "report": "/private/approved/pair-plan.json",
+    "sha256": "REVIEWED_PAIR_PLAN_SHA256",
+    "image": "sha256:ORIGINAL_IMAGE_ID",
+    "compareImage": "sha256:ALTERNATIVE_IMAGE_ID"
+  }
+}
+```
+
+```sh
+node tools/autopilot-batch.mjs --plan /private/projects.json \
+  --sha256 "$APPROVED_PLAN_SHA256" --directory /private/batch \
+  --docker-socket /var/run/docker.sock --handoffs --rust-suites --rust-comparisons
+```
+
+Allow up to eight guest deadlines per pair. For a [single scheduled
+job](#schedule-rust-tests), pass the paired plan and its hash with
+`--rust-compare-image` set to the second image ID. For agent setup,
+use the same `--rust-report` and `--rust-report-sha256` options as above
+with the paired plan. Agents need no Docker socket.
+
+Read `rust.original` and `rust.alternative` in `alchemi_inbox` or the private
+queue. When `rust.comparison.status` is `matched`, `alchemi_next` points
+to guards newly skipped, still skipped or newly reached. A failure in
+one image keeps its own count. Check that image's prerequisites before
+changing assertions. A missing comparison requires a fresh run.
+`alchemi_rust_results` shows the original plan and cannot execute the pair.
+See [ADR 0153](docs/decisions/0153-scheduled-rust-comparisons.md).
+
 ##### Run approved Python tests alongside contracts
 
 An example can pass while a project's own tests fail. To run both,

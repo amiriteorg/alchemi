@@ -33,7 +33,7 @@ function configuration(args) {
     "docker-socket":s,"agent-directory":s,"file-review":{type:"boolean"},"embedded-python":{type:"boolean"},
     handoffs:{type:"boolean"},"recheck-moved":{type:"boolean"},"py-suites":{type:"boolean"},"compare-cases":{type:"boolean"},
     "py-integrations":{type:"boolean"},"py-isolation":{type:"boolean"},"py-prior-input":{type:"boolean"},"generated-helpers":{type:"boolean"},
-    "rust-suites":{type:"boolean"},"package-files":{type:"boolean"},"py-challenges":{type:"boolean"},"py-regressions":{type:"boolean"}}});
+    "rust-suites":{type:"boolean"},"rust-comparisons":{type:"boolean"},"package-files":{type:"boolean"},"py-challenges":{type:"boolean"},"py-regressions":{type:"boolean"}}});
   const agentDirectory=v["agent-directory"];
   requirePlan(agentDirectory===undefined || v.handoffs && isAbsolute(agentDirectory) &&
     resolve(agentDirectory)===agentDirectory && agentDirectory!=="/");
@@ -41,7 +41,7 @@ function configuration(args) {
   const files=v["file-review"] || v.handoffs;
   requirePlan(!embedded || files);
   const suites=!!v["py-suites"];
-  const rust=!!v["rust-suites"];
+  const rust=!!v["rust-suites"],comparisons=!!v["rust-comparisons"];
   const compareCases=!!v["compare-cases"];
   const challenges=!!v["py-challenges"],regressions=!!v["py-regressions"];
   requirePlan(suites || !(compareCases || challenges));
@@ -49,7 +49,7 @@ function configuration(args) {
   const integrations=!!v["py-integrations"],helpers=!!v["generated-helpers"],packages=!!v["package-files"];
   const recheck=!!v["recheck-moved"];
   const count=4+[recheck,agentDirectory,embedded,v["file-review"],v.handoffs,suites,compareCases,challenges,regressions,
-    isolation,v["py-prior-input"],integrations,helpers,packages,rust].filter(Boolean).length;
+    isolation,v["py-prior-input"],integrations,helpers,packages,rust,comparisons].filter(Boolean).length;
   requirePlan(tokens.length===count && Object.keys(v).length===count && isAbsolute(v.plan) &&
     isAbsolute(v.directory) && isAbsolute(v["docker-socket"]) && digest(v.sha256));
   const file=privateFile(v.plan);
@@ -96,7 +96,10 @@ function configuration(args) {
     for (const key of ["selection","rust"]) {
       const a=p?.[key];
       if (a===undefined) continue;
-      requirePlan((key==="rust"?rust:suites) && fields(a,["report","sha256","image"]) &&
+      const compare=key==="rust" && a?.compareImage!==undefined;
+      if (compare) requirePlan(comparisons && typeof a.compareImage==="string" &&
+        /^sha256:[a-f0-9]{64}$/.test(a.compareImage) && a.compareImage!==a.image);
+      requirePlan((key==="rust"?rust:suites) && fields(a,["report","sha256","image",...(compare?["compareImage"]:[])]) &&
         typeof a.report==="string" && isAbsolute(a.report) && digest(a.sha256) &&
         typeof a.image==="string" && /^sha256:[a-f0-9]{64}$/.test(a.image));
       keys.push(key);
@@ -134,6 +137,7 @@ function configuration(args) {
     packages===plan.projects.some(p=>p.integration?.packageFiles));
   requirePlan(suites===plan.projects.some(p=>p.selection));
   requirePlan(rust===plan.projects.some(p=>p.rust));
+  requirePlan(comparisons===plan.projects.some(p=>p.rust?.compareImage));
   requirePlan(regressions===plan.projects.some(p=>p.regression));
   requirePlan(challenges===plan.projects.some(p=>p.challenge));
   const scope=settings([...ownerArgs,...plan.projects.flatMap(p=>["--repo",p.name])]);
@@ -434,19 +438,20 @@ function challengeReceipt(p,{approved,record,summary},tests,r,code) {
 }
 
 async function rustSuite(p,config,home,analyze,brief) {
-  const {report,sha256,image}=p.rust;
+  const {report,sha256,image,compareImage}=p.rust;
   const repository=config.owner+"/"+p.name;
   const {approveRust}=await import("./scheduled-rust.mjs");
   const approval=()=>{
     const stat=privateFile(report);
-    requirePlan(stat?.isFile() && stat.size<=1024*1024);
-    return approveRust(readFileSync(report),sha256,image);
+    requirePlan(stat?.isFile() && stat.size<=(compareImage?2:1)*1024*1024);
+    return approveRust(readFileSync(report),sha256,image,compareImage);
   };
   const approved=approval();
-  if (approved.headCommit!==brief.head)
+  if ((approved.original??approved).headCommit!==brief.head)
     return {pin:{behavior:"unverified",approvalRequired:true}};
   const result=await checkProject(["--repo",repository,"--id",String(p.id),"--rust-report",report,
-    "--sha256",sha256,"--sandbox-image",image,"--docker-socket",config.socket],home,analyze);
+    "--sha256",sha256,"--sandbox-image",image,"--docker-socket",config.socket,
+    ...(compareImage?["--rust-compare-image",compareImage]:[])],home,analyze);
   requirePlan(result.repository===repository && result.id===p.id && result.head===brief.head &&
     result.briefAt===brief.generatedAt && result.approvalSha256===sha256 && isDeepStrictEqual(approval(),approved));
   const path=join(home,".local/share/alchemi-rust",config.owner,p.name+".json");
@@ -455,7 +460,7 @@ async function rustSuite(p,config,home,analyze,brief) {
   const {exportRust}=await import("../packages/alchemi-mcp/dist/scheduled.js");
   const receipt=exportRust(JSON.parse(readFileSync(path)),brief,approved,sha256);
   requirePlan(["repository","id","head","behavior","approvalSha256","briefAt","reviewedAt","generatedAt"]
-    .every(key=>receipt[key]===result[key]) && receipt.report.reason===result.reason);
+    .every(key=>receipt[key]===result[key]) && (receipt.report.comparison?.status??receipt.report.reason)===result.reason);
   const bytes=JSON.stringify(receipt)+"\n";
   requirePlan(Buffer.byteLength(bytes)<=65536);
   return {receipt,pin:{behavior:receipt.behavior,approvalSha256:sha256,receiptSha256:hash(bytes)}};

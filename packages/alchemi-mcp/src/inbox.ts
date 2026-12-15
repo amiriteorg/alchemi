@@ -7,7 +7,7 @@ import { isAbsolute, relative, sep } from "node:path";
 import { z } from "zod";
 import { item, selectTasks } from "../../../tools/agent-brief.mjs";
 import {commandSummary} from "./command.js";
-import {rustSummary} from "./rust.js";
+import {rustSummary,scheduledRustPair} from "./rust.js";
 import { reviewReport } from "./review.js";
 
 const sha = z.string().regex(/^(?!0{40}$)[a-f0-9]{40}$/);
@@ -205,7 +205,7 @@ export const inboxReport = z.strictObject({
     "isolation-unverified","isolation-unavailable",
     "command-unavailable","command-approval-required","command-comparison-unavailable"])),
   rendered:renderSummary.optional(),
-  rust:rustSummary.optional(),
+  rust:z.union([rustSummary,scheduledRustPair]).optional(),
   command:commandSummary.optional(),
   scheduled:scheduled.optional(),
   selectionDrift:z.strictObject({baselineCommit:sha,changed:count.positive(),total:count.positive()}).optional(),

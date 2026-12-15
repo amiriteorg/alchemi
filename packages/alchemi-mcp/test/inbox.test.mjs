@@ -1336,3 +1336,70 @@ test("a private Rust comparison rechecks both plans without granting access to e
   for (const extra of [args.slice(0,2),args.slice(2),[args[0],"relative",...args.slice(2)]])
     assert.equal(spawnSync(process.execPath,[server,"--root",f.root,...extra]).status,2);
 });
+
+test("scheduled Rust comparisons bind both images and rank the observed side without enabling a recheck",async t=>{
+  const f=rustFixture(t),home=dirname(f.root),share=join(home,".local/share");
+  const owner=join(share,"alchemi/sample"),scan="scan-"+Date.now()+"-"+"a".repeat(36);
+  const dir=join(owner,scan),file=join(share,"alchemi-rust/sample/shop.json");
+  const write=(path,data)=>writeFileSync(path,JSON.stringify(data)+"\n");
+  mkdirSync(join(dir,"agents"),{recursive:true,mode:0o700});
+  symlinkSync(scan,join(owner,"latest"));
+  write(join(dir,"agents/shop.json"),f.data);
+  write(join(dir,"summary.json"),{version:1,org:"sample",repositories:[{name:"shop",id:9,head:f.head,verdict:"review"}]});
+  write(join(owner,"status.json"),{state:"attention",report:scan,finishedAt:new Date().toISOString()});
+  const binary=fileURLToPath(new URL("../../../target/release/alchemi",import.meta.url));
+  const other="sha256:"+"b".repeat(64);
+  const plan=JSON.parse(execFileSync(binary,["rust-test",f.root,"--head",f.head,"--standalone","guards.rs",
+    "--probe-returns","guards.rs","--plan","--sandbox-image",f.plan.image,"--compare-image",other]));
+  const flags=f.approve(plan);
+  const args=["--repo","sample/shop","--id","9","--rust-report",f.rustFile,"--sha256",flags[3],
+    "--sandbox-image",f.plan.image,"--docker-socket","/unused"];
+  const both=[...args,"--rust-compare-image",other];
+  const client=await f.start([...f.flags,...flags,"--inbox-rust",file]);
+  const inbox=async()=> (await call(client)).structuredContent;
+  const next=async()=> (await rustCall(client,"alchemi_next",{focus:"reviewed"})).structuredContent;
+  const check=(fn,options=both)=>checkProject(options,home,fn);
+  for (const bad of [args,[...args,"--rust-compare-image",f.plan.image],[...args,"--rust-compare-image","sha256:"+"c".repeat(64)]])
+    assert.equal((await check(assert.fail,bad)).behavior,"unverified");
+  const trial=(r,skip)=>({...r,attempts:[run,run],reason:skip?"earlyReturnObserved":"repeatedPass",
+    behavior:skip?"unverified":"passed",returnProbe:{...r.returnProbe,attempts:[run,run],returnedEarly:skip?[2]:[]}});
+  const compare=(a,b)=>({...plan,original:trial(plan.original,a),alternative:trial(plan.alternative,b),
+    comparison:{status:"matched",newlyReached:a&&!b?[2]:[],newlySkipped:!a&&b?[2]:[],stillSkipped:a&&b?[2]:[]}});
+  const publish=report=>check(async()=>({code:2,report}));
+  for (const [a,b,reason] of [[true,false,"newlyReached"],[false,true,"newlySkipped"],[true,true,"stillSkipped"]]){
+    const summary=await publish(compare(a,b));
+    assert.equal(summary.reason,"matched");
+    const result=(await inbox()).rust;
+    assert.equal(result.source,"scheduled");
+    assert.equal(result.original.source,"scheduled");
+    assert.equal(result.alternative.source,"scheduled");
+    assert.equal(result.alternative.canRecheck,false);
+    const action=(await next()).actions.find(x=>x.source==="rust");
+    assert.equal(action.reason,reason);
+    assert.equal(action.line,2);
+    assert.equal(action.file,"guards.rs");
+    assert.equal(action.cases,1);
+  }
+  const different={...compare(false,false),comparison:{status:"differentSuite"}};
+  await publish(different);
+  const action=(await next()).actions.find(x=>x.source==="rust");
+  assert.equal(action.reason,"differentSuite");
+  assert.equal(action.line,undefined);
+  const saved=JSON.parse(readFileSync(file));
+  for (const change of [r=>r.alternative.snapshotId="d".repeat(64),r=>r.original.image=other,
+    r=>r.comparison={status:"matched",newlyReached:[2],newlySkipped:[],stillSkipped:[]},
+    r=>r.alternative.returnProbe.lines=[4],r=>r.original.attempts.pop(),r=>r.verifiedPatch=true]){
+    const invalid=structuredClone(saved);
+    change(invalid.report);
+    write(file,invalid);
+    assert((await inbox()).warnings.includes("rust-unavailable"));
+    assert.equal((await next()).rust,undefined);
+    assert.equal((await publish(invalid.report)).stage,"evidence");
+  }
+  const readPlan=(await rustCall(client)).structuredContent;
+  assert.equal(readPlan.reason,"notRun");
+  assert.equal(readPlan.canRecheck,false);
+  const changed=await check(async()=>{f.approve(f.plan);return {code:2,report:different};});
+  assert.equal(changed.stage,"evidence");
+  assert((await inbox()).warnings.includes("rust-unavailable"));
+});

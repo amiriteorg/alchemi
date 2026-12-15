@@ -242,16 +242,47 @@ export function prioritize(r:Inbox, selection:Selection|undefined, focus:z.infer
       });
     }
     if (r.rust && r.rust.behavior!=="passed") {
-      const {reason,nextStep,observed,probe}=r.rust;
-      const line=probe?.returnedEarly[0];
-      add(reason==="testFailure" || line?Rank.Regression:Rank.Evidence,{
-        source:"rust",priority:"investigate",reason,suggestion:nextStep,
-        ...(line && probe?{file:probe.file,line,side:"head",cases:probe.returnedEarly.length}:
-          reason==="testFailure"?{cases:observed?.failed}:{}),
-        verify:r.rust.buildOom
-          ? "Confirm both builds finish and the approved tests run twice in fresh guests. Review any change to the pinned plan."
-          : "Repeat the approved Rust snapshot in fresh guests and check the verdict and any early returns.",
-      });
+      const rust=r.rust;
+      if ("comparison" in rust) {
+        const {original,alternative,comparison:c}=rust;
+        if (c.status==="matched") {
+          for (const [reason,positions,suggestion] of [
+            ["newlySkipped",c.newlySkipped,"Check the prerequisites in the alternative image and investigate why these guards now return early."],
+            ["stillSkipped",c.stillSkipped,"Both images skipped these guards. Supply the required prerequisite or fail explicitly."],
+            ["newlyReached",c.newlyReached,"Check which prerequisite let the alternative run past these guards. Verify the later assertions."],
+          ] as const) {
+            if (positions.length) add(Rank.Regression,{source:"rust",priority:"investigate",reason,
+              file:original.probe!.file,line:positions[0]!,side:"head",cases:positions.length,suggestion,
+              verify:"Repeat both approved suites and confirm that the required tests run past every guard."});
+          }
+        } else {
+          for (const side of [original,alternative]) {
+            const image=side===original?"original":"alternative";
+            if (side.behavior==="failed") add(Rank.Regression,{
+              source:"rust",priority:"investigate",reason:"testFailure",cases:side.observed?.failed,
+              suggestion:"Reproduce the failure in the "+image+" image. Check required prerequisites before editing assertions.",
+              verify:"Keep both images and the commit pinned. Repeat each suite in isolation."});
+            const line=side.probe?.returnedEarly[0];
+            if (line && side.probe) add(Rank.Regression,{source:"rust",priority:"investigate",
+              reason:side.reason,file:side.probe.file,line,side:"head",cases:side.probe.returnedEarly.length,
+              suggestion:(side===original?"Original image. ":"Alternative image. ")+side.nextStep,
+              verify:"Confirm the guard observations independently in this image."});
+          }
+          if (rust.behavior!=="failed") add(Rank.Evidence,{source:"rust",priority:"investigate",reason:c.status,
+            suggestion:rust.nextStep,verify:"Obtain complete observations from the same tests in both images."});
+        }
+      } else {
+        const {reason,nextStep,observed,probe}=rust;
+        const line=probe?.returnedEarly[0];
+        add(reason==="testFailure" || line?Rank.Regression:Rank.Evidence,{
+          source:"rust",priority:"investigate",reason,suggestion:nextStep,
+          ...(line && probe?{file:probe.file,line,side:"head",cases:probe.returnedEarly.length}:
+            reason==="testFailure"?{cases:observed?.failed}:{}),
+          verify:rust.buildOom
+            ? "Confirm both builds finish and the approved tests run twice in fresh guests. Review any change to the pinned plan."
+            : "Repeat the approved Rust snapshot in fresh guests and check the verdict and any early returns.",
+        });
+      }
     }
     if (scheduled?.behavior==="failed") {
       add(Rank.Regression,{source:"contract",priority:"investigate",reason:"failedChecks",cases:scheduled.failed,

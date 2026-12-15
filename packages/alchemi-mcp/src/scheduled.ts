@@ -3,7 +3,7 @@ import type {SelectionBinding} from "./handoff.js";
 import {isDeepStrictEqual} from "node:util";
 import {z} from "zod";
 import {checkedCommand,commandPlan,commandSummary} from "./command.js";
-import {checkRust,rustObservations,rustSummary,summarizeRust,type RustReport} from "./rust.js";
+import {checkRust,checkRustPair,rustObservations,rustSummary,scheduledRustPair,summarizePair,summarizeRust,type RustApproval,type RustReport} from "./rust.js";
 import {commitId} from "./bisect.js";
 import {projectName,pull,readExternal,type Brief} from "./inbox.js";
 import {checkedReplay,selectedSummary,summarizeSelected,type Selected} from "./selected.js";
@@ -88,37 +88,66 @@ export function readScheduledCommand(root:string,b:Brief,file:string,approval:st
     ...(run.version===2 && {generatedFiles:run.generatedFiles}),verifiedPatch:false});
 }
 
-export function exportRust(raw:unknown,b:Brief,approved:RustReport,digest:string) {
-  const r=rustReceipt.parse(raw);
-  checkScope(r,b,digest);
-  const run=checkRust(r.report,r.code,approved,true);
-  if (b.pull || r.head!==run.headCommit || r.behavior!==run.behavior) throw Error("Unexpected Rust job");
+const pairObservations=z.strictObject({
+  original:rustObservations.extend({behavior}),alternative:rustObservations.extend({behavior}),
+  comparison:scheduledRustPair.shape.comparison,
+});
+
+function observations(run:RustReport) {
   const {snapshotId,minTests,buildProfile,attempts,reason,returnProbe}=run;
   const probe=returnProbe && {lines:returnProbe.lines,attempts:returnProbe.attempts,returnedEarly:returnProbe.returnedEarly};
-  return {...r,report:rustObservations.parse({snapshotId,minTests,buildProfile,attempts,reason,returnProbe:probe})};
+  return rustObservations.parse({snapshotId,minTests,buildProfile,attempts,reason,returnProbe:probe});
 }
 
-// The caller has already reconstructed the approved Rust plan from local Git.
-export function readScheduledRust(root:string,file:string,b:Brief,approved:RustReport,
+function restore(approved:RustReport,observed:z.infer<typeof rustObservations>,outcome:RustReport["behavior"]) {
+  if (!!observed.returnProbe!==!!approved.returnProbe || observed.buildProfile!==approved.buildProfile)
+    throw Error("Different Rust probe or build");
+  return {...approved,...observed,behavior:outcome,
+    ...(observed.returnProbe && {returnProbe:{...observed.returnProbe,file:approved.returnProbe!.file}})};
+}
+
+export function exportRust(raw:unknown,b:Brief,approved:RustApproval,digest:string) {
+  const r=rustReceipt.parse(raw);
+  checkScope(r,b,digest);
+  if (b.pull) throw Error("Unexpected Rust job");
+  if ("original" in approved) {
+    const pair=checkRustPair(r.report,r.code,approved);
+    if (r.head!==pair.original.headCommit || r.behavior!==pair.behavior) throw Error("Unexpected comparison");
+    const scrub=(run:RustReport)=>({...observations(run),behavior:run.behavior});
+    return {...r,report:pairObservations.parse({original:scrub(pair.original),alternative:scrub(pair.alternative),
+      comparison:pair.comparison})};
+  }
+  const run=checkRust(r.report,r.code,approved,true);
+  if (r.head!==run.headCommit || r.behavior!==run.behavior) throw Error("Unexpected Rust job");
+  return {...r,report:observations(run)};
+}
+
+// The caller has already reconstructed the approved Rust plans from local Git.
+export function readScheduledRust(root:string,file:string,b:Brief,approved:RustApproval,
   digest:string,canRun:boolean,binding?:SelectionBinding) {
   const pin=binding?.entry.rust;
   const sha=pin && "receiptSha256" in pin ? pin.receiptSha256 : undefined;
   if (binding && !sha) throw Error("Missing Rust pin");
   const r=rustReceipt.parse(readExternal(root,file,sha,binding?65536:2*1024*1024,true));
   checkScope(r,b,digest);
-  if (binding) {
-    if (!pin || !("approvalSha256" in pin) || pin.approvalSha256!==digest || binding.entry.id!==r.id ||
-        r.behavior!==pin.behavior || Date.parse(r.generatedAt)>binding.end) throw Error("Rust job outside handoff");
-    const observed=rustObservations.parse(r.report);
-    if (!!observed.returnProbe!==!!approved.returnProbe || observed.buildProfile!==approved.buildProfile)
-      throw Error("Different Rust probe or build");
-    r.report={...approved,...observed,behavior:r.behavior,
-      ...(observed.returnProbe && {returnProbe:{...observed.returnProbe,file:approved.returnProbe!.file}})};
+  if (binding && (!pin || !("approvalSha256" in pin) || pin.approvalSha256!==digest || binding.entry.id!==r.id ||
+      r.behavior!==pin.behavior || Date.parse(r.generatedAt)>binding.end)) throw Error("Rust job outside handoff");
+  const times={reviewedAt:r.reviewedAt,generatedAt:r.generatedAt};
+  if ("original" in approved) {
+    if (binding) {
+      const o=pairObservations.parse(r.report);
+      r.report={...approved,behavior:r.behavior,comparison:o.comparison,
+        original:restore(approved.original,o.original,o.original.behavior),
+        alternative:restore(approved.alternative,o.alternative,o.alternative.behavior)};
+    }
+    const result=checkRustPair(r.report,r.code,approved);
+    if (result.original.headCommit!==b.head || r.behavior!==result.behavior) throw Error("Mismatched comparison");
+    return scheduledRustPair.parse({...summarizePair(result,digest,times),source:"scheduled",...times});
   }
+  if (binding) r.report=restore(approved,rustObservations.parse(r.report),r.behavior);
   const run=checkRust(r.report,r.code,approved,true);
   if (run.headCommit!==b.head || r.behavior!==run.behavior) throw Error("Mismatched Rust job");
-  return rustSummary.parse({...summarizeRust(run,digest,canRun),source:"scheduled",
-    reviewedAt:r.reviewedAt,generatedAt:r.generatedAt});
+  return rustSummary.parse({...summarizeRust(run,digest,canRun),source:"scheduled",...times});
 }
 
 export async function readScheduledSelection(root:string,file:string,b:Brief,approved:Selected,

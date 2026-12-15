@@ -1317,6 +1317,45 @@ def rust_outcome(report):
     return dict(behavior=behavior, reason=reason, **counts)
 
 
+def rust_result(report):
+    if "comparison" not in report:
+        return rust_outcome(report)
+    if set(report) != {"comparison", "original", "alternative"}:
+        raise ValueError("Invalid Rust comparison")
+
+    def side(record):
+        inputs = dict(record)
+        behavior = inputs.pop("behavior")
+        observed = rust_outcome(inputs)
+        if observed["behavior"] != behavior:
+            raise ValueError("Invalid Rust verdict")
+        return observed
+
+    left, right = report["original"], report["alternative"]
+    original, alternative = side(left), side(right)
+    if (left["snapshotId"] == right["snapshotId"] or left["minTests"] != right["minTests"]
+            or left.get("buildProfile") != right.get("buildProfile")
+            or left["returnProbe"]["lines"] != right["returnProbe"]["lines"]):
+        raise ValueError("Different Rust selections")
+    comparison = report["comparison"]
+    status = comparison["status"]
+    complete = all(r["reason"] in ("repeatedPass", "earlyReturnObserved") for r in (original, alternative))
+    if complete and status == "matched":
+        before, after = original["returnedEarly"], alternative["returnedEarly"]
+        changes = {"newlyReached": [n for n in before if n not in after],
+                   "newlySkipped": [n for n in after if n not in before],
+                   "stillSkipped": [n for n in before if n in after]}
+        if (left["attempts"] != right["attempts"] or comparison != dict(status=status, **changes)
+                or any(not positive(n) for key in changes for n in comparison[key])):
+            raise ValueError("Invalid Rust guard differences")
+    elif comparison != {"status": "differentSuite" if complete else "inconclusive"}:
+        raise ValueError("Unexpected Rust comparison")
+    outcomes = {original["behavior"], alternative["behavior"]}
+    behavior = ("failed" if "failed" in outcomes else
+                "passed" if outcomes == {"passed"} and status == "matched" else "unverified")
+    return dict(behavior=behavior, original=original, alternative=alternative, comparison=comparison)
+
+
 def rust_tests(options, row, now):
     info = options.summary
     entry, = [e for e in info["repositories"] if e["repository"] == row["repository"] or e["id"] == row["id"]]
@@ -1337,7 +1376,7 @@ def rust_tests(options, row, now):
         raise ValueError("Unexpected Rust receipt")
     r = json.loads(raw, object_pairs_hook=unique_fields)
     times = [timestamp(r[key], now) for key in ("briefAt", "reviewedAt", "generatedAt")]
-    result = rust_outcome(r["report"])
+    result = rust_result(r["report"])
     if (set(r) != {"version", "kind", "repository", "id", "head", "approvalSha256", "behavior",
                    "briefAt", "reviewedAt", "generatedAt", "code", "report"}
             or type(r["version"]) is not int or r["version"] != 1 or r["kind"] != "rust"
@@ -1371,12 +1410,27 @@ def queue_action(row):
         return 0, "integration-failure", "Reproduce the failed integration cases in the approved image before editing assertions."
     rust = row.get("rust", {})
     if rust.get("behavior") == "failed":
+        if "comparison" in rust:
+            images = [key for key in ("original", "alternative") if rust[key]["behavior"] == "failed"]
+            target = "both images" if len(images) == 2 else "the " + images[0] + " image"
+            return 0, "rust-failure", f"Reproduce the failures in {target}. Check prerequisites before editing assertions."
         return 0, "rust-failure", "Reproduce the failing Rust tests twice in isolation with the original assertions."
     if review.get("blockers") or review.get("comparison") == "blocked":
         return 1, "blocker", (task["suggestion"] if task and task["priority"] == "blocker"
                               else "Inspect the full review for blockers before editing.")
     if not review:
         return 2, "refresh-review", "Confirm the current branch tip and run a fresh static review."
+    if "comparison" in rust and rust["behavior"] == "unverified":
+        comparison = rust["comparison"]
+        if comparison["status"] == "differentSuite":
+            return 2, "rust-suite-changed", "Align Rust test discovery across both images before comparing guard lines."
+        if comparison["status"] == "inconclusive":
+            return 2, "check-rust", "Inspect both Rust results and repeat the incomplete checks in fresh guests."
+        if comparison["newlySkipped"]:
+            return 2, "rust-guards", "Check the prerequisites in the alternative image and repeat both probes."
+        if comparison["stillSkipped"]:
+            return 2, "rust-guards", "Both images skipped guards. Check the required prerequisites in each."
+        return 2, "rust-guards", "Check which prerequisite let the alternative run past these guards. Verify the later assertions."
     if rust.get("returnedEarly"):
         return 2, "rust-guards", "Restore the missing test prerequisites and repeat the Rust guard probe in isolation."
     if "rust-approval-required" in row["warnings"]:
@@ -1639,10 +1693,20 @@ def print_queue(a, rows, now):
                 print_triage(suite, row["head"])
             if "rust" in row:
                 rust = row["rust"]
-                print(f"  Rust · {rust['behavior']} · {rust['reason']}")
-                if "passed" in rust:
-                    print(f"    {rust['passed']} harness passes · {rust['failed']} failed · {rust['ignored']} ignored"
-                          f" · {len(rust.get('returnedEarly', []))} observed early returns")
+                sides = [("Rust", rust)]
+                if "comparison" in rust:
+                    c = rust["comparison"]
+                    print(f"  Rust · {rust['behavior']} · {c['status']}")
+                    sides = [(key, rust[key]) for key in ("original", "alternative")]
+                    if c["status"] == "matched":
+                        for key in ("newlyReached", "newlySkipped", "stillSkipped"):
+                            if c[key]:
+                                print(f"    {key} · lines {', '.join(map(str, c[key]))}")
+                for label, side in sides:
+                    print(f"  {label} · {side['behavior']} · {side['reason']}")
+                    if "passed" in side:
+                        print(f"    {side['passed']} harness passes · {side['failed']} failed · {side['ignored']} ignored"
+                              f" · {len(side.get('returnedEarly', []))} observed early returns")
             if "integration" in row:
                 suite = row["integration"]
                 print(f"  Integration · {suite['behavior']} · {suite['observedFiles']}/{suite['files']} files repeated · "
