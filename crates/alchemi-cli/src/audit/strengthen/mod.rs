@@ -62,21 +62,25 @@ fn vacant(root: &Path, file: &str) -> Result<()> {
 pub(super) fn patch(tests: &[generate::Candidate]) -> Result<String> {
     let mut out = String::new();
     for test in tests {
-        let file = &test.evidence.file;
-        writeln!(
-            out,
-            "diff --git a/{file} b/{file}\nnew file mode 100644\n--- /dev/null\n+++ b/{file}\n@@ -0,0 +1,{} @@",
-            test.source.lines().count()
-        )?;
-        for line in test.source.lines() {
-            writeln!(out, "+{line}")?;
-        }
+        append_patch(&mut out, &test.evidence.file, &test.source)?;
+    }
+    Ok(out)
+}
+
+pub(super) fn append_patch(out: &mut String, file: &str, source: &str) -> Result<()> {
+    writeln!(
+        out,
+        "diff --git a/{file} b/{file}\nnew file mode 100644\n--- /dev/null\n+++ b/{file}\n@@ -0,0 +1,{} @@",
+        source.lines().count()
+    )?;
+    for line in source.lines() {
+        writeln!(out, "+{line}")?;
     }
     ensure!(
         out.len() <= edits::MAX_PATCH,
         "generated patch exceeds 64 KiB"
     );
-    Ok(out)
+    Ok(())
 }
 
 fn controls(exp: &Experiment, files: &Files) -> Result<Vec<Check>> {

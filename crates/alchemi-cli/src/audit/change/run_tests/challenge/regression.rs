@@ -1,4 +1,5 @@
 //! Prove a single additional assertion for a reproducible selected-suite gap.
+mod adoption;
 use super::{
     Manifest, Runner, SelectedRuns, Status, Witness, classify, evaluate, python, witnesses,
 };
@@ -28,6 +29,12 @@ pub(super) struct Request {
     /// Exact ID from test-challenge. Use the same sampling arguments.
     #[arg(long)]
     pub(super) mutation_id: String,
+    /// Verify a local child commit containing only the reviewed new test. JSON only.
+    #[arg(long, requires = "diff_id")]
+    adopted_head: Option<String>,
+    /// Exact diffId of the privately reviewed test proposal.
+    #[arg(long, requires = "adopted_head")]
+    diff_id: Option<String>,
     /// Patch and bundle output contain private example inputs. Review before sharing.
     #[arg(long, value_enum, default_value = "json")]
     format: Format,
@@ -41,6 +48,14 @@ enum Format {
 }
 
 pub fn run(args: StrengthenArgs) -> Result<ExitCode> {
+    if args.request.adopted_head.is_some() {
+        ensure!(
+            matches!(args.request.format, Format::Json),
+            "adoption verification supports JSON only"
+        );
+        args.request
+            .check_adoption(&args.challenge.path.canonicalize()?, &args.challenge.head)?;
+    }
     super::run_sample(args.challenge, Some(args.request))
 }
 
@@ -114,8 +129,22 @@ impl Proof<'_> {
             self.runner,
         )?;
         let file = &candidate.evidence.file;
-        self.vacant(file)?;
         let patch = strengthen::patch(std::slice::from_ref(&candidate))?;
+        let diff_id = fingerprint([patch.as_str()]);
+        let adopted = request.adopted_head.as_deref();
+        if let Some(head) = adopted {
+            ensure!(
+                request.diff_id.as_ref() == Some(&diff_id),
+                "fresh proposal differs from reviewed diff"
+            );
+            let mut committed = super::trace::snapshot(self.root, Some(head))?;
+            ensure!(
+                committed.remove(file).as_ref() == Some(&candidate.source) && &committed == clean,
+                "adopted snapshot differs from the original plus the generated test"
+            );
+        } else {
+            self.vacant(file)?;
+        }
         let mut extended = self.manifest.cloned();
         if let Some(m) = extended.as_mut() {
             ensure!(
@@ -137,13 +166,14 @@ impl Proof<'_> {
                 selection,
                 manifest,
                 self.root,
-                Some(self.args.head.clone()),
+                Some(adopted.unwrap_or(&self.args.head).to_owned()),
                 files,
                 false,
             )?
             .report)
         };
         let mut suite = None;
+        let mut adoption = None;
         let mut controls = serde_json::Map::new();
         for (name, snapshot, source, expected, expected_witnesses) in [
             (
@@ -193,6 +223,20 @@ impl Proof<'_> {
             }
             let observed = run(&generated, &staged)?;
             let id = check(&observed, expected, source.lines().count().try_into()?)?;
+            if name == "original"
+                && let Some(head) = adopted
+            {
+                let before: u64 = self
+                    .baseline
+                    .tests
+                    .iter()
+                    .filter_map(|t| t.first.as_ref())
+                    .map(|r| u64::from(r.collected))
+                    .sum();
+                adoption = Some(json!({"headCommit":head,"snapshotId":observed.snapshot_id,
+                    "beforeCollected":before,"afterCollected":before+1,
+                    "original":"passed","mutation":"detected"}));
+            }
             ensure!(
                 suite.get_or_insert_with(|| id.to_owned()) == id,
                 "regression collection changed"
@@ -200,12 +244,16 @@ impl Proof<'_> {
             controls.insert(name.to_string(), json!(observed.status));
         }
         self.args.check(self.root)?;
-        self.vacant(file)?;
+        if adopted.is_some() {
+            request.check_adoption(self.root, &self.args.head)?;
+        } else {
+            self.vacant(file)?;
+        }
         let mut out = io::stdout().lock();
         match request.format {
             Format::Patch => out.write_all(patch.as_bytes())?,
             Format::Json | Format::Bundle => {
-                let report = json!({
+                let mut report = json!({
                     "version":1,"headCommit":self.args.head,"selectionId":self.baseline.selection_id,
                     "snapshotId":self.baseline.snapshot_id,"image":self.args.sandbox_image,
                     "reportSha256":self.args.report_sha256,"specSha256":self.args.spec_sha256,
@@ -213,8 +261,11 @@ impl Proof<'_> {
                     "originalFiles":self.baseline.tests.len(),"originalCollectionPreserved":true,
                     "contractMismatches":wrong.len(),"assertionLine":candidate.source.lines().count(),
                     "suiteId":suite,"attemptsPerControl":2,"controls":controls,
-                    "diffId":fingerprint([patch.as_str()]),"verifiedPatch":true,"behavior":"unverified"
+                    "diffId":diff_id,"verifiedPatch":adopted.is_none(),"behavior":"unverified"
                 });
+                if let Some(evidence) = adoption {
+                    report["adoption"] = evidence;
+                }
                 let output = match request.format {
                     Format::Bundle => json!({"proof":report,"patch":patch}),
                     _ => report,

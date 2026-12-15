@@ -285,7 +285,9 @@ export function prioritize(r:Inbox, selection:Selection|undefined, focus:z.infer
         suggestion:t.suggestion+(regression
           ? " Review the private regression test with the operator. Match the diff ID and confirm test discovery before adoption."
           : " Ask the operator to run test-strengthen --mutation-id with this ID and review the private regression test."),
-        verify:"Repeat the same mutation with a newly approved test report. Require detection and a passing unchanged implementation."});
+        verify:regression
+          ? "For a commit adding only this test, ask the operator to rerun test-strengthen --adopted-head COMMIT --diff-id ID with the original pins and mutation. Confirm normal test discovery separately."
+          : "Repeat the same mutation with a newly approved test report. Require detection and a passing unchanged implementation."});
     }
     if (challenge?.unverified) add(Rank.Coverage,{source:"challenge",priority:"investigate",reason:"challenge-inconclusive",
       suggestion:"Check whether the examples exposed a wrong answer and whether test collection stayed stable.",

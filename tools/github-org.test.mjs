@@ -2561,6 +2561,7 @@ test("private challenge receipts distinguish missed answers, detected changes an
     assert.equal(proposal.challenge.regression.diffId,proof.diffId);
     assert.equal(proposal.challenge.regression.testFile,proof.testFile);
     assert.match(proposal.action.suggestion,/private regression/);
+    assert.match(proposal.action.suggestion,/test-strengthen --adopted-head .*--diff-id/);
     assert.deepEqual(proposal,JSON.parse(f.inbox("--file-review","--py-suites").stdout).repositories[0]);
     const update=json(meta);
     for(const edit of [r=>r.controls.mutant="passed",r=>r.reportSha256=digest("wrong"),r=>r.attemptsPerControl=1,

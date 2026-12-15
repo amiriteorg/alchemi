@@ -10,6 +10,10 @@ MIT OR Apache-2.0. Reviewers, work tracker, supported platform matrix and privac
 ## Repository map and invariants
 
 - `crates/alchemi-core` owns the report types, fingerprinting and configuration.
+- [ADR 0150](docs/decisions/0150-test-adoption.md) covers committed regression
+  tests. Run the 0145 suites, `cargo test --locked -p alchemi-cli --test test_challenge`
+  and `make check-python check-mcp check-github-org-runtime`. Require the exact
+  single-file addition, fresh generation and repeated controls. Keep approvals separate.
 - [ADR 0149](docs/decisions/0149-batch-recheck.md) covers moved branches.
   Run the 0148 suites. Retry a confirmed move once with fresh inventory
   and existing approvals. Revalidate every project before publication.

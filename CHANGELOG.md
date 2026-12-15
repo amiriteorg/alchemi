@@ -2,6 +2,11 @@
 
 ## 0.1.0 (unreleased)
 
+- Operators can verify a committed Python regression test against the
+  original missed mutation with `test-strengthen --adopted-head` and
+  `--diff-id`. The inbox and MCP guide agents to this check when a
+  matching private proposal is available.
+
 - Autopilot batches can use `--recheck-moved` to review a moving branch
   once more before publication. Stable projects keep their test results.
 
