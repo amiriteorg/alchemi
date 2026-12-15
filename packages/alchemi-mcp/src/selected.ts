@@ -113,22 +113,37 @@ function inputPaths(r:Selected) {
   return inputGroups.flatMap(group=>Object.keys(r[group]??{}));
 }
 
+function validLines(d:Pick<File["diagnostics"],"lines"|"failures">) {
+  if (d.lines) {
+    const remaining={...d.failures},seen=new Set<string>();
+    let previous=0;
+    for (const {line,kind,count} of d.lines) {
+      const key=line+"/"+kind;
+      const available=remaining[kind]??0;
+      if (line<previous || seen.has(key) || count>available) return false;
+      remaining[kind]=available-count;
+      seen.add(key);
+      previous=line;
+    }
+  }
+  return true;
+}
+
+// The compact handoff omits all diagnostic prose and missing input names.
+export const deliveredTest=file.extend({
+  diagnostics:diagnostics.omit({next:true,missingInputs:true}),
+});
+export function validDeliveredTest(t:z.infer<typeof deliveredTest>,minimum:number) {
+  const d=t.diagnostics;
+  return !!d.lines===(d.state==="repeated") && validLines(d) &&
+    validFile({...t,diagnostics:{...d,next:[]}},minimum);
+}
+
 function consistentInputs(r:Selected) {
   const staged=new Set([...r.tests.map(f=>f.test),...inputPaths(r)]);
   return r.tests.every(({diagnostics:d})=>{
     if (!!d.lines!==(!!r.failureLines && d.state==="repeated")) return false;
-    if (d.lines) {
-      const remaining={...d.failures},seen=new Set<string>();
-      let previous=0;
-      for (const {line,kind,count} of d.lines) {
-        const key=line+"/"+kind;
-        const available=remaining[kind]??0;
-        if (line<previous || seen.has(key) || count>available) return false;
-        remaining[kind]=available-count;
-        seen.add(key);
-        previous=line;
-      }
-    }
+    if (!validLines(d)) return false;
     if (!r.diagnoseInputs || d.state!=="repeated") return d.missingInputs===undefined;
     if (!d.missingInputs) return false;
     let remaining=d.failures.missingFile??0;

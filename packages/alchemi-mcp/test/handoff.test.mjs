@@ -243,3 +243,46 @@ test("in-tree handoffs cannot supply a trusted operator summary",async t=>{
   assert((await call("alchemi_next")).isError);
   assert((await call("alchemi_test_inputs")).isError);
 });
+
+test("integration handoff rechecks both trials, local snapshot and digest without granting execution",async t=>{
+  const f=await project(t);
+  mkdirSync(join(f.dir,"integrations"));
+  const {head,id,repository}=f.entry;
+  const {image,snapshotId,selectionId}=f.fixture.report;
+  const at=f.contract.generatedAt;
+  const sample={suiteId:sha("cases"),failureId:sha("cases"),failed:1,collected:1,skipped:0};
+  const record={version:1,kind:"integration",repository,id,head,snapshotId,image,framework:"unittest",
+    generatedHelpers:true,packageFileCount:2,planSha256:sha("approval"),behavior:"failed",
+    reviewedAt:at,briefAt:at,generatedAt:at,files:[{test:"tests/test_math.py",status:"failed",
+      first:sample,second:sample,diagnostics:{state:"repeated",failures:{assertion:1},lines:[{line:7,count:1,kind:"assertion"}]},
+      minTests:1,suiteId:sample.suiteId,selectionId,reportSha256:sha("report")}]};
+  const publish=r=>{
+    f.entry.integration={planSha256:record.planSha256,behavior:record.behavior,
+      receiptSha256:f.save("integrations/shop.json",r)};
+    f.publish();
+  };
+  publish(record);
+  const {client,call}=await f.connect();
+  assert.ok(!(await client.listTools()).tools.some(x=>x.name==="alchemi_recheck_tests"));
+  const read=async()=> (await call("alchemi_inbox")).structuredContent;
+  const r=await read();
+  assert.equal(r.integration.failed,1);
+  assert.equal(r.selected.behavior,"passed");
+  assert.equal(r.challenge.gaps,1);
+  const next=(await call("alchemi_next")).structuredContent;
+  assert.ok(next.actions.some(a=>a.source==="integration" && a.reason==="assertion" && a.line===7));
+  for (const edit of [r=>r.files[0].second.failed=0,r=>r.id++,r=>r.snapshotId=sha("wrong"),r=>r.files=[],
+    r=>r.files[0].suiteId=sha("other"),r=>r.files[0].diagnostics.lines[0].count++,r=>r.planSha256=sha("new"),
+    r=>r.generatedAt="2040-01-01T00:00:00.000Z",r=>r.files[0].diagnostics.next=["PRIVATE_"]]){
+    const copy=JSON.parse(JSON.stringify(record));
+    edit(copy);
+    publish(copy);
+    const bad=await read();
+    assert.equal(bad.integration,undefined);
+    assert(bad.warnings.includes("integration-unavailable"));
+    assert.equal(bad.challenge.gaps,1);
+  }
+  publish(record);
+  f.save("integrations/shop.json",{...record,packageFileCount:3});
+  assert.equal((await read()).integration,undefined);
+});

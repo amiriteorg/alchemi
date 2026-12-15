@@ -2551,3 +2551,112 @@ test("private challenge receipts distinguish missed answers, detected changes an
     assert(!failed.challenge);
     assert.equal(failed.selected.behavior,"passed");
   });
+
+test("integration batch requires explicit grants and cannot fall back to a normal selection",async t=>{
+  const f=batchFixture(t);
+  const {batch}=await import("./autopilot-batch.mjs");
+  const never=()=>assert.fail("Unexpected discovery");
+  const args=()=>[...f.flags(),"--py-integrations"];
+  await assert.rejects(batch(args(),never),/plan/i);
+  const p=f.projects[0],job={plan:join(f.parent,"missing.json"),sha256:"c".repeat(64),image:p.image,
+    generatedHelpers:true,packageFiles:true};
+  p.integration=job;
+  const grants=["--generated-helpers","--package-files"];
+  for (const flags of [f.flags(),args(),[...args(),grants[0]],[...args(),grants[1]],[...args(),...grants,grants[1]]])
+    await assert.rejects(batch(flags,never),/plan/i);
+  for (const change of [{plan:"relative"},{image:"latest"},{generatedHelpers:1},{report:"private"},{sha256:"bad"}]){
+    p.integration={...job,...change};
+    await assert.rejects(batch([...args(),...grants],never),/plan/i);
+  }
+  p.integration=job;
+  p.sha256="0".repeat(64);
+  f.commit(1);
+  const result=await f.run(undefined,input=>{
+    assert(!input.runtime && !input.selected);
+    return f.analyze(input);
+  },[...args(),...grants]);
+  assert.equal(result.exitCode,2);
+  assert.deepEqual(result.repositories[0].integration,{behavior:"unverified"});
+  assert(!existsSync(join(f.latest,"integrations/store.json")));
+  const row=JSON.parse(f.inbox("--py-suites").stdout).repositories[0];
+  assert(row.warnings.includes("integration-unavailable"));
+  assert(!row.warnings.includes("selection-unavailable"));
+});
+
+test("integration batch isolates projects and preserves independent results in the queue and handoff",
+  {skip:process.env.ALCHEMI_ORG_RUNTIME!=="1" || !process.env.ALCHEMI_PYTHON_IMAGE},async t=>{
+    const f=batchFixture(t,["store","other"]);
+    f.commit(1,"audit-store");
+    f.commit(2,"audit-store");
+    const dir=join(f.parent,"1"),image=process.env.ALCHEMI_PYTHON_IMAGE;
+    for (const id of [1,2]) {
+      const source=readFileSync(join(f.parent,String(id),"src/postage.mjs"),"utf8");
+      f.change(id,"src/postage.mjs",source.replace("> 50",">= 50"));
+    }
+    const read=handoffCheckout(f,1,"store"),test="tests/test_price.py";
+    const hash=bytes=>createHash("sha256").update(bytes).digest("hex");
+    const plan=join(f.parent,"PRIVATE_OPERATOR.json");
+    mkdirSync(join(dir,"tests"));
+    f.change(1,test,"import unittest\nclass Test(unittest.TestCase):\n    def test_price(self): self.assertEqual(1,2,'PRIVATE_TEXT')\n");
+    f.change(1,"PRIVATE_SETTINGS.txt","private");
+    const head=f.commits.get(1);
+    const cli=resolve("target/release/alchemi");
+    const {snapshotId}=JSON.parse(execFileSync(cli,["test-plan",dir,"--head",head,"--focus",test]));
+    const manifest={version:1,pythonPaths:["tests"],fixtures:{"PRIVATE_SETTINGS.txt":hash("private")}};
+    const trial=spawnSync(cli,["run-tests",dir,"--test",test,"--head",head,"--diagnose","--framework","unittest",
+      "--snapshot-id",snapshotId,"--sandbox-image",image,"--docker-socket",process.env.ALCHEMI_DOCKER_SOCKET,
+      "--generated-helpers","--input-manifest"],{input:JSON.stringify(manifest),encoding:"utf8"});
+    assert.equal(trial.status,1,trial.stderr);
+    const {collected,suiteId}=JSON.parse(trial.stdout).tests[0].first;
+    const bytes=JSON.stringify({version:1,repository:"sample/store",id:1,headCommit:head,snapshotId,image,framework:"unittest",
+      generatedHelpers:true,manifest,tests:[{test,collected,suiteId}]})+"\n";
+    writeFileSync(plan,bytes,{mode:0o600});
+    f.projects[0].integration={plan,image,sha256:hash(bytes),generatedHelpers:true,packageFiles:false};
+    const run=()=>f.run(undefined,undefined,[...f.flags(),"--py-integrations","--generated-helpers","--handoffs"]);
+    const summary=await run();
+    const [entry]=summary.repositories;
+    assert.equal(entry.integration.behavior,"failed",JSON.stringify(entry));
+    assert.equal(entry.behavior,"passed");
+    assert.equal(summary.exitCode,1);
+    assert.equal(f.inbox("--py-suites").status,3);
+    assert.equal(read().status,3);
+    assert(!JSON.stringify(summary).includes("PRIVATE_"));
+    const path=join(f.latest,"integrations/store.json"),raw=readFileSync(path,"utf8");
+    assert(!raw.includes("PRIVATE_") && !raw.includes("manifest") && !raw.includes('"plan"'));
+    assert.equal(hash(raw),entry.integration.receiptSha256);
+    assert(!existsSync(join(f.latest,"handoffs/2/integrations/store.json")));
+    const queue=()=>JSON.parse(f.inbox("--file-review","--py-suites").stdout).repositories.find(r=>r.id===1);
+    const row=queue();
+    assert.equal(row.integration.failed,1);
+    assert.equal(row.action.reason,"integration-failure");
+    assert.equal(row.integration.triage[0].current.failures[0].kind,"assertion");
+    assert.deepEqual(row,JSON.parse(read().stdout).repositories[0]);
+    const meta=join(f.latest,"metadata/summary.json");
+    for(const edit of [r=>r.id++,r=>r.head="f".repeat(40),r=>r.files[0].second.skipped++,
+      r=>r.files[0].diagnostics.failures={},r=>r.behavior="passed",r=>r.briefAt="2020-03-04T00:00:00.000Z"]){
+      const changed=JSON.parse(raw);
+      edit(changed);
+      const data=JSON.stringify(changed)+"\n";
+      entry.integration.receiptSha256=hash(data);
+      writeFileSync(meta,JSON.stringify(summary));
+      writeFileSync(path,data);
+      const bad=queue();
+      assert.equal(bad.integration,undefined);
+      assert(bad.warnings.includes("integration-unavailable"));
+      assert.deepEqual(bad.tests,row.tests);
+    }
+    const changed=JSON.parse(bytes);
+    changed.tests[0].suiteId=hash("different collection");
+    const rotated=JSON.stringify(changed)+"\n";
+    writeFileSync(plan,rotated);
+    f.projects[0].integration.sha256=hash(rotated);
+    assert.equal((await run()).exitCode,2);
+    assert.equal(queue().integration.changedCollections,1);
+    assert.equal(queue().integration.failed,1);
+    assert.equal(read().status,2);
+    f.change(1,test,"# moved");
+    const moved=await run();
+    assert.equal(moved.repositories[0].integration.behavior,"unverified");
+    assert(!existsSync(join(f.latest,"integrations/store.json")));
+    assert(queue().warnings.includes("integration-unavailable"));
+  });

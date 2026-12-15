@@ -2,6 +2,10 @@
 
 ## 0.1.0 (unreleased)
 
+- Multi-project batches can run pinned Python integrations. The queue
+  and project agents receive repeated counts and failure locations.
+  The integration plan and its input manifest stay on the worker.
+
 - A separate Autopilot job can repeat up to four selected Python files
   at an approved commit. Agents see changed test sets, skips and failures
   alongside the original checks without gaining execution privileges.
