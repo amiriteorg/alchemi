@@ -353,6 +353,21 @@ test("replaced, missing and newly visible projects cannot silently pass",async t
   assert.equal(f.snapshots.length,4);
 });
 
+test("both disposable Git fetches leave no background maintenance racing cleanup",async()=>{
+  const head="a".repeat(40),base="b".repeat(40),fetches=[];
+  let directory;
+  const result=await inspect({repository:"sample/store",head,base,env:{PATH:process.env.PATH},
+    selected:({cwd})=>{directory=cwd;return "planned";}},async(command,args)=>{
+    assert.equal(command,"git");
+    if (args.includes("fetch")) fetches.push(args);
+    return 0;
+  });
+  assert.equal(result,"planned");
+  assert.equal(existsSync(directory),false);
+  assert.deepEqual(fetches.map(args=>args.at(-1)),[head,base]);
+  for (const args of fetches) assert(args.includes("--no-auto-maintenance"));
+});
+
 test("invalid baseline metadata fails before transport",async t=>{
   const f = setup(t);
   const path = join(f.parent,"bad.json");
