@@ -886,16 +886,11 @@ async function loadInbox(inbox:string,inboxRepo:string,signal:AbortSignal,focus?
         (paths,head)=>planSnapshot(paths,head,signal));
     } catch { /* Preserve independent scheduled checks. */ }
   }
-  let controls:PythonComparisons|undefined;
-  if (comparisonPins.length) {
-    try { controls=await comparisonEvidence(signal,brief.head); }
-    catch { /* Preserve independent evidence and warn below. */ }
-  }
-  let operator:TestEvidence|undefined;
-  if (pins.length) {
-    try { operator=await operatorEvidence(signal,brief.head,selected?approved:undefined); }
-    catch { /* The other inbox sources remain independent. */ }
-  }
+  // A missing result for a configured source produces its own warning below.
+  let controls:PythonComparisons|undefined=comparisonPins.length
+    ? await comparisonEvidence(signal,brief.head).catch(()=>undefined) : undefined;
+  let operator:TestEvidence|undefined=pins.length
+    ? await operatorEvidence(signal,brief.head,selected?approved:undefined).catch(()=>undefined) : undefined;
   let rust:z.infer<typeof inboxReport>["rust"],needsApproval=false;
   const rustPin=handoff?.entry.rust;
   if (rustPin && "approvalRequired" in rustPin) needsApproval=true;
