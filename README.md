@@ -3578,6 +3578,33 @@ Each snapshot supplies up to 32 locations. Check `omittedBefore` and
 uses the complete counts. Omit the flag for the original report without
 these paths. See [ADR 0167](docs/decisions/0167-pytest-failure-lines.md).
 
+##### Find shared causes to investigate for skipped tests
+
+Add `--pytest-skip-sites` to a [full adoption comparison](#compare-the-full-pytest-suite-after-adoption)
+to see where ordinary skips were observed. Choose one location report
+per run. Both location options include private paths.
+
+```sh
+--test-directory tests --adopted-head "$TEST_COMMIT" --diff-id "$DIFF_ID" \
+  --verify-pytest-discovery --verify-pytest-suite --pytest-skip-sites
+```
+
+Open `adoption.pytestSuite.skipSites.after.sites` and start with the
+largest group. Compare with `before.sites` on the parent. A single
+`setup` frame may explain many skipped cases. Inspect the prerequisite
+there and rerun in a reviewed environment.
+
+| Origin | Where to look |
+|---|---|
+| `frame` | Deepest matching tracked Python frame in the skip traceback |
+| `test` | Collected test definition, useful for markers |
+| `unknown` | No reliable location, including skips in multiple phases |
+
+Check `omittedGroups` and `omittedCases` beyond the first 64 groups
+per snapshot. The counts exclude expected failures and unexpected
+passes. Test names and skip messages stay in the guest. A skipped case
+remains unverified. See [ADR 0175](docs/decisions/0175-pytest-skip-sites.md).
+
 ### Check original assertions
 
 A change can make tests pass by editing what they expect. To check for

@@ -1,5 +1,6 @@
 //! Run the full parent and child only after the independent discovery controls.
 mod failures;
+mod skips;
 use super::{Discovery, Observation, Proof, digest, encode};
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -52,6 +53,7 @@ struct Suite {
     retained: Counts,
     added: Added,
     failures: Option<failures::Observed>,
+    skips: Option<skips::Observed>,
 }
 
 impl Suite {
@@ -105,6 +107,32 @@ fn compare(discovered: &Discovery, parent: Suite, child: Suite) -> Result<(Value
     ))
 }
 
+fn lines(encoded: &str) -> usize {
+    // Project files are hex-encoded Git blobs. Python accepts CR, LF and CRLF.
+    let mut total = 0;
+    let mut previous_cr = false;
+    for pair in encoded.as_bytes().as_chunks::<2>().0 {
+        if pair == b"0d" || (pair == b"0a" && !previous_cr) {
+            total += 1;
+        }
+        previous_cr = pair == b"0d";
+    }
+    total + usize::from(!encoded.is_empty() && !encoded.ends_with("0d") && !encoded.ends_with("0a"))
+}
+
+fn python_files<'a>(project: &'a super::Project<'_>) -> Vec<(&'a str, &'a str)> {
+    // Both guests use the sorted original Python paths. Slot zero is the added file.
+    std::iter::once((project.test_file, project.files[project.test_file].as_str()))
+        .chain(
+            project
+                .files
+                .iter()
+                .filter(|(p, _)| p.as_str() != project.test_file && p.ends_with(".py"))
+                .map(|(p, b)| (p.as_str(), b.as_str())),
+        )
+        .collect()
+}
+
 impl Proof<'_> {
     pub(in super::super) fn compare_suite(
         &self,
@@ -112,18 +140,24 @@ impl Proof<'_> {
         file: &str,
         source: &str,
         locate: bool,
+        skip_sites: bool,
     ) -> Result<(Value, ExitCode)> {
         let mut project = self.project(file)?;
         project.failure_lines = locate;
+        project.skip_sites = skip_sites;
         let parent = self.observe(&project, true)?;
         project
             .files
             .insert(file.to_owned(), encode(source.as_bytes())?);
         let child = self.observe(&project, true)?;
         let changes = failures::changes(&project, &parent, &child)?;
+        let sites = skips::sites(&project, &parent, &child)?;
         let (mut result, code) = compare(discovery, parent, child)?;
         if let Some(changes) = changes {
             result["failureChanges"] = changes;
+        }
+        if let Some(sites) = sites {
+            result["skipSites"] = sites;
         }
         Ok((result, code))
     }
@@ -149,6 +183,7 @@ mod tests {
                 all_outcomes_id: if n == 2 { "c" } else { "e" }.repeat(64),
                 added,
                 failures: None,
+                skips: None,
                 retained: Counts {
                     passed: 2,
                     failed: 0,

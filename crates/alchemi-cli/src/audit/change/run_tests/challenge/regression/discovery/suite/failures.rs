@@ -1,6 +1,6 @@
 //! Resolve private ordinals against the committed tree. Never export ranks or node IDs.
 use super::super::Project;
-use super::{Added, Suite, digest};
+use super::{Added, Suite, digest, lines};
 use alchemi_core::review::FailureKind;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -40,19 +40,6 @@ impl std::fmt::Debug for Row {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("private pytest location")
     }
-}
-
-fn lines(encoded: &str) -> usize {
-    // Project files are hex-encoded Git blobs. Python accepts CR, LF and CRLF.
-    let mut total = 0;
-    let mut previous_cr = false;
-    for pair in encoded.as_bytes().as_chunks::<2>().0 {
-        if pair == b"0d" || (pair == b"0a" && !previous_cr) {
-            total += 1;
-        }
-        previous_cr = pair == b"0d";
-    }
-    total + usize::from(!encoded.is_empty() && !encoded.ends_with("0d") && !encoded.ends_with("0a"))
 }
 
 struct Failures {
@@ -145,17 +132,7 @@ pub(super) fn changes(
         );
         return Ok(None);
     }
-    // Both guests use the sorted original Python paths. Slot zero is the added file.
-    let files: Vec<_> =
-        std::iter::once((project.test_file, project.files[project.test_file].as_str()))
-            .chain(
-                project
-                    .files
-                    .iter()
-                    .filter(|(p, _)| p.as_str() != project.test_file && p.ends_with(".py"))
-                    .map(|(p, b)| (p.as_str(), b.as_str())),
-            )
-            .collect();
+    let files = super::python_files(project);
     let before = resolve(parent, &files)?;
     let after = resolve(child, &files)?;
     // A missing entry beyond a truncated list is unknown, never a new or cleared failure.
@@ -205,6 +182,7 @@ mod tests {
             asyncio: false,
             test_file: "test_a.py",
             failure_lines: true,
+            skip_sites: false,
         }
     }
 
@@ -237,6 +215,7 @@ mod tests {
                 xfailed: 0,
             },
             added,
+            skips: None,
             failures: Some(Observed {
                 rows,
                 assignment_id: "e".repeat(64),

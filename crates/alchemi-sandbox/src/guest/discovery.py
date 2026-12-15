@@ -19,6 +19,9 @@ import pytest
 
 request = json.load(sys.stdin)
 locate = full and request.get("failureLines") is True
+skip_sites = full and request.get("skipSites") is True
+if locate and skip_sites:
+    sys.exit(125)
 plugins = []
 if request["asyncio"]:
     import pytest_asyncio.plugin as plugin
@@ -48,6 +51,7 @@ expected_id = target + "::Regression::test_observed_output"
 present = target in request["files"]
 if locate:
     import subprocess
+if locate or skip_sites:
     files = sorted(name for name in request["files"] if name != target and name.endswith(".py"))
     slots = {work / name: index for index, name in enumerate([target, *files])}
 del request["files"]
@@ -81,6 +85,26 @@ def failure_site(item, call):
                 kind = label
                 break
     return slot, test_line, failure_line, kind
+
+
+def skip_site(item, call):
+    # A fixture can skip many tests. Prefer its deepest tracked frame.
+    # A marker may leave only the collected test's definition available.
+    trace = call.excinfo.value.__traceback__ if call.excinfo is not None else None
+    site = None
+    while trace is not None:
+        slot = slots.get(Path(trace.tb_frame.f_code.co_filename))
+        if slot is not None:
+            site = ("frame", slot, trace.tb_lineno)
+        trace = trace.tb_next
+    if site:
+        return site
+    slot = slots.get(item.path)
+    if slot is not None:
+        path, line, _ = item.location
+        if work / path == item.path and type(line) is int and line >= 0:
+            return ("test", slot, line + 1)
+    return ("unknown", None, None)
 
 
 class Observation:
@@ -118,6 +142,8 @@ class Observation:
         report = yield
         if locate and report.failed:
             self.sites[(item.nodeid, report.when)] = failure_site(item, call)
+        if skip_sites and report.skipped:
+            self.sites[(item.nodeid, report.when)] = skip_site(item, call)
         if not full and report.failed and call.excinfo is not None and isinstance(call.excinfo.value, AssertionError):
             trace = call.excinfo.value.__traceback__
             while trace is not None:
@@ -137,6 +163,24 @@ class Suite(Observation):
         super().__init__()
         self.records = {}
         self.sites = {}
+
+    def skips(self, outcomes, added):
+        # Bind every assignment, even those outside the bounded ranking.
+        assignments = []
+        counts = {}
+        for name in self.names:
+            if (added if name == expected_id else outcomes[name]) != "skipped":
+                continue
+            phases = [phase for phase, result, _ in self.records[name] if result == "skipped"]
+            if len(phases) == 1:
+                key = (phases[0], *self.sites[(name, phases[0])])
+            else:
+                key = ("multiple", "unknown", None, None)
+            assignments.append((name, key))
+            counts[key] = counts.get(key, 0) + 1
+        ranked = sorted(counts, key=lambda key: (-counts[key], key))
+        return dict(rows=[[*key, counts[key]] for key in ranked[:64]],
+                    groups=len(counts), assignmentId=digest(assignments))
 
     def failures(self, retained, added):
         rows = []
@@ -189,6 +233,8 @@ class Suite(Observation):
                       retained={k: counts.count(k) for k in ("passed", "failed", "skipped", "xfailed", "xpassed")})
         if locate:
             result["failures"] = self.failures(outcomes, added)
+        if skip_sites:
+            result["skips"] = self.skips(outcomes, added)
         return result
 
 
@@ -196,7 +242,7 @@ stats = Suite() if full else Observation()
 status = pytest.main(["-q", "-p", "no:cacheprovider"], plugins=[stats, *plugins])
 if full:
     with os.fdopen(channel, "w") as stream:
-        json.dump(stats.evidence(status), stream)
+        json.dump(stats.evidence(status), stream, separators=(",", ":"))
     sys.exit(0)
 phases = [("setup", "passed"), ("call", "failed" if stats.line else "passed"), ("teardown", "passed")]
 if (stats.invalid or not stats.names or stats.phases != (phases if stats.selected else [])

@@ -603,6 +603,15 @@ fn adoption_requires_the_reviewed_diff_and_an_isolated_child_commit() {
     check(&["--verify-pytest-suite"], "--verify-pytest-discovery");
     check(&["--check-proposal-suite"], "--check-proposal-discovery");
     check(&["--pytest-failure-lines"], "--verify-pytest-suite");
+    check(&["--pytest-skip-sites"], "--verify-pytest-suite");
+    check(
+        &["--pytest-skip-sites", "--pytest-failure-lines"],
+        "cannot be used with",
+    );
+    check(
+        &["--pytest-skip-sites", "--check-proposal-discovery"],
+        "cannot be used with",
+    );
     check(
         &["--check-proposal-discovery", "--format", "patch"],
         "JSON or bundle",
@@ -780,9 +789,13 @@ def test_expected(): assert False
 
 @pytest.mark.xfail(strict=False)
 def test_unexpected(): pass
+
+@pytest.mark.parametrize("private_case", [1, 2])
+def test_shared_skip(private_case, private_fixture): pass
 "#,
     )
     .unwrap();
+    fs::write(root.join("tests/conftest.py"), "import pytest\n@pytest.fixture\ndef private_fixture():\n    pytest.skip('PRIVATE_REASON')\n").unwrap();
     git(root, &["add", "-A"]);
     let head = commit(root);
     let home = tempfile::tempdir().unwrap();
@@ -924,22 +937,23 @@ def test_unexpected(): pass
             let receipt: Value = serde_json::from_slice(&out.stdout).unwrap();
             let proof = &receipt["adoption"]["pytestDiscovery"];
             assert_eq!(*proof, discovered);
-            assert_eq!(proof["beforeCollected"], 7);
-            assert_eq!(proof["afterCollected"], 8);
+            assert_eq!(proof["beforeCollected"], 9);
+            assert_eq!(proof["afterCollected"], 10);
             assert_eq!(proof["mutation"], "detected");
             assert_eq!(proof["otherTestsExecuted"], false);
             assert_eq!(receipt["verifiedPatch"], false);
             assert_eq!(receipt["behavior"], "unverified");
             assert!(receipt["adoption"].get("pytestSuite").is_none());
-            let mut verify = strengthen();
-            verify.args([
+            let adopted_args = [
                 "--adopted-head",
                 &child,
                 "--diff-id",
                 proposal["proof"]["diffId"].as_str().unwrap(),
                 "--verify-pytest-discovery",
                 "--verify-pytest-suite",
-            ]);
+            ];
+            let mut verify = strengthen();
+            verify.args(adopted_args);
             let full = verify.output().unwrap();
             assert_eq!(
                 full.status.code(),
@@ -960,8 +974,8 @@ def test_unexpected(): pass
                 json!({
                     "attemptsPerSnapshot":2, "originalOutcomesPreserved":false,
                     "verdict":"failed", "addedTest":"passed",
-                    "before":{"passed":2,"failed":2,"skipped":1,"xfailed":1,"xpassed":1},
-                    "after":{"passed":3,"failed":2,"skipped":1,"xfailed":1,"xpassed":1}
+                    "before":{"passed":2,"failed":2,"skipped":3,"xfailed":1,"xpassed":1},
+                    "after":{"passed":3,"failed":2,"skipped":3,"xfailed":1,"xpassed":1}
                 })
             );
             for secret in [
@@ -994,6 +1008,43 @@ def test_unexpected(): pass
             );
             // Stale checkout lines cannot supply the source or its length.
             fs::write(root.join("tests/test_private.py"), "pass\n").unwrap();
+            let skips = strengthen()
+                .args(adopted_args)
+                .arg("--pytest-skip-sites")
+                .output()
+                .unwrap();
+            assert_eq!(
+                skips.status.code(),
+                Some(1),
+                "{}",
+                String::from_utf8_lossy(&skips.stderr)
+            );
+            let mut report: Value = serde_json::from_slice(&skips.stdout).unwrap();
+            let sites = report["adoption"]["pytestSuite"]
+                .as_object_mut()
+                .unwrap()
+                .remove("skipSites")
+                .unwrap();
+            assert_eq!(
+                report,
+                serde_json::from_slice::<Value>(&full.stdout).unwrap()
+            );
+            let expected = json!({"omittedGroups":0,"omittedCases":0,"sites":[
+                {"phase":"setup","origin":"frame","file":"tests/conftest.py","line":4,"count":2},
+                {"phase":"setup","origin":"test","file":"tests/test_private.py","line":10,"count":1}
+            ]});
+            assert_eq!(sites, json!({"before":expected,"after":expected}));
+            for secret in [
+                "PRIVATE_REASON",
+                "private_case",
+                "test_shared_skip",
+                "test_skipped",
+                "assignmentId",
+                "diff --git",
+            ] {
+                assert!(!String::from_utf8_lossy(&skips.stdout).contains(secret));
+                assert!(!String::from_utf8_lossy(&skips.stderr).contains(secret));
+            }
             let located = verify.arg("--pytest-failure-lines").output().unwrap();
             assert_eq!(
                 located.status.code(),

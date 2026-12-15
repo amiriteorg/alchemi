@@ -10,6 +10,9 @@ MIT OR Apache-2.0. Reviewers, work tracker, supported platform matrix and privac
 ## Repository map and invariants
 
 - `crates/alchemi-core` owns the report types, fingerprinting and configuration.
+- [ADR 0175](docs/decisions/0175-pytest-skip-sites.md) covers private
+  skip locations. Run the 0166 suites. Keep skip reasons and test names
+  private. Count ordinary skips once and preserve all suite verdicts.
 - [ADR 0174](docs/decisions/0174-working-inventory.md) covers working
   inventory rechecks. Run the 0173 suites and CLI rules tests. Preserve
   commit-only defaults and count missing files separately from decreases.
