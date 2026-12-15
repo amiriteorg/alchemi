@@ -2339,6 +2339,37 @@ test("Rust batch preserves guard evidence, failures and passing contracts withou
     assert.equal(read().status,0);
   });
 
+test("Rust batch keeps ignored tests visible and reports an expanded failure separately",
+  {skip:process.env.ALCHEMI_ORG_RUNTIME!=="1" || process.env.ALCHEMI_RUST_MCP!=="1"},async t=>{
+    const f=batchFixture(t),image=process.env.ALCHEMI_RUST_IMAGE;
+    f.commit(1,"audit-store");
+    const cwd=join(f.parent,"1"),report=join(f.parent,"release.json");
+    const read=handoffCheckout(f,1,"store");
+    f.change(1,"src/postage.mjs",readFileSync(join(cwd,"src/postage.mjs"),"utf8").replace("> 50",">= 50"));
+    f.change(1,"Cargo.toml",'[package]\nname="shop"\nversion="0.1.0"\nedition="2024"\n');
+    f.change(1,"Cargo.lock",'version=4\n[[package]]\nname="shop"\nversion="0.1.0"\n');
+    const digest=b=>createHash("sha256").update(b).digest("hex");
+    for (const fail of [false,true]) {
+      f.change(1,"src/lib.rs",`#[test] fn regular(){assert!(!cfg!(debug_assertions));}
+        #[test] #[ignore] fn private_case(){assert!(!${fail});}`);
+      const plan=execFileSync(resolve("target/release/alchemi"),["rust-test",cwd,"--head",f.commits.get(1),
+        "--package","shop","--release-build","--check-ignored","--min-tests","2","--sandbox-image",image,"--plan"]);
+      writeFileSync(report,plan,{mode:0o600});
+      f.projects[0].rust={image,report,sha256:digest(plan)};
+      const result=await f.run(undefined,undefined,[...f.flags(),"--rust-suites","--handoffs"]);
+      assert.equal(result.exitCode,fail?1:2);
+      const dir=join(f.latest,"handoffs/1"),path=join(dir,"rust/store.json");
+      assert.equal(json(path).report.buildProfile,"release");
+      assert.doesNotMatch(readFileSync(path,"utf8"),/private_case|signature|control|lib\.rs/);
+      const row=JSON.parse(read().stdout).repositories[0];
+      assert.equal(row.rust.ignored,1);
+      assert.equal(row.rust.behavior,fail?"failed":"unverified");
+      assert.deepEqual(row.rust.ignoredReplay,{status:fail?"failed":"passed",passed:fail?1:2,failed:fail?1:0});
+      assert.equal(row.action.reason,fail?"rust-replay-failure":"rust-ignored");
+      assert.deepEqual(JSON.parse(f.inbox("--rust-suites","--file-review").stdout).repositories[0],row);
+    }
+  });
+
 test("Rust batch reconstructs a lean Cargo plan and keeps the selected budget across handoff",
   {skip:process.env.ALCHEMI_ORG_RUNTIME!=="1" || process.env.ALCHEMI_RUST_MCP!=="1"},async t=>{
     const f=batchFixture(t),image=process.env.ALCHEMI_RUST_IMAGE;

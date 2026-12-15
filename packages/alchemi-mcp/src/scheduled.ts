@@ -94,13 +94,13 @@ const pairObservations=z.strictObject({
 });
 
 function observations(run:RustReport) {
-  const {snapshotId,minTests,buildProfile,attempts,reason,returnProbe}=run;
+  const {snapshotId,minTests,buildProfile,attempts,reason,ignoredReplay,returnProbe}=run;
   const probe=returnProbe && {lines:returnProbe.lines,attempts:returnProbe.attempts,returnedEarly:returnProbe.returnedEarly};
-  return rustObservations.parse({snapshotId,minTests,buildProfile,attempts,reason,returnProbe:probe});
+  return rustObservations.parse({snapshotId,minTests,buildProfile,attempts,reason,ignoredReplay,returnProbe:probe});
 }
 
 function restore(approved:RustReport,observed:z.infer<typeof rustObservations>,outcome:RustReport["behavior"]) {
-  if (!!observed.returnProbe!==!!approved.returnProbe || observed.buildProfile!==approved.buildProfile)
+  if (!!observed.ignoredReplay!==!!approved.ignoredReplay || !!observed.returnProbe!==!!approved.returnProbe || observed.buildProfile!==approved.buildProfile)
     throw Error("Different Rust probe or build");
   return {...approved,...observed,behavior:outcome,
     ...(observed.returnProbe && {returnProbe:{...observed.returnProbe,file:approved.returnProbe!.file}})};

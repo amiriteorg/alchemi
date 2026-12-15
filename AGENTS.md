@@ -10,6 +10,9 @@ MIT OR Apache-2.0. Reviewers, work tracker, supported platform matrix and privac
 ## Repository map and invariants
 
 - `crates/alchemi-core` owns the report types, fingerprinting and configuration.
+- [ADR 0161](docs/decisions/0161-ignored-rust-tests.md) covers Rust
+  ignored tests and release builds. Run the 0160 suites. Require a separate
+  pin and both private signature checks. Preserve the default skipped result.
 - [ADR 0160](docs/decisions/0160-lean-cargo.md) covers the optional lean
   Cargo profile. Run the 0117 and 0154 suites. Keep profiles independently
   pinned and never combine memory observations across phases or images.

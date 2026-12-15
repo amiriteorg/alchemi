@@ -2,6 +2,10 @@
 
 ## 0.1.0 (unreleased)
 
+- Inspect skipped Rust tests with a separately approved `--check-ignored`
+  replay. Agents see the expanded outcome alongside the default result.
+  Use `--release-build` for Cargo tests that require the release profile.
+
 - Try `rust-test --lean-build` for a separately approved Cargo run with
   one job and reduced optimization. Agents now see which image recorded
   repeated memory kills in a comparison. The offline inbox reports the

@@ -14,17 +14,39 @@ def sample(events=b"oom 1\noom_kill 2\n", limit=b"2147483648", group=b"0::/\n"):
 
 
 class RustBuildTests(unittest.TestCase):
-    def test_only_the_lean_stage_changes_cargo_optimization(self):
+    def test_only_fixed_stage_arguments_select_cargo_profile(self):
         fixed = ["test", "--frozen", "--tests", "--no-run", "--message-format=json", "--package", "shop"]
         config = ["--config", "profile.test.opt-level=0", "--config", 'profile.test.package."*".opt-level=0']
-        for flags, options in [([], []), (["lean"], config)]:
+        for flags, options in [([], []), (["lean"], config), (["release"], [])]:
             # No manifests in this command-only fixture. Host Python can predate tomllib.
             with patch("sys.argv", ["-c", *flags]), patch.dict("sys.modules", tomllib=object()), \
                     patch.dict(guest["build"].__globals__) as env:
                 calls = []
                 env["compile_tests"] = lambda args: calls.append(args) or ['{"reason":"build-finished","success":true}']
                 guest["build"]({"standalone": None, "package": "shop", "files": {}, "profile": "lean"})
-                self.assertEqual(calls, [["cargo", *options, *fixed]])
+                suffix = ["test", "--release", *fixed[1:]] if flags == ["release"] else fixed
+                self.assertEqual(calls, [["cargo", *options, *suffix]])
+
+    def test_replay_binds_the_skipped_subset_even_when_counts_match(self):
+        def replay(ignored):
+            def capture(args, cwd):
+                if "--list" in args:
+                    names = [ignored] if "--ignored" in args else ["first", "second"]
+                    return 0, [name + ": test" for name in names]
+                self.assertIn("--include-ignored", args)
+                return 0, ["running 2 tests", "test first ... ok", "test second ... ok",
+                           "test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s"]
+
+            with patch("sys.stdin", io.StringIO('{"checkIgnored":true}')), \
+                    patch.dict(guest["main"].__globals__, capture=capture,
+                               build=lambda _: {("lib",): ("exe", "/work")}):
+                return guest["main"]()
+
+        first, second = replay("first"), replay("second")
+        self.assertEqual(first["signature"], second["signature"])
+        self.assertNotEqual(first["control"], second["control"])
+        self.assertEqual(first["control"], guest["signature"]([[("lib",), {"first": "ignored", "second": "ok"}]]))
+        self.assertEqual(replay("unexpected"), {"stage": "collectionUnavailable"})
 
     def attempt(self, readings):
         # Exercise the fixed guest's request handler with no external commands.

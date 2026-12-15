@@ -413,11 +413,52 @@ fn rust_large_build_requires_its_own_cargo_plan() {
         false,
         0,
     );
+    let release = invoke(
+        root,
+        &head,
+        &["--package", "fixture", "--release-build"],
+        false,
+        0,
+    );
+    let replay = invoke(
+        root,
+        &head,
+        &["--package", "fixture", "--check-ignored"],
+        false,
+        0,
+    );
+    assert_eq!(release["buildProfile"], "release");
+    assert_eq!(replay["ignoredReplay"]["status"], "notRun");
+    assert!(default.get("ignoredReplay").is_none());
+    invoke(
+        root,
+        &head,
+        &[
+            "--package",
+            "fixture",
+            "--probe-returns",
+            "src/lib.rs",
+            "--check-ignored",
+        ],
+        false,
+        2,
+    );
+    for flag in ["--lean-build", "--large-build"] {
+        invoke(
+            root,
+            &head,
+            &["--package", "fixture", "--release-build", flag],
+            false,
+            2,
+        );
+    }
     assert!(default.get("buildProfile").is_none());
     assert_eq!(large["buildProfile"], "large");
     assert_eq!(lean["buildProfile"], "lean");
     let profiles = [
         (PACKAGE, &default),
+        (&["--package", "fixture", "--release-build"][..], &release),
+        (&["--package", "fixture", "--check-ignored"][..], &replay),
         (&["--package", "fixture", "--large-build"][..], &large),
         (&["--package", "fixture", "--lean-build"][..], &lean),
     ];
@@ -440,8 +481,15 @@ fn rust_large_build_requires_its_own_cargo_plan() {
         false,
         2,
     );
-    for flag in ["--large-build", "--lean-build"] {
-        invoke(root, &head, &["--standalone", "src/lib.rs", flag], false, 2);
+    for flag in [
+        "--large-build",
+        "--lean-build",
+        "--release-build",
+        "--check-ignored",
+    ] {
+        if flag != "--check-ignored" {
+            invoke(root, &head, &["--standalone", "src/lib.rs", flag], false, 2);
+        }
         let no_plan = clean(env!("CARGO_BIN_EXE_alchemi"))
             .arg("rust-test")
             .arg(root)
@@ -830,4 +878,43 @@ fn rust_follow_never_authorizes_a_socket_or_a_changed_fixture() {
     assert_eq!(out.status.code(), Some(2));
     assert!(out.stdout.is_empty());
     assert!(String::from_utf8_lossy(&out.stderr).contains("--follow-head"));
+}
+
+#[test]
+#[ignore = "uses the approved local Docker image"]
+fn rust_replay_is_conditional_and_repeated() {
+    for (attr, body, code, reason, status) in [
+        ("#[ignore]", "", 2, "ignoredTests", "passed"),
+        ("#[ignore]", "panic!()", 1, "ignoredReplayFailure", "failed"),
+        ("", "panic!()", 1, "testFailure", "notRun"),
+        ("", "", 0, "repeatedPass", "notRun"),
+    ] {
+        let (dir, head) = fixture(&format!("#[test] {attr} fn private_case(){{{body}}}"));
+        let image = std::env::var("ALCHEMI_RUST_IMAGE").unwrap();
+        let flags = ["--standalone", "src/lib.rs", "--check-ignored"];
+        let plan = clean(env!("CARGO_BIN_EXE_alchemi"))
+            .arg("rust-test")
+            .arg(dir.path())
+            .args(["--head", &head, "--plan", "--sandbox-image", &image])
+            .args(flags)
+            .output()
+            .unwrap();
+        assert!(plan.status.success());
+        let plan: Value = serde_json::from_slice(&plan.stdout).unwrap();
+        let mut args = flags.to_vec();
+        args.extend(["--snapshot", plan["snapshotId"].as_str().unwrap()]);
+        let r = invoke(dir.path(), &head, &args, true, code);
+        assert_eq!(r["reason"], reason);
+        assert_eq!(r["ignoredReplay"]["status"], status);
+        let attempts = r["ignoredReplay"]["attempts"].as_array().unwrap();
+        if attr.is_empty() {
+            assert!(attempts.is_empty());
+        } else {
+            assert_eq!(r["attempts"][0]["ignored"], 1);
+            assert_eq!(attempts.len(), 2);
+            assert_eq!(attempts[0], attempts[1]);
+            assert_eq!(attempts[0]["ignored"], 0);
+        }
+        assert!(!r.to_string().contains("signature") && !r.to_string().contains("control"));
+    }
 }

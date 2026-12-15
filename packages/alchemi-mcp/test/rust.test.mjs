@@ -95,3 +95,35 @@ test("Rust memory evidence requires the pinned limit and two observations in the
   assert.throws(()=>parseRust({...incomplete,buildProfile:undefined}));
   assert.throws(()=>parseRust({...incomplete,returnProbe:{...probe,attempts:[hit]}}));
 });
+
+test("ignored replay requires a distinct plan, matching expanded counts and the original gate",()=>{
+  const approved={...plan,buildProfile:"release",ignoredReplay:{status:"notRun",attempts:[]}};
+  const base={...row,passed:1,ignored:1};
+  const replay={status:"passed",attempts:[row,row]};
+  const run={...approved,reason:"ignoredTests",attempts:[base,base],ignoredReplay:replay};
+  const flags=rustInvocation("/root",parseRust(approved),"/socket");
+  assert(flags.args.includes("--release-build") && flags.args.includes("--check-ignored"));
+  assert.equal(flags.timeout,1_020_000);
+  assert.deepEqual(checkRust(run,2,approved,true),run);
+  const summary=summarizeRust(parseRust(run),digest,false);
+  assert.deepEqual(summary.ignoredReplay,replay);
+  assert.equal(summary.behavior,"unverified");
+  assert.match(summary.nextStep,/default suite/);
+  const failure={...row,passed:1,failed:1};
+  const failed={...run,reason:"ignoredReplayFailure",behavior:"failed",
+    ignoredReplay:{status:"failed",attempts:[failure,failure]}};
+  assert.deepEqual(checkRust(failed,1,approved,true),failed);
+  assert.throws(()=>checkRust(failed,2,approved,true));
+  assert.throws(()=>checkRust(run,2,{...plan,buildProfile:"release"},true));
+  const unknown={...run,ignoredReplay:{...replay,status:"inconclusive"}};
+  assert.equal(parseRust(unknown).ignoredReplay.status,"inconclusive");
+  const hit={stage:"buildUnavailable",oomLimitMiB:6144};
+  const oom=parseRust({...unknown,ignoredReplay:{status:"inconclusive",attempts:[hit,hit]}});
+  assert.deepEqual(summarizeRust(oom,digest,true).buildOom,{phase:"ignoredReplay",limitMiB:6144});
+  for (const change of [{behavior:"passed"},{minTests:3},{reason:"repeatedPass"},
+    {returnProbe:{file:"src/lib.rs",lines:[1],attempts:[],returnedEarly:[]}},
+    {ignoredReplay:approved.ignoredReplay},{ignoredReplay:failed.ignoredReplay},
+    ...[[row],[base,base],[row,failure],...[{passed:1},{harnesses:2},{control:digest},{ignored:1}]
+      .map(x=>Array(2).fill({...row,...x}))].map(attempts=>({ignoredReplay:{...replay,attempts}}))])
+    assert.throws(()=>parseRust({...run,...change}));
+});

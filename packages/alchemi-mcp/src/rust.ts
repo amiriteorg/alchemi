@@ -14,12 +14,13 @@ const limitMiB=z.union([z.literal(2048),z.literal(6144)]);
 const build=z.strictObject({stage:z.literal("buildUnavailable"),oomLimitMiB:limitMiB.optional()});
 const unavailable=z.enum(["collectionUnavailable","executionUnavailable","runnerUnavailable"]);
 const attempts=z.array(z.union([complete,build,z.strictObject({stage:unavailable})])).max(2);
-const buildOom=z.strictObject({phase:z.enum(["original","returnProbe"]),limitMiB});
+const buildOom=z.strictObject({phase:z.enum(["original","returnProbe","ignoredReplay"]),limitMiB});
 const guidance={
   notRun:"This is a plan. Review the inputs and run the pinned snapshot in isolation.",
   repeatedPass:"Only the selected tests passed on this commit. Check coverage before relying on them.",
   testFailure:"Reproduce the failing harness in isolation. Keep its original assertions when checking a fix.",
-  ignoredTests:"Inspect ignored tests and restore their prerequisites before claiming coverage.",
+  ignoredTests:"Review prerequisites before approving a separate --check-ignored plan.",
+  ignoredReplayFailure:"Reproduce the expanded suite twice. Keep the original assertions and check prerequisites before changing tests.",
   insufficientTests:"Check test discovery and feature selection against the approved minimum.",
   inconsistentRuns:"Reproduce both runs under the same image and investigate differences in collection or outcomes.",
   buildUnavailable:"Check the compiler and frozen dependency cache in the approved image.",
@@ -34,20 +35,21 @@ const report=z.strictObject({
   version:z.literal(1),headCommit:z.string().regex(/^(?!0+$)(?:[a-f0-9]{40}|[a-f0-9]{64})$/),
   snapshotId:digest,image:z.string().regex(/^sha256:[a-f0-9]{64}$/),
   package:z.string().regex(/^[A-Za-z0-9_][A-Za-z0-9_-]{0,63}$/).nullable(),standalone:path.nullable(),
-  minTests:count.positive(),buildProfile:z.enum(["large","lean"]).optional(),
+  minTests:count.positive(),buildProfile:z.enum(["large","lean","release"]).optional(),
   inputs:z.array(path).min(1).max(1000),fixtures:z.record(path,digest).optional(),
+  ignoredReplay:z.strictObject({status:z.enum(["notRun","inconclusive","passed","failed"]),attempts}).optional(),
   returnProbe:z.strictObject({file:path,lines:lines.min(1),attempts,returnedEarly:lines}).optional(),
   attempts,behavior:status,reason:z.enum(Object.keys(guidance) as (keyof typeof guidance)[]),
 });
 export type RustReport=z.infer<typeof report>;
 // The reader supplies the selection and file names from its own approval.
 export const rustObservations=report.pick({snapshotId:true,minTests:true,buildProfile:true,
-  attempts:true,reason:true}).extend({
+  attempts:true,ignoredReplay:true,reason:true}).extend({
   returnProbe:report.shape.returnProbe.unwrap().omit({file:true}).optional(),
 });
 export const rustSummary=z.strictObject({
   ...report.pick({headCommit:true,snapshotId:true,image:true,package:true,standalone:true,minTests:true,
-    buildProfile:true,behavior:true,reason:true}).shape,
+    buildProfile:true,ignoredReplay:true,behavior:true,reason:true}).shape,
   approvedHead:report.shape.headCommit.optional(),approvalSha256:digest,source:z.enum(["approved","recheck","scheduled"]),canRecheck:z.boolean(),
   reviewedAt:z.iso.datetime().optional(),generatedAt:z.iso.datetime().optional(),
   inputs:count,fixtures:count,observed:complete.optional(),
@@ -72,15 +74,29 @@ function outcome(pair:RustReport["attempts"],minimum:number) {
 }
 
 export function parseRust(raw:unknown) {
-  const r=report.parse(raw), p=r.returnProbe;
+  const r=report.parse(raw), p=r.returnProbe, replay=r.ignoredReplay;
   check((r.package===null)!==(r.standalone===null) && (!r.buildProfile || !!r.package) && Object.keys(r.fixtures??{}).length<=32);
-  for (const a of [...r.attempts,...(p?.attempts??[])]) {
+  for (const a of [...r.attempts,...(p?.attempts??[]),...(replay?.attempts??[])]) {
     if (a.stage==="buildUnavailable" && a.oomLimitMiB!==undefined)
       check(a.oomLimitMiB===(r.buildProfile?6144:2048));
   }
   let reason:RustReport["reason"]=outcome(r.attempts,r.minTests);
   // Matching public counts may conceal divergent names or outcomes.
   if (r.reason==="inconsistentRuns" && r.attempts[0]?.stage==="complete") reason=r.reason;
+  if (replay) {
+    check(!p);
+    if (reason!=="ignoredTests") check(replay.status==="notRun" && !replay.attempts.length);
+    else {
+      check(replay.attempts.length===2 && replay.status!=="notRun");
+      if (replay.status!=="inconclusive") {
+        const base=r.attempts[0], expanded=replay.attempts[0];
+        check(base?.stage==="complete" && expanded?.stage==="complete" && !expanded.ignored &&
+          expanded.harnesses===base.harnesses && expanded.passed+expanded.failed===base.passed+base.ignored &&
+          outcome(replay.attempts,r.minTests)===(replay.status==="passed"?"repeatedPass":"testFailure"));
+        if (replay.status==="failed") reason="ignoredReplayFailure";
+      }
+    }
+  }
   if (p) {
     check(p.attempts.length!==1 && new Set(p.lines).size===p.lines.length &&
       isDeepStrictEqual(p.lines.filter(n=>p.returnedEarly.includes(n)),p.returnedEarly));
@@ -94,13 +110,14 @@ export function parseRust(raw:unknown) {
       if (p.returnedEarly.length) reason="earlyReturnObserved";
     }
   }
-  check(r.reason===reason && r.behavior===(reason==="repeatedPass"?"passed":reason==="testFailure"?"failed":"unverified"));
+  check(r.reason===reason && r.behavior===(reason==="repeatedPass"?"passed":(reason==="testFailure" || reason==="ignoredReplayFailure")?"failed":"unverified"));
   return r;
 }
 
 function plan(r:RustReport) {
-  const {attempts,reason,behavior,returnProbe,...selection}=r;
+  const {attempts,reason,behavior,returnProbe,ignoredReplay,...selection}=r;
   return {...selection,attempts:[],reason:"notRun",behavior:"unverified",
+    ...(ignoredReplay && {ignoredReplay:{status:"notRun",attempts:[]}}),
     ...(returnProbe && {returnProbe:{...returnProbe,attempts:[],returnedEarly:[]}})};
 }
 
@@ -116,26 +133,27 @@ export function rustInvocation(root:string,r:RustReport,socket?:string,followHea
   check(followHead===undefined || socket===undefined);
   const args=["rust-test",root,"--head",r.headCommit,"--sandbox-image",r.image,"--min-tests",String(r.minTests),
     "--snapshot",r.snapshotId,r.package?"--package="+r.package:"--standalone="+r.standalone];
-  if (r.buildProfile) args.push(r.buildProfile==="lean"?"--lean-build":"--large-build");
+  if (r.buildProfile) args.push("--"+r.buildProfile+"-build");
+  if (r.ignoredReplay) args.push("--check-ignored");
   if (r.returnProbe) args.push("--probe-returns="+r.returnProbe.file);
   for (const [file,hash] of Object.entries(r.fixtures??{})) args.push("--fixture="+file+"="+hash);
   if (socket) args.push("--docker-socket",socket);
   else args.push("--plan");
   if (followHead!==undefined) args.push("--follow-head",followHead);
-  const seconds=(r.buildProfile?240:60)*(r.returnProbe?4:2)+60;
+  const seconds=(r.buildProfile?240:60)*(r.returnProbe || r.ignoredReplay?4:2)+60;
   return {args,timeout:socket?seconds*1000:60_000,allowReport:!!socket};
 }
 
 // A failed original pair and a failed instrumented pair are separate observations.
 export function repeatedBuildOom(r:RustReport):z.infer<typeof buildOom>|undefined {
-  const phase=r.reason==="returnProbeIncomplete"?"returnProbe":"original";
-  const [a,b]=phase==="returnProbe"?r.returnProbe?.attempts??[]:r.attempts;
+  const phase=r.reason==="returnProbeIncomplete"?"returnProbe":r.ignoredReplay?.attempts.length?"ignoredReplay":"original";
+  const [a,b]=phase==="original"?r.attempts:r[phase]?.attempts??[];
   if (a?.stage==="buildUnavailable" && a.oomLimitMiB && b?.stage===a.stage && a.oomLimitMiB===b.oomLimitMiB)
     return {phase,limitMiB:a.oomLimitMiB};
 }
 
 function memoryGuidance(r:RustReport,oom:z.infer<typeof buildOom>) {
-  const phase=oom.phase==="returnProbe"?"instrumented builds":"builds";
+  const phase=oom.phase==="returnProbe"?"instrumented builds":oom.phase==="ignoredReplay"?"replay builds":"builds";
   const action=r.package && !r.buildProfile
     ? "Review a separate --large-build plan before retrying."
     : r.buildProfile==="large"
@@ -147,12 +165,17 @@ function memoryGuidance(r:RustReport,oom:z.infer<typeof buildOom>) {
 export function summarizeRust(r:RustReport,approvalSha256:string,canRecheck:boolean,recheck=false) {
   const {headCommit,snapshotId,image,buildProfile,minTests,standalone,behavior,reason,returnProbe:p}=r;
   const first=r.attempts[0],oom=repeatedBuildOom(r);
+  const nextStep=oom?memoryGuidance(r,oom):
+    r.ignoredReplay?.status==="passed"?"The expanded suite passed twice. Review why the default suite still skips tests.":
+    r.ignoredReplay?.status==="inconclusive"?"Check the expanded collection, prerequisites and minimum. Repeat both pairs in fresh guests.":
+    guidance[reason];
   return rustSummary.parse({headCommit,snapshotId,image,buildProfile,minTests,standalone,package:r.package,
     behavior,reason,approvalSha256,source:recheck?"recheck":"approved",canRecheck,
     observed:first?.stage==="complete" && reason!=="inconsistentRuns"?first:undefined,
     inputs:r.inputs.length,fixtures:Object.keys(r.fixtures??{}).length,
     probe:p?{file:p.file,guards:p.lines.length,returnedEarly:p.returnedEarly}:undefined,
-    ...(oom && {buildOom:oom}),nextStep:oom?memoryGuidance(r,oom):guidance[reason],verifiedPatch:false});
+    ...(r.ignoredReplay && {ignoredReplay:r.ignoredReplay}),
+    ...(oom && {buildOom:oom}),nextStep,verifiedPatch:false});
 }
 
 const guardChanges=z.discriminatedUnion("status",[

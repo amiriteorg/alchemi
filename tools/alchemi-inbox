@@ -1257,10 +1257,10 @@ def rust_outcome(report):
     # These are observations only. Harness signatures stay in the CLI.
     # Equal counts can never overrule a reported inconsistency.
     minimum, reason = report["minTests"], report["reason"]
-    if (set(report) - {"snapshotId", "minTests", "attempts", "reason", "returnProbe", "buildProfile"}
+    if (set(report) - {"snapshotId", "minTests", "attempts", "reason", "returnProbe", "buildProfile", "ignoredReplay"}
             or not re.fullmatch(r"[a-f0-9]{64}", report["snapshotId"])
             or not positive(minimum) or minimum > 10000
-            or ("buildProfile" in report and report["buildProfile"] not in ("large", "lean"))):
+            or ("buildProfile" in report and report["buildProfile"] not in ("large", "lean", "release"))):
         raise ValueError("Invalid Rust observations")
 
     def attempt(a):
@@ -1292,6 +1292,29 @@ def rust_outcome(report):
         counts = {k: a[k] for k in ("passed", "failed", "ignored")}
         expected = ("testFailure" if a["failed"] else "ignoredTests" if a["ignored"] else
                     "insufficientTests" if a["passed"] < minimum else "repeatedPass")
+    if "ignoredReplay" in report:
+        replay = report["ignoredReplay"]
+        status, trials = replay["status"], replay["attempts"]
+        required = expected == "ignoredTests"
+        if ("returnProbe" in report or set(replay) != {"status", "attempts"}
+                or status not in ("notRun", "passed", "failed", "inconclusive")
+                or (status == "notRun") == required or not isinstance(trials, list)
+                or len(trials) != (2 if required else 0)):
+            raise ValueError("Invalid Rust replay")
+        for trial in trials:
+            attempt(trial)
+        counts["ignoredReplay"] = dict(status=status)
+        if status in ("passed", "failed"):
+            x, y = trials
+            if (x != y or x["stage"] != "complete" or x["ignored"]
+                    or x["harnesses"] != a["harnesses"]
+                    or x["passed"] + x["failed"] != a["passed"] + a["ignored"]
+                    or (status == "failed") != bool(x["failed"])
+                    or (status == "passed" and x["passed"] < minimum)):
+                raise ValueError("Inconsistent Rust replay")
+            counts["ignoredReplay"].update(passed=x["passed"], failed=x["failed"])
+            if status == "failed":
+                expected = "ignoredReplayFailure"
     if "returnProbe" in report:
         probe = report["returnProbe"]
         lines, early, trials = probe["lines"], probe["returnedEarly"], probe["attempts"]
@@ -1318,12 +1341,14 @@ def rust_outcome(report):
     # Keep compiler observations scoped to one phase in one image. A single
     # memory event, including one in each image, cannot establish repetition.
     phase = "returnProbe" if reason == "returnProbeIncomplete" else "original"
-    first, second = report["returnProbe"]["attempts"] if phase == "returnProbe" else (a, b)
+    if report.get("ignoredReplay", {}).get("attempts"):
+        phase = "ignoredReplay"
+    first, second = (a, b) if phase == "original" else report[phase]["attempts"]
     if first == second and "oomLimitMiB" in first:
         counts["buildOom"] = dict(phase=phase, limitMiB=first["oomLimitMiB"])
         if "buildProfile" in report:
             counts["buildProfile"] = report["buildProfile"]
-    behavior = {"repeatedPass": "passed", "testFailure": "failed"}.get(reason, "unverified")
+    behavior = {"repeatedPass": "passed", "testFailure": "failed", "ignoredReplayFailure": "failed"}.get(reason, "unverified")
     return dict(behavior=behavior, reason=reason, **counts)
 
 
@@ -1464,6 +1489,8 @@ def queue_action(row):
             images = [key for key in ("original", "alternative") if rust[key]["behavior"] == "failed"]
             target = "both images" if len(images) == 2 else "the " + images[0] + " image"
             return 0, "rust-failure", f"Reproduce the failures in {target}. Check prerequisites before editing assertions."
+        if rust.get("reason") == "ignoredReplayFailure":
+            return 0, "rust-replay-failure", "Reproduce the expanded Rust suite twice. Check prerequisites and keep the original assertions."
         return 0, "rust-failure", "Reproduce the failing Rust tests twice in isolation with the original assertions."
     if review.get("blockers") or review.get("comparison") == "blocked":
         return 1, "blocker", (task["suggestion"] if task and task["priority"] == "blocker"
@@ -1482,7 +1509,7 @@ def queue_action(row):
         for side in sides:
             hit = (rust[side] if side else rust).get("buildOom")
             if hit:
-                phase = "instrumented builds" if hit["phase"] == "returnProbe" else "builds"
+                phase = {"returnProbe": "instrumented builds", "ignoredReplay": "replay builds"}.get(hit["phase"], "builds")
                 where = f" in the {side} image" if side else ""
                 observations.append(f"Both {phase}{where} recorded an out-of-memory kill at {hit['limitMiB'] // 1024} GiB.")
         if observations:
@@ -1501,6 +1528,13 @@ def queue_action(row):
         if comparison["stillSkipped"]:
             return 2, "rust-guards", "Both images skipped guards. Check the required prerequisites in each."
         return 2, "rust-guards", "Check which prerequisite let the alternative run past these guards. Verify the later assertions."
+    if rust.get("reason") == "ignoredTests":
+        status = rust.get("ignoredReplay", {}).get("status")
+        if status == "passed":
+            return 2, "rust-ignored", "The expanded suite passed twice. Review why the default Rust suite still skips tests."
+        if status == "inconclusive":
+            return 2, "rust-ignored", "Check collection, prerequisites and the minimum before repeating both Rust suites."
+        return 2, "rust-ignored", "Review prerequisites before approving a separate --check-ignored plan."
     if rust.get("returnedEarly"):
         return 2, "rust-guards", "Restore the missing test prerequisites and repeat the Rust guard probe in isolation."
     if "rust-approval-required" in row["warnings"]:
@@ -1783,6 +1817,8 @@ def print_queue(a, rows, now):
                                 print(f"    {key} · lines {', '.join(map(str, c[key]))}")
                 for label, side in sides:
                     print(f"  {label} · {side['behavior']} · {side['reason']}")
+                    if replay := side.get("ignoredReplay"):
+                        print(f"    Expanded suite · {replay['status']}")
                     if hit := side.get("buildOom"):
                         print(f"    Both builds recorded memory kills · {hit['phase']} · {hit['limitMiB']} MiB")
                     if "passed" in side:

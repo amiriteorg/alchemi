@@ -59,7 +59,10 @@ fn python_guest(source: &str) -> String {
 }
 
 fn rust_stage(stage: &str) -> bool {
-    matches!(stage, "rust-tests" | "rust-tests-large" | "rust-tests-lean")
+    matches!(
+        stage,
+        "rust-tests" | "rust-tests-large" | "rust-tests-lean" | "rust-tests-release"
+    )
 }
 
 fn workspace(stage: &str) -> bool {
@@ -141,27 +144,32 @@ impl Docker {
             command.arg("--runtime=io.containerd.kata.v2");
         }
         if rust_stage(stage) {
-            command.args(if matches!(stage, "rust-tests-large" | "rust-tests-lean") {
-                [
-                    "--memory=6g",
-                    "--memory-swap=6g",
-                    "--cpus=4",
-                    if stage == "rust-tests-lean" {
-                        "--env=CARGO_BUILD_JOBS=1"
-                    } else {
-                        "--env=CARGO_BUILD_JOBS=3"
-                    },
-                    "--tmpfs=/build:rw,exec,nosuid,nodev,size=3g,mode=0700,uid=1000,gid=1000",
-                ]
-            } else {
-                [
-                    "--memory=2g",
-                    "--memory-swap=2g",
-                    "--cpus=2",
-                    "--env=CARGO_BUILD_JOBS=2",
-                    "--tmpfs=/build:rw,exec,nosuid,nodev,size=1g,mode=0700,uid=1000,gid=1000",
-                ]
-            });
+            command.args(
+                if matches!(
+                    stage,
+                    "rust-tests-large" | "rust-tests-lean" | "rust-tests-release"
+                ) {
+                    [
+                        "--memory=6g",
+                        "--memory-swap=6g",
+                        "--cpus=4",
+                        if stage == "rust-tests-lean" {
+                            "--env=CARGO_BUILD_JOBS=1"
+                        } else {
+                            "--env=CARGO_BUILD_JOBS=3"
+                        },
+                        "--tmpfs=/build:rw,exec,nosuid,nodev,size=3g,mode=0700,uid=1000,gid=1000",
+                    ]
+                } else {
+                    [
+                        "--memory=2g",
+                        "--memory-swap=2g",
+                        "--cpus=2",
+                        "--env=CARGO_BUILD_JOBS=2",
+                        "--tmpfs=/build:rw,exec,nosuid,nodev,size=1g,mode=0700,uid=1000,gid=1000",
+                    ]
+                },
+            );
             if stage == "rust-tests-lean" {
                 command.arg("--env=CARGO_PROFILE_TEST_CODEGEN_UNITS=512");
             }
@@ -254,6 +262,8 @@ impl Docker {
                 command.args(["-I", "-B", "-c", include_str!("guest/rust.py")]);
                 if name == "rust-tests-lean" {
                     command.arg("lean");
+                } else if name == "rust-tests-release" {
+                    command.arg("release");
                 }
                 &mut command
             }
@@ -378,7 +388,7 @@ fn input(data: &str, stage: &str) -> Result<(std::fs::File, u64)> {
 
 fn docker_deadline(stage: &str) -> Duration {
     Duration::from_secs(match stage {
-        "rust-tests-large" | "rust-tests-lean" => 240,
+        "rust-tests-large" | "rust-tests-lean" | "rust-tests-release" => 240,
         "rust-tests" | "render-browser" | "render-html" => 60,
         name if analyzer(name) || workspace(name) => 60,
         "python-tool-tests" | "pytest-discovery" => 36,
@@ -550,6 +560,7 @@ mod tests {
             "rust-tests",
             "rust-tests-large",
             "rust-tests-lean",
+            "rust-tests-release",
             "python",
             "python-tests",
             "python-tool-tests",
@@ -588,7 +599,10 @@ mod tests {
                 },
                 if stage.starts_with("workspace-") {
                     "--memory=3g"
-                } else if matches!(stage, "rust-tests-large" | "rust-tests-lean") {
+                } else if matches!(
+                    stage,
+                    "rust-tests-large" | "rust-tests-lean" | "rust-tests-release"
+                ) {
                     "--memory=6g"
                 } else if stage == "rust-tests" {
                     "--memory=2g"
@@ -599,7 +613,10 @@ mod tests {
                 },
                 if stage.starts_with("workspace-") {
                     "--cpus=3"
-                } else if matches!(stage, "rust-tests-large" | "rust-tests-lean") {
+                } else if matches!(
+                    stage,
+                    "rust-tests-large" | "rust-tests-lean" | "rust-tests-release"
+                ) {
                     "--cpus=4"
                 } else if matches!(stage, "render-browser" | "rust-tests") {
                     "--cpus=2"
@@ -655,7 +672,7 @@ mod tests {
             if rust_stage(stage) {
                 let (seconds, memory, jobs, size) = match stage {
                     "rust-tests-lean" => (240, 6, 1, 3),
-                    "rust-tests-large" => (240, 6, 3, 3),
+                    "rust-tests-large" | "rust-tests-release" => (240, 6, 3, 3),
                     _ => (60, 2, 2, 1),
                 };
                 assert_eq!(docker_deadline(stage), Duration::from_secs(seconds));
@@ -664,6 +681,10 @@ mod tests {
                 assert!(args.contains(&"--entrypoint=python3"));
                 assert!(args.contains(&include_str!("guest/rust.py")));
                 assert_eq!(args.last() == Some(&"lean"), stage == "rust-tests-lean");
+                assert_eq!(
+                    args.last() == Some(&"release"),
+                    stage == "rust-tests-release"
+                );
                 assert_eq!(
                     args.contains(&"--env=CARGO_PROFILE_TEST_CODEGEN_UNITS=512"),
                     stage == "rust-tests-lean"

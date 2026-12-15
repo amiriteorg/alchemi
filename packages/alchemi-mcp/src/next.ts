@@ -287,12 +287,15 @@ export function prioritize(r:Inbox, selection:Selection|undefined, focus:z.infer
       } else {
         const {reason,nextStep,observed,probe}=rust;
         const line=probe?.returnedEarly[0];
-        add(reason==="testFailure" || line?Rank.Regression:Rank.Evidence,{
+        const expanded=rust.ignoredReplay?.attempts[0];
+        add(rust.behavior==="failed" || line?Rank.Regression:Rank.Evidence,{
           source:"rust",priority:"investigate",reason,suggestion:nextStep,
           ...(line && probe?{file:probe.file,line,side:"head",cases:probe.returnedEarly.length}:
+            reason==="ignoredReplayFailure" && expanded?.stage==="complete"?{cases:expanded.failed}:
             reason==="testFailure"?{cases:observed?.failed}:{}),
           verify:rust.buildOom
             ? "Confirm both builds finish and the approved tests run twice in fresh guests. Review any change to the pinned plan."
+            : expanded?"Repeat the default and expanded suites twice each. Keep ignored tests visible in the default result."
             : "Repeat the approved Rust snapshot in fresh guests and check the verdict and any early returns.",
         });
       }
