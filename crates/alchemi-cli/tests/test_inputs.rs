@@ -863,6 +863,144 @@ class Versions(unittest.TestCase):
 }
 
 #[test]
+fn helper_comparison_requires_an_explicit_committed_docker_selection() {
+    let dir = project();
+    let root = dir.path();
+    let details = plan_details(root);
+    let id = details["snapshotId"].as_str().unwrap();
+    let head = details["headCommit"].as_str().unwrap();
+    let m = json!({"version":1,"pythonPaths":["src","test_price.py"],"fixtures":{}}).to_string();
+    for (revision, extra, reason) in [
+        ("HEAD", vec!["--diagnose"], "full commit"),
+        (head, vec![], "--diagnose"),
+        (
+            head,
+            vec!["--diagnose", "--sandbox-backend", "rootless"],
+            "require Docker",
+        ),
+        (
+            head,
+            vec!["--diagnose", "--test", "other.py"],
+            "one test file",
+        ),
+        (
+            head,
+            vec!["--diagnose", "--generated-helpers"],
+            "--generated-helpers",
+        ),
+        (
+            head,
+            vec!["--diagnose", "--compare-memory", "1024"],
+            "--compare-memory",
+        ),
+        (
+            head,
+            vec!["--diagnose", "--compare-image", "other"],
+            "--compare-image",
+        ),
+        (
+            head,
+            vec!["--diagnose", "--probe-fixture", "x"],
+            "--probe-fixture",
+        ),
+        (
+            head,
+            vec![
+                "--diagnose",
+                "--replay-from",
+                head,
+                "--replay-snapshot-id",
+                id,
+            ],
+            "--replay-from",
+        ),
+        (
+            head,
+            vec![
+                "--diagnose",
+                "--failure-lines",
+                "--regression-against",
+                head,
+                "--regression-snapshot-id",
+                id,
+            ],
+            "--regression-against",
+        ),
+    ] {
+        let mut flags = vec!["--compare-generated-helpers"];
+        flags.extend(extra);
+        let (r, err) = run_at(root, id, &m, false, 2, &flags, revision);
+        assert!(
+            r.is_null() && err.contains(reason) && !err.contains("unexpected argument"),
+            "{err}"
+        );
+    }
+}
+
+#[test]
+#[ignore = "uses the pinned Python image"]
+fn helper_comparison_matches_the_directory_deadline_and_private_cases() {
+    let dir = project();
+    let root = dir.path();
+    fs::write(
+        root.join("test_price.py"),
+        r#"from pathlib import Path
+import tempfile, subprocess, unittest, os, signal
+
+class Helper(unittest.TestCase):
+    def test_PRIVATE_fixed(self):
+        self.assertEqual(tempfile.gettempdir(), "/fixtures")
+        self.assertTrue(os.statvfs("/tmp").f_flag & os.ST_NOEXEC)
+        self.assertTrue(0 < signal.getitimer(signal.ITIMER_REAL)[0] <= 60)
+        self.assertGreater(signal.getitimer(signal.ITIMER_REAL)[0], 30)
+    def test_PRIVATE_command(self):
+        tmp = Path(tempfile.gettempdir())
+        script = tmp / "generated.sh"
+        self.assertFalse(script.exists())
+        script.write_text('#!/bin/sh\nprintf PRIVATE_RESULT')
+        script.chmod(0o700)
+        self.assertEqual(subprocess.check_output([script]), b"PRIVATE_RESULT")
+"#,
+    )
+    .unwrap();
+    commit(root);
+    let details = plan_details(root);
+    let id = details["snapshotId"].as_str().unwrap();
+    let head = details["headCommit"].as_str().unwrap();
+    let m = json!({"version":1,"pythonPaths":["src","test_price.py"],"fixtures":{}}).to_string();
+    fs::write(root.join("test_price.py"), "PRIVATE_DIRTY").unwrap();
+    let flags = [
+        "--diagnose",
+        "--failure-lines",
+        "--compare-generated-helpers",
+    ];
+    let result = run_at(root, id, &m, true, 1, &flags, head).0;
+    assert_eq!(result["kind"], "pythonHelperComparison");
+    assert_eq!(result["status"], "failed");
+    assert_eq!(result["verifiedPatch"], false);
+    assert_eq!(
+        result["helpers"],
+        json!({"deadlineSeconds":60,"before":"noexec","after":"exec"})
+    );
+    let (a, b) = (&result["before"], &result["after"]);
+    assert_eq!(a["image"], b["image"]);
+    assert_ne!(a["selectionId"], b["selectionId"]);
+    assert_eq!(a["status"], "failed");
+    assert_eq!(b["status"], "passed");
+    let file = &result["files"][0];
+    assert_eq!(file["before"]["diagnostics"]["failures"]["permission"], 1);
+    assert_eq!(file["transitions"]["fromPassed"]["passed"], 1);
+    assert_eq!(file["transitions"]["fromFailed"]["passed"], 1);
+    assert_eq!(file["before"]["first"], file["before"]["second"]);
+    assert_eq!(file["after"]["first"], file["after"]["second"]);
+    let mut insufficient = flags.to_vec();
+    insufficient.extend(["--min-tests", "3"]);
+    let uncertain = run_at(root, id, &m, true, 2, &insufficient, head).0;
+    assert_eq!(uncertain["status"], "unverified");
+    assert!(uncertain["files"][0]["transitions"].is_null());
+}
+
+#[test]
 fn generated_helpers_require_explicit_scope_before_execution() {
     let dir = project();
     let root = dir.path();

@@ -274,3 +274,44 @@ test("validate regression outcomes and private locations before recommending a f
     assert.equal(result.files[0].advice.reason,reason);
   }
 });
+
+test("paired helper evidence stays read-only and preserves the restricted failure",async t=>{
+  const f=fixture(t),s=schedule(f);
+  const {memory,...base}=f.memory;
+  const r={...base,kind:"pythonHelperComparison",helpers:{before:"noexec",after:"exec",deadlineSeconds:60},
+    comparisonId:fingerprint("python-helper-comparison/v1",f.headCommit,base.before.selectionId,base.after.selectionId)};
+  const flags=f.flags(f.pin("helpers",r));
+  const {client,read}=await f.open(...flags);
+  assert(!(await client.listTools()).tools.some(t=>t.name==="alchemi_recheck_tests"));
+  const summary=(await read()).structuredContent;
+  assert.equal(summary.verifiedPatch,false);
+  const [report]=summary.reports;
+  assert.deepEqual(report.helpers,r.helpers);
+  assert.equal(report.status,"failed");
+  assert.equal(report.before.status,"failed");
+  assert.equal(report.after.status,"passed");
+  assert.equal(report.files[0].advice.reason,"helper-recovery");
+  assert.equal(report.files[0].advice.line,7);
+  assert.equal((await read(tool,{generatedHelpers:true})).isError,true);
+  await s.check(async()=>({code:1,report:f.report,changedTests:[]}));
+  const {call}=await f.connect(f.report,[...s.flags,...flags]);
+  const next=(await call("alchemi_next")).structuredContent;
+  const action=next.actions.find(a=>a.source==="python-comparison");
+  assert.equal(action.reason,"helper-recovery");
+  assert.equal(action.cases,1);
+  assert.equal(action.line,7);
+  assert.deepEqual(action.comparisonIds,[r.comparisonId]);
+  for (const change of [
+    x=>x.helpers.before="exec",x=>x.helpers.after="noexec",x=>x.helpers.deadlineSeconds=120,
+    x=>x.after.image=f.image.after.image,x=>x.pythonPaths=null,x=>x.memory=memory,
+    x=>x.comparisonId=f.memory.comparisonId,x=>x.status="passed",x=>x.files.push(x.files[0]),
+  ]) {
+    const invalid=structuredClone(r);
+    change(invalid);
+    await assert.rejects(readPythonComparisons(f.root,[f.pin("bad",invalid)],async()=>f.snapshotId));
+  }
+  r.files[0].transitions=null;
+  r.status="unverified";
+  const incomplete=await readPythonComparisons(f.root,[f.pin("incomplete",r)],async()=>f.snapshotId);
+  assert.equal(incomplete.reports[0].files[0].advice.reason,"incomparable");
+});

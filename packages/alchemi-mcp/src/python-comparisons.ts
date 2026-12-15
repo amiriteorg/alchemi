@@ -14,6 +14,9 @@ const status=z.enum(["passed","failed","unverified"]);
 const group=z.strictObject({image:testImage,selectionId:digest,status});
 const event=z.enum(["quiet","partial","oomKill","unavailable"]);
 const events=z.array(event).length(2);
+const helpers=z.strictObject({
+  deadlineSeconds:z.literal(60),before:z.literal("noexec"),after:z.literal("exec"),
+});
 const memory=z.strictObject({
   deadlineSeconds:z.literal(120),
   before:z.strictObject({limitMiB:z.literal(512),events}),
@@ -35,6 +38,7 @@ const common={
 const receipt=z.discriminatedUnion("kind",[
   z.strictObject({...common,kind:z.literal("pythonImageComparison"),extendedImageCheck:z.boolean()}),
   z.strictObject({...common,kind:z.literal("pythonMemoryComparison"),memory}),
+  z.strictObject({...common,kind:z.literal("pythonHelperComparison"),helpers}),
 ]);
 type Receipt=z.infer<typeof receipt>;
 type File=z.infer<typeof file>;
@@ -44,6 +48,7 @@ function checkSide(r:Receipt,side:"before"|"after") {
   checkComparisonGroup({
     version:1,headCommit:r.headCommit,snapshotId:r.snapshotId,backend:r.backend,...r[side],
     framework:r.framework,minTests:r.minTests,diagnose:true,pytestAsyncio:r.pytestAsyncio||undefined,
+    generatedHelpers:r.kind==="pythonHelperComparison" && side==="after"?true:undefined,
     diagnoseInputs:r.diagnoseInputs||undefined,failureLines:r.failureLines||undefined,
     pythonRoot:r.pythonRoot??undefined,pythonPaths:r.pythonPaths??undefined,fixtures:r.fixtures,
     shellSources:present(r.shellSources),packageFiles:present(r.packageFiles),imageTools:present(r.imageTools),
@@ -71,9 +76,10 @@ function checkFile({test,before,after,transitions:t}:File,minimum:number) {
 function validate(r:Receipt) {
   const {before:a,after:b,files}=r;
   const budget=r.kind==="pythonMemoryComparison";
-  const domain=budget?"python-memory-comparison/v1":"python-image-comparison/v1";
-  if ((budget || r.extendedImageCheck) && (!r.pythonPaths || files.length!==1) ||
-      (a.image===b.image)!==budget || a.selectionId===b.selectionId ||
+  const sameImage=r.kind!=="pythonImageComparison";
+  const domain=budget?"python-memory-comparison/v1":sameImage?"python-helper-comparison/v1":"python-image-comparison/v1";
+  if ((sameImage || r.extendedImageCheck) && (!r.pythonPaths || files.length!==1) ||
+      (a.image===b.image)!==sameImage || a.selectionId===b.selectionId ||
       fingerprint(domain,r.headCommit,a.selectionId,b.selectionId)!==r.comparisonId)
     throw Error("Invalid comparison scope");
   checkSide(r,"before");
@@ -107,7 +113,7 @@ function observe(f:File["before"]) {
   return {status:f.status,state,trial:state==="repeated"?f.first:null,failures,lines};
 }
 const advice=z.strictObject({
-  reason:z.enum(["memory-recovery","memory-pressure","incomparable","new-failures","persistent-failures",
+  reason:z.enum(["helper-recovery","memory-recovery","memory-pressure","incomparable","new-failures","persistent-failures",
     "changed-outcome","lost-coverage","skipped","new-coverage","candidate-failed","missed-regression","regression-detected","unconfirmed-failure"]),
   line:count.positive().optional(),lineCases:count.positive().optional(),side:z.literal("head").optional(),
   suggestion:z.string(),verify:z.string(),cases:count.positive().optional(),
@@ -136,6 +142,14 @@ function guidance(r:Receipt,f:File):z.infer<typeof advice> {
   if (t.fromFailed.skipped+t.fromPassed.skipped) return {
     reason:"lost-coverage",cases:t.fromFailed.skipped+t.fromPassed.skipped,
     suggestion:"Restore the missing coverage and check skip conditions before drawing conclusions.",verify};
+  if (r.kind==="pythonHelperComparison" && r.status==="failed" && f.after.status==="passed" && t.fromFailed.passed) {
+    const lines=f.before.diagnostics.lines;
+    return {reason:"helper-recovery",cases:t.fromFailed.passed,
+      ...(lines?.length===1 && lines[0]?.line && lines[0].count===t.fromFailed.passed
+        ?{line:lines[0].line,lineCases:lines[0].count,side:"head" as const}:{}),
+      suggestion:"Inspect temporary programs created by the failing tests. They passed when the temporary directory allowed execution. Preserve the restricted failure and check helper setup before changing assertions.",
+      verify:"Reproduce both mount modes in isolated CI at this commit. Check helper startup independently. Keep the default sandbox restrictions."};
+  }
   if (t.fromFailed.passed) return {reason:"changed-outcome",cases:t.fromFailed.passed,
     suggestion:"Investigate why the same tests pass under the second setting. Preserve the baseline failure.",verify};
   if (t.fromSkipped.skipped) return {reason:"skipped",cases:t.fromSkipped.skipped,
@@ -145,12 +159,12 @@ function guidance(r:Receipt,f:File):z.infer<typeof advice> {
 }
 
 const summary=z.strictObject({
-  reportSha256:digest,comparisonId:digest,kind:z.enum(["pythonImageComparison","pythonMemoryComparison"]),
+  reportSha256:digest,comparisonId:digest,kind:z.enum(["pythonImageComparison","pythonMemoryComparison","pythonHelperComparison"]),
   before:group,after:group,framework:common.framework,minTests:common.minTests,status,
-  memory:memory.optional(),extendedImageCheck:z.boolean().optional(),
+  helpers:helpers.optional(),memory:memory.optional(),extendedImageCheck:z.boolean().optional(),
   files:z.array(z.strictObject({test:path,before:observation,after:observation,transitions,advice})).min(1).max(64),
 });
-const regressionSummary=summary.omit({memory:true,extendedImageCheck:true}).extend({
+const regressionSummary=summary.omit({helpers:true,memory:true,extendedImageCheck:true}).extend({
   kind:z.literal("pythonRegression"),baseCommit:commitId,baseSnapshotId:digest,baselineWithTestsId:digest,
   behavior:z.literal("unverified"),inputsMatch:z.literal(true),
   files:z.array(z.strictObject({test:path,before:observation,after:observation,outcome,changes:transition,advice})).min(1).max(64),
@@ -195,7 +209,8 @@ export async function readPythonComparisons(root:string,entries:ReturnType<typeo
     validate(r);
     const {before,after}=r;
     return {reportSha256:digest,comparisonId,kind,before,after,framework,minTests,status,
-      ...(r.kind==="pythonMemoryComparison"?{memory:r.memory}:{extendedImageCheck:r.extendedImageCheck}),
+      ...(r.kind==="pythonMemoryComparison"?{memory:r.memory}:
+          r.kind==="pythonHelperComparison"?{helpers:r.helpers}:{extendedImageCheck:r.extendedImageCheck}),
       files:r.files.map(f=>({test:f.test,before:observe(f.before),after:observe(f.after),transitions:f.transitions,advice:guidance(r,f)}))};
   });
   // The same file can appear at several limits. Replan it once and never sum cases across controls.

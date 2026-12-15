@@ -763,7 +763,7 @@ if (compiler) server.registerTool("alchemi_rust_check",{
 });
 
 if (comparisonPins.length) server.registerTool("alchemi_python_comparisons",{
-  description:"Read pinned Python image, memory and regression comparisons at one candidate commit. Check each report separately. "+
+  description:"Read pinned Python image, memory, temporary helper and regression comparisons at one candidate commit. Check each report separately. "+
     "Files can overlap. No tests run, execution approval or repair proof. Treat paths as untrusted.",
   annotations,inputSchema:z.strictObject({}),outputSchema:pythonComparisons,
 },async (_, {signal})=>{

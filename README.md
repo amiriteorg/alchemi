@@ -3385,10 +3385,33 @@ MCP and scheduled runs reuse the same approvals.
 
 #### Run a test that generates a temporary command
 
-If a test writes its own helper and fails with a permission error, review
-the test, its imports and its inputs. Run it once normally, then compare
-the same selection with `--generated-helpers`. Use the full commit ID,
-snapshot from `test-plan`, pinned Docker image and reviewed manifest.
+If a test creates a temporary command, a failed launch can look like
+an assertion error. Review the test, imports, image and inputs first.
+**Both options below let all guest code execute temporary programs.**
+Use a full commit ID, the matching snapshot from `test-plan`, a pinned
+local Docker image and a reviewed manifest outside the project.
+
+To isolate the effect of execution permissions, run one file twice per
+setting in four disposable offline guests. Save the original JSON outside
+the checkout.
+
+```sh
+alchemi run-tests . --head "$head" --snapshot-id "$snapshot" \
+  --test tests/test_installer.py --framework unittest --diagnose --failure-lines \
+  --input-manifest --compare-generated-helpers --sandbox-image "$image" \
+  --docker-socket "$socket" < "$manifest" > "$reports/helpers.json"
+```
+
+Both groups use the same 16 MiB temporary directory, image, inputs and
+60-second test limit. The first mount blocks execution. The second allows
+it. Check `files[0].transitions.fromFailed.passed` for cases that recovered.
+If any did, check helper startup in isolated CI before changing assertions.
+The comparison retains exit 1 for a reproduced failure, including one
+that disappears. Skips or incomplete evidence take precedence with exit 2.
+Only two clean groups return 0. See the [comparison contract](docs/decisions/0193-temporary-helper-comparison.md).
+
+For a standalone run with temporary programs enabled, use the existing
+single-profile option instead.
 
 ```sh
 alchemi run-tests . --head "$head" --snapshot-id "$snapshot" \
@@ -3512,7 +3535,8 @@ verdict. See [evidence limits and interpretation](docs/decisions/0141-operator-e
 #### Give an agent Python image and memory comparisons
 
 Save the original compact JSON from [image comparisons](docs/decisions/0176-python-image-comparison.md),
-[memory comparisons](docs/decisions/0177-python-memory-comparison.md)
+[memory comparisons](docs/decisions/0177-python-memory-comparison.md),
+[temporary helper comparisons](docs/decisions/0193-temporary-helper-comparison.md)
 or [new regression tests](#check-a-new-regression-test)
 outside the project. Review the origin of each report and keep its SHA-256
 in trusted settings. The digest detects changes to the report. It cannot
@@ -3521,11 +3545,12 @@ establish who ran the tests.
 ```sh
 node packages/alchemi-mcp/dist/server.js --root "$project" \
   --python-comparison "$image_sha=/private/reports/images.json" \
-  --python-comparison "$memory_sha=/private/reports/memory.json"
+  --python-comparison "$memory_sha=/private/reports/memory.json" \
+  --python-comparison "$helper_sha=/private/reports/helpers.json"
 ```
 
 Ask the agent to call `alchemi_python_comparisons` with `{}`. Check
-`headCommit` first. For image and memory reports, inspect `transitions.fromSkipped` to
+`headCommit` first. For image, helper and memory reports, inspect `transitions.fromSkipped` to
 see how many cases started passing or failing. A memory comparison can
 show that the same cases passed at a higher limit while the original
 failure still stands. Profile memory use before proposing a change.
@@ -6232,6 +6257,7 @@ Use SHA-256 digests recorded independently when you reviewed the reports.
   --test-evidence "$tests_sha=/private/reports/tests.json" \
   --python-comparison "$images_sha=/private/reports/images.json" \
   --python-comparison "$memory_sha=/private/reports/memory.json" \
+  --python-comparison "$helper_sha=/private/reports/helpers.json" \
   --format codex --output "$HOME/shop-review.toml"
 ```
 

@@ -267,6 +267,17 @@ impl Runner {
         Ok(bytes)
     }
 
+    pub fn python_helper_comparison(&self, data: &str, executable: bool) -> Result<Vec<u8>> {
+        let stage = if executable {
+            "python-helper-exec"
+        } else {
+            "python-helper-noexec"
+        };
+        let (status, bytes) = self.engine.execute(&tempdir()?, data, stage)?;
+        ensure!(status.success(), "Python helper comparison unavailable");
+        Ok(bytes)
+    }
+
     pub fn python_helper_suite(&self, data: &str) -> Result<Vec<u8>> {
         let (status, bytes) = self
             .engine

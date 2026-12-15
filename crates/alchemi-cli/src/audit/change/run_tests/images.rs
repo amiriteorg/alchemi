@@ -23,7 +23,7 @@ fn transitions(a: &Trial, before: &Cases, b: &Trial, after: &Cases, minimum: u32
     {
         return None;
     }
-    // Visit only sparse failures and skips. All remaining identities passed twice in each image.
+    // Visit only sparse failures and skips. All remaining identities passed twice under each setting.
     let overlap = |old: &[u32], new: &[u32]| {
         old.iter().filter(|n| new.binary_search(n).is_ok()).count() as u32
     };
@@ -88,11 +88,12 @@ pub(super) fn compare(
 
     // Read the pins and stage the same committed bytes for both groups.
     let data = fixtures(root, Some(head), &args.fixture, manifest)?;
-    let run = |image: &str, limit| {
+    let run = |image: &str, limit, helpers| {
         let mut selection = args.clone();
         selection.sandbox_image = image.to_owned();
         selection.compare_cases = true;
         selection.memory_limit = limit;
+        selection.generated_helpers = helpers;
         evaluate_staged(
             &selection,
             manifest,
@@ -105,15 +106,22 @@ pub(super) fn compare(
     };
     let (before, after, kind, domain) = if let Some(other) = &args.compare_image {
         (
-            run(&args.sandbox_image, None)?,
-            run(other, None)?,
+            run(&args.sandbox_image, None, false)?,
+            run(other, None, false)?,
             "pythonImageComparison",
             "python-image-comparison/v1",
         )
+    } else if args.compare_generated_helpers {
+        (
+            run(&args.sandbox_image, None, false)?,
+            run(&args.sandbox_image, None, true)?,
+            "pythonHelperComparison",
+            "python-helper-comparison/v1",
+        )
     } else {
         (
-            run(&args.sandbox_image, Some(512))?,
-            run(&args.sandbox_image, args.compare_memory)?,
+            run(&args.sandbox_image, Some(512), false)?,
+            run(&args.sandbox_image, args.compare_memory, false)?,
             "pythonMemoryComparison",
             "python-memory-comparison/v1",
         )
@@ -158,6 +166,8 @@ pub(super) fn compare(
     });
     if let Some(limit) = args.compare_memory {
         result["memory"] = memory::report(&before, &after, status, limit);
+    } else if args.compare_generated_helpers {
+        result["helpers"] = json!({"deadlineSeconds":60,"before":"noexec","after":"exec"});
     } else {
         result["extendedImageCheck"] = json!(args.extended_image_check);
     }
