@@ -2,6 +2,11 @@
 
 ## 0.1.0 (unreleased)
 
+- Connect an agent to a single hourly project or PR review with
+  `tools/alchemi-agent --autopilot`. Setup tests the read-only MCP
+  connection and follows fresh reports at the same path. Preserve
+  mixed-case GitHub names and rule IDs in client output schemas.
+
 - Gate private regression proposals on two full pytest runs per snapshot
   with `--check-proposal-suite`. The worker requires both project and
   operator opt-ins. Upgrade the inbox and MCP readers before enabling

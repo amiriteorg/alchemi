@@ -12,11 +12,12 @@ import { reviewReport } from "./review.js";
 
 const sha = z.string().regex(/^(?!0{40}$)[a-f0-9]{40}$/);
 const count = z.number().int().nonnegative();
-export const projectName = z.string().regex(/^[a-z0-9][a-z0-9-]{0,38}\/(?!\.+$)[a-z0-9_.-]{1,100}$/i);
+// JSON Schema transports the pattern but drops RegExp flags. Keep both cases explicit.
+export const projectName = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/(?!\.+$)[A-Za-z0-9_.-]{1,100}$/);
 const verdict = reviewReport.shape.verdict;
 const comparison = z.enum([...verdict.options, "unchanged"]);
 const task = z.strictObject({
-  scope:z.enum(["inventory","new"]), rule:z.string().regex(/^[a-z0-9._-]{1,128}$/i),
+  scope:z.enum(["inventory","new"]), rule:z.string().regex(/^[A-Za-z0-9._-]{1,128}$/),
   priority:z.enum(["blocker","review"]), file:z.string().max(300).nullable(),
   line:count.positive().nullable(), side:z.enum(["base","head"]),
   suggestion:z.string(), verify:z.string(),
@@ -60,8 +61,8 @@ export function readExternal(root:string, file:string, expectedDigest?:string, l
   } finally { closeSync(fd); }
 }
 
-export function readBrief(root:string, file:string, repo:string, pin?:string):Brief {
-  const b = source.parse(readExternal(root,file,pin,65536,pin!==undefined));
+export function readBrief(root:string, file:string, repo:string, pin?:string, encoding?:"pretty"):Brief {
+  const b = source.parse(readExternal(root,file,pin,65536,encoding??(pin!==undefined)));
   const inventory=b.tasks.filter(t=>t.scope==="inventory");
   const delta=b.tasks.length-inventory.length;
   if (b.pull) {
