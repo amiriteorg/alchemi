@@ -2449,6 +2449,16 @@ test("Rust batch keeps ignored tests visible and reports an expanded failure sep
     }
   });
 
+test("Rust memory advice separates the type check from running tests",()=>{
+  const advice=(phase,profile)=>execFileSync("python3",["-c",
+    'import runpy,json,sys; print(runpy.run_path("tools/alchemi-inbox")["queue_action"](json.load(sys.stdin))[2])'],
+    {encoding:"utf8",input:JSON.stringify({review:{blockers:0},rust:{behavior:"unverified",buildProfile:profile,
+      buildOom:{limitMiB:6144,phase}}})});
+  assert.match(advice("original","lean"),/rust-check --plan.*still needs rust-test/);
+  assert.doesNotMatch(advice("returnProbe","lean"),/rust-check/);
+  assert.doesNotMatch(advice("original","large"),/rust-check/);
+});
+
 test("Rust batch reconstructs a lean Cargo plan and keeps the selected budget across handoff",
   {skip:process.env.ALCHEMI_ORG_RUNTIME!=="1" || process.env.ALCHEMI_RUST_MCP!=="1"},async t=>{
     const f=batchFixture(t),image=process.env.ALCHEMI_RUST_IMAGE;

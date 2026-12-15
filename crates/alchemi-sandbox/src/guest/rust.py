@@ -65,7 +65,7 @@ class BuildFailed(Exception):
     pass
 
 
-def compile_tests(args):
+def compile_tests(args, check=None):
     initial = build_space()
     before = memory_sample()
     code, lines = capture(args)
@@ -81,8 +81,94 @@ def compile_tests(args):
         if (initial and final and initial[0] == initial[1] == final[0]
                 and final[1] * 100 <= final[0]):
             evidence["lowSpaceLimitMiB"] = final[0] >> 20
-        raise BuildFailed(evidence)
+        if check is None or evidence:
+            raise BuildFailed(evidence)
+    if check is not None:
+        return checked_targets(check, code, lines)
     return lines
+
+
+def unreadable_source(msg, lock):
+    """Match only the compiler target under the image's read-only Cargo registry."""
+    import tomllib
+    root = Path(os.environ["CARGO_HOME"]) / "registry" / "src"
+    manifest = Path(msg["manifest_path"])
+    source = Path(msg["target"]["src_path"])
+    require(root.is_absolute() and manifest.name == "Cargo.toml")
+    require(len(manifest.relative_to(root).parts) == 3 and manifest.resolve(strict=True) == manifest)
+    require(source.is_relative_to(manifest.parent) and source.suffix == ".rs")
+    require(source.resolve(strict=True) == source and source.is_file() and not os.access(source, os.R_OK))
+    # Return only the one-based package header location. The host checks
+    # the canonical lock record and derives the identity from pinned bytes.
+    lines = lock.splitlines()
+    matches = []
+    for i, line in enumerate(lines):
+        if line == "[[package]]" and i + 4 < len(lines) and lines[i + 3].startswith('source = "registry+'):
+            pkg = tomllib.loads("\n".join(lines[i:i + 5]))["package"][0]
+            if pkg["name"] + "-" + pkg["version"] == manifest.parent.name:
+                matches.append(i + 1)
+    require(len(matches) == 1)
+    return matches[0]
+
+
+def error_locations(msg, files, indexes):
+    # Return only indexes into the immutable input, never a guest-selected path.
+    message = msg["message"]
+    code = (message.get("code") or {}).get("code", "")
+    require(code == "" or re.fullmatch(r"E[0-9]{4}", code))
+    primary = [span for span in message["spans"] if span["is_primary"] is True]
+    require(primary and Path(msg["manifest_path"]).is_relative_to(ROOT))
+    for span in primary:
+        file = str((ROOT / span["file_name"]).relative_to(ROOT))
+        line = span["line_start"]
+        require(file.endswith(".rs") and file in files and type(line) is int and line > 0)
+        yield indexes[file], line, code
+
+
+def checked_targets(request, code, lines):
+    """Only keep bounded locations. Compiler messages never leave this process."""
+    import tomllib
+    files = request["files"]
+    indexes = {path: i for i, path in enumerate(sorted(files))}
+    targets, errors, unreadable = set(), set(), set()
+    require(lines and code in (0, 101))
+    last = json.loads(lines[-1])
+    require(last["reason"] == "build-finished" and last["success"] is (code == 0))
+    for line in lines[:-1]:
+        msg = json.loads(line)
+        kind = msg["reason"]
+        require(kind in ("build-script-executed", "compiler-artifact", "compiler-message"))
+        if kind == "compiler-message" and msg["message"]["level"] == "error":
+            require(code == 101)
+            if Path(msg["manifest_path"]).is_relative_to(ROOT):
+                errors.update(error_locations(msg, files, indexes))
+            else:
+                unreadable.add(unreadable_source(msg, files["Cargo.lock"]))
+            require(len(errors) <= 64)
+        if kind != "compiler-artifact":
+            continue
+        require(type(msg["profile"]["test"]) is bool)
+        if not msg["profile"]["test"]:
+            continue
+        manifest = str(Path(msg["manifest_path"]).relative_to(ROOT))
+        require(tomllib.loads(files[manifest])["package"]["name"] == request["package"])
+        target = msg["target"]
+        source = str(Path(target["src_path"]).relative_to(ROOT))
+        require(source in files and source.endswith(".rs") and msg["executable"] is None)
+        require(isinstance(target["name"], str) and target["name"])
+        require(isinstance(target["kind"], list) and target["kind"]
+                and all(isinstance(k, str) and k for k in target["kind"]))
+        key = (manifest, source, target["name"], *target["kind"])
+        require(key not in targets and len(targets) < 64)
+        targets.add(key)
+    if code == 0:
+        require(targets)
+        return dict(stage="checked", targets=len(targets), signature=signature(sorted(targets)))
+    if unreadable:
+        require(not errors and len(unreadable) == 1)
+        return dict(stage="registryUnavailable", line=unreadable.pop())
+    require(errors)
+    return dict(stage="diagnostics", errors=sorted(errors))
 
 
 def build(request):
@@ -103,9 +189,12 @@ def build(request):
 
     import tomllib
     cargo = ["cargo"]
-    if sys.argv[1:] == ["lean"]:
+    if sys.argv[1:] in (["lean"], ["check"]):
         cargo.extend(["--config", "profile.test.opt-level=0",
                       "--config", 'profile.test.package."*".opt-level=0'])
+    if sys.argv[1:] == ["check"]:
+        return compile_tests([*cargo, "check", "--profile", "test", "--frozen", "--tests",
+                              "--message-format=json", "--package", request["package"]], check=request)
     cargo.append("test")
     if sys.argv[1:] == ["release"]:
         cargo.append("--release")
@@ -193,6 +282,9 @@ def main():
     stage = "buildUnavailable"
     try:
         request = json.load(sys.stdin)
+        if sys.argv[1:] == ["check"]:
+            require(request["standalone"] is None)
+            return build(request)
         artifacts = build(request)
         stage = "collectionUnavailable"
         require(artifacts)

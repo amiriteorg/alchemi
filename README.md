@@ -2600,6 +2600,49 @@ commit before acting on `alchemi_next`. A changed or mismatched comparison
 produces a warning and leaves the original advice available. See
 [comparison scope and validation](docs/decisions/0121-command-comparison.md).
 
+### Check Cargo test targets before linking
+
+When a full build runs out of memory, use `rust-check` to look for
+compiler errors in the selected package and its tests. A successful
+check leaves test behavior unverified. Follow up with
+[`rust-test`](#run-committed-rust-tests) for actual test results.
+
+Use the same [offline image and socket setup](#run-committed-rust-tests)
+and select a full local commit. Each check needs its own plan.
+
+```sh
+repo=/path/to/project
+head=$(git -C "$repo" rev-parse HEAD)
+alchemi rust-check "$repo" --head "$head" --package shop \
+  --sandbox-image "$ALCHEMI_RUST_IMAGE" --plan > cargo-check-plan.json
+cat cargo-check-plan.json
+```
+
+Review the inputs, fixtures and image. If approved, use that exact plan.
+
+```sh
+alchemi rust-check "$repo" --head "$head" --package shop \
+  --sandbox-image "$ALCHEMI_RUST_IMAGE" --docker-socket "$ALCHEMI_DOCKER_SOCKET" \
+  --snapshot "$(jq -er .snapshotId cargo-check-plan.json)"
+```
+
+Two fresh Docker guests run Cargo offline with reduced test optimization.
+Each gets two Cargo jobs, 6 GiB of memory including 3 GiB of temporary
+build space, four CPUs and 240 seconds. Build scripts and procedural
+macros can execute inside the guest.
+
+| Status | Exit | Next step |
+| --- | --- | --- |
+| `notRun` | 0 | Review the plan before execution. |
+| `checked` | 0 | Both runs checked the same test targets. Run the full suite to verify behavior. |
+| `diagnostics` | 1 | Inspect the repeated file, line and optional error code at this commit. |
+| `unverified` | 2 | Check both attempt stages. If `unreadableRegistrySource` is present, inspect that locked package as UID 1000 in the offline image. Review a new plan for any replacement image. |
+
+A repeated memory kill or low storage observation sets `oomLimitMiB`
+or `lowSpaceLimitMiB` respectively. Review the build budget and inputs
+before rerunning. Invalid arguments and rejected pins also exit 2. Compiler messages stay in
+the guest. See [check evidence and limits](docs/decisions/0189-cargo-test-check.md).
+
 ### Run committed Rust tests
 
 Use `rust-test` to check a locked Cargo package or a self-contained Rust

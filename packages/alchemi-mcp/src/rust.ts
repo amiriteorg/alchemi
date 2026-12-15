@@ -200,6 +200,8 @@ export function summarizeRust(r:RustReport,approvalSha256:string,canRecheck:bool
   const advice=[
     timeout && `Both ${run} runs reached the ${timeout.limitSeconds}-second host deadline. ${guidance.runnerDeadline}`,
     oom && memoryGuidance(r,oom),
+    oom?.phase==="original" && buildProfile==="lean" &&
+      "Ask the operator to review a separate rust-check --plan for compiler diagnostics. Test execution still needs rust-test.",
     space && `Both failed ${buildLabel(space.phase)} left at most 1% free on the ${space.limitMiB/1024} GiB build volume. Check artifact sizes and dependency features in isolation before changing the approved plan.`,
   ].filter(Boolean);
   const nextStep=advice.length?advice.join(" "):

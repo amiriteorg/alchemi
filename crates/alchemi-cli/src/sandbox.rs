@@ -45,6 +45,7 @@ pub enum RustBuild {
     Standard,
     Large,
     Lean,
+    Check,
     Release,
 }
 
@@ -349,6 +350,7 @@ impl Runner {
         let stage = match profile {
             RustBuild::Standard => "rust-tests",
             RustBuild::Large => "rust-tests-large",
+            RustBuild::Check => "rust-check",
             RustBuild::Lean => "rust-tests-lean",
             RustBuild::Release => "rust-tests-release",
         };

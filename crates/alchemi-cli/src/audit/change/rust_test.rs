@@ -1,4 +1,5 @@
 //! Select immutable Git inputs before starting either offline Rust guest.
+pub mod check;
 use super::{Files, base};
 use crate::{
     sandbox::{Backend, Runner, RustBuild},
@@ -116,15 +117,21 @@ fn check_size(files: &Files) -> Result<()> {
     Ok(())
 }
 
-fn sources_at(args: &Args, head: &str, pins: &BTreeMap<String, String>) -> Result<Files> {
-    let root = args.path.canonicalize()?;
+fn sources_at(
+    path: &std::path::Path,
+    standalone: Option<&str>,
+    package: Option<&str>,
+    head: &str,
+    pins: &BTreeMap<String, String>,
+) -> Result<Files> {
+    let root = path.canonicalize()?;
     ensure!(
         matches!(head.len(), 40 | 64)
             && head.bytes().all(|c| c.is_ascii_hexdigit())
             && base::resolve(&root, head)? == head,
         "expected a full local commit ID"
     );
-    if let Some(name) = &args.package {
+    if let Some(name) = package {
         ensure!(
             (1..=64).contains(&name.len())
                 && !name.starts_with('-')
@@ -138,7 +145,7 @@ fn sources_at(args: &Args, head: &str, pins: &BTreeMap<String, String>) -> Resul
     let mut blobs = Vec::new();
     for row in tree.split_terminator('\0') {
         let (header, path) = row.split_once('\t').context("invalid Rust tree")?;
-        let include = match &args.standalone {
+        let include = match standalone {
             Some(target) => path == target && path.ends_with(".rs"),
             None => {
                 pins.contains_key(path)
@@ -171,7 +178,7 @@ fn sources_at(args: &Args, head: &str, pins: &BTreeMap<String, String>) -> Resul
             "invalid Cargo fixture size, content or digest"
         );
     }
-    if args.package.is_some() {
+    if package.is_some() {
         ensure!(
             files.contains_key("Cargo.lock") && files.contains_key("Cargo.toml"),
             "expected root Cargo.toml and Cargo.lock"
@@ -222,7 +229,16 @@ pub fn run(args: Args) -> Result<ExitCode> {
         "--probe-returns execution requires a reviewed --snapshot"
     );
     let fixtures = fixture_pins(&args.fixture)?;
-    let mut files = sources_at(&args, &args.head, &fixtures)?;
+    let select = |head| {
+        sources_at(
+            &args.path,
+            args.standalone.as_deref(),
+            args.package.as_deref(),
+            head,
+            &fixtures,
+        )
+    };
+    let mut files = select(&args.head)?;
     if let Some(target) = &args.follow_head {
         ensure!(target != &args.head, "expected a different Rust commit");
         ensure!(
@@ -231,10 +247,7 @@ pub fn run(args: Args) -> Result<ExitCode> {
         );
         // Compare the entire guest file map, including the lockfile and fixtures.
         // Equal inputs produce the same instrumented payload in this process.
-        ensure!(
-            files == sources_at(&args, target, &fixtures)?,
-            "Rust inputs changed"
-        );
+        ensure!(files == select(target)?, "Rust inputs changed");
     }
     let data =
         json!({"files":files,"package":args.package,"standalone":args.standalone}).to_string();
