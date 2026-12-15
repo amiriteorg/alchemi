@@ -894,6 +894,8 @@ async function loadInbox(inbox:string,inboxRepo:string,signal:AbortSignal,focus?
         if (integration.isolation.status==="unverified") result.warnings.push("isolation-unverified");
       } catch { result.warnings.push("isolation-unavailable"); }
     }
+    if (handoff?.entry.imageIssue && !result.warnings.includes("stale") && !result.warnings.includes("clock-skew"))
+      result.imageIssue=handoff.entry.imageIssue;
     if (focus) return success(prioritize(result,selected,focus,challenge,operator,integration));
     return success({...result,...(integration && {integration}),...(operator && {operatorTests:operator}),...(selected && {selected}),...(challenge && {challenge})});
   });

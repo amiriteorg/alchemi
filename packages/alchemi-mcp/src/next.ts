@@ -193,8 +193,20 @@ export function prioritize(r:Inbox, selection:Selection|undefined, focus:z.infer
     verify:integration?.isolation?.trials.some(t=>t.sourceCommit)
       ? "Check alchemi_test_inputs. Have the operator confirm which input was compared and review its diff before approving a replacement."
       : "Check alchemi_test_inputs. For a single changed fixture or shell helper, ask the operator to compare both versions with test-input-impact before approving a replacement."});
+  const issue=!stale && r.imageIssue;
+  if (issue) add(Rank.Refresh,{
+    source:"evidence",priority:"investigate",reason:"image-"+issue.status,
+    suggestion:issue.status==="unlisted"
+      ? `Ask the operator to restore the approved Docker images for ${issue.roles.join(", ")}. Keep the existing pins.`
+      : "Ask the operator to check local Docker access on the worker. The image inventory was unavailable.",
+    verify:"Have the operator run --check-images and confirm a fresh result for this commit in alchemi_inbox.",
+  });
+  const imageWarnings=new Set(issue?issue.roles.map(role=>({
+    contract:"tests-unavailable",selection:"selected-unavailable",integration:"integration-unavailable",
+    rust:"rust-unavailable",comparison:"rust-unavailable",isolation:"isolation-unavailable",
+  })[role]):[]);
   // Leave tests-unavailable visible even when the workspace action already covers the rerun.
-  if (warnings.some(w=>w!=="working-changes" && w!=="workspace-inputs-changed" &&
+  if (warnings.some(w=>!imageWarnings.has(w) && w!=="working-changes" && w!=="workspace-inputs-changed" &&
       !(inputs && w==="selected-unavailable") && !(drift && w==="tests-unavailable"))) add(Rank.Refresh,{
     source:"evidence",priority:"investigate",reason:"refresh",
     suggestion:!stale && warnings.includes("integration-unavailable")

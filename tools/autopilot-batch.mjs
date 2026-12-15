@@ -12,6 +12,7 @@ import {checkProject} from "./autopilot-checks.mjs";
 import {evidence,organization} from "./github-org.mjs";
 import {inspect} from "../crates/alchemi-cli/github-snapshot.mjs";
 import {item} from "./agent-brief.mjs";
+import {imageIssue} from "./image-health.mjs";
 import {startDelivery} from "./agent-delivery.mjs";
 import {recheckMoved} from "./batch-recheck.mjs";
 
@@ -551,7 +552,7 @@ export function batchStatus(rows) {
     r.integration?.behavior==="failed" || r.challenge?.status==="gap" || r.verdict==="blocked")?1:0;
 }
 
-export function publish(config,{results,tips,rechecks},delivery) {
+export function publish(config,{results,tips,rechecks,images},delivery) {
   const {owner,projects,dir,planSha256}=config;
   const name="batch-"+randomUUID(),output=join(dir,name);
   prepare(output,config);
@@ -641,6 +642,10 @@ export function publish(config,{results,tips,rechecks},delivery) {
     }
     return completed;
   });
+  if (images!==undefined) for (const [index,row] of repositories.entries()) {
+    const issue=imageIssue(projects[index],row,images);
+    if (issue) row.imageIssue=issue;
+  }
   // Pin files must represent the entire operator selection.
   save(join(metadata,"heads.json"),heads);
   const exitCode=batchStatus(repositories);

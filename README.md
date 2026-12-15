@@ -521,6 +521,33 @@ visible. Approval changes require operator review. Stop with SIGTERM,
 let the current poll finish, then restart with the new digest. Monitor
 disk usage and review age. See [operations and recovery](docs/decisions/0155-project-watch.md).
 
+##### Check the test images before starting
+
+On the worker host, repeat the monitor command with `--check-images`
+before the separator. Omit `--cycles`, `--service` and `--systemd-unit`.
+Keep the same approved options after the separator.
+
+```sh
+node tools/autopilot-watch.mjs --check-images -- \
+  --plan /private/projects.json --sha256 "$APPROVED_PLAN_SHA256" \
+  --directory /private/watch --agent-directory /private/projects \
+  --docker-socket /var/run/docker.sock --handoffs --recheck-moved
+```
+
+Keep this JSON private. It includes the approved image IDs for each
+repository and job. Exit 0 means Docker listed every ID. Exit 2 means
+the check was incomplete. For `unavailable`, check the local Docker CLI,
+socket and permissions. For `unlisted`, restore the exact approved image
+from a trusted source. A replacement image requires a separate review
+of its build, platform and associated plans. Run a trial before relying
+on any tests. The inventory never fetches a project or pulls an image.
+
+During monitoring, an incomplete job can include an `imageIssue` in
+the private status and agent handoff. Agents see affected job roles and
+a suggested operator action. A recovered dependency triggers a new run
+on the next eligible poll, even at the same commit. See
+[image inventory and recovery](docs/decisions/0157-image-inventory.md).
+
 ##### Run continuously on a Linux server
 
 Use the trusted test host and the same approved command as above.

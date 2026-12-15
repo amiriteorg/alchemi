@@ -196,6 +196,11 @@ export function checkWorkspace(raw:unknown,code:number,head:string,pin:string) {
   return r;
 }
 
+export const imageIssue=z.strictObject({
+  status:z.enum(["unavailable","unlisted"]),
+  roles:z.array(z.enum(["contract","selection","integration","isolation","rust","comparison"])).min(1).max(6),
+});
+
 export const inboxReport = z.strictObject({
   pull:pull.optional(),
   repository:projectName, reviewedCommit:sha, previousCommit:sha.nullable(), generatedAt:z.iso.datetime(),
@@ -204,6 +209,7 @@ export const inboxReport = z.strictObject({
     "workspace-inputs-changed","workspace-review-unavailable","regression-unavailable","regression-unverified",
     "isolation-unverified","isolation-unavailable",
     "command-unavailable","command-approval-required","command-comparison-unavailable"])),
+  imageIssue:imageIssue.optional(),
   rendered:renderSummary.optional(),
   rust:z.union([rustSummary,scheduledRustPair]).optional(),
   command:commandSummary.optional(),
