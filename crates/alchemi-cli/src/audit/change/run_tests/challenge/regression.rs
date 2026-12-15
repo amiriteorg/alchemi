@@ -46,6 +46,13 @@ pub(super) struct Request {
         conflicts_with = "check_proposal_discovery"
     )]
     verify_pytest_suite: bool,
+    /// Include private tracked test locations and compare failures by retained pytest identity.
+    #[arg(
+        long,
+        requires = "verify_pytest_suite",
+        conflicts_with = "check_proposal_discovery"
+    )]
+    pytest_failure_lines: bool,
     /// Require default pytest discovery before emitting a proposed test (JSON or bundle).
     #[arg(long, conflicts_with_all = ["adopted_head", "verify_pytest_discovery"])]
     pub(super) check_proposal_discovery: bool,
@@ -303,7 +310,12 @@ impl Proof<'_> {
                 let receipt = adoption.as_mut().context("missing adoption proof")?;
                 let discovered = self.discover(clean, mutant, file, &candidate.source)?;
                 if request.verify_pytest_suite {
-                    let (suite, code) = self.compare_suite(&discovered, file, &candidate.source)?;
+                    let (suite, code) = self.compare_suite(
+                        &discovered,
+                        file,
+                        &candidate.source,
+                        request.pytest_failure_lines,
+                    )?;
                     receipt["pytestSuite"] = suite;
                     exit = code;
                 }

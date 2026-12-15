@@ -2,6 +2,10 @@
 
 ## 0.1.0 (unreleased)
 
+- Locate new and recurring pytest failures after adopting a regression
+  with `--pytest-failure-lines`. This optional private report compares
+  test identities and keeps the full suite verdict.
+
 - Compare default pytest results before and after adopting a regression
   with `test-strengthen --verify-pytest-discovery --verify-pytest-suite`.
   The opt-in comparison checks every original identity and phase twice.

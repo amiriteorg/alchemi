@@ -1,4 +1,5 @@
 //! Run the full parent and child only after the independent discovery controls.
+mod failures;
 use super::{Discovery, Observation, Proof, digest, encode};
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -50,6 +51,7 @@ struct Suite {
     all_outcomes_id: String,
     retained: Counts,
     added: Added,
+    failures: Option<failures::Observed>,
 }
 
 impl Suite {
@@ -109,14 +111,21 @@ impl Proof<'_> {
         discovery: &Discovery,
         file: &str,
         source: &str,
+        locate: bool,
     ) -> Result<(Value, ExitCode)> {
         let mut project = self.project(file)?;
+        project.failure_lines = locate;
         let parent = self.observe(&project, true)?;
         project
             .files
             .insert(file.to_owned(), encode(source.as_bytes())?);
         let child = self.observe(&project, true)?;
-        compare(discovery, parent, child)
+        let changes = failures::changes(&project, &parent, &child)?;
+        let (mut result, code) = compare(discovery, parent, child)?;
+        if let Some(changes) = changes {
+            result["failureChanges"] = changes;
+        }
+        Ok((result, code))
     }
 }
 
@@ -139,6 +148,7 @@ mod tests {
                 outcomes_id: "c".repeat(64),
                 all_outcomes_id: if n == 2 { "c" } else { "e" }.repeat(64),
                 added,
+                failures: None,
                 retained: Counts {
                     passed: 2,
                     failed: 0,

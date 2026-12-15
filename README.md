@@ -3461,6 +3461,37 @@ failure counts visible. The top-level behavior remains unverified and
 no patch is exported. Check CI separately if its flags, plugins or
 environment differ. See [ADR 0166](docs/decisions/0166-pytest-adoption-suite.md).
 
+##### Locate failures after adoption
+
+When a suite fails on both commits, check whether the same tests failed.
+Add `--pytest-failure-lines` to the [full comparison](#compare-the-full-pytest-suite-after-adoption)
+to include **private file paths and line numbers** in the local receipt.
+
+```sh
+--test-directory tests --adopted-head "$TEST_COMMIT" --diff-id "$DIFF_ID" \
+  --verify-pytest-discovery --verify-pytest-suite --pytest-failure-lines
+```
+
+Read `adoption.pytestSuite.failureChanges` in this order.
+
+1. Check `addedFailure` for the generated case and `newlyFailing` for
+   original cases that now fail. Inspect these in the child commit.
+2. Compare the parent and child locations under `stillFailing`. A common
+   test identity can fail at a different statement or in a different phase.
+3. Use `noLongerFailing` to inspect parent failures absent on the child.
+   Check for skips before concluding a problem was fixed.
+
+When available, `testLine` is pytest's one-based test location and
+`failureLine` is the deepest traceback line in that same tracked Python
+file. Parameterized cases can share both lines. The comparison uses
+test identity even when both locations match. Test names, parameter
+values and tracebacks stay private.
+
+Each snapshot supplies up to 32 locations. Check `omittedBefore` and
+`omittedAfter` for failures outside the comparable portion. The verdict
+uses the complete counts. Omit the flag for the original report without
+these paths. See [ADR 0167](docs/decisions/0167-pytest-failure-lines.md).
+
 ### Check original assertions
 
 A change can make tests pass by editing what they expect. To check for
