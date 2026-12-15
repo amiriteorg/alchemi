@@ -907,7 +907,8 @@ gap visible, withholds the patch and returns exit 2.
 - **Agent** — Look for `regression` on the matching `alchemi_next`
   action or under `challenge` in the inbox. Match the diff ID with the
   operator before reviewing the test. The handoff excludes the patch.
-  After adoption, check the same mutation with a newly approved suite.
+  Ask the operator to [verify a committed regression test](#verify-a-committed-regression-test).
+  Then check the same mutation with a newly approved suite.
 
 See [private regression proposals](docs/decisions/0145-autopilot-regressions.md)
 for compatibility, checks and rollback.
@@ -2862,6 +2863,34 @@ adopt the test, include it in a fresh selection, review the new report
 and confirm that `test-challenge` now reports `detected` for the same ID.
 Alchemi never edits the repository or approves the new test for you.
 See [how the proof works](docs/decisions/0136-selected-regression.md).
+
+#### Verify a committed regression test
+
+Before updating a scheduled selection, check that a commit contains the
+exact test you reviewed and catches the original mutation. Set `TEST_COMMIT`
+to the full local commit ID of a direct child of `HEAD_SHA` that adds only
+the proposed test. Set `DIFF_ID` to the proposal's `diffId`. Keep the
+original approval, contract, image, target and sampling arguments.
+
+```sh
+alchemi test-strengthen /path/to/shop --head "$HEAD_SHA" \
+  --report "$APPROVED_REPORT" --report-sha256 "$REPORT_SHA256" \
+  --spec "$CONTRACT" --spec-sha256 "$CONTRACT_SHA256" \
+  --sandbox-image "$ALCHEMI_PYTHON_IMAGE" --docker-socket "$ALCHEMI_DOCKER_SOCKET" \
+  --at price.py:2 --limit 1 --mutation-id "$MUTATION_ID" \
+  --adopted-head "$TEST_COMMIT" --diff-id "$DIFF_ID"
+```
+
+Exit 0 means the original tests still passed, the new test passed
+on the unchanged implementation and it caught this mutation at the
+expected assertion. Check `adoption.headCommit`, `adoption.beforeCollected`
+and `adoption.afterCollected` in the JSON. A mismatch or incomplete proof
+returns exit 2. This mode never exports a patch.
+
+The counts cover the selected tests plus one explicitly run test.
+Confirm that your regular CI command discovers the file and approve a
+fresh selection before changing the schedule. See the
+[adoption checks](docs/decisions/0150-test-adoption.md).
 
 ### Check original assertions
 

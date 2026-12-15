@@ -358,6 +358,105 @@ fn exercise(body: &str, examples: &[(u32, i32, &str)], rejection: Option<&str>) 
             assert!(out.stdout.is_empty());
             assert_eq!(fs::read_to_string(&occupied).unwrap(), "keep me");
             fs::remove_file(occupied).unwrap();
+            // Commit the proposed bytes only in the fixture's object store.
+            // Neither the dirty checkout nor the index supplies proof.
+            git(root, &["apply", "--cached", path.to_str().unwrap()]);
+            let tree = git(root, &["write-tree"]);
+            let child = |tree: &str| {
+                git(
+                    root,
+                    &[
+                        "-c",
+                        "user.name=Tests",
+                        "-c",
+                        "user.email=test@example.invalid",
+                        "commit-tree",
+                        tree,
+                        "-p",
+                        &head,
+                        "-m",
+                        "adopt",
+                    ],
+                )
+            };
+            let adopted = child(&tree);
+            git(root, &["read-tree", &head]);
+            let verify = |commit: &str, diff: &str| {
+                Command::new(env!("CARGO_BIN_EXE_alchemi"))
+                    .arg("test-strengthen")
+                    .arg(root)
+                    .args(["--head", &head, "--report"])
+                    .arg(&report)
+                    .args(["--report-sha256", &digest(&approval), "--spec"])
+                    .arg(&spec)
+                    .args([
+                        "--spec-sha256",
+                        &digest(&data),
+                        "--sandbox-image",
+                        &image,
+                        "--docker-socket",
+                        &socket,
+                        "--at",
+                        "price.py:2",
+                        "--limit",
+                        "1",
+                        "--mutation-id",
+                        &id,
+                        "--adopted-head",
+                        commit,
+                        "--diff-id",
+                        diff,
+                    ])
+                    .output()
+                    .unwrap()
+            };
+            // Matching an operator-supplied digest alone cannot authorize a different assertion.
+            let altered = patch.replace("self.assertEqual(", "self.assertNotEqual(");
+            fs::write(&path, &altered).unwrap();
+            git(root, &["apply", "--cached", path.to_str().unwrap()]);
+            let other = child(&git(root, &["write-tree"]));
+            git(root, &["read-tree", &head]);
+            let rejected = verify(&other, &alchemi_core::fingerprint([altered.as_str()]));
+            assert_eq!(rejected.status.code(), Some(2));
+            assert!(rejected.stdout.is_empty());
+            assert!(String::from_utf8_lossy(&rejected.stderr).contains("fresh proposal differs"));
+            let receipt = verify(&adopted, proof["diffId"].as_str().unwrap());
+            assert!(
+                receipt.status.success(),
+                "{}",
+                String::from_utf8_lossy(&receipt.stderr)
+            );
+            let text = String::from_utf8(receipt.stdout).unwrap();
+            let verified: Value = serde_json::from_str(&text).unwrap();
+            assert_eq!(verified["headCommit"], head);
+            assert_eq!(verified["adoption"]["headCommit"], adopted);
+            assert_ne!(verified["snapshotId"], verified["adoption"]["snapshotId"]);
+            assert_eq!(verified["adoption"]["beforeCollected"], 1);
+            assert_eq!(verified["adoption"]["afterCollected"], 2);
+            assert_eq!(verified["adoption"]["mutation"], "detected");
+            assert_eq!(verified["adoption"]["original"], "passed");
+            assert_eq!(verified["verifiedPatch"], false);
+            assert_eq!(verified["behavior"], "unverified");
+            for key in [
+                "mutationId",
+                "diffId",
+                "controls",
+                "witness",
+                "suiteId",
+                "selectionId",
+            ] {
+                assert_eq!(verified[key], proof[key]);
+            }
+            for secret in [
+                "test_price",
+                "Private shipping",
+                "[50]",
+                "json.loads",
+                "diff --git",
+                "assertEqual",
+            ] {
+                assert!(!text.contains(secret), "{text}");
+            }
         }
     }
     assert_eq!(git(root, &["status", "--porcelain"]), "M price.py");
@@ -454,4 +553,114 @@ fn bundle_requires_explicit_private_output() {
     let help = String::from_utf8(output.stdout).unwrap();
     assert!(help.contains("json, patch, bundle"), "{help}");
     assert!(help.contains("[default: json]"));
+}
+
+#[test]
+fn adoption_requires_the_reviewed_diff_and_an_isolated_child_commit() {
+    let (repo, base) = fixture("    pass");
+    let root = repo.path();
+    let file = "test_alchemi_0123456789abcdef.py";
+    let diff = format!(
+        "diff --git a/{file} b/{file}\nnew file mode 100644\n--- /dev/null\n+++ b/{file}\n@@ -0,0 +1,1 @@\n+pass\n"
+    );
+    let id = alchemi_core::fingerprint([diff.as_str()]);
+    let check = |args: &[&str], reason: &str| {
+        let out = Command::new(env!("CARGO_BIN_EXE_alchemi"))
+            .arg("test-strengthen")
+            .arg(root)
+            .args([
+                "--head",
+                &base,
+                "--report",
+                "/absent",
+                "--report-sha256",
+                &digest("{}"),
+                "--spec",
+                "/absent",
+                "--spec-sha256",
+                &digest("{}"),
+                "--sandbox-image",
+                &format!("sha256:{}", "a".repeat(64)),
+                "--docker-socket",
+                "/absent",
+                "--mutation-id",
+                &digest("case"),
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2));
+        assert!(out.stdout.is_empty());
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains(reason), "{err}");
+    };
+    check(&["--adopted-head", &base], "--diff-id");
+    check(&["--diff-id", &id], "--adopted-head");
+    let candidate = |name: &str, body: &str, extra: bool, executable: bool| {
+        git(root, &["read-tree", &base]);
+        fs::write(root.join(name), body).unwrap();
+        git(root, &["add", "--", name]);
+        if executable {
+            git(root, &["update-index", "--chmod=+x", "--", name]);
+        }
+        if extra {
+            fs::create_dir_all(root.join("other")).unwrap();
+            fs::write(root.join("other/data.txt"), "unreviewed").unwrap();
+            git(root, &["add", "other/data.txt"]);
+        }
+        let tree = git(root, &["write-tree"]);
+        git(
+            root,
+            &[
+                "-c",
+                "user.name=Tests",
+                "-c",
+                "user.email=test@example.invalid",
+                "commit-tree",
+                &tree,
+                "-p",
+                &base,
+                "-m",
+                "test",
+            ],
+        )
+    };
+    let correct = candidate(file, "pass\n", false, false);
+    let verify = |head: &str, diff: &str, reason: &str| {
+        check(&["--adopted-head", head, "--diff-id", diff], reason)
+    };
+    verify("HEAD", &id, "full local commit");
+    verify(&base, &id, "single parent");
+    verify(&correct, &digest("different"), "reviewed diff");
+    verify(&candidate(file, "pass\n", true, false), &id, "one new test");
+    verify(&candidate(file, "pass\n", false, true), &id, "one new test");
+    verify(
+        &candidate("other.py", "pass\n", false, false),
+        &id,
+        "one new test",
+    );
+    verify(
+        &candidate(file, "pass # altered\n", false, false),
+        &id,
+        "reviewed diff",
+    );
+    verify(&candidate(file, "pass", false, false), &id, "reviewed diff");
+    verify(
+        &candidate(file, "pass\r\n", false, false),
+        &id,
+        "reviewed diff",
+    );
+    for format in ["bundle", "patch"] {
+        check(
+            &[
+                "--adopted-head",
+                &correct,
+                "--diff-id",
+                &id,
+                "--format",
+                format,
+            ],
+            "JSON only",
+        );
+    }
 }

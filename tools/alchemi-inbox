@@ -1274,7 +1274,9 @@ def queue_action(row):
     if not review:
         return 2, "refresh-review", "Confirm the current branch tip and run a fresh static review."
     if row.get("challenge", {}).get("regression"):
-        return 2, "test-gap", "Review the private regression test with the operator and repeat the mutation after adoption."
+        return 2, "test-gap", (
+            "Review the private regression test with the operator. For a commit adding only this test, ask the operator to "
+            "rerun test-strengthen --adopted-head COMMIT --diff-id ID with the original pins and mutation. Check test discovery separately.")
     if row.get("challenge", {}).get("gaps"):
         return 2, "test-gap", "Add assertions for the missed examples and repeat the same mutations with a fresh test report."
     comparison = row.get("integration", {}).get("isolation", {})

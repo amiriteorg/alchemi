@@ -312,6 +312,8 @@ test("only a bound regression proof guides the agent and a missing proof retains
   assert.equal(task.regression.testFile,proof.testFile);
   assert.match(task.suggestion,/private regression/);
   assert.doesNotMatch(task.suggestion,/run test-strengthen/);
+  assert.match(task.verify,/test-strengthen --adopted-head .*--diff-id/);
+  assert.match(task.verify,/discovery/);
   for(const edit of [p=>p.mutationId=sha("wrong"),p=>p.image="sha256:"+sha("other"),p=>p.snapshotId=sha("other"),
     p=>p.witness.case++,p=>p.originalFiles++,p=>p.controls.invertedOriginal="passed",p=>p.diffId=sha("wrong"),
     p=>p.testFile="../PRIVATE_.py",p=>p.patch="PRIVATE_",p=>p.originalCollectionPreserved=false]) {
@@ -330,6 +332,7 @@ test("only a bound regression proof guides the agent and a missing proof retains
   assert((await read()).warnings.includes("regression-unverified"));
   const retry=(await next()).actions.find(a=>a.reason==="test-gap");
   assert.match(retry.suggestion,/test-strengthen/);
+  assert.doesNotMatch(retry.verify,/--adopted-head/);
   assert(!retry.regression);
 });
 
