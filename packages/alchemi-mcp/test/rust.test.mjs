@@ -66,6 +66,19 @@ test("Rust memory evidence requires the pinned limit and two observations in the
   assert.deepEqual(observed.buildOom,{phase:"original",limitMiB:6144});
   assert.equal(observed.behavior,"unverified");
   assert.match(observed.nextStep,/6 GiB/);
+  assert.match(observed.nextStep,/--lean-build/);
+  const lean={...plan,buildProfile:"lean",snapshotId:"c".repeat(64)};
+  const options=rustInvocation("/root",parseRust(lean),"/socket");
+  assert(options.args.includes("--lean-build") && !options.args.includes("--large-build"));
+  assert.equal(options.timeout,540000);
+  const retry={...failed,buildProfile:"lean",snapshotId:lean.snapshotId};
+  assert.throws(()=>checkRust(retry,2,plan,true));
+  assert.throws(()=>parseRust({...lean,standalone:"src/main.rs",package:null}));
+  assert.throws(()=>parseRust({...lean,buildProfile:"other"}));
+  assert.throws(()=>parseRust({...retry,attempts:[hit,{...hit,oomLimitMiB:2048}]}));
+  const evidence=summarizeRust(checkRust(retry,2,lean,true),digest,false);
+  assert.deepEqual(evidence.buildOom,observed.buildOom);
+  assert.doesNotMatch(evidence.nextStep,/--lean-build/);
   for(const pair of [[plain,hit],[hit,plain],[plain,plain]]) {
     const single=summary({...failed,attempts:pair});
     assert.equal(single.buildOom,undefined);

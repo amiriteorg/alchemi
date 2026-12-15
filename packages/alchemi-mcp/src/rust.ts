@@ -34,7 +34,7 @@ const report=z.strictObject({
   version:z.literal(1),headCommit:z.string().regex(/^(?!0+$)(?:[a-f0-9]{40}|[a-f0-9]{64})$/),
   snapshotId:digest,image:z.string().regex(/^sha256:[a-f0-9]{64}$/),
   package:z.string().regex(/^[A-Za-z0-9_][A-Za-z0-9_-]{0,63}$/).nullable(),standalone:path.nullable(),
-  minTests:count.positive(),buildProfile:z.literal("large").optional(),
+  minTests:count.positive(),buildProfile:z.enum(["large","lean"]).optional(),
   inputs:z.array(path).min(1).max(1000),fixtures:z.record(path,digest).optional(),
   returnProbe:z.strictObject({file:path,lines:lines.min(1),attempts,returnedEarly:lines}).optional(),
   attempts,behavior:status,reason:z.enum(Object.keys(guidance) as (keyof typeof guidance)[]),
@@ -73,10 +73,10 @@ function outcome(pair:RustReport["attempts"],minimum:number) {
 
 export function parseRust(raw:unknown) {
   const r=report.parse(raw), p=r.returnProbe;
-  check((r.package===null)!==(r.standalone===null) && Object.keys(r.fixtures??{}).length<=32);
+  check((r.package===null)!==(r.standalone===null) && (!r.buildProfile || !!r.package) && Object.keys(r.fixtures??{}).length<=32);
   for (const a of [...r.attempts,...(p?.attempts??[])]) {
     if (a.stage==="buildUnavailable" && a.oomLimitMiB!==undefined)
-      check(a.oomLimitMiB===(r.buildProfile==="large"?6144:2048));
+      check(a.oomLimitMiB===(r.buildProfile?6144:2048));
   }
   let reason:RustReport["reason"]=outcome(r.attempts,r.minTests);
   // Matching public counts may conceal divergent names or outcomes.
@@ -116,7 +116,7 @@ export function rustInvocation(root:string,r:RustReport,socket?:string,followHea
   check(followHead===undefined || socket===undefined);
   const args=["rust-test",root,"--head",r.headCommit,"--sandbox-image",r.image,"--min-tests",String(r.minTests),
     "--snapshot",r.snapshotId,r.package?"--package="+r.package:"--standalone="+r.standalone];
-  if (r.buildProfile) args.push("--large-build");
+  if (r.buildProfile) args.push(r.buildProfile==="lean"?"--lean-build":"--large-build");
   if (r.returnProbe) args.push("--probe-returns="+r.returnProbe.file);
   for (const [file,hash] of Object.entries(r.fixtures??{})) args.push("--fixture="+file+"="+hash);
   if (socket) args.push("--docker-socket",socket);
@@ -138,6 +138,8 @@ function memoryGuidance(r:RustReport,oom:z.infer<typeof buildOom>) {
   const phase=oom.phase==="returnProbe"?"instrumented builds":"builds";
   const action=r.package && !r.buildProfile
     ? "Review a separate --large-build plan before retrying."
+    : r.buildProfile==="large"
+    ? "Review a separate --lean-build plan for the same memory limit with one Cargo job and reduced optimization."
     : "Profile peak build memory in isolation and review the build inputs before retrying.";
   return `Both ${phase} recorded an out-of-memory kill at the ${oom.limitMiB/1024} GiB guest limit. ${action}`;
 }
@@ -249,11 +251,14 @@ export function summarizePair(result:z.infer<typeof pair>,approvalSha256:string,
   const {original:a,alternative:b,behavior,comparison:c}=result;
   const summary=(r:RustReport)=>({...summarizeRust(r,approvalSha256,false),
     ...(times && {source:"scheduled" as const,...times})});
-  const nextStep=c.status==="differentSuite"?"Align test discovery before comparing guard lines.":
+  const original=summary(a),alternative=summary(b);
+  const memory=[original,alternative].flatMap((side,index)=>side.buildOom?
+    [(index===0?"Original":"Alternative")+" image. "+side.nextStep]:[]);
+  const nextStep=behavior==="unverified" && memory.length?memory.join(" "):
+    c.status==="differentSuite"?"Align test discovery before comparing guard lines.":
     c.status==="inconclusive"?"Check each image’s outcome and repeat the incomplete or failing checks.":
     "Review skipped lines and the prerequisites that differ between images. Reaching a guard’s next statement does not prove later assertions ran.";
-  return rustComparisonSummary.parse({approvalSha256,original:summary(a),
-    alternative:summary(b),behavior,comparison:c,nextStep,verifiedPatch:false});
+  return rustComparisonSummary.parse({approvalSha256,original,alternative,behavior,comparison:c,nextStep,verifiedPatch:false});
 }
 
 export async function readRustComparison(raw:unknown,approvalSha256:string,

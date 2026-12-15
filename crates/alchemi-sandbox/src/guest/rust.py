@@ -80,7 +80,11 @@ def build(request):
         return {(source,): (exe, ROOT)}
 
     import tomllib
-    lines = compile_tests(["cargo", "test", "--frozen", "--tests", "--no-run",
+    cargo = ["cargo"]
+    if sys.argv[1:] == ["lean"]:
+        cargo.extend(["--config", "profile.test.opt-level=0",
+                      "--config", 'profile.test.package."*".opt-level=0'])
+    lines = compile_tests([*cargo, "test", "--frozen", "--tests", "--no-run",
                            "--message-format=json", "--package", request["package"]])
     require(lines)
     artifacts = {}

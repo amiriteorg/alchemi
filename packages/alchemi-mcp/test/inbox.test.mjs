@@ -1382,6 +1382,17 @@ test("scheduled Rust comparisons bind both images and rank the observed side wit
     assert.equal(action.file,"guards.rs");
     assert.equal(action.cases,1);
   }
+  const plain={stage:"buildUnavailable"},hit={...plain,oomLimitMiB:2048};
+  const stopped=(side,attempts)=>({...side,attempts,reason:"buildUnavailable"});
+  for (const repeated of [false,true]) {
+    await publish({...plan,comparison:{status:"inconclusive"},
+      original:stopped(plan.original,[plain,hit]),
+      alternative:stopped(plan.alternative,[hit,repeated?hit:plain])});
+    const action=(await next()).actions.find(x=>x.source==="rust");
+    assert.equal(action.reason,"inconclusive");
+    assert.equal(action.suggestion.includes("out-of-memory"),repeated);
+    if (repeated) assert.match(action.suggestion,/Alternative image.*2 GiB/);
+  }
   const different={...compare(false,false),comparison:{status:"differentSuite"}};
   await publish(different);
   const action=(await next()).actions.find(x=>x.source==="rust");

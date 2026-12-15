@@ -2260,6 +2260,34 @@ test("Rust batch preserves guard evidence, failures and passing contracts withou
     const config=setup();
     assert.equal(config.status,0,config.stderr);
     assert.doesNotMatch(config.stdout,/socket|--rust-image/);
+    const plain={stage:"buildUnavailable"},hit={...plain,oomLimitMiB:2048};
+    for (const phase of ["original","returnProbe"]) {
+      for (const attempts of [[hit,hit],[hit,plain],[plain,hit],[plain,plain]]) {
+        const r=JSON.parse(bytes);
+        const probe=r.report.returnProbe;
+        probe.returnedEarly=[];
+        if (phase==="original") {
+          r.report.reason="buildUnavailable";
+          r.report.attempts=attempts;
+          probe.attempts=[];
+        } else {
+          r.report.reason="returnProbeIncomplete";
+          probe.attempts=attempts;
+        }
+        const data=JSON.stringify(r)+"\n";
+        const altered=structuredClone(summary);
+        altered.repositories[0].rust.receiptSha256=digest(data);
+        writeFileSync(path,data);
+        writeFileSync(meta,JSON.stringify(altered)+"\n");
+        const row=get();
+        const repeated=attempts.every(a=>a===hit);
+        assert.equal(row.rust.behavior,"unverified");
+        assert.deepEqual(row.rust.buildOom,repeated?{phase,limitMiB:2048}:undefined);
+        assert.equal(row.action.reason,repeated?"rust-memory":"check-rust");
+        assert.equal(row.action.suggestion.includes("2 GiB"),repeated);
+        assert.equal(row.action.suggestion.includes("instrumented"),repeated && phase==="returnProbe");
+      }
+    }
     for (const edit of [r=>r.head="f".repeat(40),r=>r.id=2,r=>r.report.attempts.pop(),
       r=>r.report.attempts[0].failed=1,r=>r.report.returnProbe.returnedEarly=[],
       r=>r.report.reason="repeatedPass",r=>r.report.private="PRIVATE",r=>r.generatedAt="2020-01-01T00:00:00Z"]){
@@ -2311,6 +2339,35 @@ test("Rust batch preserves guard evidence, failures and passing contracts withou
     assert.equal(read().status,0);
   });
 
+test("Rust batch reconstructs a lean Cargo plan and keeps the selected budget across handoff",
+  {skip:process.env.ALCHEMI_ORG_RUNTIME!=="1" || process.env.ALCHEMI_RUST_MCP!=="1"},async t=>{
+    const f=batchFixture(t),image=process.env.ALCHEMI_RUST_IMAGE;
+    f.commit(1,"audit-store");
+    const cwd=join(f.parent,"1"),report=join(f.parent,"lean.json");
+    const read=handoffCheckout(f,1,"store");
+    f.change(1,"src/postage.mjs",readFileSync(join(cwd,"src/postage.mjs"),"utf8").replace("> 50",">= 50"));
+    f.change(1,"Cargo.toml",'[package]\nname="shop"\nversion="0.1.0"\nedition="2024"\n');
+    f.change(1,"Cargo.lock",'version=4\n[[package]]\nname="shop"\nversion="0.1.0"\n');
+    f.change(1,"src/lib.rs",`#[test] fn check_budget() {
+      assert_eq!(std::env::var("CARGO_BUILD_JOBS").unwrap(),"1");
+      assert_eq!(std::env::var("CARGO_PROFILE_TEST_CODEGEN_UNITS").unwrap(),"512");
+    }`);
+    const digest=b=>createHash("sha256").update(b).digest("hex");
+    const plan=execFileSync(resolve("target/release/alchemi"),["rust-test",cwd,"--head",f.commits.get(1),
+      "--package","shop","--lean-build","--sandbox-image",image,"--plan"]);
+    writeFileSync(report,plan,{mode:0o600});
+    f.projects[0].rust={image,report,sha256:digest(plan)};
+    const result=await f.run(undefined,undefined,[...f.flags(),"--rust-suites","--handoffs"]);
+    assert.equal(result.exitCode,0);
+    const dir=join(f.latest,"handoffs/1"),path=join(dir,"rust/store.json");
+    assert.equal(json(path).report.buildProfile,"lean");
+    assert.equal(JSON.parse(read().stdout).repositories[0].rust.passed,1);
+    const configured=spawnSync(resolve("tools/alchemi-agent"),["--handoff",dir,"--rust-report",report,
+      "--rust-report-sha256",digest(plan)],{cwd,encoding:"utf8"});
+    assert.equal(configured.status,0,configured.stderr);
+    assert.doesNotMatch(configured.stdout,/socket|--rust-image/);
+  });
+
 test("Rust batch binds both approved images and delivers only reproducible guard differences",
   {skip:process.env.ALCHEMI_ORG_RUNTIME!=="1" || !process.env.ALCHEMI_RUST_COMPARE_IMAGE},async t=>{
     const f=batchFixture(t),image=process.env.ALCHEMI_RUST_IMAGE,compareImage=process.env.ALCHEMI_RUST_COMPARE_IMAGE;
@@ -2355,6 +2412,26 @@ test("Rust batch binds both approved images and delivers only reproducible guard
     assert.doesNotMatch(config.stdout,/socket|--rust-image/);
     const bytes=readFileSync(path,"utf8"),summary=json(meta);
     assert.doesNotMatch(bytes,/private_|PRIVATE|inputs|fixtures|sha256:|ALCHEMI_FIXTURE_GUARD/);
+    const plain={stage:"buildUnavailable"},hit={...plain,oomLimitMiB:2048};
+    for (const repeated of [false,true]) {
+      const r=JSON.parse(bytes);
+      r.report.comparison={status:"inconclusive"};
+      for (const side of ["original","alternative"]) {
+        const item=r.report[side];
+        item.reason="buildUnavailable";
+        item.returnProbe.returnedEarly=[];
+        item.returnProbe.attempts=[];
+        item.attempts=[hit,repeated && side==="alternative"?hit:plain];
+      }
+      const data=JSON.stringify(r)+"\n";
+      summary.repositories[0].rust.receiptSha256=digest(data);
+      writeFileSync(path,data);
+      writeFileSync(meta,JSON.stringify(summary)+"\n");
+      const actual=get();
+      assert.equal(actual.rust.original.buildOom,undefined);
+      assert.equal(actual.action.reason,repeated?"rust-memory":"check-rust");
+      if (repeated) assert.match(actual.action.suggestion,/alternative image.*2 GiB/);
+    }
     for (const edit of [r=>delete r.alternative,r=>r.alternative.snapshotId=r.original.snapshotId,
       r=>r.comparison.newlyReached=[true],r=>r.comparison.newlySkipped=[],r=>r.comparison.status="differentSuite",
       r=>r.alternative.returnProbe.lines=[1,2,4],r=>r.alternative.minTests++,

@@ -1,7 +1,7 @@
 //! Select immutable Git inputs before starting either offline Rust guest.
 use super::{Files, base};
 use crate::{
-    sandbox::{Backend, Runner},
+    sandbox::{Backend, Runner, RustBuild},
     sources,
 };
 use alchemi_core::{
@@ -30,6 +30,9 @@ pub struct Args {
     /// Allow a larger offline Cargo guest. Execution requires the plan's --snapshot.
     #[arg(long, requires = "package", conflicts_with = "standalone")]
     large_build: bool,
+    /// Use a 6 GiB guest with one Cargo job and reduced optimization. Requires its own snapshot.
+    #[arg(long, requires = "package", conflicts_with_all = ["standalone", "large_build"])]
+    lean_build: bool,
     /// Stage a reviewed text fixture from the same commit (Cargo only, repeatable).
     #[arg(
         long,
@@ -189,10 +192,19 @@ pub fn run(args: Args) -> Result<ExitCode> {
             "execution requires a reviewed --compare-snapshot"
         );
     }
-    ensure!(
-        !args.large_build || args.plan || args.snapshot.is_some(),
-        "--large-build execution requires a reviewed --snapshot"
-    );
+    let (profile, build_profile, domain) = if args.lean_build {
+        (RustBuild::Lean, Some("lean"), "rust-tests/lean/v1")
+    } else if args.large_build {
+        (RustBuild::Large, Some("large"), "rust-tests/large/v1")
+    } else {
+        (RustBuild::Standard, None, "rust-tests/v1")
+    };
+    if let Some(name) = build_profile {
+        ensure!(
+            args.plan || args.snapshot.is_some(),
+            "--{name}-build execution requires a reviewed --snapshot"
+        );
+    }
     ensure!(
         args.probe_returns.is_none() || args.plan || args.snapshot.is_some(),
         "--probe-returns execution requires a reviewed --snapshot"
@@ -239,17 +251,8 @@ pub fn run(args: Args) -> Result<ExitCode> {
     };
     // Both pins cover the same bytes. Validate both before starting the first guest.
     let plan = |image: &str, head: &str| {
-        let mut snapshot_id = fingerprint([
-            if args.large_build {
-                "rust-tests/large/v1"
-            } else {
-                "rust-tests/v1"
-            },
-            head,
-            image,
-            &args.min_tests.to_string(),
-            &data,
-        ]);
+        let mut snapshot_id =
+            fingerprint([domain, head, image, &args.min_tests.to_string(), &data]);
         let return_probe = probe.as_ref().map(|(file, lines, payload)| {
             snapshot_id = fingerprint(["rust-return-probe/v1", &snapshot_id, file, payload]);
             ReturnProbe {
@@ -267,7 +270,7 @@ pub fn run(args: Args) -> Result<ExitCode> {
             package: args.package.clone(),
             standalone: args.standalone.clone(),
             min_tests: args.min_tests,
-            build_profile: args.large_build.then_some("large"),
+            build_profile,
             inputs: files.keys().cloned().collect(),
             fixtures: fixtures.clone(),
             return_probe,
@@ -307,11 +310,11 @@ pub fn run(args: Args) -> Result<ExitCode> {
             (0..2)
                 .map(|_| {
                     runner
-                        .rust_tests(input, args.large_build)
+                        .rust_tests(input, profile)
                         .ok()
                         .and_then(|bytes| serde_json::from_slice::<Attempt>(&bytes).ok())
                         .filter(Attempt::valid)
-                        .filter(|a| a.matches_budget(args.large_build))
+                        .filter(|a| a.matches_budget(build_profile.is_some()))
                         .filter(|a| {
                             probing
                                 || !matches!(

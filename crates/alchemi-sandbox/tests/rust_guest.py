@@ -14,6 +14,18 @@ def sample(events=b"oom 1\noom_kill 2\n", limit=b"2147483648", group=b"0::/\n"):
 
 
 class RustBuildTests(unittest.TestCase):
+    def test_only_the_lean_stage_changes_cargo_optimization(self):
+        fixed = ["test", "--frozen", "--tests", "--no-run", "--message-format=json", "--package", "shop"]
+        config = ["--config", "profile.test.opt-level=0", "--config", 'profile.test.package."*".opt-level=0']
+        for flags, options in [([], []), (["lean"], config)]:
+            # No manifests in this command-only fixture. Host Python can predate tomllib.
+            with patch("sys.argv", ["-c", *flags]), patch.dict("sys.modules", tomllib=object()), \
+                    patch.dict(guest["build"].__globals__) as env:
+                calls = []
+                env["compile_tests"] = lambda args: calls.append(args) or ['{"reason":"build-finished","success":true}']
+                guest["build"]({"standalone": None, "package": "shop", "files": {}, "profile": "lean"})
+                self.assertEqual(calls, [["cargo", *options, *fixed]])
+
     def attempt(self, readings):
         # Exercise the fixed guest's request handler with no external commands.
         with patch("sys.stdin", io.StringIO('{"files":{"x.rs":""},"standalone":"x.rs"}')), \
