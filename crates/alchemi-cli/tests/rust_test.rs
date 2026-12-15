@@ -406,78 +406,102 @@ fn rust_large_build_requires_its_own_cargo_plan() {
         false,
         0,
     );
+    let lean = invoke(
+        root,
+        &head,
+        &["--package", "fixture", "--lean-build"],
+        false,
+        0,
+    );
     assert!(default.get("buildProfile").is_none());
     assert_eq!(large["buildProfile"], "large");
-    assert_eq!(large["inputs"], default["inputs"]);
-    assert_ne!(large["snapshotId"], default["snapshotId"]);
+    assert_eq!(lean["buildProfile"], "lean");
+    let profiles = [
+        (PACKAGE, &default),
+        (&["--package", "fixture", "--large-build"][..], &large),
+        (&["--package", "fixture", "--lean-build"][..], &lean),
+    ];
+    for (flags, plan) in profiles {
+        assert_eq!(plan["inputs"], default["inputs"]);
+        for (other_flags, other) in profiles {
+            if flags == other_flags {
+                continue;
+            }
+            assert_ne!(other["snapshotId"], plan["snapshotId"]);
+            let mut args = flags.to_vec();
+            args.extend(["--snapshot", other["snapshotId"].as_str().unwrap()]);
+            invoke(root, &head, &args, false, 2);
+        }
+    }
     invoke(
         root,
         &head,
-        &["--standalone", "src/lib.rs", "--large-build"],
+        &["--package", "fixture", "--large-build", "--lean-build"],
         false,
         2,
     );
-    for (flags, other) in [
-        (PACKAGE, &large),
-        (&["--package", "fixture", "--large-build"][..], &default),
-    ] {
-        let mut args = flags.to_vec();
-        args.extend(["--snapshot", other["snapshotId"].as_str().unwrap()]);
-        invoke(root, &head, &args, false, 2);
+    for flag in ["--large-build", "--lean-build"] {
+        invoke(root, &head, &["--standalone", "src/lib.rs", flag], false, 2);
+        let no_plan = clean(env!("CARGO_BIN_EXE_alchemi"))
+            .arg("rust-test")
+            .arg(root)
+            .args([
+                "--head",
+                &head,
+                "--package",
+                "fixture",
+                flag,
+                "--sandbox-image",
+                &format!("sha256:{}", "b".repeat(64)),
+                "--docker-socket",
+                "/missing/docker.sock",
+            ])
+            .output()
+            .unwrap();
+        assert_eq!(no_plan.status.code(), Some(2));
+        assert!(no_plan.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&no_plan.stderr).contains("--snapshot"));
     }
-    let no_plan = clean(env!("CARGO_BIN_EXE_alchemi"))
-        .arg("rust-test")
-        .arg(root)
-        .args([
-            "--head",
-            &head,
-            "--package",
-            "fixture",
-            "--large-build",
-            "--sandbox-image",
-            &format!("sha256:{}", "b".repeat(64)),
-            "--docker-socket",
-            "/missing/docker.sock",
-        ])
-        .output()
-        .unwrap();
-    assert_eq!(no_plan.status.code(), Some(2));
-    assert!(no_plan.stdout.is_empty());
-    assert!(String::from_utf8_lossy(&no_plan.stderr).contains("--snapshot"));
 }
 
 #[test]
 #[ignore = "runs the approved large Cargo profile in Docker"]
 fn rust_large_build_repeats_passes_and_failures() {
-    for (body, exit, reason) in [
-        (
-            "assert_eq!(std::env::var(\"CARGO_BUILD_JOBS\").unwrap(),\"3\");",
-            0,
-            "repeatedPass",
-        ),
-        ("panic!(\"PRIVATE_FAILURE\");", 1, "testFailure"),
+    for (flag, profile, jobs) in [
+        ("--large-build", "large", "3"),
+        ("--lean-build", "lean", "1"),
     ] {
-        let (dir, head) = fixture(&format!("#[test] fn private_case(){{{body}}}"));
-        let root = dir.path();
-        let image = std::env::var("ALCHEMI_RUST_IMAGE").unwrap();
-        let flags = ["--package", "fixture", "--large-build", "--min-tests", "2"];
-        let plan = clean(env!("CARGO_BIN_EXE_alchemi"))
-            .arg("rust-test")
-            .arg(root)
-            .args(["--head", &head, "--plan", "--sandbox-image", &image])
-            .args(flags)
-            .output()
-            .unwrap();
-        assert!(plan.status.success());
-        let plan: Value = serde_json::from_slice(&plan.stdout).unwrap();
-        let mut args = flags.to_vec();
-        args.extend(["--snapshot", plan["snapshotId"].as_str().unwrap()]);
-        let r = invoke(root, &head, &args, true, exit);
-        assert_eq!(r["snapshotId"], plan["snapshotId"]);
-        assert_eq!(r["buildProfile"], "large");
-        assert_eq!(r["reason"], reason);
-        assert_eq!(r["attempts"].as_array().unwrap().len(), 2);
-        assert_eq!(r["attempts"][0], r["attempts"][1]);
+        for (body, exit, reason) in [
+            (
+                "assert_eq!(std::env::var(\"CARGO_BUILD_JOBS\").unwrap(),\"COUNT\");",
+                0,
+                "repeatedPass",
+            ),
+            ("panic!(\"PRIVATE_FAILURE\");", 1, "testFailure"),
+        ] {
+            let body = body.replace("COUNT", jobs);
+            let (dir, head) = fixture(&format!("#[test] fn private_case(){{{body}}}"));
+            let root = dir.path();
+            let image = std::env::var("ALCHEMI_RUST_IMAGE").unwrap();
+            let flags = ["--package", "fixture", flag, "--min-tests", "2"];
+            let plan = clean(env!("CARGO_BIN_EXE_alchemi"))
+                .arg("rust-test")
+                .arg(root)
+                .args(["--head", &head, "--plan", "--sandbox-image", &image])
+                .args(flags)
+                .output()
+                .unwrap();
+            assert!(plan.status.success());
+            let plan: Value = serde_json::from_slice(&plan.stdout).unwrap();
+            let mut args = flags.to_vec();
+            args.extend(["--snapshot", plan["snapshotId"].as_str().unwrap()]);
+            let r = invoke(root, &head, &args, true, exit);
+            assert_eq!(r["snapshotId"], plan["snapshotId"]);
+            assert_eq!(r["buildProfile"], profile);
+            assert_eq!(r["reason"], reason);
+            assert_eq!(r["attempts"].as_array().unwrap().len(), 2);
+            assert_eq!(r["attempts"][0], r["attempts"][1]);
+        }
     }
 }
 

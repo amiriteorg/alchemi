@@ -40,6 +40,13 @@ impl Failure {
     }
 }
 
+#[derive(Clone, Copy)]
+pub enum RustBuild {
+    Standard,
+    Large,
+    Lean,
+}
+
 #[derive(Default, Debug, Clone, Copy, clap::ValueEnum)]
 pub enum Backend {
     #[default]
@@ -315,11 +322,11 @@ impl Runner {
         Ok(bytes)
     }
 
-    pub fn rust_tests(&self, data: &str, large_build: bool) -> Result<Vec<u8>> {
-        let stage = if large_build {
-            "rust-tests-large"
-        } else {
-            "rust-tests"
+    pub fn rust_tests(&self, data: &str, profile: RustBuild) -> Result<Vec<u8>> {
+        let stage = match profile {
+            RustBuild::Standard => "rust-tests",
+            RustBuild::Large => "rust-tests-large",
+            RustBuild::Lean => "rust-tests-lean",
         };
         let (status, bytes) = self.engine.execute(&tempdir()?, data, stage)?;
         ensure!(status.success(), "Rust guest unavailable");

@@ -2570,16 +2570,38 @@ tool verifies local edits or a repair. See [ADR 0115](docs/decisions/0115-rust-a
 If a cold build exhausts the standard guest, check the worker has enough
 free memory. Add `--large-build` to **both** Cargo commands above.
 Review the new plan and pass its `--snapshot` on execution. Alchemi
-rejects pins from the other profile. Only large plans and reports include
-`"buildProfile": "large"`.
+rejects pins from another profile.
 
-| Per attempt | Standard | Large |
-| --- | ---: | ---: |
-| Memory including temporary files | 2 GiB | 6 GiB |
-| Temporary build directory | 1 GiB | 3 GiB |
-| CPU quota | 2 | 4 |
-| Concurrent Cargo jobs | 2 | 3 |
-| Deadline including tests | 60 s | 240 s |
+If a large build still runs out of memory, try `--lean-build` in place
+of `--large-build`. Review the new plan before running it.
+
+```sh
+alchemi rust-test "$repo" --head "$head" --package shop --min-tests 8 \
+  --sandbox-image "$ALCHEMI_RUST_IMAGE" --lean-build --plan > lean-plan.json
+cat lean-plan.json
+```
+
+Check the package, minimum count, image, inputs and `"buildProfile": "lean"`.
+Use that same flag and the reviewed snapshot for execution.
+
+```sh
+alchemi rust-test "$repo" --head "$head" --package shop --min-tests 8 \
+  --sandbox-image "$ALCHEMI_RUST_IMAGE" --lean-build \
+  --snapshot "$(jq -er .snapshotId lean-plan.json)" --docker-socket "$ALCHEMI_DOCKER_SOCKET"
+```
+
+| Per attempt | Standard | Large | Lean |
+| --- | ---: | ---: | ---: |
+| Memory including temporary files | 2 GiB | 6 GiB | 6 GiB |
+| Temporary build directory | 1 GiB | 3 GiB | 3 GiB |
+| CPU quota | 2 | 4 | 4 |
+| Concurrent Cargo jobs | 2 | 3 | 1 |
+| Deadline including tests | 60 s | 240 s | 240 s |
+
+Lean requests 512 code generation units and disables optimization for
+the test profile and its wildcard dependency override. It can take longer,
+use more disk space or produce different results. Always verify your
+intended deployment configuration separately. See [ADR 0160](docs/decisions/0160-lean-cargo.md).
 
 Budget for two successive fresh guests. Keep concurrency within the
 worker's capacity. The larger limits apply to all code in the guest,
@@ -2607,7 +2629,9 @@ can leave the field absent.
 
 When both builds agree, the scheduled job summary and `alchemi_rust_results`
 include `buildOom` with `limitMiB` and a phase of `original` or `returnProbe`.
-The [agent inbox](#give-agents-rust-results) carries the same evidence.
+The [agent inbox](#give-agents-rust-results) and offline queue carry the
+same evidence. A `rust-memory` action in the offline queue identifies
+the affected phase and, for comparisons, the affected image.
 For a standard Cargo job, review a separate large plan if the worker has
 capacity. If the large job already hit its limit, measure peak usage in
 isolation and check which dependencies dominate the build. Keep the tests

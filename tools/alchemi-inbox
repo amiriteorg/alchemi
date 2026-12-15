@@ -1260,7 +1260,7 @@ def rust_outcome(report):
     if (set(report) - {"snapshotId", "minTests", "attempts", "reason", "returnProbe", "buildProfile"}
             or not re.fullmatch(r"[a-f0-9]{64}", report["snapshotId"])
             or not positive(minimum) or minimum > 10000
-            or ("buildProfile" in report and report["buildProfile"] != "large")):
+            or ("buildProfile" in report and report["buildProfile"] not in ("large", "lean"))):
         raise ValueError("Invalid Rust observations")
 
     def attempt(a):
@@ -1315,6 +1315,14 @@ def rust_outcome(report):
         counts["returnedEarly"] = early
     if reason != expected:
         raise ValueError("Inconsistent Rust result")
+    # Keep compiler observations scoped to one phase in one image. A single
+    # memory event, including one in each image, cannot establish repetition.
+    phase = "returnProbe" if reason == "returnProbeIncomplete" else "original"
+    first, second = report["returnProbe"]["attempts"] if phase == "returnProbe" else (a, b)
+    if first == second and "oomLimitMiB" in first:
+        counts["buildOom"] = dict(phase=phase, limitMiB=first["oomLimitMiB"])
+        if "buildProfile" in report:
+            counts["buildProfile"] = report["buildProfile"]
     behavior = {"repeatedPass": "passed", "testFailure": "failed"}.get(reason, "unverified")
     return dict(behavior=behavior, reason=reason, **counts)
 
@@ -1468,6 +1476,20 @@ def queue_action(row):
             return 2, "image-unavailable", "Ask the operator to check local Docker access and rerun --check-images."
         roles = ", ".join(issue["roles"])
         return 2, "image-unlisted", f"Ask the operator to restore the approved Docker images for {roles} and repeat the checks."
+    if rust.get("behavior") == "unverified":
+        sides = ("original", "alternative") if "comparison" in rust else (None,)
+        observations = []
+        for side in sides:
+            hit = (rust[side] if side else rust).get("buildOom")
+            if hit:
+                phase = "instrumented builds" if hit["phase"] == "returnProbe" else "builds"
+                where = f" in the {side} image" if side else ""
+                observations.append(f"Both {phase}{where} recorded an out-of-memory kill at {hit['limitMiB'] // 1024} GiB.")
+        if observations:
+            if any((rust[side] if side else rust).get("buildProfile") == "large" for side in sides):
+                observations.append("Ask the operator to review a separate --lean-build plan with one Cargo job and reduced optimization.")
+            return 2, "rust-memory", " ".join(observations + [
+                "Review peak build memory with the operator and repeat the approved suite in two fresh guests."])
     if "comparison" in rust and rust["behavior"] == "unverified":
         comparison = rust["comparison"]
         if comparison["status"] == "differentSuite":
@@ -1761,6 +1783,8 @@ def print_queue(a, rows, now):
                                 print(f"    {key} · lines {', '.join(map(str, c[key]))}")
                 for label, side in sides:
                     print(f"  {label} · {side['behavior']} · {side['reason']}")
+                    if hit := side.get("buildOom"):
+                        print(f"    Both builds recorded memory kills · {hit['phase']} · {hit['limitMiB']} MiB")
                     if "passed" in side:
                         print(f"    {side['passed']} harness passes · {side['failed']} failed · {side['ignored']} ignored"
                               f" · {len(side.get('returnedEarly', []))} observed early returns")

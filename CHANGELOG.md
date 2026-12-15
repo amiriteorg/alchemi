@@ -2,6 +2,11 @@
 
 ## 0.1.0 (unreleased)
 
+- Try `rust-test --lean-build` for a separately approved Cargo run with
+  one job and reduced optimization. Agents now see which image recorded
+  repeated memory kills in a comparison. The offline inbox reports the
+  affected build phase and limit.
+
 - Check whether pytest discovers a committed regression test with
   `test-strengthen --verify-pytest-discovery`. Verify that collection
   keeps every original case and the new case catches the mutation.

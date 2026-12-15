@@ -10,6 +10,9 @@ MIT OR Apache-2.0. Reviewers, work tracker, supported platform matrix and privac
 ## Repository map and invariants
 
 - `crates/alchemi-core` owns the report types, fingerprinting and configuration.
+- [ADR 0160](docs/decisions/0160-lean-cargo.md) covers the optional lean
+  Cargo profile. Run the 0117 and 0154 suites. Keep profiles independently
+  pinned and never combine memory observations across phases or images.
 - [ADR 0159](docs/decisions/0159-pytest-discovery.md) covers opt-in pytest
   discovery. Run the 0158 and 0048 suites and the CLI discovery unit tests.
   Preserve every original ID and limit test execution to the generated case.
