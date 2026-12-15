@@ -9,6 +9,7 @@ import {Client} from "@modelcontextprotocol/sdk/client/index.js";
 import {StdioClientTransport} from "@modelcontextprotocol/sdk/client/stdio.js";
 import {z} from "zod";
 import {autopilotConnection} from "./autopilot.js";
+import {prReport} from "./pr-review.js";
 import {evidencePins,evidenceSummary,optionCount} from "./evidence.js";
 import {pythonComparisons} from "./python-comparisons.js";
 import {feedbackTemplate,feedbackSummary,fullFeedback} from "./feedback.js";
@@ -22,7 +23,7 @@ import {rustSummary,scheduledRustPair} from "./rust.js";
 const usage=`Usage: alchemi-agent [--root DIR] [--format json|codex] [--output FILE]
                      [--test-evidence SHA256=/absolute/report.json]...
                      [--python-comparison SHA256=/absolute/comparison.json]...
-                     [--autopilot [--directory DIR] [--inventory | --working-inventory] [--pr NUMBER [--target SHA] | --feedback FILE]]
+                     [--autopilot [--directory DIR] [--inventory | --working-inventory] [--pr NUMBER [--target SHA] [--pr-review] | --feedback FILE]]
                      [--handoff DIR [--test-report FILE --test-report-sha256 SHA256]
                                     [--rust-report FILE --rust-report-sha256 SHA256]]
 
@@ -30,6 +31,7 @@ Run in the Git root or specify --root. Use absolute paths for external
 files and the handoff. Choose either the hourly Autopilot worker or a
 test handoff. --directory overrides the hourly worker's latest directory.
 Use --inventory for read-only access to all static findings at the reviewed commit.
+Use --pr-review with --pr to replay the PR diff, growth and affected tests from local commits.
 Use --working-inventory to also allow rechecks of current files, including untracked inputs.
 Supply up to 16 pins of each kind at one commit. Reports never grant test execution.
 For a branch use --autopilot --feedback-template FILE to create private
@@ -143,9 +145,9 @@ async function probeReports(read:Read,{tests,comparisons}:Reports,head?:string,i
 
 type Sources={
   reports:Reports,project?:Project,review?:StaticReview,feedback?:string,inventory?:"inventory"|"working-inventory",
-  templateRoot?:string,
+  templateRoot?:string,prReview?:boolean,
 };
-async function probe(options:Options,{reports,project,review,feedback,inventory,templateRoot}:Sources) {
+async function probe(options:Options,{reports,project,review,feedback,inventory,templateRoot,prReview}:Sources) {
   const client=new Client({name:"alchemi-setup",version:"1"});
   const transport=new StdioClientTransport({...options,stderr:"ignore"});
   try {
@@ -167,6 +169,15 @@ async function probe(options:Options,{reports,project,review,feedback,inventory,
       const next=identity.extend({reviewedFindings:count,feedback:feedbackSummary.optional()})
         .parse(await read("alchemi_next",{focus:"reviewed"}));
       let labels;
+      if (prReview) {
+        message="Cannot reproduce the PR. Check the target and head commits, local history and current hourly report.";
+        const page=prReport.parse(await read("alchemi_pr_review"));
+        requireValid(b.pull && isDeepStrictEqual(page.pull,b.pull) && page.repository===b.repository &&
+          page.generatedAt===b.generatedAt && page.reviewedCommit===b.head && page.baseCommit===b.base &&
+          page.totals.findings===b.newFindings && page.newBlockers===b.pull.newBlockers &&
+          page.verdict===b.comparison && page.section==="findings" && page.offset===0 &&
+          page.findings.length===Math.min(page.totals.findings,20));
+      }
       if (inventory) {
         const page=inventoryReport.parse(await read("alchemi_inventory"));
         requireValid(!page.comparison && page.repository===b.repository && page.reviewedCommit===b.head && page.generatedAt===b.generatedAt &&
@@ -254,7 +265,7 @@ async function setup() {
   const {tokens,values:v}=parseArgs({tokens:true,options:{
     "test-evidence":{...s,multiple:true},"python-comparison":{...s,multiple:true},
     autopilot:{type:"boolean"},inventory:{type:"boolean"},"working-inventory":{type:"boolean"},directory:s,pr:s,target:s,feedback:s,"feedback-template":s,
-    root:s,format:s,output:s,handoff:s,"test-report":s,"test-report-sha256":s,help:{type:"boolean"},
+    root:s,format:s,output:s,handoff:s,"test-report":s,"test-report-sha256":s,help:{type:"boolean"},"pr-review":{type:"boolean"},
     "rust-report":s,"rust-report-sha256":s,
   }});
   requireValid(tokens.length===optionCount(v));
@@ -267,6 +278,7 @@ async function setup() {
   const pins=[...reports.tests,...reports.comparisons];
   requireValid(template===undefined || !pins.length);
   const inventory=v["working-inventory"]?"working-inventory":v.inventory?"inventory":undefined;
+  if (v["pr-review"]) requireValid(v.autopilot && v.pr!==undefined);
   if (inventory) requireValid(v.autopilot && !(v["working-inventory"] && (v.inventory || template!==undefined)));
   if (v.feedback!==undefined || template!==undefined) {
     requireValid(v.autopilot && v.pr===undefined && (template===undefined ||
@@ -299,6 +311,7 @@ async function setup() {
     args.push("--inbox-repo",review.repository,"--inbox",review.file,"--inbox-scope",review.scope);
     if (v.feedback) args.push("--feedback",v.feedback);
     if (inventory) args.push("--"+inventory);
+    if (v["pr-review"]) args.push("--pr-review");
   }
   if (v.handoff) {
     message="Check Python 3, the private handoff, its age, the local origin and HEAD. Refresh unavailable receipts.";
@@ -313,7 +326,7 @@ async function setup() {
   }
   requireValid([options.command,...args].every(a=>!/[\p{Cc}]/u.test(a)));
   message="The read-only MCP check failed. Verify the trusted build, local commits, report pins and any separate approval digest.";
-  const labels=await probe(options,{reports,project,review,feedback:v.feedback,inventory,
+  const labels=await probe(options,{reports,project,review,feedback:v.feedback,inventory,prReview:v["pr-review"],
     templateRoot:template && inventory ? root : undefined});
   if (review) {
     message="The project or hourly report changed during setup. Retry with a consistent review.";
@@ -342,6 +355,7 @@ async function setup() {
     console.error("New Rust approval required. Rust results are disabled. Repeat setup with the approved report after the worker reruns.");
   if (tests.length) console.error("Read alchemi_test_evidence and check headCommit before using the results.");
   if (comparisons.length) console.error("Read alchemi_python_comparisons and check headCommit before using the results.");
+  if (v["pr-review"]) console.error("Use alchemi_pr_review for new findings, growth and affected tests at the reviewed commits.");
   console.error(project || review?"MCP connected. Start with alchemi_next and read alchemi_inbox for the reviewed commit.":
     "MCP connected. Start with alchemi_check_diff to inspect local changes.");
 }

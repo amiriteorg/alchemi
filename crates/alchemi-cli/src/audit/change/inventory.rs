@@ -14,6 +14,9 @@ pub struct Args {
     /// Also inventory the current files under the commit's rules. Exit for the working inventory.
     #[arg(long)]
     working: bool,
+    /// Also compare the head against its unique merge base with this full target commit ID.
+    #[arg(long, conflicts_with = "working")]
+    target: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -45,8 +48,7 @@ fn snapshot(report: &Report) -> Result<serde_json::Value> {
     }))
 }
 
-pub fn run(args: Args) -> Result<ExitCode> {
-    let head = args.head;
+fn check_id(head: &str) -> Result<()> {
     ensure!(
         matches!(head.len(), 40 | 64)
             && head
@@ -54,6 +56,15 @@ pub fn run(args: Args) -> Result<ExitCode> {
                 .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()),
         "expected a full commit ID"
     );
+    Ok(())
+}
+
+pub fn run(args: Args) -> Result<ExitCode> {
+    let head = args.head;
+    check_id(&head)?;
+    if let Some(target) = &args.target {
+        check_id(target)?;
+    }
     let root = args.path.canonicalize()?;
     let (report, code, before) = super::evaluate(
         super::Args {
@@ -76,7 +87,41 @@ pub fn run(args: Args) -> Result<ExitCode> {
     let mut output = snapshot(&report)?;
     output["version"] = 1.into();
     output["headCommit"] = head.clone().into();
-    let code = if args.working {
+    let code = if let Some(target) = args.target {
+        // Inventory uses head policy. The diff independently uses merge-base
+        // policy for both sides, exactly as the hourly PR worker does.
+        drop(before);
+        drop(report);
+        let mut growth = super::ci::Growth::default();
+        let (delta, status, inputs) = super::evaluate(
+            super::Args {
+                path: root.clone(),
+                base: target.clone(),
+                head: Some(head.clone()),
+                merge_base: true,
+                runtime: Default::default(),
+                format: Format::Json,
+            },
+            false,
+            None,
+            None,
+            Some(&mut growth),
+        )?;
+        ensure!(
+            status < 2
+                && delta.target_commit.as_ref() == Some(&target)
+                && delta.head_commit.as_ref() == Some(&head)
+                && delta.base_commit != head,
+            "incomplete comparison or head already in target"
+        );
+        let mut comparison = snapshot(&delta)?;
+        comparison["growth"] = growth.observations(&root, &delta, &inputs)?;
+        comparison["impact"] = serde_json::to_value(delta.impact)?;
+        comparison["targetCommit"] = target.into();
+        comparison["baseCommit"] = delta.base_commit.into();
+        output["comparison"] = comparison;
+        status
+    } else if args.working {
         let mut rules = base::policy(&root, &head)?;
         let selection = super::review_selection(None, &rules);
         let after = base::working_tree(&root, &before, selection)?;

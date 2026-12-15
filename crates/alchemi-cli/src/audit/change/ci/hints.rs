@@ -26,14 +26,14 @@ struct Inspection<'a> {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct Leads<'a> {
+pub(super) struct Leads<'a> {
     file: &'a str,
     embedded: EmbeddedPython<'a>,
     inspection_count: usize,
     inspections: Vec<Inspection<'a>>,
 }
 
-fn collect<'a>(input: &'a Files, paths: &'a [String]) -> Result<Vec<Leads<'a>>> {
+pub(super) fn collect<'a>(input: &'a Files, paths: &'a [String]) -> Result<Vec<Leads<'a>>> {
     ensure!(paths.len() <= 10_000, "too many test targets");
     if paths.is_empty() {
         return Ok(vec![]);
