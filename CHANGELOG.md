@@ -2,6 +2,11 @@
 
 ## 0.1.0 (unreleased)
 
+- Compare a passing Python integration with a single earlier fixture
+  or shell helper. `run-tests --prior-input` and private Autopilot
+  comparisons keep the current test suite fixed. Project agents can
+  see which test lines failed and which revision supplied the input.
+
 - Private Autopilot batches can isolate a Python integration dependency
   by changing one setting per trial. Project agents see repeated counts
   and affected lines without receiving the worker plan or fixture names.

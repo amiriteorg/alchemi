@@ -189,7 +189,9 @@ export function prioritize(r:Inbox, selection:Selection|undefined, focus:z.infer
   const inputs=!stale && r.selectionDrift;
   if (inputs) add(Rank.Refresh,{source:"selected",priority:"investigate",reason:"selection-inputs",
     suggestion:`${inputs.changed} of ${inputs.total} approved Python inputs differ. Review the changed files privately before replacing pins.`,
-    verify:"Check alchemi_test_inputs. For a single changed fixture or shell helper, ask the operator to compare both versions with test-input-impact before approving a replacement."});
+    verify:integration?.isolation?.trials.some(t=>t.sourceCommit)
+      ? "Check alchemi_test_inputs. Have the operator confirm which input was compared and review its diff before approving a replacement."
+      : "Check alchemi_test_inputs. For a single changed fixture or shell helper, ask the operator to compare both versions with test-input-impact before approving a replacement."});
   // Leave tests-unavailable visible even when the workspace action already covers the rerun.
   if (warnings.some(w=>w!=="working-changes" && w!=="workspace-inputs-changed" &&
       !(inputs && w==="selected-unavailable") && !(drift && w==="tests-unavailable"))) add(Rank.Refresh,{
@@ -268,7 +270,9 @@ export function prioritize(r:Inbox, selection:Selection|undefined, focus:z.infer
       if (comparison && effects) add(Rank.Evidence,{
         source:"integration",priority:"investigate",reason:"integration-sensitivity",file:comparison.test,side:"head",
         suggestion:"The integration passed. With one setting changed per trial, the same tests ran twice. "+effects,
-        verify:"Check the affected lines in integration.isolation and reproduce each setting separately. Do not add counts or change assertions to clear a setup failure.",
+        verify:comparison.trials.some(t=>t.sourceCommit)
+          ? "Review the affected test lines in alchemi_inbox. Confirm the intended behavior with the operator before changing any pins. The comparison covers only these tests."
+          : "Check the affected lines in integration.isolation and reproduce each setting separately. Do not add counts or change assertions to clear a setup failure.",
       });
       evidenceActions(integration,selection,add,"integration",integration.collectionChanges);
     }

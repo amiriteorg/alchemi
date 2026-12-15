@@ -692,6 +692,42 @@ The original suite and integration verdicts remain independent. Missing
 or changed collections leave comparisons unverified and the batch exits
 2. Check [comparison limits and privacy](docs/decisions/0146-integration-isolation.md).
 
+##### Does the current test depend on a changed input?
+
+When a scheduled input pin changes, keep the original approval. First
+verify the current revision with a separate [integration plan](#schedule-integration-tests-for-one-commit).
+Then give a trusted worker the exact earlier version of **one** fixture
+or shell helper from the same project. Review both versions, especially
+shell code. In the batch plan, use the full source commit and SHA-256
+of the file bytes at that commit.
+
+```json
+{
+  "isolation": {
+    "test": "tests/test_install.py",
+    "priorInput": {
+      "commit": "<40 lowercase hex digits>",
+      "path": "tools/install.sh",
+      "sha256": "<64 lowercase hex digits>"
+    }
+  }
+}
+```
+
+Include `--py-prior-input` alongside `--py-isolation --py-integrations`
+and any other required permissions. Pin the updated batch digest.
+The worker checks the current test twice again before it runs with the
+prior file. Each attempt uses a fresh guest. Python sources, tests,
+other files, image and permissions stay fixed at the current revision.
+
+Read `integration.isolation.trials` in `alchemi_inbox`. A `priorShell`
+or `priorFixture` trial identifies the source commit, failures, skips
+and test lines. For example, six failures with a prior helper and six
+passes with its replacement show that those tests distinguish the two
+versions in this environment. Check whether the assertions cover the
+intended behavior. Confirm the exact file privately before updating
+any approval. The source commit alone cannot identify the changed pin.
+
 ##### Diagnose Python failures from an agent handoff
 
 For the location of each repeated failure, start with an approved
@@ -2644,6 +2680,31 @@ and invalid inputs. A rejected approval or invalid pin produces no report.
 The command neither updates approvals nor provides a repair verdict.
 Changing an image tool requires an independent image review. See
 [the comparison rules](docs/decisions/0137-input-impact.md).
+
+### Compare a prior file with a passing current test
+
+Use this when the old environment cannot run today's tests. With both
+Git commits available locally, start from the reviewed **current** input
+manifest. Set `SNAPSHOT_ID` from `test-plan` at `HEAD_SHA`. Supply the
+prior commit and the SHA-256 of exactly one file at the same path.
+
+```sh
+alchemi run-tests /path/to/shop --head "$HEAD_SHA" \
+  --snapshot-id "$SNAPSHOT_ID" --framework unittest \
+  --test tests/test_install.py --input-manifest --diagnose --failure-lines \
+  --input-from "$PRIOR_COMMIT" --prior-input "tools/install.sh=$PRIOR_SHA256" \
+  --sandbox-image "$ALCHEMI_PYTHON_IMAGE" --docker-socket "$ALCHEMI_DOCKER_SOCKET" \
+  < /private/current-manifest.json
+```
+
+This Docker-only mode requires one test file and full commit IDs. It
+rejects unchanged bytes, new paths, package files and image tools as
+replacements. The current test must pass twice. Exit 0 means the same
+collection passed twice with the prior input, 1 means repeated failures,
+and 2 covers skips or an unavailable comparison. A changed collection,
+unstable result or rejected request produces no report. A repeated skip
+can produce a report with exit 2. The `inputControl` record cannot
+authorize reruns or verify a repair. See [the comparison contract](docs/decisions/0147-prior-input.md).
 
 ### Would these tests catch a wrong answer?
 

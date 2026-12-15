@@ -30,7 +30,7 @@ function configuration(args) {
   const {tokens,values:v}=parseArgs({args,tokens:true,options:{plan:s,sha256:s,directory:s,
     "docker-socket":s,"file-review":{type:"boolean"},"embedded-python":{type:"boolean"},
     handoffs:{type:"boolean"},"py-suites":{type:"boolean"},"compare-cases":{type:"boolean"},
-    "py-integrations":{type:"boolean"},"py-isolation":{type:"boolean"},"generated-helpers":{type:"boolean"},
+    "py-integrations":{type:"boolean"},"py-isolation":{type:"boolean"},"py-prior-input":{type:"boolean"},"generated-helpers":{type:"boolean"},
     "package-files":{type:"boolean"},"py-challenges":{type:"boolean"},"py-regressions":{type:"boolean"}}});
   const embedded=v["embedded-python"];
   const files=v["file-review"] || v.handoffs;
@@ -42,7 +42,7 @@ function configuration(args) {
   const isolation=!!v["py-isolation"];
   const integrations=!!v["py-integrations"],helpers=!!v["generated-helpers"],packages=!!v["package-files"];
   const count=4+[embedded,v["file-review"],v.handoffs,suites,compareCases,challenges,regressions,
-    isolation,integrations,helpers,packages].filter(Boolean).length;
+    isolation,v["py-prior-input"],integrations,helpers,packages].filter(Boolean).length;
   requirePlan(tokens.length===count && Object.keys(v).length===count && isAbsolute(v.plan) &&
     isAbsolute(v.directory) && isAbsolute(v["docker-socket"]) && digest(v.sha256));
   const file=privateFile(v.plan);
@@ -69,9 +69,13 @@ function configuration(args) {
       const probe=p.isolation,job=p.integration;
       const path=x=>typeof x==="string" && x.length<=4096 && !/[\\:\x00-\x1f]/.test(x) &&
         x.split("/").every(part=>part && !part.startsWith("."));
+      const prior=probe?.priorInput;
+      if (prior!==undefined) requirePlan(v["py-prior-input"] && fields(prior,["commit","path","sha256"]) &&
+        typeof prior.commit==="string" && /^(?!0{40}$)[a-f0-9]{40}$/.test(prior.commit) &&
+        path(prior.path) && Buffer.byteLength(prior.path)<=512 && digest(prior.sha256));
       requirePlan(isolation && job && probe && Object.keys(probe).every(k=>
-        ["test","image","withoutHelpers","withoutPackages","omitFixtures"].includes(k)) &&
-        (probe.image || probe.withoutHelpers || probe.withoutPackages || probe.omitFixtures) &&
+        ["test","image","withoutHelpers","withoutPackages","omitFixtures","priorInput"].includes(k)) &&
+        (probe.image || probe.withoutHelpers || probe.withoutPackages || probe.omitFixtures || prior) &&
         (probe.test===undefined || path(probe.test) && probe.test.endsWith(".py")) &&
         (probe.image===undefined || typeof probe.image==="string" && /^sha256:[a-f0-9]{64}$/.test(probe.image) &&
           probe.image!==job.image) &&
@@ -116,6 +120,7 @@ function configuration(args) {
     seen.add(p.id);
   }
   requirePlan(isolation===plan.projects.some(p=>p.isolation));
+  requirePlan(!!v["py-prior-input"]===plan.projects.some(p=>p.isolation?.priorInput));
   requirePlan(integrations===plan.projects.some(p=>p.integration) &&
     helpers===plan.projects.some(p=>p.integration?.generatedHelpers) &&
     packages===plan.projects.some(p=>p.integration?.packageFiles));

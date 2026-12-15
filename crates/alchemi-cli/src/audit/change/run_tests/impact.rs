@@ -40,7 +40,7 @@ pub struct Args {
     docker_socket: PathBuf,
 }
 
-fn replace(manifest: &mut Manifest, input: &str) -> Result<&'static str> {
+pub(super) fn replace(manifest: &mut Manifest, input: &str) -> Result<&'static str> {
     let (path, hash) = input.rsplit_once('=').context("expected PATH=SHA256")?;
     let (role, prior) = if let Some(value) = manifest.fixtures.get_mut(path) {
         ("fixture", value)

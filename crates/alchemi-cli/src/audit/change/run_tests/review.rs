@@ -143,6 +143,8 @@ pub(super) fn selection(
             input_manifest: manifest.is_some(),
             generated_helpers: false,
             probe_fixture: vec![],
+            prior_input: None,
+            input_from: None,
             diagnose: true,
             diagnose_inputs: flag("diagnoseInputs")?,
             failure_lines: flag("failureLines")?,

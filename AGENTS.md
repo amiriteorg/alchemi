@@ -10,6 +10,10 @@ MIT OR Apache-2.0. Reviewers, work tracker, supported platform matrix and privac
 ## Repository map and invariants
 
 - `crates/alchemi-core` owns the report types, fingerprinting and configuration.
+- [ADR 0147](docs/decisions/0147-prior-input.md) covers comparing one
+  prior input against a passing integration. Run the 0146 suites and
+  `make check-python`. Keep both versions operator-pinned. Never use
+  a comparison as a test approval or stage other old files.
 - [ADR 0146](docs/decisions/0146-integration-isolation.md) covers
   one-setting comparisons. Run the 0143 and 0144 suites. Keep the
   integration approval with the operator and require the same collection

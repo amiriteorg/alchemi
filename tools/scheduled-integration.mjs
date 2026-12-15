@@ -12,7 +12,16 @@ export function approveIntegration(bytes,pin,repository,id,image,helpers,package
   return raw;
 }
 
-export function runIntegration({binary,cwd,env},p,socket) {
+export function runIntegration(context,p,socket) {
+  return invokeIntegration(context,p,socket);
+}
+
+export function runPriorInput(context,p,socket,prior) {
+  if (!prior || p.tests.length!==1) throw Error("Expected one prior input comparison");
+  return invokeIntegration(context,p,socket,prior)[0];
+}
+
+function invokeIntegration({binary,cwd,env},p,socket,prior) {
   const invoke=(args,input,timeout)=>{
     const result=spawnSync(binary,args,{cwd,env,input,timeout,killSignal:"SIGKILL",
       maxBuffer:1024*1024,stdio:["pipe","pipe","ignore"]});
@@ -29,7 +38,8 @@ export function runIntegration({binary,cwd,env},p,socket) {
     "--test="+test,"--min-tests",String(collected),"--diagnose","--diagnose-inputs","--failure-lines",
     "--input-manifest","--sandbox-image",p.image,"--docker-socket",socket,
     ...(p.pythonRoot?["--python-root="+p.pythonRoot]:[]),...(p.generatedHelpers?["--generated-helpers"]:[]),
-  ],input,180000));
+    ...(prior?["--input-from",prior.commit,"--prior-input="+prior.path+"="+prior.sha256]:[]),
+  ],input,prior?360000:180000));
 }
 
 export {validateIntegration};

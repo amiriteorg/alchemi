@@ -2750,7 +2750,15 @@ test("one-setting probes require explicit integration scope and operator opt-in 
     p.isolation=bad;
     await assert.rejects(batch(args(),never),/plan/i);
   }
+  const priorInput={path:"data.txt",commit:"1".repeat(40),sha256:"a".repeat(64)};
+  p.isolation={priorInput};
+  await assert.rejects(batch(args(),never),/plan/i);
+  for (const change of [{path:"../data.txt"},{commit:"HEAD"},{commit:"0".repeat(40)},{sha256:"wrong"},{extra:true}]) {
+    p.isolation={priorInput:{...priorInput,...change}};
+    await assert.rejects(batch([...args(),"--py-prior-input"],never),/plan/i);
+  }
   p.isolation={omitFixtures:["data.txt"]};
+  await assert.rejects(batch([...args(),"--py-prior-input"],never),/plan/i);
   await assert.rejects(batch([...f.flags(),"--py-integrations"],never),/plan/i);
   await assert.rejects(batch([...args(),flag],never),/plan/i);
   delete p.isolation;
@@ -2772,6 +2780,8 @@ class Test(unittest.TestCase):
     if Path("PRIVATE_DISCOVERY.txt").exists():
         def test_conditional(self): self.assertTrue(True)
 `);
+    f.change(1,"PRIVATE_.txt","PRIVATE_PRIOR");
+    const priorCommit=f.commits.get(1);
     f.change(1,"PRIVATE_.txt","PRIVATE_TEXT");
     f.change(1,"PRIVATE_DISCOVERY.txt","PRIVATE_TEXT");
     const head=f.commits.get(1),hash=b=>createHash("sha256").update(b).digest("hex");
@@ -2788,8 +2798,10 @@ class Test(unittest.TestCase):
       generatedHelpers:true,manifest,tests:[{test,collected,suiteId}]})+"\n";
     writeFileSync(plan,bytes,{mode:0o600});
     p.integration={plan,image,sha256:hash(bytes),generatedHelpers:true,packageFiles:false};
-    p.isolation={withoutHelpers:true,omitFixtures:["PRIVATE_.txt"]};
-    const run=()=>f.run(undefined,undefined,[...f.flags(),"--py-integrations","--generated-helpers","--handoffs","--py-isolation"]);
+    const priorInput={path:"PRIVATE_.txt",commit:priorCommit,sha256:hash("PRIVATE_PRIOR")};
+    p.isolation={withoutHelpers:true,omitFixtures:["PRIVATE_.txt"],priorInput};
+    const run=()=>f.run(undefined,undefined,[...f.flags(),"--py-integrations","--generated-helpers","--handoffs","--py-isolation",
+      ...(p.isolation.priorInput?["--py-prior-input"]:[])]);
     const summary=await run();
     assert.equal(summary.exitCode,0,JSON.stringify(summary));
     const queue=()=>JSON.parse(f.inbox("--file-review","--py-suites").stdout).repositories[0];
@@ -2798,17 +2810,21 @@ class Test(unittest.TestCase):
     assert.equal(row.integration.passed,3);
     assert.equal(row.integration.isolation.status,"observed");
     assert.deepEqual(row.integration.isolation.trials.map(t=>[t.factor,t.failed,t.skipped,t.lines[0].line]),
-      [["generatedHelpers",1,0,4],["fixture1",1,0,5]]);
+      [["generatedHelpers",1,0,4],["fixture1",1,0,5],["priorFixture",1,0,5]]);
+    assert.equal(row.integration.isolation.trials[2].sourceCommit,priorCommit);
+    assert(row.action.suggestion.includes(priorCommit.slice(0,12)));
     assert.equal(row.action.reason,"integration-sensitivity");
     assert.deepEqual(row,JSON.parse(read().stdout).repositories[0]);
     const file=join(f.latest,"isolation/store.json"),raw=readFileSync(file,"utf8");
     assert.doesNotMatch(JSON.stringify([row,summary,raw]),/PRIVATE_|"manifest"|missingInputs/);
+    assert(!JSON.stringify([row,summary,raw]).includes(priorInput.sha256));
     const setup=()=>spawnSync(resolve("tools/alchemi-agent"),["--root",dir,"--handoff",join(f.latest,"handoffs/1")],{encoding:"utf8"});
     const verified=setup();
     assert.equal(verified.status,0,verified.stderr);
     for(const edit of [r=>r.referenceId=hash("wrong"),r=>r.integrationSha256=hash("wrong"),
       r=>r.trials.reverse(),r=>r.trials[0].result.second.failed++,r=>r.trials[0].result.status="passed",
       r=>r.trials[0].result.diagnostics.next=["PRIVATE_"],r=>r.trials[0].result.first.skipped=true,
+      r=>r.trials[2].sourceCommit=head,r=>delete r.trials[2].sourceCommit,r=>r.trials[0].sourceCommit=priorCommit,
       r=>r.trials[0].result.reportSha256=r.trials[1].result.reportSha256]) {
       const bad=JSON.parse(raw);
       edit(bad);
@@ -2821,11 +2837,12 @@ class Test(unittest.TestCase):
       assert(!rejected.integration.isolation);
       assert(rejected.warnings.includes("isolation-unavailable"));
     }
-    p.isolation={test,withoutHelpers:true,omitFixtures:["PRIVATE_DISCOVERY.txt"]};
+    p.isolation={test,withoutHelpers:true,omitFixtures:["PRIVATE_DISCOVERY.txt"],
+      priorInput:{...priorInput,sha256:hash("wrong")}};
     assert.equal((await run()).exitCode,2);
     const partial=queue();
     assert.equal(partial.integration.passed,3);
-    assert.deepEqual(partial.integration.isolation.unavailable,["fixture1"]);
+    assert.deepEqual(partial.integration.isolation.unavailable,["fixture1","priorFixture"]);
     assert.equal(partial.integration.isolation.trials.length,1);
     assert.equal(partial.integration.isolation.trials[0].failed,1);
     assert(partial.warnings.includes("isolation-unverified"));
