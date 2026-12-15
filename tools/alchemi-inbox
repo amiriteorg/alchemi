@@ -933,7 +933,7 @@ def challenge_trial(t, cases):
     return {**t, "suggestion": CHALLENGE_GUIDANCE[t["kind"]]} if status == "gap" else t
 
 
-def regression_result(directory, name, pin, report, trials):
+def regression_result(directory, name, pin, report, trials, tests):
     gap = next((t for t in trials if t["status"] == "gap"), None)
     if not gap or set(pin) != {"status", "receiptSha256", "diffId"} or pin["status"] != "proven":
         raise ValueError("Invalid regression scope")
@@ -954,7 +954,9 @@ def regression_result(directory, name, pin, report, trials):
             or proof["behavior"] != "unverified" or proof["controls"] != controls or proof["mutationId"] != gap["id"]
             or proof["witness"] != gap["witnesses"][0] or not all(map(positive, proof["witness"].values()))
             or not positive(proof["assertionLine"]) or proof["assertionLine"] > 65536
-            or not re.fullmatch(r"test_alchemi_[a-f0-9]{16}\.py", proof["testFile"])
+            or not re.fullmatch(r"(?:[A-Za-z0-9_][A-Za-z0-9_-]{0,31}/){0,8}test_alchemi_[a-f0-9]{16}\.py", proof["testFile"])
+            or ("/" in proof["testFile"] and proof["testFile"].rpartition("/")[0] not in
+                {t["test"].rpartition("/")[0] for t in tests})
             or proof["diffId"] != pin["diffId"] or not all(re.fullmatch(r"[a-f0-9]{64}", proof[k])
                                                          for k in ("diffId", "suiteId"))):
         raise ValueError("Invalid regression proof")
@@ -1008,7 +1010,7 @@ def challenge_result(options, entry, row, contract, run, selected):
             row["warnings"].append("regression-unverified")
         else:
             try:
-                result["regression"] = regression_result(options.directory, name, pin["regression"], report, trials)
+                result["regression"] = regression_result(options.directory, name, pin["regression"], report, trials, run["tests"])
             except READ_ERRORS:
                 row["warnings"].append("regression-unavailable")
     return result
@@ -1483,10 +1485,12 @@ def queue_action(row):
         return 2, "rust-approval", "Review a new Rust plan for this exact commit before scheduling tests."
     if "rust-unavailable" in row["warnings"] or "rust-unverified" in row["warnings"]:
         return 2, "check-rust", "Check the approved Rust inputs, build and test discovery. Repeat both isolated attempts."
-    if row.get("challenge", {}).get("regression"):
+    if proposal := row.get("challenge", {}).get("regression"):
+        directory = proposal["testFile"].rpartition("/")[0]
+        flag = " --test-directory " + directory if directory else ""
         return 2, "test-gap", (
             "Review the private regression test with the operator. For a commit adding only this test, ask the operator to "
-            "rerun test-strengthen --adopted-head COMMIT --diff-id ID with the original pins and mutation. Check test discovery separately.")
+            f"rerun test-strengthen --adopted-head COMMIT --diff-id ID{flag} with the original pins and mutation. Check test discovery separately.")
     if row.get("challenge", {}).get("gaps"):
         return 2, "test-gap", "Add assertions for the missed examples and repeat the same mutations with a fresh test report."
     comparison = row.get("integration", {}).get("isolation", {})

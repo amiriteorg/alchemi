@@ -1137,6 +1137,12 @@ node tools/autopilot-batch.mjs --plan /private/projects.json \
   --py-challenges --py-regressions
 ```
 
+If your test runner only searches a directory such as `tests/`, replace
+`"regression": true` with `"regression": {"directory": "tests"}`. Use a
+directory that directly contains an approved test. Recompute the plan
+digest. This option shares the directory name with project agents. The
+default remains the repository root.
+
 If the selected tests miss the shipping boundary, Alchemi tries to
 [prove an extra assertion](#prove-a-regression-test-for-a-missed-example)
 for the first missed mutation. A proven test leaves the gap open until
@@ -3131,6 +3137,14 @@ alchemi test-strengthen /path/to/shop --head "$HEAD_SHA" \
   --at price.py:2 --limit 1 --mutation-id "$MUTATION_ID"
 ```
 
+**Choose where the test belongs.** For example, if pytest uses
+`testpaths = ["tests"]` and your approval includes `tests/test_price.py`,
+append `--test-directory tests`. The directory must directly contain a
+selected file. Use up to eight slash-separated components, each with
+1–32 ASCII letters, digits, underscores or hyphens and no leading hyphen.
+Omit the flag for a root-level test. The destination affects the diff ID.
+Regenerate the proof instead of moving a patch.
+
 Alchemi reproduces that one gap, picks the first missed example in contract
 order and stages a standalone Python test in memory. It checks the original
 tests and contract again with the file present. Each of these four controls
@@ -3174,6 +3188,10 @@ alchemi test-strengthen /path/to/shop --head "$HEAD_SHA" \
   --at price.py:2 --limit 1 --mutation-id "$MUTATION_ID" \
   --adopted-head "$TEST_COMMIT" --diff-id "$DIFF_ID"
 ```
+
+For a proposal under a directory, repeat the same `--test-directory`
+argument here. Alchemi compares every sibling along the path, including
+files outside the Python snapshot. See [test destinations](docs/decisions/0158-regression-directories.md).
 
 Exit 0 means the original tests still passed, the new test passed
 on the unchanged implementation and it caught this mutation at the

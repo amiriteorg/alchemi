@@ -557,8 +557,12 @@ fn bundle_requires_explicit_private_output() {
 
 #[test]
 fn adoption_requires_the_reviewed_diff_and_an_isolated_child_commit() {
-    let (repo, base) = fixture("    pass");
+    let (repo, _) = fixture("    pass");
     let root = repo.path();
+    fs::create_dir_all(root.join("tests/unit")).unwrap();
+    fs::write(root.join("tests/unit/test_existing.py"), "pass\n").unwrap();
+    git(root, &["add", "tests"]);
+    let base = commit(root);
     let file = "test_alchemi_0123456789abcdef.py";
     let diff = format!(
         "diff --git a/{file} b/{file}\nnew file mode 100644\n--- /dev/null\n+++ b/{file}\n@@ -0,0 +1,1 @@\n+pass\n"
@@ -625,7 +629,71 @@ fn adoption_requires_the_reviewed_diff_and_an_isolated_child_commit() {
             ],
         )
     };
+    for dir in [
+        "",
+        "/tests",
+        "tests//unit",
+        "../tests",
+        ".git",
+        "tests/.",
+        "test folder",
+        "tests/--option",
+        "a/b/c/d/e/f/g/h/i",
+    ] {
+        check(&["--test-directory", dir], "safe relative test directory");
+    }
+    let nested = format!("tests/unit/{file}");
+    let nested_id = alchemi_core::fingerprint([diff.replace(file, &nested).as_str()]);
+    let nested_check = |head: &str, digest: &str, reason: &str| {
+        check(
+            &[
+                "--test-directory",
+                "tests/unit",
+                "--adopted-head",
+                head,
+                "--diff-id",
+                digest,
+            ],
+            reason,
+        );
+    };
+    let child = candidate(&nested, "pass\n", false, false);
+    nested_check(&child, &id, "reviewed diff");
+    nested_check(
+        &candidate(&nested, "pass\n", true, false),
+        &nested_id,
+        "one new test",
+    );
+    nested_check(
+        &candidate(&nested, "pass\n", false, true),
+        &nested_id,
+        "one new test",
+    );
+    // All three trees must be compared even for non-Python sibling changes.
+    for extra in ["settings.txt", "tests/info.txt", "tests/unit/info.txt"] {
+        git(root, &["read-tree", &child]);
+        fs::write(root.join(extra), "unreviewed").unwrap();
+        git(root, &["add", "--", extra]);
+        let tree = git(root, &["write-tree"]);
+        let edited = git(
+            root,
+            &[
+                "-c",
+                "user.name=Tests",
+                "-c",
+                "user.email=test@example.invalid",
+                "commit-tree",
+                &tree,
+                "-p",
+                &base,
+                "-m",
+                "extra",
+            ],
+        );
+        nested_check(&edited, &nested_id, "one new test");
+    }
     let correct = candidate(file, "pass\n", false, false);
+    nested_check(&correct, &id, "one new test");
     let verify = |head: &str, diff: &str, reason: &str| {
         check(&["--adopted-head", head, "--diff-id", diff], reason)
     };

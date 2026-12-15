@@ -325,6 +325,7 @@ export function prioritize(r:Inbox, selection:Selection|undefined, focus:z.infer
     for (const t of challenge?.trials??[]) {
       if (t.status!=="gap" || !t.suggestion || !t.witnesses?.length) continue;
       const regression=challenge?.regression?.mutationId===t.id?challenge.regression:undefined;
+      const directory=regression?.testFile.split("/").slice(0,-1).join("/");
       add(Rank.Coverage,{source:"challenge",priority:"investigate",reason:"test-gap",side:"head",
         file:t.file,line:t.line,column:t.column,mutationId:t.id,witnesses:t.witnesses,cases:t.witnesses.length,
         ...(regression && {regression}),
@@ -332,7 +333,8 @@ export function prioritize(r:Inbox, selection:Selection|undefined, focus:z.infer
           ? " Review the private regression test with the operator. Match the diff ID and confirm test discovery before adoption."
           : " Ask the operator to run test-strengthen --mutation-id with this ID and review the private regression test."),
         verify:regression
-          ? "For a commit adding only this test, ask the operator to rerun test-strengthen --adopted-head COMMIT --diff-id ID with the original pins and mutation. Confirm normal test discovery separately."
+          ? "For a commit adding only this test, ask the operator to rerun test-strengthen --adopted-head COMMIT --diff-id ID"+
+            (directory?" --test-directory "+directory:"")+" with the original pins and mutation. Confirm normal test discovery separately."
           : "Repeat the same mutation with a newly approved test report. Require detection and a passing unchanged implementation."});
     }
     if (challenge?.unverified) add(Rank.Coverage,{source:"challenge",priority:"investigate",reason:"challenge-inconclusive",

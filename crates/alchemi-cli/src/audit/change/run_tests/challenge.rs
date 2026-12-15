@@ -211,6 +211,14 @@ fn run_sample(args: Args, request: Option<regression::Request>) -> Result<ExitCo
         .map_err(|_| anyhow::anyhow!("invalid diagnostic report"))?;
     let input = trace::snapshot(&root, Some(&args.head))?;
     let (selection, manifest) = args.selection(&approved, &input)?;
+    if let Some(dir) = request.as_ref().and_then(|r| r.test_directory.as_deref()) {
+        ensure!(
+            selection.test.iter().any(|test| test
+                .rsplit_once('/')
+                .is_some_and(|(parent, _)| parent == dir)),
+            "test directory must directly contain an approved test"
+        );
+    }
     let manifest = manifest.as_ref();
     let contract = spec::load_checked(
         &root,

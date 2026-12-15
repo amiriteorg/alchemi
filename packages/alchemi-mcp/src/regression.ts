@@ -11,7 +11,7 @@ export const regressionPin=z.discriminatedUnion("status",[
   z.strictObject({status:z.literal("unverified")}),
 ]);
 export const regressionSummary=z.strictObject({
-  mutationId:digest,diffId:digest,testFile:z.string().regex(/^test_alchemi_[a-f0-9]{16}\.py$/),
+  mutationId:digest,diffId:digest,testFile:z.string().regex(/^(?:[A-Za-z0-9_][A-Za-z0-9_-]{0,31}\/){0,8}test_alchemi_[a-f0-9]{16}\.py$/),
   assertionLine:positive.max(65536),witness,attemptsPerControl:z.literal(2),
 });
 const proof=regressionSummary.extend({
@@ -25,8 +25,11 @@ const proof=regressionSummary.extend({
 type Challenge=Pick<z.infer<typeof proof>,"headCommit"|"selectionId"|"snapshotId"|"image"|"reportSha256"|"specSha256">&{
   baseline:{testFiles:number},trials:{id:string,status:string,witnesses:z.infer<typeof witness>[]|null}[],
 };
-export function checkRegression(raw:unknown,challenge:Challenge,diffId:string) {
+export function checkRegression(raw:unknown,challenge:Challenge,diffId:string,tests:{test:string}[]) {
   const r=proof.parse(raw);
+  const dir=r.testFile.slice(0,r.testFile.lastIndexOf("/")+1);
+  if (dir && !tests.some(({test})=>test.slice(0,test.lastIndexOf("/")+1)===dir))
+    throw Error("Regression directory outside the reviewed selection");
   const gap=challenge.trials.find(t=>t.status==="gap"),first=gap?.witnesses?.[0];
   const keys=["headCommit","selectionId","snapshotId","image","reportSha256","specSha256"] as const;
   if (!gap || !first || keys.some(k=>r[k]!==challenge[k]) || r.mutationId!==gap.id ||
