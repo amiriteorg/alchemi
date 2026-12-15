@@ -170,7 +170,7 @@ mod tests {
                 except Exception:
                     pass
     return result";
-        let issues = py.review("results.py", &nested, None).unwrap().issues;
+        let issues = py.review("results.py", nested, None).unwrap().issues;
         assert_eq!(issues[0].rule, "quality.partial-collection");
         assert_eq!(issues[0].line, 7);
         for (old, new) in [
