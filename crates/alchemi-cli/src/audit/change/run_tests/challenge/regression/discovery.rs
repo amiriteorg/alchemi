@@ -15,6 +15,8 @@ struct Project<'a> {
     python_root: Option<&'a str>,
     asyncio: bool,
     test_file: &'a str,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    failure_lines: bool,
 }
 
 fn encode(bytes: &[u8]) -> Result<String> {
@@ -122,6 +124,7 @@ impl Proof<'_> {
             python_root: self.selection.python_root.as_deref(),
             asyncio: self.selection.pytest_asyncio,
             test_file: file,
+            failure_lines: false,
         })
     }
 

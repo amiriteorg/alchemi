@@ -601,6 +601,7 @@ fn adoption_requires_the_reviewed_diff_and_an_isolated_child_commit() {
     };
     check(&["--verify-pytest-discovery"], "--adopted-head");
     check(&["--verify-pytest-suite"], "--verify-pytest-discovery");
+    check(&["--pytest-failure-lines"], "--verify-pytest-suite");
     check(
         &["--check-proposal-discovery", "--format", "patch"],
         "JSON or bundle",
@@ -929,17 +930,16 @@ def test_unexpected(): pass
             assert_eq!(receipt["verifiedPatch"], false);
             assert_eq!(receipt["behavior"], "unverified");
             assert!(receipt["adoption"].get("pytestSuite").is_none());
-            let full = strengthen()
-                .args([
-                    "--adopted-head",
-                    &child,
-                    "--diff-id",
-                    proposal["proof"]["diffId"].as_str().unwrap(),
-                    "--verify-pytest-discovery",
-                    "--verify-pytest-suite",
-                ])
-                .output()
-                .unwrap();
+            let mut verify = strengthen();
+            verify.args([
+                "--adopted-head",
+                &child,
+                "--diff-id",
+                proposal["proof"]["diffId"].as_str().unwrap(),
+                "--verify-pytest-discovery",
+                "--verify-pytest-suite",
+            ]);
+            let full = verify.output().unwrap();
             assert_eq!(
                 full.status.code(),
                 Some(1),
@@ -971,6 +971,47 @@ def test_unexpected(): pass
             ] {
                 assert!(!String::from_utf8_lossy(&full.stdout).contains(secret));
                 assert!(!String::from_utf8_lossy(&full.stderr).contains(secret));
+            }
+            // Stale checkout lines cannot supply the source or its length.
+            fs::write(root.join("tests/test_private.py"), "pass\n").unwrap();
+            let located = verify.arg("--pytest-failure-lines").output().unwrap();
+            assert_eq!(
+                located.status.code(),
+                Some(1),
+                "{}",
+                String::from_utf8_lossy(&located.stderr)
+            );
+            let mut report: Value = serde_json::from_slice(&located.stdout).unwrap();
+            let changes = report["adoption"]["pytestSuite"]
+                .as_object_mut()
+                .unwrap()
+                .remove("failureChanges")
+                .unwrap();
+            assert_eq!(
+                report,
+                serde_json::from_slice::<Value>(&full.stdout).unwrap()
+            );
+            let shared = json!({"file":"tests/test_private.py","testLine":4,"failureLine":4,
+                "phase":"call","kind":"other"});
+            let swapped = json!({"file":"tests/test_private.py","testLine":6,"failureLine":8,
+                "phase":"call","kind":"assertion"});
+            assert_eq!(
+                changes,
+                json!({
+                    "stillFailing":[{"before":shared,"after":shared}],
+                    "newlyFailing":[swapped],"noLongerFailing":[swapped],
+                    "addedFailure":null,"omittedBefore":0,"omittedAfter":0
+                })
+            );
+            for secret in [
+                "PRIVATE_ERROR",
+                "test_swapped",
+                "NEVER_EXECUTE",
+                "assignmentId",
+                "diff --git",
+            ] {
+                assert!(!String::from_utf8_lossy(&located.stdout).contains(secret));
+                assert!(!String::from_utf8_lossy(&located.stderr).contains(secret));
             }
         } else {
             assert_eq!(out.status.code(), Some(2));

@@ -10,6 +10,9 @@ MIT OR Apache-2.0. Reviewers, work tracker, supported platform matrix and privac
 ## Repository map and invariants
 
 - `crates/alchemi-core` owns the report types, fingerprinting and configuration.
+- [ADR 0167](docs/decisions/0167-pytest-failure-lines.md) covers opt-in
+  pytest failure locations. Run the 0166 suites. Keep test identities
+  private and compare only the shared prefix of bounded failure lists.
 - [ADR 0166](docs/decisions/0166-pytest-adoption-suite.md) covers the
   optional full pytest suite after adoption. Run the 0159 suites and
   the CLI discovery unit tests. Keep execution opt-in, require matching

@@ -18,6 +18,7 @@ os.environ["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] = "1"
 import pytest
 
 request = json.load(sys.stdin)
+locate = full and request.get("failureLines") is True
 plugins = []
 if request["asyncio"]:
     import pytest_asyncio.plugin as plugin
@@ -45,11 +46,41 @@ if request["pythonRoot"]:
 target = request["testFile"]
 expected_id = target + "::Regression::test_observed_output"
 present = target in request["files"]
+if locate:
+    import subprocess
+    files = sorted(name for name in request["files"] if name != target and name.endswith(".py"))
+    slots = {work / name: index for index, name in enumerate([target, *files])}
 del request["files"]
 
 
 def digest(ids):
     return hashlib.sha256(json.dumps(["pytest", sorted(ids)]).encode()).hexdigest()
+
+
+def failure_site(item, call):
+    # No names or strings from the traceback cross the guest boundary.
+    slot = slots.get(item.path)
+    test_line = failure_line = None
+    if slot is not None:
+        path, line, _ = item.location
+        if work / path == item.path and type(line) is int and line >= 0:
+            test_line = line + 1
+    kind = "other"
+    if call.excinfo is not None:
+        error = call.excinfo.value
+        trace = error.__traceback__
+        while slot is not None and trace is not None:
+            if trace.tb_frame.f_code.co_filename == str(item.path):
+                failure_line = trace.tb_lineno
+            trace = trace.tb_next
+        for cls, label in ((AssertionError, "assertion"), (FileNotFoundError, "missingFile"),
+                           (ImportError, "import"), (PermissionError, "permission"),
+                           ((TimeoutError, subprocess.TimeoutExpired), "timeout"),
+                           (subprocess.CalledProcessError, "process")):
+            if isinstance(error, cls):
+                kind = label
+                break
+    return slot, test_line, failure_line, kind
 
 
 class Observation:
@@ -85,6 +116,8 @@ class Observation:
     @pytest.hookimpl(wrapper=True, tryfirst=True)
     def pytest_runtest_makereport(self, item, call):
         report = yield
+        if locate and report.failed:
+            self.sites[(item.nodeid, report.when)] = failure_site(item, call)
         if not full and report.failed and call.excinfo is not None and isinstance(call.excinfo.value, AssertionError):
             trace = call.excinfo.value.__traceback__
             while trace is not None:
@@ -103,6 +136,22 @@ class Suite(Observation):
     def __init__(self):
         super().__init__()
         self.records = {}
+        self.sites = {}
+
+    def failures(self, retained, added):
+        rows = []
+        # Reserve zero for the new test so it cannot shift original positions.
+        for index, name in enumerate([expected_id, *sorted(retained)]):
+            if (added if index == 0 else retained[name]) != "failed":
+                continue
+            phases = [phase for phase, result, _ in self.records[name] if result == "failed"]
+            if len(phases) == 1:
+                phase = phases[0]
+                slot, test, line, kind = self.sites[(name, phase)]
+                rows.append([index, slot, test, line, phase, kind])
+            else:
+                rows.append([index, None, None, None, "multiple", "multiple"])
+        return dict(rows=rows[:32], assignmentId=digest(rows))
 
     def pytest_runtest_logreport(self, report):
         self.records.setdefault(report.nodeid, []).append(
@@ -135,9 +184,12 @@ class Suite(Observation):
         # Bind every original identity to its phase results, even when counts tie.
         original = [(name, self.records[name]) for name in outcomes]
         counts = list(outcomes.values())
-        return dict(suiteId=digest(self.names), retainedId=digest(outcomes),
-                    outcomesId=digest(original), allOutcomesId=digest(self.records.items()), added=added,
-                    retained={k: counts.count(k) for k in ("passed", "failed", "skipped", "xfailed", "xpassed")})
+        result = dict(suiteId=digest(self.names), retainedId=digest(outcomes),
+                      outcomesId=digest(original), allOutcomesId=digest(self.records.items()), added=added,
+                      retained={k: counts.count(k) for k in ("passed", "failed", "skipped", "xfailed", "xpassed")})
+        if locate:
+            result["failures"] = self.failures(outcomes, added)
+        return result
 
 
 stats = Suite() if full else Observation()
