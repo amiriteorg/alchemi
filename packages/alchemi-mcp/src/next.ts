@@ -1,3 +1,4 @@
+import type {Integration} from "./integration.js";
 import {evidenceTotals,type TestEvidence} from "./evidence.js";
 import {z} from "zod";
 import {commandAdvice,commandComparison} from "./command.js";
@@ -12,7 +13,7 @@ type Selection=z.infer<typeof scheduledSelection>;
 const count=z.number().int().nonnegative();
 const status=z.enum(["passed","failed","unverified"]);
 const action=z.strictObject({
-  source:z.enum(["workspace","evidence","working","autopilot","contract","render","selected","original","fixtureProbe","rust","command","challenge","operator"]),
+  source:z.enum(["workspace","evidence","working","autopilot","contract","render","selected","original","fixtureProbe","rust","command","challenge","operator","integration"]),
   priority:z.enum(["blocker","investigate","review"]),
   reason:z.string(),suggestion:z.string(),verify:z.string(),
   file:z.string().optional(),line:count.positive().optional(),side:z.enum(["base","head"]).optional(),
@@ -35,7 +36,7 @@ export const nextReport=inboxReport.pick({
   commandComparison:commandComparison.pick({candidateCommit:true,outcome:true}).optional(),
   command:status.optional(),rust:status.optional(),contract:status.optional(),render:status.optional(),selected:status.optional(),
   challenge:challengeSummary.shape.status.optional(),
-  operatorTests:evidenceTotals.optional(),
+  operatorTests:evidenceTotals.optional(),integration:evidenceTotals.optional(),
   originalCommit:inboxReport.shape.reviewedCommit.optional(),
   actions:z.array(action).max(5),omittedActions:count,
 });
@@ -122,12 +123,13 @@ function operatorTotals({status,observedFiles,collected,passed,failed,skipped,re
   return {status,observedFiles,collected,passed,failed,skipped,reportFiles};
 }
 
-function operatorActions(evidence:TestEvidence,selection:Selection|undefined,add:(rank:Rank,a:Action)=>void) {
+function evidenceActions(evidence:TestEvidence,selection:Selection|undefined,add:(rank:Rank,a:Action)=>void,
+  source:"operator"|"integration",collectionChanges:string[]=[]) {
   const verify="Ask the operator to repeat this selection twice with the reviewed inputs and image. Keep the scheduled controls independent.";
   for (const report of evidence.reports) for (const f of report.files) {
     const file=f.test;
     const task=(rank:Rank,reason:string,suggestion:string,cases?:number,at?:{line:number,count:number})=>
-      add(rank,{source:"operator",priority:"investigate",reason,file,suggestion,verify,cases,
+      add(rank,{source,priority:"investigate",reason,file,suggestion,verify,cases,
         ...(at && {line:at.line,lineCases:at.count})});
     const a=f.observation;
     if (!a) {
@@ -138,13 +140,16 @@ function operatorActions(evidence:TestEvidence,selection:Selection|undefined,add
     // overall scheduling decision can legitimately have a different verdict.
     const scheduled=selection?.results.files.find(s=>s.test===file);
     const b=scheduled?.observation;
-    if (b && (a.suiteId!==b.suiteId || a.collected!==b.collected)) {
+    if (collectionChanges.includes(file)) {
+      task(Rank.Evidence,"different-collection","The expected test set changed. Check test discovery and restore any missing cases before approving a new plan.");
+    } else if (b && (a.suiteId!==b.suiteId || a.collected!==b.collected)) {
       task(Rank.Evidence,"different-collection","Compare the collected tests in both environments before interpreting differences.");
     } else if (b && (a.failureId!==b.failureId || a.failed!==b.failed || a.skipped!==b.skipped)) {
       const changed=f.differentSettings;
+      const comparison=source==="integration"?"The selection and integration runs disagree. ":"The scheduled and operator runs disagree. ";
       task(Rank.Evidence,"different-results",changed?.length
-        ? "The scheduled and operator runs disagree. Review changes to "+changed.join(", ")+". Isolate each difference before changing assertions."
-        : "The scheduled and operator runs disagree. Check repeatability and guest prerequisites before changing assertions.");
+        ? comparison+"Review changes to "+changed.join(", ")+". Isolate each difference before changing assertions."
+        : comparison+"Check repeatability and guest prerequisites before changing assertions.");
     }
     if (a.collected<report.minTests)
       task(Rank.Coverage,"coverage","Check discovery and the minimum expected test count.");
@@ -158,7 +163,7 @@ function operatorActions(evidence:TestEvidence,selection:Selection|undefined,add
 
 // Only consume the validated inbox. No additional repository access or test execution.
 export function prioritize(r:Inbox, selection:Selection|undefined, focus:z.infer<typeof nextInput>["focus"]="all",
-  challenge?:z.infer<typeof challengeSummary>,operator?:TestEvidence) {
+  challenge?:z.infer<typeof challengeSummary>,operator?:TestEvidence,integration?:Integration) {
   const {repository,reviewedCommit,previousCommit,pull,generatedAt,warnings,behavior,verifiedPatch,
     working,autopilot,scheduled,rendered}=r;
   const queue:{rank:Rank;action:Action}[]=[];
@@ -187,7 +192,9 @@ export function prioritize(r:Inbox, selection:Selection|undefined, focus:z.infer
   if (warnings.some(w=>w!=="working-changes" && w!=="workspace-inputs-changed" &&
       !(inputs && w==="selected-unavailable") && !(drift && w==="tests-unavailable"))) add(Rank.Refresh,{
     source:"evidence",priority:"investigate",reason:"refresh",
-    suggestion:!stale && warnings.includes("operator-tests-unavailable")
+    suggestion:!stale && warnings.includes("integration-unavailable")
+      ? "Confirm the integration plan covers this commit, check its digest and repeat the job after a fresh scan."
+      : !stale && warnings.includes("operator-tests-unavailable")
       ? "Check every --test-evidence digest and confirm all test files belong to the reviewed commit."
       : !stale && warnings.includes("command-approval-required")
       ? "Review a new command plan for the scanned revision before scheduling examples."
@@ -252,7 +259,8 @@ export function prioritize(r:Inbox, selection:Selection|undefined, focus:z.infer
           verify:"Regenerate the page and repeat the original journeys at every approved viewport."});
     }
     if (selection) testActions(selection,add);
-    if (operator) operatorActions(operator,selection,add);
+    if (operator) evidenceActions(operator,selection,add,"operator");
+    if (integration) evidenceActions(integration,selection,add,"integration",integration.collectionChanges);
     for (const t of challenge?.trials??[]) {
       if (t.status!=="gap" || !t.suggestion || !t.witnesses?.length) continue;
       add(Rank.Coverage,{source:"challenge",priority:"investigate",reason:"test-gap",side:"head",
@@ -270,6 +278,7 @@ export function prioritize(r:Inbox, selection:Selection|undefined, focus:z.infer
     repository,reviewedCommit,previousCommit,pull,generatedAt,warnings,behavior,verifiedPatch,
     focus,snapshotId:working.snapshotId,changedFiles:working.changedFiles,
     reviewedFindings:autopilot.findings,workingFindings:working.findings,
+    ...(!stale && integration && {integration:operatorTotals(integration)}),
     ...(!stale && operator && {operatorTests:operatorTotals(operator)}),
     ...(!stale && pair && {commandComparison:{candidateCommit:pair.candidateCommit,outcome:pair.outcome}}),
     ...(!stale && {challenge:challenge?.status,command:r.command?.behavior,rust:r.rust?.behavior,contract:scheduled?.behavior,render:rendered?.status,selected:selection?.behavior,

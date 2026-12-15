@@ -2,6 +2,10 @@
 
 ## 0.1.0 (unreleased)
 
+- A separate Autopilot job can repeat up to four selected Python files
+  at an approved commit. Agents see changed test sets, skips and failures
+  alongside the original checks without gaining execution privileges.
+
 - MCP agents can read several operator test reports for one commit
   with `--test-evidence`. The inbox keeps scheduled results separate
   and flags differences in test collection, failures and skips.

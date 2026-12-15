@@ -57,7 +57,7 @@ function pullRevision(dir,summary,owner,name,id,number,reviewedAt) {
 }
 
 // Report metadata can select only a commit within the operator's pinned project.
-function revision(root,owner,name,id,{template,pr,selection}={}) {
+function revision(root,owner,name,id,{template,pr,selection,integration}={}) {
   directory(root);
   const status=JSON.parse(read(join(root,"status.json"),4096));
   const age=Date.now()-Date.parse(status.finishedAt);
@@ -86,8 +86,9 @@ function revision(root,owner,name,id,{template,pr,selection}={}) {
       new Date(status.finishedAt).toISOString()===status.finishedAt);
     return pullRevision(dir,summary,owner,name,id,pr,status.finishedAt);
   }
-  if (selection) {
+  if (selection || integration) {
     const brief=JSON.parse(read(join(dir,"agents",name+".json"),65536));
+    if (integration) requireValid(!brief.warnings?.length);
     requireValid(brief.version===1 && brief.repository.toLowerCase()===owner+"/"+name &&
       brief.head===row.head && brief.verdict===row.verdict && !brief.pull && brief.verifiedPatch===false &&
       brief.behavior==="unverified" && new Date(brief.generatedAt).toISOString()===brief.generatedAt &&
@@ -155,6 +156,7 @@ function renderResult(bytes,code,head,render,plan,digest) {
 export async function checkProject(args,home=homedir(),analyze=inspect) {
   const s={type:"string"};
   const parsed=parseArgs({args,tokens:true,options:{
+    "integration-plan":s,"generated-helpers":{type:"boolean"},"package-files":{type:"boolean"},
     repo:s,id:s,pr:s,selection:s,"replay-original":{type:"boolean"},"compare-cases":{type:"boolean"},contract:s,sha256:s,workspace:s,"workspace-sha256":s,"sandbox-image":s,"docker-socket":s,
     "command-plan":s,"command-spec":s,"command-base":s,
     "rust-report":s,plan:s,template:s,"python-image":s,"browser-image":s,
@@ -165,6 +167,10 @@ export async function checkProject(args,home=homedir(),analyze=inspect) {
   const [owner,name]=repository.split("/");
   const share=join(home,".local/share");
   const root=join(share,"alchemi",owner);
+  const integration=v["integration-plan"]!==undefined;
+  requireValid(integration || (!v["generated-helpers"] && !v["package-files"]));
+  requireValid(!integration || Object.keys(v).every(key=>["repo","id","integration-plan","sha256",
+    "sandbox-image","docker-socket","generated-helpers","package-files"].includes(key)));
   const rendering=v.plan!==undefined,selection=v.selection!==undefined;
   const rust=v["rust-report"]!==undefined,command=v["command-plan"]!==undefined;
   requireValid(command ? !rust && !selection && !rendering && v.contract===undefined :
@@ -176,7 +182,7 @@ export async function checkProject(args,home=homedir(),analyze=inspect) {
   const pr=v.pr===undefined?undefined:Number(v.pr);
   if (pr!==undefined) requireValid(!rendering && Number.isSafeInteger(pr) && pr>0 && String(pr)===v.pr &&
     parsed.tokens.filter(t=>t.name==="pr").length===1);
-  const store=join(share,command?"alchemi-command":rust?"alchemi-rust":selection?"alchemi-selected":rendering?"alchemi-render":"alchemi-tests");
+  const store=join(share,integration?"alchemi-integration":command?"alchemi-command":rust?"alchemi-rust":selection?"alchemi-selected":rendering?"alchemi-render":"alchemi-tests");
   const out=join(store,owner);
   for (const dir of [store,out]) {
     mkdirSync(dir,{recursive:true,mode:0o700});
@@ -205,10 +211,10 @@ export async function checkProject(args,home=homedir(),analyze=inspect) {
     renameSync(temp,target);
   };
   const publish=(fields,bytes)=>{
-    const result={version:1,kind:command?"command":rust?"rust":selection?"selection":rendering?"render":"contract",repository,generatedAt:new Date().toISOString(),...fields};
+    const result={version:1,kind:integration?"integration":command?"command":rust?"rust":selection?"selection":rendering?"render":"contract",repository,generatedAt:new Date().toISOString(),...fields};
     const metadata=JSON.stringify(result)+"\n";
     if (command) requireValid(Buffer.byteLength(metadata)<=65536);
-    if (selection || rust) requireValid(Buffer.byteLength(metadata)<=2*1024*1024);
+    if (integration || selection || rust) requireValid(Buffer.byteLength(metadata)<=2*1024*1024);
     // Invalidate before replacing the report. Publish its digest last so
     // interrupted and overlapping reads cannot combine different runs.
     if (rendering && !bytes) replace(receipt,metadata);
@@ -226,6 +232,34 @@ export async function checkProject(args,home=homedir(),analyze=inspect) {
     const count=Object.keys(v).length;
     requireValid(parsed.tokens.length===count && (process.env.ALCHEMI_PAUSED??"false")==="false" &&
       Number.isSafeInteger(id) && id>0 && String(id)===v.id && isAbsolute(socket) && /^[a-f0-9]{64}$/.test(v.sha256));
+    if (integration) {
+      stage="integration-plan";
+      const file=v["integration-plan"];
+      requireValid(isAbsolute(file) && pinned(image));
+      const {approveIntegration,runIntegration,validateIntegration}=await import("./scheduled-integration.mjs");
+      const approval=()=>{
+        const stat=lstatSync(file);
+        requireValid(stat.uid===process.getuid() && (stat.mode & 0o777)===0o600);
+        return approveIntegration(read(file,256*1024),v.sha256,repository,id,image,
+          !!v["generated-helpers"],!!v["package-files"]);
+      };
+      const plan=approval();
+      stage="inventory";
+      const current=()=>revision(root,owner,name,id,{integration:true});
+      const pin=current();
+      stage="revision";
+      requireValid(pin.head===plan.headCommit);
+      stage="tests";
+      const runs=await analyze({repository,head:pin.head,base:pin.head,env:{PATH:process.env.PATH},
+        selected:context=>runIntegration(context,plan,socket)});
+      stage="evidence";
+      const validated=validateIntegration(plan,v.sha256,runs);
+      requireValid(isDeepStrictEqual(pin,current()) && isDeepStrictEqual(plan,approval()));
+      const result=publish({...pin,id,planSha256:v.sha256,plan,runs,behavior:validated.status});
+      const {plan:privatePlan,runs:privateRuns,...summary}=result;
+      const {reportFiles,observedFiles,collected,passed,failed,skipped,collectionChanges}=validated;
+      return {...summary,reportFiles,observedFiles,collected,passed,failed,skipped,changedCollections:collectionChanges.length};
+    }
     if (command) {
       const base=v["command-base"];
       requireValid(count===7+(pr?1:0)+(base===undefined?0:1) && pinned(image) &&

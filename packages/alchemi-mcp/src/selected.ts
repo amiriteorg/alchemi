@@ -73,6 +73,10 @@ function packagePath(p:string) {
   return descriptors.some(d=>p===d || (p.endsWith("/"+d) && visiblePath.safeParse(p.slice(0,-d.length-1)).success));
 }
 const packageFiles=z.record(path.refine(packagePath),hash).optional();
+export const inputManifest=z.strictObject({
+  version:z.literal(1),pythonPaths:z.array(path).min(1).max(512),fixtures:probePins,
+  shellSources:z.record(visiblePath.refine(shellSource),hash).optional(),imageTools,packageFiles,
+});
 const selected = z.strictObject({
   imageTools, packageFiles,
   generatedHelpers:z.literal(true).optional(),
@@ -85,7 +89,7 @@ const selected = z.strictObject({
   framework:z.enum(["unittest","pytest"]), pytestAsyncio:z.literal(true).optional(),
   minTests:count.positive().max(1_000_000), pythonRoot:path.optional(),
   pythonPaths:z.array(path).min(1).max(512).optional(), fixtures:z.record(path,hash),
-  shellSources:z.record(visiblePath.refine(shellSource),hash).optional(),
+  shellSources:inputManifest.shape.shellSources,
   tests, status,
 });
 export type Selected = z.infer<typeof selected>;

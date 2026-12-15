@@ -10,6 +10,10 @@ MIT OR Apache-2.0. Reviewers, work tracker, supported platform matrix and privac
 ## Repository map and invariants
 
 - `crates/alchemi-core` owns the report types, fingerprinting and configuration.
+- [ADR 0142](docs/decisions/0142-scheduled-integrations.md) covers
+  scheduled Python integrations. Run the 0097 and 0100 suites with
+  `ALCHEMI_INTEGRATION_MCP=1`. Require a separate operator plan at the
+  exact commit. Keep agent evidence read-only and preserve other jobs.
 - [ADR 0141](docs/decisions/0141-operator-evidence.md) covers independent
   test evidence in MCP. Run the 0097 and 0067 suites. Replan every test
   file at one commit. Never use evidence as a runtime approval or replace
