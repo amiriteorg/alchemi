@@ -819,6 +819,78 @@ Read `alchemi_inbox` for `rust.source` set to `scheduled` and ask
 never substitutes an earlier pass. The separate `alchemi_rust_results`
 tool still reads the original approval. See [ADR 0116](docs/decisions/0116-scheduled-rust.md).
 
+#### Schedule integration tests for one commit
+
+Use this job when tests need a specific offline image, plugin layout or
+temporary command. A new commit needs a new plan. For ordinary tests
+that should follow changes, use [scheduled selections](#schedule-selected-python-tests).
+
+1. Run the [committed tests with a pinned manifest](#pin-a-larger-set-of-inputs)
+   once per file with `--diagnose`. Check the test code, inputs, image
+   and intended cases independently. Compare `tests[0].first` and
+   `tests[0].second` for the expected `suiteId` and `collected` count.
+   Never auto-approve a report or use one as the plan.
+2. Write a private plan outside the project. Replace every placeholder
+   below. Use the full 40-character commit, lowercase SHA-256 values,
+   and one to four distinct test files. Sort `pythonPaths` by UTF-8 bytes.
+   Use the same image, manifest, framework and optional `pythonRoot`
+   for all files.
+
+```json
+{
+  "version": 1, "repository": "example/shop", "id": 123456,
+  "headCommit": "COMMIT", "snapshotId": "SNAPSHOT_SHA256",
+  "image": "sha256:IMAGE_ID", "framework": "unittest",
+  "generatedHelpers": false,
+  "manifest": {"version": 1, "pythonPaths": ["src", "tests"], "fixtures": {}},
+  "tests": [{"test": "tests/test_installer.py", "collected": 6, "suiteId": "SUITE_SHA256"}]
+}
+```
+
+3. Save compact JSON with one trailing newline, review the final bytes
+   and record the digest in trusted scheduler configuration. For example,
+   in a private directory use `umask 077`, `jq -c . draft.json > shop.plan.json`,
+   `chmod 600 shop.plan.json` and `shasum -a 256 shop.plan.json`.
+4. In the trusted Alchemi checkout run
+   `npm ci --prefix packages/alchemi-mcp --ignore-scripts` and `make build-mcp`.
+   Schedule this command after the static scan on a separate worker
+   with the private scan files and a local Docker socket.
+
+```sh
+node tools/autopilot-checks.mjs --repo example/shop --id 123456 \
+  --integration-plan /private/approved/shop.plan.json --sha256 PLAN_SHA256 \
+  --sandbox-image sha256:IMAGE_ID --docker-socket /var/run/docker.sock
+```
+
+For [temporary commands](#run-a-test-that-generates-a-temporary-command)
+review the extra permissions, set `generatedHelpers` to true and append
+`--generated-helpers`. For [package inputs](#test-a-plugin-as-packaged)
+include `manifest.packageFiles` and append `--package-files`. Each option
+must match the plan. Keep PRs and ordinary scheduled jobs separate.
+
+Each file runs twice in fresh guests. Exit 0 means the expected cases
+passed, 1 means repeated failures and 2 means unverified. Skips,
+changed test sets, a different scanned commit or incomplete evidence
+prevent a pass. Inspect the counts even when the outcome is unverified.
+
+Add these flags to the [agent server](#use-with-a-coding-agent) using
+the same plan digest and trusted absolute paths outside the project.
+
+```sh
+--inbox "$HOME/.local/share/alchemi/example/latest/agents/shop.json" \
+--inbox-repo example/shop \
+--inbox-integration "$HOME/.local/share/alchemi-integration/example/shop.json" \
+--integration-sha256 PLAN_SHA256
+```
+
+Ask the agent for `alchemi_next` with `focus=reviewed`. Check
+`alchemi_inbox.integration.status` and `collectionChanges` before
+interpreting the counts. The local clone must contain the reviewed commit.
+If you see `integration-unavailable`, check the digest and run the job
+after a fresh scan. Both records expire after two hours. Keep the receipt
+private. It includes the plan and test reports. See the
+[trust boundaries and limits](docs/decisions/0142-scheduled-integrations.md).
+
 #### Schedule selected Python tests
 
 To repeat a project's own tests after each Autopilot scan, start with
@@ -2246,8 +2318,8 @@ This gives **all code in the guest** an executable 16 MiB temporary
 directory for one test file. The ordinary `/tmp` stays non-executable.
 Each attempt uses a new offline guest with a 60-second test limit.
 Check that the collection matches the control and investigate any skips.
-Agents can read `generatedHelpers: true` reports through MCP. Repeating
-this run requires an explicit CLI command. See the
+Agents can read `generatedHelpers: true` reports through MCP. Repeat it explicitly or use a
+[commit-specific plan](#schedule-integration-tests-for-one-commit). See the
 [profile limits and approval rules](docs/decisions/0139-generated-helpers.md).
 
 #### Test a plugin as packaged
@@ -2283,8 +2355,8 @@ alchemi run-tests . --head "$head" --snapshot-id "$snapshot" \
 
 Compare suite IDs, failures and skips across both attempts. Provide any
 required scanner in your trusted offline image. Package pins appear in
-the private report. MCP can read it, and every new execution requires a
-fresh CLI invocation. See [permitted paths and limits](docs/decisions/0140-package-files.md).
+the private report. MCP can read it. To repeat the run, use the CLI
+or a [commit-specific plan](#schedule-integration-tests-for-one-commit). See [permitted paths and limits](docs/decisions/0140-package-files.md).
 
 ### Give agents a test report
 

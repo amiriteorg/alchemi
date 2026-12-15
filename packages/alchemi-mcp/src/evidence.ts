@@ -42,12 +42,19 @@ export type TestEvidence=z.infer<typeof evidenceSummary>;
 
 export async function readEvidence(root:string,pins:ReturnType<typeof evidencePins>,
   plan:(paths:string[],head:string)=>Promise<string>,expectedHead?:string,scheduled?:Selected):Promise<TestEvidence> {
+  const entries=pins.map(({file,digest})=>({r:readSelected(root,file,digest),digest}));
+  const result=summarizeEvidence(entries,expectedHead,scheduled);
+  const paths=entries.flatMap(({r})=>r.tests.map(f=>f.test));
+  if (await plan(paths,result.headCommit)!==result.snapshotId) throw Error("Snapshot mismatch");
+  return result;
+}
+
+export function summarizeEvidence(entries:{r:Selected;digest:string}[],expectedHead?:string,scheduled?:Selected):TestEvidence {
   const paths:string[]=[];
   const selections=new Set<string>();
   let headCommit=expectedHead,snapshotId:string|undefined;
   let observedFiles=0,collected=0,passed=0,failed=0,skipped=0;
-  const reports=pins.map(({file,digest})=>{
-    const r=readSelected(root,file,digest);
+  const reports=entries.map(({r,digest})=>{
     headCommit??=r.headCommit;
     snapshotId??=r.snapshotId;
     if (r.headCommit!==headCommit || r.snapshotId!==snapshotId || selections.has(r.selectionId) ||
@@ -73,7 +80,6 @@ export async function readEvidence(root:string,pins:ReturnType<typeof evidencePi
   // One plan for the union prevents double-counting files and binds every
   // result to the same committed snapshot, even with multiple guest images.
   planInput.parse({paths});
-  if (!headCommit || await plan(paths,headCommit)!==snapshotId) throw Error("Snapshot mismatch");
   const status=reports.some(r=>r.status==="unverified")?"unverified":failed?"failed":"passed";
   return evidenceSummary.parse({headCommit,snapshotId,scope:"selected-python",verifiedPatch:false,
     status,observedFiles,collected,passed,failed,skipped,reportFiles:paths.length,reports});
