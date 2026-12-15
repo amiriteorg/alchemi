@@ -150,6 +150,19 @@ impl Indexer {
         self.observe(file, source, false, |_, _, _| {})
     }
 
+    /// Static Git review only. Never persist test diagnostics in the syntax index.
+    pub fn review_rust(
+        &mut self,
+        file: &str,
+        source: &str,
+    ) -> Result<(Facts, Vec<alchemi_core::audit::Issue>)> {
+        let mut issues = Vec::new();
+        let facts = crate::rust_links::observe(&mut self.0, source, |function| {
+            crate::rust_measurements::check(function, file, source, &mut issues);
+        })?;
+        Ok((facts, issues))
+    }
+
     /// Trace only possible implementation links. Keep the normal index intact.
     pub fn test_links(&mut self, file: &str, source: &str) -> Result<Facts> {
         self.observe(file, source, true, |_, _, _| {})

@@ -10,6 +10,10 @@ MIT OR Apache-2.0. Reviewers, work tracker, supported platform matrix and privac
 ## Repository map and invariants
 
 - `crates/alchemi-core` owns the report types, fingerprinting and configuration.
+- [ADR 0170](docs/decisions/0170-rust-measurement-fallbacks.md) covers
+  static Rust measurement checks. Run the adapter, CLI review and
+  Rust return tests plus `make check-github-org check-mcp check-review`.
+  Preserve test selection, index facts and source privacy.
 - [ADR 0169](docs/decisions/0169-hourly-agent-setup.md) covers static
   Autopilot connections. Run the 0067 suites and MCP setup tests.
   Recheck origin, ancestry and PR identity on rotation. Preserve manual

@@ -1672,3 +1672,50 @@ fn nightly_embedded_python_reports_unavailable_for_an_incomplete_inventory() {
         serde_json::from_slice(&fs::read(dest.join("review.json")).unwrap()).unwrap();
     assert_eq!(report["verdict"], "incomplete");
 }
+
+#[test]
+fn rust_measurement_fallback_follows_the_test_across_snapshots() {
+    let checked = r#"#[test]
+fn PRIVATE_probe() {
+    let sample = || read().ok().and_then(decode).expect("PRIVATE_missing");
+    let baseline = sample();
+    apply();
+    let delta = (baseline - sample()) / 2.0;
+    assert!(delta > 10.0);
+}
+"#;
+    let risky = checked.replace("expect(\"PRIVATE_missing\")", "unwrap_or(0.0)");
+    let dir = project(&[("src/lib.rs", checked)]);
+    let p = dir.path();
+    let file = p.join("src/lib.rs");
+    fs::write(&file, &risky).unwrap();
+    let report = review(p, &[], 1);
+    assert_eq!(report["verdict"], "review");
+    assert_eq!(report["behavior"], "unverified");
+    assert_eq!(report["findings"].as_array().unwrap().len(), 1);
+    let issue = &report["findings"][0];
+    assert_eq!(issue["rule"], "testing.zero-fallback");
+    assert_eq!(issue["file"], "src/lib.rs");
+    assert_eq!(issue["line"], 3);
+    assert_eq!(issue["priority"], "review");
+    git(
+        p,
+        &[
+            "-c",
+            "user.name=Tests",
+            "-c",
+            "user.email=test@example.invalid",
+            "-c",
+            "commit.gpgSign=false",
+            "commit",
+            "-qam",
+            "risk",
+        ],
+    );
+    fs::write(&file, format!("// moved\n{risky}")).unwrap();
+    assert_eq!(review(p, &[], 0)["existing"], 1);
+    fs::write(&file, risky.replace("PRIVATE_probe", "PRIVATE_other")).unwrap();
+    assert_eq!(review(p, &[], 1)["resolved"], 1);
+    fs::write(&file, checked).unwrap();
+    assert_eq!(review(p, &[], 0)["resolved"], 1);
+}

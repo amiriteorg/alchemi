@@ -2,6 +2,11 @@
 
 ## 0.1.0 (unreleased)
 
+- Flag paired Rust test readings where a failed second read can make a
+  minimum decrease check pass. Static Git reviews and agent briefs
+  report the fallback line with a regression check. This advisory can
+  produce review exit 1 and leaves runtime evidence unchanged.
+
 - Connect an agent to a single hourly project or PR review with
   `tools/alchemi-agent --autopilot`. Setup tests the read-only MCP
   connection and follows fresh reports at the same path. Preserve

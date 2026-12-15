@@ -224,8 +224,9 @@ fn review(
         };
         if file.ends_with(".rs") {
             if let Some(imports) = unresolved.as_deref_mut() {
-                match rust.extract(file, text) {
-                    Ok(facts) => {
+                match rust.review_rust(file, text) {
+                    Ok((facts, warnings)) => {
+                        issues.extend(warnings);
                         for i in facts.imports {
                             if let Some(target) = imports.resolve(file, &i.name, i.line, &known) {
                                 module.imports.push(target);
