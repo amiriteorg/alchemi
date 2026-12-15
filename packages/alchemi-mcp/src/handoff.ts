@@ -24,6 +24,10 @@ const project=z.strictObject({
   total:positive.optional(),failed:count.optional(),reason:z.string().optional(),
   filesSha256:digest.optional(),pythonHintsSha256:digest.optional(),pythonSnapshotId:digest.optional(),
   selection:selection.optional(),
+  rust:z.union([
+    z.strictObject({behavior:z.literal("unverified"),approvalRequired:z.literal(true).optional()}),
+    z.strictObject({behavior,approvalSha256:digest,receiptSha256:digest}),
+  ]).optional(),
   isolation:isolationPin.optional(),
   integration:z.strictObject({behavior,planSha256:digest.optional(),receiptSha256:digest.optional()}).optional(),
   challenge:z.strictObject({status,regression:regressionPin.optional(),limit:positive.max(6).optional(),selectionId:digest.optional(),
@@ -39,7 +43,7 @@ const heads=z.record(projectName,z.strictObject({id:positive,head:commitId}));
 export function openHandoff(root:string,directory:string,repository:string,expectedId?:number) {
   const dir=realpathSync(directory);
   const repo=repository.toLowerCase(),name=repo.split("/")[1]+".json";
-  for (const folder of ["metadata","agents","selected","challenges","integrations","regressions","isolation"]) {
+  for (const folder of ["metadata","agents","selected","rust","challenges","integrations","regressions","isolation"]) {
     if (lstatSync(join(dir,folder),{throwIfNoEntry:false})?.isSymbolicLink()) throw Error("Unexpected handoff link");
   }
   const meta=(file:string)=>readExternal(root,join(dir,"metadata",file),undefined,65536,true);
@@ -47,10 +51,10 @@ export function openHandoff(root:string,directory:string,repository:string,expec
   const [entry]=summary.repositories;
   const target=heads.parse(meta("heads.json"));
   const brief=readBrief(root,join(dir,"agents",name),repo,summary.digests.brief);
-  const {id,head,selection,challenge,integration}=entry;
-  const incomplete=entry.isolation?.status==="unverified" || entry.reason!==undefined || selection?.behavior==="unverified" ||
+  const {id,head,selection,challenge,integration,rust}=entry;
+  const incomplete=rust?.behavior==="unverified" || entry.isolation?.status==="unverified" || entry.reason!==undefined || selection?.behavior==="unverified" ||
     integration?.behavior==="unverified" || challenge?.status==="unverified" || challenge?.regression?.status==="unverified";
-  const failed=entry.behavior==="failed" || entry.verdict==="blocked" || selection?.behavior==="failed" ||
+  const failed=rust?.behavior==="failed" || entry.behavior==="failed" || entry.verdict==="blocked" || selection?.behavior==="failed" ||
     integration?.behavior==="failed" || challenge?.status==="gap";
   const end=Date.parse(summary.generatedAt),age=Date.now()-end;
   if ((expectedId!==undefined && id!==expectedId) ||
@@ -60,7 +64,7 @@ export function openHandoff(root:string,directory:string,repository:string,expec
       age>7200000 || age< -60000 || Date.parse(brief.generatedAt)>end ||
       summary.exitCode!==(incomplete?2:failed?1:0)) throw Error("Mismatched handoff");
   return {brief,entry,end,tests:{root,file:join(dir,name),binding:{entry,end,sha256:summary.digests.tests}},
-    integration:join(dir,"integrations",name),selected:join(dir,"selected",name),challenge:join(dir,"challenges",name),
+    rust:join(dir,"rust",name),integration:join(dir,"integrations",name),selected:join(dir,"selected",name),challenge:join(dir,"challenges",name),
     isolation:join(dir,"isolation",name),regression:join(dir,"regressions",name)};
 }
 type Handoff=ReturnType<typeof openHandoff>;

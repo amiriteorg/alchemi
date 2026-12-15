@@ -10,6 +10,10 @@ MIT OR Apache-2.0. Reviewers, work tracker, supported platform matrix and privac
 ## Repository map and invariants
 
 - `crates/alchemi-core` owns the report types, fingerprinting and configuration.
+- [ADR 0151](docs/decisions/0151-rust-batches.md) covers Rust batch results.
+  Run the 0116 and 0144 suites with `ALCHEMI_RUST_MCP=1` and the Rust image.
+  Keep the approval separate, require a matching commit and never substitute
+  approved counts for a missing scheduled receipt.
 - [ADR 0150](docs/decisions/0150-test-adoption.md) covers committed regression
   tests. Run the 0145 suites, `cargo test --locked -p alchemi-cli --test test_challenge`
   and `make check-python check-mcp check-github-org-runtime`. Require the exact

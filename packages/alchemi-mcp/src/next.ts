@@ -204,6 +204,8 @@ export function prioritize(r:Inbox, selection:Selection|undefined, focus:z.infer
       ? "Review a new command plan for the scanned revision before scheduling examples."
       : !stale && warnings.includes("rust-approval-required")
       ? "The Rust approval covers another commit. Review a new plan for the scanned revision before scheduling tests."
+      : !stale && warnings.includes("rust-unavailable")
+      ? "Confirm the Rust report and digest match this scan. Refresh the scheduled result and check the local commit."
       : !stale && warnings.includes("workspace-review-unavailable")
       ? "Confirm the operator workspace plan, digest and matching reviewed commit."
       : r.workspaceDrift?.nextStep ?? "Check the clock, refresh the affected reports and confirm the reviewed revision.",

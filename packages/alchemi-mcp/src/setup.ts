@@ -14,7 +14,8 @@ import {regressionSummary} from "./regression.js";
 import {projectName} from "./inbox.js";
 
 const usage=`Usage: alchemi-agent [--root DIR] [--format json|codex] [--output FILE]
-                     [--handoff DIR [--test-report FILE --test-report-sha256 SHA256]]
+                     [--handoff DIR [--test-report FILE --test-report-sha256 SHA256]
+                                    [--rust-report FILE --rust-report-sha256 SHA256]]
 
 Run in the Git root or specify --root. Use absolute paths for external
 files and the handoff. Output defaults to mcpServers JSON on stdout.
@@ -38,9 +39,11 @@ const single=z.object({
     id:z.number().int().positive(),repository:projectName,head:commitId,
     review:z.object({generatedAt:z.iso.datetime()}),tests:z.object({failed:z.number().int().nonnegative()}),
     selected:z.object({behavior:z.string(),inputChanges:z.unknown().optional()}).optional(),
+    rust:z.object({behavior:z.string(),reason:z.string(),passed:z.number().optional(),
+      failed:z.number().optional(),ignored:z.number().optional(),returnedEarly:z.array(z.number()).optional()}).optional(),
     integration:z.object({behavior:z.string(),isolation:isolationSummary.optional()}).optional(),
     challenge:z.object({regression:regressionSummary.optional()}).optional(),
-    warnings:z.array(z.enum(["selection-unverified","integration-unverified","isolation-unverified","challenge-unverified","regression-unverified"])),
+    warnings:z.array(z.enum(["selection-unverified","rust-unverified","integration-unverified","isolation-unverified","challenge-unverified","regression-unverified"])),
   })]),
 });
 function inspect(root:string,path:string) {
@@ -81,12 +84,20 @@ async function probe(options:Options,project?:Project) {
     identity.parse(next);
     const statuses=z.object({
       scheduled:z.object({failed:z.number()}),
+      rust:z.object({source:z.literal("scheduled"),behavior:z.string(),reason:z.string(),
+        observed:z.object({passed:z.number(),failed:z.number(),ignored:z.number()}).optional(),
+        probe:z.object({returnedEarly:z.array(z.number())}).optional()}).optional(),
       selected:z.object({behavior:z.string()}).optional(),selectionDrift:z.unknown().optional(),
       integration:z.object({status:z.string(),isolation:isolationSummary.optional()}).optional(),
       challenge:z.object({regression:regressionSummary.optional()}).optional(),
       warnings:z.array(z.string()),
     }).parse(inbox);
     const drift=project.selected?.inputChanges;
+    const rust=statuses.rust;
+    requireValid(rust?.behavior===project.rust?.behavior && rust?.reason===project.rust?.reason &&
+      rust?.observed?.passed===project.rust?.passed && rust?.observed?.failed===project.rust?.failed &&
+      rust?.observed?.ignored===project.rust?.ignored &&
+      isDeepStrictEqual(rust?.probe?.returnedEarly,project.rust?.returnedEarly));
     requireValid(statuses.scheduled.failed===project.tests.failed &&
       statuses.integration?.status===project.integration?.behavior &&
       isDeepStrictEqual(statuses.integration?.isolation,project.integration?.isolation) &&
@@ -98,6 +109,7 @@ async function probe(options:Options,project?:Project) {
       statuses.warnings.every(w=>w==="working-changes" || w==="regression-unverified" || w==="isolation-unverified" ||
         (w==="selected-unavailable" && !!drift)));
     if (project.selected) await read("alchemi_test_results");
+    if (project.rust) await read("alchemi_rust_results");
   } finally { await client.close(); }
 }
 
@@ -106,19 +118,22 @@ async function setup() {
   const s={type:"string"} as const;
   const {tokens,values:v}=parseArgs({tokens:true,options:{
     root:s,format:s,output:s,handoff:s,"test-report":s,"test-report-sha256":s,help:{type:"boolean"},
+    "rust-report":s,"rust-report-sha256":s,
   }});
   requireValid(tokens.length===Object.keys(v).length);
   if (v.help && tokens.length===1) return console.log(usage);
   const format=v.format??"json",report=v["test-report"],digest=v["test-report-sha256"];
+  const rust=v["rust-report"],rustDigest=v["rust-report-sha256"];
   requireValid(!v.help && (format==="json" || format==="codex") &&
-    [v.handoff,v.output,report].every(p=>p===undefined || isAbsolute(p)) &&
+    [v.handoff,v.output,report,rust].every(p=>p===undefined || isAbsolute(p)) &&
+    ((rust===undefined && rustDigest===undefined) || (v.handoff && rust && rustDigest && /^[a-f0-9]{64}$/.test(rustDigest))) &&
     ((report===undefined && digest===undefined) || (v.handoff && report && digest && /^[a-f0-9]{64}$/.test(digest))));
   message="Choose a Git project root with a local commit.";
   const root=realpathSync(v.root??process.cwd());
   const git=lstatSync(join(root,".git"));
   requireValid(git.isDirectory() || git.isFile());
   message="Keep handoffs, approvals and client settings outside the project.";
-  for (const path of [v.handoff,report,v.output]) {
+  for (const path of [v.handoff,report,rust,v.output]) {
     if (path) requireValid(external(root,path) && external(root,realpathSync(dirname(path))));
   }
   const args=[server,"--root",root];
@@ -131,6 +146,9 @@ async function setup() {
     message="For a selected suite supply its separate --test-report and --test-report-sha256. Omit both otherwise.";
     requireValid(!!project.selected===!!report);
     if (report && digest) args.push("--test-report",report,"--test-report-sha256",digest);
+    message="For a Rust suite supply its separate --rust-report and --rust-report-sha256. Omit both otherwise.";
+    requireValid(!!project.rust===!!rust);
+    if (rust && rustDigest) args.push("--rust-report",rust,"--rust-report-sha256",rustDigest);
   }
   requireValid([options.command,...args].every(a=>!/[\p{Cc}]/u.test(a)));
   message="The read-only MCP check failed. Verify the trusted build, local commits and any separate approval digest.";
