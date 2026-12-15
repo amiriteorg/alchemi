@@ -4,7 +4,9 @@
 
 - Check Cargo test targets in two offline guests with `rust-check`.
   Locate repeated type errors and unreadable registry sources while
-  keeping test execution unverified.
+  keeping test execution unverified. When both checks hit the memory
+  limit, report a matching locked dependency observed during large
+  compiler memory spikes.
 
 - Flag silent omissions in Python loops and challenge a selected list append
   with `test-challenge --first-append-only --at FILE:LINE`. Prove a regression

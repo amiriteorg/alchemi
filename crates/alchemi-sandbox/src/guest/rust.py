@@ -65,10 +65,67 @@ class BuildFailed(Exception):
     pass
 
 
+def compiler_label(pages, command):
+    # Linux statm reports resident pages, including shared pages. Keep the
+    # threshold fixed at half the check budget. Ignore truncated arguments.
+    if int(pages) * os.sysconf("SC_PAGE_SIZE") < 3 << 30:
+        return None
+    args = command.split(b"\0")
+    if (len(args) >= 4 and args[0].split(b"/")[-1] == b"rustc"
+            and args[1] == b"--crate-name" and re.fullmatch(rb"[A-Za-z0-9_]{1,64}", args[2])):
+        return args[2]
+    return None
+
+
+def compiler_package(packages, labels):
+    if len(labels) != 1:
+        return None
+    label = next(iter(labels)).decode("ascii")
+    matches = [i for i, pkg in enumerate(packages) if pkg["name"].replace("-", "_") == label]
+    if len(matches) == 1 and packages[matches[0]].get("source", "").startswith(("git+", "registry+")):
+        return matches[0]
+    return None
+
+
+def sample_compilers(stop, labels):
+    # Only the disposable guest PID namespace is visible. A build may
+    # influence these observations. Never forward a command or a PID.
+    while not stop.wait(0.5):
+        for proc in Path("/proc").glob("[0-9]*"):
+            try:
+                if (proc / "comm").read_bytes() != b"rustc\n":
+                    continue
+                pages = (proc / "statm").read_bytes().split()[1]
+                with (proc / "cmdline").open("rb") as f:
+                    label = compiler_label(pages, f.read(4096))
+                if label:
+                    labels.add(label)
+                    if len(labels) > 1:
+                        return
+            except (OSError, ValueError, IndexError):
+                continue
+
+
+def check_capture(args, labels):
+    import threading
+    stop = threading.Event()
+    sampler = threading.Thread(target=sample_compilers, args=(stop, labels), daemon=True)
+    try:
+        sampler.start()
+    except RuntimeError:
+        return capture(args)
+    try:
+        return capture(args)
+    finally:
+        stop.set()
+        sampler.join()
+
+
 def compile_tests(args, check=None):
     initial = build_space()
     before = memory_sample()
-    code, lines = capture(args)
+    labels = set()
+    code, lines = check_capture(args, labels) if check is not None else capture(args)
     if code != 0:
         after = memory_sample()
         final = build_space()
@@ -76,6 +133,15 @@ def compile_tests(args, check=None):
         if (before and after and before[0] == after[0]
                 and after[1] > before[1] and after[2] > before[2]):
             evidence["oomLimitMiB"] = before[0]
+            if labels and check is not None:
+                try:
+                    import tomllib
+                    packages = tomllib.loads(check["files"]["Cargo.lock"])["package"]
+                    index = compiler_package(packages, labels)
+                    if index is not None:
+                        evidence["compilerPackage"] = index
+                except (ImportError, KeyError, TypeError, AttributeError, ValueError, RecursionError):
+                    pass  # Lost attribution must never hide the observed memory kill.
         # A failed command can clean up temporary files before we sample.
         # Report only observed pressure, never an inferred cause.
         if (initial and final and initial[0] == initial[1] == final[0]

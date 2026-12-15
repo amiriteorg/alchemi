@@ -2639,9 +2639,17 @@ macros can execute inside the guest.
 | `unverified` | 2 | Check both attempt stages. If `unreadableRegistrySource` is present, inspect that locked package as UID 1000 in the offline image. Review a new plan for any replacement image. |
 
 A repeated memory kill or low storage observation sets `oomLimitMiB`
-or `lowSpaceLimitMiB` respectively. Review the build budget and inputs
-before rerunning. Invalid arguments and rejected pins also exit 2. Compiler messages stay in
-the guest. See [check evidence and limits](docs/decisions/0189-cargo-test-check.md).
+or `lowSpaceLimitMiB` respectively. When both guests also observe a
+`rustc` process with at least 3 GiB resident and a crate name matching
+the same unique external dependency, `largeCompilerCandidate` gives
+its locked name and version. Check which features pull it in and
+profile that dependency in isolation. Shared pages count toward the
+threshold and crate names can be aliases. This observation alone
+cannot identify the killed process or establish a cause.
+
+Invalid arguments and rejected pins also exit 2. Compiler messages
+and process details stay in the guest. See [check evidence and limits](docs/decisions/0189-cargo-test-check.md)
+and [compiler memory sampling](docs/decisions/0190-compiler-memory.md).
 
 ### Run committed Rust tests
 
