@@ -869,3 +869,91 @@ test("inventory requires explicit hourly setup and retains PR identity",async t=
   write();
   assert.equal((await call("alchemi_inventory")).isError,true);
 });
+
+test("PR replay pages the exact diff, shows growth and refuses a rotated comparison",async t=>{
+  const {root,git,commit,latest,run,publish,row}=hourly(t);
+  const target=commit(8);
+  git("checkout","-q","--detach",row.head);
+  writeFileSync(join(root,"tests/test_math.py"),`def test_PRIVATE():
+    import ast
+    from pathlib import Path
+    p = Path(__file__).parent.parent / "mathlib.py"
+    assert ast.parse(p.read_text()).body
+`);
+  for (let i=0;i<24;i++) writeFileSync(join(root,"line"+i+".js"),"debugger; // PRIVATE");
+  const head=commit(10);
+  publish();
+  const folder=join(latest,"pulls/inbox/shop");
+  mkdirSync(folder,{recursive:true});
+  const file=join(folder,"pr-5.json");
+  const review=(name,args)=>{
+    const dest=join(dirname(root),name);
+    const r=spawnSync(binary,["ci","--head",head,...args,"--output",dest],{cwd:root,env});
+    assert.equal(r.status,1,r.stderr.toString());
+    return JSON.parse(readFileSync(join(dest,"review.json")));
+  };
+  const full=review("nightly",["--nightly"]);
+  const delta=review("diff",["--base",target,"--merge-base"]);
+  const counts=r=>({findings:r.findings.length,verdict:r.verdict,
+    blockers:r.findings.filter(f=>f.priority==="blocker").length});
+  const pr={number:5,id:91,draft:false,base:row.head,target,head,changes:counts(delta)};
+  const data=pullBrief("sample",{name:"Shop",id:9},pr,brief("sample",
+    {...row,...pr,...counts(full)},full,delta,new Date().toISOString()));
+  const write=v=>writeFileSync(file,JSON.stringify(v,null,2)+"\n");
+  write(data);
+  const flags=["--pr","5","--pr-review"];
+  failed(run("--pr-review"));
+  const configured=run(...flags,"--target",target);
+  assert.equal(configured.status,0,configured.stderr);
+  assert.doesNotMatch(configured.stdout,/PRIVATE|socket|sandbox/);
+  const call=await connect(t,JSON.parse(configured.stdout).mcpServers.alchemi);
+  const page=async(args={})=>{
+    const r=await call("alchemi_pr_review",args);
+    assert.ok(!r.isError,JSON.stringify(r.content));
+    assert.doesNotMatch(JSON.stringify(r),/PRIVATE/);
+    return r.structuredContent;
+  };
+  const rejected=async(args={})=>assert.equal((await call("alchemi_pr_review",args)).isError,true);
+  const first=await page();
+  assert.equal(first.reviewedCommit,head);
+  assert.equal(first.baseCommit,row.head);
+  assert.equal(first.pull.target,target);
+  assert.equal(first.verdict,delta.verdict);
+  assert.equal(first.behavior,"unverified");
+  assert.equal(first.findings.length,20);
+  assert.equal(first.totals.findings,delta.findings.length);
+  const cursor=first.nextCursor;
+  assert.ok(cursor);
+  const all=[...first.findings];
+  for (let next=cursor;next;) {
+    const result=await page({cursor:next});
+    assert.equal(result.offset,all.length);
+    all.push(...result.findings);
+    next=result.nextCursor;
+  }
+  const site=({file,rule,line,priority})=>({file,rule,line,priority});
+  assert.deepEqual(all.map(site),delta.findings.map(site));
+  await rejected({cursor,section:"growth"});
+  await rejected({head:target});
+  const growth=await page({section:"growth"});
+  const price=growth.growth.find(g=>g.file==="mathlib.py");
+  assert.ok(price.lostTestPath);
+  assert.equal(price.references.inspection.parseLine,5);
+  assert.equal(price.references.inspection.test,"tests/test_math.py");
+  for (const section of ["tests","changed","dependents"])
+    assert.deepEqual((await page({section})).files,delta.impact[section].slice(0,100));
+  writeFileSync(join(root,"mathlib.py"),"def PRIVATE_BROKEN(");
+  assert.deepEqual(await page(),first);
+  write({...data,generatedAt:new Date(Date.now()-10000).toISOString()});
+  await rejected({cursor});
+  assert.equal((await page()).totals.findings,delta.findings.length);
+  for (const change of [{base:target},{pull:{...data.pull,id:123}},{pull:{...data.pull,target:row.head}},
+    {tasks:data.tasks.map(t=>({...t,line:t.line+1}))},{newFindings:data.newFindings+1}]) {
+    write({...data,...change});
+    await rejected();
+  }
+  write({...data,pull:{...data.pull,target:"b".repeat(40)}});
+  failed(run(...flags));
+  unlinkSync(file);
+  await rejected();
+});

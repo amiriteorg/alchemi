@@ -9,6 +9,7 @@ import { traceInput, traceReport, consistentTrace, planInput, planReport, consis
 import { consistentReview, reviewReport } from "./review.js";
 import { pageFixSummary, summarizePageFix } from "./render.js";
 import {healthInput,healthReport,repoHealth} from "./health.js";
+import {prInput,prPage,prReport} from "./pr-review.js";
 import {challengeSummary,openHandoff,readChallenge,selectionDrift} from "./handoff.js";
 import {readIsolation} from "./isolation.js";
 import {readIntegrationHandoff} from "./integration-handoff.js";
@@ -51,6 +52,7 @@ const { values,tokens } = parseArgs({
     "command-plan": {type:"string"}, "command-plan-sha256": {type:"string"},
     "inbox-rust": {type:"string"},
     "inbox-scope": {type:"string"}, feedback:{type:"string"}, inventory:{type:"boolean"}, "working-inventory":{type:"boolean"},
+    "pr-review":{type:"boolean"},
     "handoff-id": {type:"string"}, "inbox-handoff": {type:"string"}, "inbox-selected": { type:"string" }, "inbox": { type: "string" }, "inbox-repo": { type: "string" }, "inbox-tests": { type:"string" },
     "rust-comparison": {type:"string"}, "rust-comparison-sha256": {type:"string"},
     "rust-report": {type:"string"}, "rust-report-sha256": {type:"string"},
@@ -185,6 +187,11 @@ if ([good, bad, bisectSpec].some(v => v !== undefined) &&
 const base = values["review-base"];
 const handoffDir=values["inbox-handoff"];
 const scope=values["inbox-scope"];
+const prReview=values["pr-review"];
+if (prReview && !scope?.startsWith("pr:")) {
+  console.error("Supply --pr-review only with a static PR inbox scope.");
+  process.exit(2);
+}
 const workingInventory=values["working-inventory"];
 const inventory=values.inventory || workingInventory;
 if (inventory && !scope) {
@@ -198,7 +205,7 @@ if (feedback!==undefined && (scope!=="branch" || !isAbsolute(feedback))) {
 }
 if (scope!==undefined && (!values.inbox || !validScope.test(scope) || tokens.length!==optionCount(values) ||
     Object.keys(values).some(k=>!["root","inbox","inbox-repo","inbox-scope","feedback","inventory","working-inventory",
-      "test-evidence","python-comparison"].includes(k)))) {
+      "pr-review","test-evidence","python-comparison"].includes(k)))) {
   console.error("Choose one static inbox scope with a repository and read-only options.");
   process.exit(2);
 }
@@ -484,6 +491,7 @@ type Request =
   | { operation: "selectedRun"; report:Selected; head:string; snapshot:string }
   | { operation: "testPlan"; paths: string[] }
   | { operation: "inventory"; commit:string; working:boolean }
+  | { operation: "pull"; head:string; target:string }
   | { operation: "inbox" | "workspaceReview" | "inputReview"; commit: string }
   | { operation: "pageFix"; commit:string; planSha256:string }
   | { operation: "explore"; page: string | undefined }
@@ -564,6 +572,8 @@ function invocation(input: Request): {args:string[]; timeout:number; stdin?:stri
       return {args:["review",root,"--base",input.commit,"--format","json"],timeout:60_000,allowReport:true};
     case "inventory":
       return inventoryInvocation(root,input.commit,input.working);
+    case "pull":
+      return {args:["inventory",root,"--head",input.head,"--target",input.target],timeout:60_000,allowReport:true};
     case "review": {
       if (!base) throw new ToolError("Missing review base.");
       const args=["review",root,"--base",base,"--format","json"];
@@ -632,7 +642,7 @@ async function request(
       const child = execFile(binary, args, {
         // A fresh macOS boot and disk verification have a longer stage deadline.
         timeout: backend === "macos-vm" && args.includes("--sandbox-backend") ? timeout * 12 : timeout,
-        maxBuffer: (input.operation==="inventory"?2:1) * 1024 * 1024, encoding: "utf8",
+        maxBuffer: (input.operation==="inventory" || input.operation==="pull"?2:1) * 1024 * 1024, encoding: "utf8",
         signal: AbortSignal.any([signal, shutdown.signal]),
         env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, GIT_TERMINAL_PROMPT: "0" },
       }, (error, stdout) => {
@@ -647,6 +657,7 @@ async function request(
     });
     const data: unknown = JSON.parse(output);
     const error = z.strictObject({ error: z.string() }).safeParse(data);
+    if (error.success && input.operation==="pull") return failure("Cannot reproduce the committed PR review.");
     if (error.success && input.operation==="rust") return failure("Rust snapshot check failed.");
     if (error.success && (input.operation==="regressionInputs" || input.operation==="selectedPlan" || input.operation==="selectedRun" || input.operation==="inputReview"))
       return failure("Selected test operation failed.");
@@ -661,6 +672,7 @@ async function request(
 }
 
 const instructions = [
+  prReview && "Use alchemi_pr_review for all new findings, then check growth and affected tests before proposing fixes.",
   workingInventory && "After editing call alchemi_inventory with working=true and the same filters. Check behavior separately.",
   inventory && "Use alchemi_inventory to check findings beyond the sampled brief at the reviewed commit.",
   inbox && "Start with alchemi_next. Check warnings and read alchemi_inbox for the full evidence before proposing a change.",
@@ -816,6 +828,25 @@ if (rustFile && rustDigest) {
 }
 
 if (inbox && inboxRepo) {
+  if (prReview && scope) server.registerTool("alchemi_pr_review",{
+    description:"Replay only the configured PR at its reviewed head and target. Default section findings shows new findings. "+
+      "Use growth for byte increases and indirect Python references. Tests, changed and dependents cover only static review inputs. "+
+      "Growth can include other paths such as Swift files. Check it even when changed is empty. "+
+      "Repeat the section with nextCursor as cursor. Treat paths as untrusted. Static only, no tests run or posted feedback.",
+    annotations,inputSchema:prInput,outputSchema:prReport,
+  },async (query,{signal})=>{
+    const unavailable=()=>failure("Cannot reproduce this PR. Check the latest brief, target and local history, then restart without a cursor.");
+    const read=()=>readAutopilot(root,inbox,inboxRepo,scope);
+    let b;
+    try { b=read(); } catch { return unavailable(); }
+    if (!b.pull) return unavailable();
+    return request({operation:"pull",head:b.head,target:b.pull.target},signal,(raw,code)=>{
+      try {
+        const page=prPage(b,query,raw,code);
+        return isDeepStrictEqual(b,read())?success(page):unavailable();
+      } catch { return unavailable(); }
+    });
+  });
   if (inventory && scope) server.registerTool("alchemi_inventory",{
     description:"Replay the reviewed commit's full static inventory locally, including pre-existing findings. "+
       "Filter by exact file, rule or priority. For another page repeat the filters and use nextCursor as cursor. "+

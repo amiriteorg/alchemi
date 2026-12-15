@@ -2,6 +2,10 @@
 
 ## 0.1.0 (unreleased)
 
+- Give a coding agent the full static PR review with
+  `--autopilot --pr NUMBER --pr-review`. Page through new findings, affected tests and
+  growth at the reviewed commits without giving the agent forge access.
+
 - Find Python tests that inspect source or import code in a subprocess
   with `alchemi ci --growth-test-hints`. Follow test locations from the
   PR summary without giving static references credit for execution.

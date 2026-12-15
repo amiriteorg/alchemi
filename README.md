@@ -128,6 +128,18 @@ commit. Run `alchemi review` separately to check changes such as
 deleted tests. Use [agent inventory pages](#look-beyond-the-hourly-brief)
 for suggestions.
 
+To include the committed diff for a PR, supply both full commit IDs.
+
+```sh
+alchemi inventory . --head "$HEAD_SHA" --target "$TARGET_SHA" > /private/pr.json
+```
+
+The top level describes the whole head. `comparison` describes changes
+from the unique merge base. With `--target`, exits 0 and 1 describe new
+findings only. Exit 2 means no usable comparison. This mode excludes
+`--working` and uses the same combined 2 MiB limit. See
+[PR replay](docs/decisions/0187-agent-pr-review.md) for field definitions.
+
 ### Run suggest-only CI
 
 Use a trusted Alchemi installation and a local checkout with full history.
@@ -6143,6 +6155,43 @@ current remote tip or prove that tests passed. Keep worker credentials
 and other repositories' results off the agent machine. See
 [ADR 0169](docs/decisions/0169-hourly-agent-setup.md) for limitations.
 
+#### Give an agent the complete PR diff review
+
+Use the [PR brief](#read-a-specific-pr) with a local clone that has
+the proposed commit, target commit and their shared history. Check out
+the proposed branch. From the trusted Alchemi installation, run
+
+```sh
+./tools/alchemi-agent --root /work/shop --autopilot \
+  --directory /private/review --pr 42 --pr-review --format codex
+```
+
+Setup tests the read-only connection and prints client settings. Add
+`--target "$TARGET_SHA"` to require a specific target commit. This
+connection needs no GitHub token. The hourly worker still needs to
+supply a current brief. If setup cannot reproduce the review, check
+the brief age, local history and Alchemi versions on both machines.
+
+Give the project agent this instruction.
+
+> Call `alchemi_pr_review` with `{}`. Confirm the PR, head and base.
+> Address new blockers first. Check `{"section":"growth"}` even if the
+> review is clean. Follow any indirect references and inspect the
+> assertions before adding a case. Use `{"section":"tests"}` to find
+> tests to run in isolation. Report what you actually ran.
+
+For more pages, repeat the section with `nextCursor` as `cursor`.
+Findings and growth return up to 20 items. The `tests`, `changed` and
+`dependents` sections return up to 100 paths. These lists cover static
+review inputs. Growth can include other paths such as Swift files.
+The tool measures added bytes without enforcing any CI limits.
+All results are static. A test location cannot establish coverage.
+
+The tool recomputes the comparison for each page. After the hourly
+report changes, restart without a cursor. To inspect pre-existing
+findings as well, add `--inventory` during setup. See
+[ADR 0187](docs/decisions/0187-agent-pr-review.md).
+
 #### Look beyond the hourly brief
 
 The brief samples up to twelve tasks. To investigate another file,
@@ -6316,6 +6365,7 @@ The client starts the process. It communicates over stdin and stdout. There is n
 | `alchemi_triage_ci` (opt-in) | `runId`, `test` | [Reproduce a failed CI outcome](#triage-a-failed-ci-check) with isolated controls |
 | `alchemi_bisect` (opt-in) | `{"test":"PRICE case 1"}` | [First reproducible failure](#find-the-first-failing-commit) in an operator-selected range |
 | `alchemi_review` (opt-in) | None | [Local Git review](#review-a-git-change), affected tests and optional regression evidence |
+| `alchemi_pr_review` (opt-in) | Optional `section`, `cursor` | [Committed PR review](#give-an-agent-the-complete-pr-diff-review) with new findings, growth and affected tests |
 | `alchemi_next` (opt-in) | Optional `focus` of `all` or `reviewed` | Up to five ranked actions with evidence, recommendations and verification steps |
 | `alchemi_repo_health` (opt-in) | Optional `windowDays` | [Default branch trends](#track-recurring-findings) and optional confirmed defect metrics |
 | `alchemi_inbox` (opt-in) | None | Autopilot suggestions and a fresh static comparison of the working tree against the reviewed commit |

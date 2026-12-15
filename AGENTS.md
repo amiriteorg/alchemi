@@ -10,6 +10,10 @@ MIT OR Apache-2.0. Reviewers, work tracker, supported platform matrix and privac
 ## Repository map and invariants
 
 - `crates/alchemi-core` owns the report types, fingerprinting and configuration.
+- [ADR 0187](docs/decisions/0187-agent-pr-review.md) covers committed PR
+  replay. Run the 0173 suites and `make check-ci check-review check-github-review`.
+  Recheck the PR scope and merge base, separate inventory and new findings,
+  and keep growth observations independent of verdicts and runtime proof.
 - [ADR 0186](docs/decisions/0186-growth-test-hints.md) covers indirect
   Python test references in CI. Run the 0185 and 0127 suites and
   `cargo test --locked -p alchemi-adapters inspections`. Keep hints

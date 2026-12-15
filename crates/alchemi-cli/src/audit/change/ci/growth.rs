@@ -10,7 +10,7 @@ use serde_json::json;
 use std::path::Path;
 use std::{collections::BTreeMap, fmt::Write};
 
-#[derive(clap::Args, Serialize)]
+#[derive(clap::Args, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Limits {
     /// Sum of positive source byte increases by path. Deletions earn no credit.
@@ -81,6 +81,7 @@ fn sizes(root: &Path, commit: &str) -> Result<BTreeMap<String, usize>> {
     Ok(result)
 }
 
+#[derive(Default)]
 pub(in crate::audit::change) struct Growth {
     limits: Limits,
     reach: BTreeMap<String, Reach>,
@@ -127,13 +128,7 @@ impl Growth {
         }
     }
 
-    pub(super) fn decision(
-        mut self,
-        root: &Path,
-        review: &Report,
-        raw: u8,
-        summary: &mut String,
-    ) -> Result<Decision> {
+    fn changes(&mut self, root: &Path, review: &Report) -> Result<(bool, Vec<Change>)> {
         let before = sizes(root, &review.base_commit)?;
         let after = sizes(root, review.head_commit.as_deref().context("missing head")?)?;
         let has_source = !before.is_empty() || !after.is_empty();
@@ -150,6 +145,46 @@ impl Growth {
             }
         }
         ensure!(self.reach.is_empty(), "growth inputs differ from review");
+        Ok((has_source, changes))
+    }
+
+    // Agent replay measures the same changes without imposing any CI policy.
+    pub(in crate::audit::change) fn observations(
+        mut self,
+        root: &Path,
+        review: &Report,
+        inputs: &crate::audit::Files,
+    ) -> Result<serde_json::Value> {
+        let (_, mut changes) = self.changes(root, review)?;
+        changes.sort_by_key(|m| std::cmp::Reverse((m.reach.unreached_bytes, m.source_bytes)));
+        let paths: Vec<_> = changes
+            .iter()
+            .filter(|m| m.reach.unreached_bytes > 0 && m.file.ends_with(".py"))
+            .map(|m| m.file.clone())
+            .collect();
+        // A path may occur at many sites. Bound expansion before materializing
+        // JSON values, and keep the comparison when optional hints overflow.
+        let references = super::hints::collect(inputs, &paths)
+            .ok()
+            .and_then(|sites| {
+                let mut out = std::io::Cursor::new(vec![0u8; 1024 * 1024].into_boxed_slice());
+                serde_json::to_writer(&mut out, &sites).ok()?;
+                serde_json::from_slice::<serde_json::Value>(
+                    &out.get_ref()[..out.position() as usize],
+                )
+                .ok()
+            });
+        Ok(json!({"changes":changes,"references":references,"hasReach":self.has_reach}))
+    }
+
+    pub(super) fn decision(
+        mut self,
+        root: &Path,
+        review: &Report,
+        raw: u8,
+        summary: &mut String,
+    ) -> Result<Decision> {
+        let (has_source, mut changes) = self.changes(root, review)?;
         let source: usize = changes.iter().map(|m| m.source_bytes).sum();
         let unreached: usize = changes.iter().map(|m| m.reach.unreached_bytes).sum();
         let source_limit = self.limits.max_source_growth_bytes;

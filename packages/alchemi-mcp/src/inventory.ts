@@ -24,7 +24,7 @@ export const inventoryInput=z.strictObject({
 const location=z.strictObject({
   rule:z.string().min(1),file:z.string().min(1),line:z.number().int().positive(),priority,
 });
-const snapshot=z.strictObject({
+export const snapshot=z.strictObject({
   snapshotId:inboxReport.shape.working.shape.snapshotId,
   verdict:z.enum(["blocked","review","no-new-findings"]),behavior:z.literal("unverified"),
   findings:z.array(location).max(10_000),
@@ -54,7 +54,7 @@ export const inventoryReport=inboxReport.pick({
 
 type Query=z.infer<typeof inventoryInput>;
 type Location=z.infer<typeof location>;
-function measure(report:z.infer<typeof snapshot>) {
+export function measure(report:z.infer<typeof snapshot>) {
   const total=report.findings.length;
   const blockers=report.findings.filter(f=>f.priority==="blocker").length;
   const verdict=blockers?"blocked":total?"review":"no-new-findings";

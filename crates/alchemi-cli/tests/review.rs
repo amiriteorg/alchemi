@@ -2218,3 +2218,89 @@ def test_PRIVATE_READ():
     assert_eq!(data.get("modules"), Some(&Value::Null));
     assert_eq!(data["behavior"], "unverified");
 }
+
+#[test]
+fn inventory_target_uses_the_merge_base_and_never_takes_working_inputs() {
+    let dir = project(&[
+        ("price.py", "value=0\n"),
+        ("tests/test_price.py", "import price\n"),
+        ("old.js", "debugger; // PRIVATE_OLD"),
+    ]);
+    let root = dir.path();
+    let base = oid(root, "HEAD");
+    fs::write(root.join("price.py"), "value=1000000000").unwrap();
+    commit(root);
+    let target = oid(root, "HEAD");
+    git(root, &["checkout", "--detach", "-q", &base]);
+    fs::write(
+        root.join("tests/test_price.py"),
+        r#"def test_PRIVATE():
+    import ast
+    from pathlib import Path
+    p = Path(__file__).parent.parent / "price.py"
+    assert ast.parse(p.read_text()).body
+"#,
+    )
+    .unwrap();
+    fs::write(root.join("new.js"), "debugger; // PRIVATE_NEW").unwrap();
+    commit(root);
+    let head = oid(root, "HEAD");
+    fs::write(root.join("price.py"), "def broken(").unwrap();
+    let run = |head: &str, target: &str, extra: &[&str], code| {
+        let out = command(root, env!("CARGO_BIN_EXE_alchemi"))
+            .args(["inventory", "--head", head, "--target", target])
+            .args(extra)
+            .output()
+            .unwrap();
+        assert_eq!(
+            out.status.code(),
+            Some(code),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(!String::from_utf8_lossy(&out.stdout).contains("PRIVATE"));
+        if code == 2 {
+            assert!(out.stdout.is_empty());
+            Value::Null
+        } else {
+            serde_json::from_slice(&out.stdout).unwrap()
+        }
+    };
+    let report = run(&head, &target, &[], 1);
+    let d = &report["comparison"];
+    assert_eq!(d["baseCommit"], base);
+    assert_eq!(d["targetCommit"], target);
+    assert_eq!(d["behavior"], "unverified");
+    assert_eq!(d["growth"]["changes"][0]["file"], "new.js");
+    assert_eq!(d["growth"]["changes"][1]["file"], "price.py");
+    assert_eq!(d["growth"]["changes"][1]["lostTestPath"], true);
+    assert_eq!(d["growth"]["changes"][1]["sourceBytes"], 0);
+    assert_eq!(d["growth"]["changes"][1]["unreachedBytes"], 8);
+    assert_eq!(
+        d["growth"]["references"][0]["inspections"][0]["parseLine"],
+        5
+    );
+    assert!(
+        report["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["file"] == "old.js")
+    );
+    assert!(
+        !d["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["file"] == "old.js")
+    );
+    let clean = run(&target, &base, &[], 0);
+    assert_ne!(clean["verdict"], "no-new-findings");
+    assert_eq!(clean["comparison"]["verdict"], "no-new-findings");
+    run(&head, "HEAD", &[], 2);
+    run(&head, &target[..10], &[], 2);
+    run(&head, &target, &["--working"], 2);
+    run(&base, &head, &[], 2);
+    commit(root);
+    run(&oid(root, "HEAD"), &target, &[], 2);
+}
