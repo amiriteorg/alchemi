@@ -10,6 +10,10 @@ MIT OR Apache-2.0. Reviewers, work tracker, supported platform matrix and privac
 ## Repository map and invariants
 
 - `crates/alchemi-core` owns the report types, fingerprinting and configuration.
+- [ADR 0145](docs/decisions/0145-autopilot-regressions.md) covers
+  automatic regression proofs. Run the 0134, 0136 and 0144 suites with
+  the Python image. Require both opt-ins. Keep patches out of handoffs
+  and preserve missed mutations when generation fails.
 - [ADR 0144](docs/decisions/0144-agent-setup.md) covers offline agent
   setup. Run the 0143 suites and the setup tests with the built CLI.
   Probe the real server, preserve existing client files and keep the

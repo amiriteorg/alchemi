@@ -21,6 +21,7 @@ const action=z.strictObject({
   inputMatches:z.array(z.strictObject({path,kind:z.string(),count:count.positive(),suggestion:z.string()})).max(3).optional(),
   omittedInputs:count.optional(),
   column:count.positive().optional(),mutationId:z.string().regex(/^[a-f0-9]{64}$/).optional(),witnesses:witnesses.optional(),
+  regression:challengeSummary.shape.regression,
   journey:count.positive().optional(),caseId:z.string().optional(),
   candidateCommit:commandComparison.shape.candidateCommit.optional(),
 });
@@ -263,9 +264,13 @@ export function prioritize(r:Inbox, selection:Selection|undefined, focus:z.infer
     if (integration) evidenceActions(integration,selection,add,"integration",integration.collectionChanges);
     for (const t of challenge?.trials??[]) {
       if (t.status!=="gap" || !t.suggestion || !t.witnesses?.length) continue;
+      const regression=challenge?.regression?.mutationId===t.id?challenge.regression:undefined;
       add(Rank.Coverage,{source:"challenge",priority:"investigate",reason:"test-gap",side:"head",
         file:t.file,line:t.line,column:t.column,mutationId:t.id,witnesses:t.witnesses,cases:t.witnesses.length,
-        suggestion:t.suggestion+" Ask the operator to run test-strengthen --mutation-id with this ID and review the private regression test.",
+        ...(regression && {regression}),
+        suggestion:t.suggestion+(regression
+          ? " Review the private regression test with the operator. Match the diff ID and confirm test discovery before adoption."
+          : " Ask the operator to run test-strengthen --mutation-id with this ID and review the private regression test."),
         verify:"Repeat the same mutation with a newly approved test report. Require detection and a passing unchanged implementation."});
     }
     if (challenge?.unverified) add(Rank.Coverage,{source:"challenge",priority:"investigate",reason:"challenge-inconclusive",

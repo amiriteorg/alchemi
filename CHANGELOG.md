@@ -2,6 +2,11 @@
 
 ## 0.1.0 (unreleased)
 
+- Autopilot can generate a private regression test for the first missed
+  Python mutation. Agents receive the proof and diff ID. The operator
+  keeps the patch. `test-strengthen --format bundle` exports both from
+  one run.
+
 - `tools/alchemi-agent` verifies an offline MCP connection and generates
   JSON or Codex TOML for one Git checkout. Optional handoffs are tied
   to the reviewed GitHub repository ID across updates.

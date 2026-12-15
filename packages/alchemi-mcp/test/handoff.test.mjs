@@ -286,3 +286,49 @@ test("integration handoff rechecks both trials, local snapshot and digest withou
   f.save("integrations/shop.json",{...record,packageFileCount:3});
   assert.equal((await read()).integration,undefined);
 });
+
+test("only a bound regression proof guides the agent and a missing proof retains the gap",async t=>{
+  const f=await project(t);
+  const c=f.challenge.report;
+  mkdirSync(join(f.dir,"regressions"));
+  const proof={version:1,headCommit:c.headCommit,selectionId:c.selectionId,snapshotId:c.snapshotId,
+    reportSha256:c.reportSha256,specSha256:c.specSha256,image:c.image,originalFiles:1,originalCollectionPreserved:true,
+    mutationId:c.trials[0].id,witness:c.trials[0].witnesses[0],contractMismatches:1,attemptsPerControl:2,
+    controls:{original:"passed",mutant:"failed",invertedOriginal:"failed",invertedMutant:"passed"},
+    suiteId:sha("test"),testFile:"test_alchemi_0123456789abcdef.py",assertionLine:32,
+    behavior:"unverified",verifiedPatch:true,diffId:sha("patch")};
+  const save=data=>{
+    f.entry.challenge.regression={status:"proven",diffId:proof.diffId,receiptSha256:f.save("regressions/shop.json",data)};
+    f.publish();
+  };
+  save(proof);
+  const {call}=await f.connect();
+  const read=async()=> (await call("alchemi_inbox")).structuredContent;
+  const next=async()=> (await call("alchemi_next",{focus:"reviewed"})).structuredContent;
+  const valid=await read();
+  assert.equal(valid.challenge.regression.diffId,proof.diffId);
+  assert.equal(valid.verifiedPatch,false);
+  const task=(await next()).actions[0];
+  assert.equal(task.regression.testFile,proof.testFile);
+  assert.match(task.suggestion,/private regression/);
+  assert.doesNotMatch(task.suggestion,/run test-strengthen/);
+  for(const edit of [p=>p.mutationId=sha("wrong"),p=>p.image="sha256:"+sha("other"),p=>p.snapshotId=sha("other"),
+    p=>p.witness.case++,p=>p.originalFiles++,p=>p.controls.invertedOriginal="passed",p=>p.diffId=sha("wrong"),
+    p=>p.testFile="../PRIVATE_.py",p=>p.patch="PRIVATE_",p=>p.originalCollectionPreserved=false]) {
+    const bad=structuredClone(proof);
+    edit(bad);
+    save(bad);
+    const r=await read();
+    assert.equal(r.challenge.gaps,1);
+    assert(!r.challenge.regression);
+    assert(r.warnings.includes("regression-unavailable"));
+    assert.doesNotMatch(JSON.stringify(r),/PRIVATE_/);
+  }
+  f.entry.challenge.regression={status:"unverified"};
+  f.metadata.exitCode=2;
+  f.publish();
+  assert((await read()).warnings.includes("regression-unverified"));
+  const retry=(await next()).actions.find(a=>a.reason==="test-gap");
+  assert.match(retry.suggestion,/test-strengthen/);
+  assert(!retry.regression);
+});
