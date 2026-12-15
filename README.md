@@ -158,6 +158,32 @@ can update one review comment. Publication is opt-in. The Action never pushes
 or merges. See [ADR 0050](docs/decisions/0050-suggest-only-ci.md) for the
 artifact contract, limits and failure handling.
 
+#### Limit source growth on pull requests
+
+Use the same trusted CI command with either or both limits. Choose them
+in the repository's protected workflow. For example, allow 4 KiB of growth
+and flag any increase in web or Python code outside known test import paths.
+
+```sh
+alchemi ci . --base origin/main --head HEAD --merge-base \
+  --max-source-growth-bytes 4096 --max-unreached-growth-bytes 0 \
+  --output "$reports/growth"
+```
+
+Read `digest.md` for the largest contributors and `growth.json` for every
+contributing path. A smaller file elsewhere gives no credit. If a test
+stops importing a module, the second limit counts the whole disconnected
+module, including unchanged code. Look at `lostTestPath` first. Restore
+the import path if it was removed by mistake, then exercise the behavior
+with a test that would fail on a broken implementation.
+
+The source limit counts supported web, Python, Rust and Swift files.
+Only web and Python modules get test import analysis. Import paths cannot
+prove that a test ran or asserted anything. The original review remains in
+`review.json`. Exceeding a limit raises the exit code to at least 1.
+Incomplete evidence still exits 2. See [the budget rules](docs/decisions/0185-ci-growth.md)
+for exclusions, unsupported inputs and the GitHub Action.
+
 ### Install Autopilot
 
 On Linux with Git, Python 3.9+ and local Docker Engine, use a regular

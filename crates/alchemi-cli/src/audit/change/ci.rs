@@ -1,8 +1,10 @@
 //! Forge-neutral, suggest-only CI artifacts. No credentials or network client.
+mod growth;
 use super::{Format, Priority, Report, Runtime, Status};
 use crate::report::PATH;
 use alchemi_core::fingerprint;
 use anyhow::{Context, Result, ensure};
+pub(super) use growth::Growth;
 use percent_encoding::utf8_percent_encode;
 use serde_json::{Value, json};
 use std::{
@@ -20,6 +22,8 @@ pub struct Args {
     /// Compare against this local Git revision.
     #[arg(long, required_unless_present = "nightly", conflicts_with = "nightly")]
     base: Option<String>,
+    #[command(flatten)]
+    limits: growth::Limits,
     /// Full inventory of the head commit, including existing findings.
     #[arg(long)]
     nightly: bool,
@@ -212,6 +216,7 @@ pub fn run(args: Args) -> Result<ExitCode> {
         .map(|dir| super::quarantine::Gate::open(&args.path, dir, &output))
         .transpose()?;
     let root = args.path.clone();
+    let mut growth = Growth::new(args.limits);
     let (report, code, inputs) = super::evaluate(
         super::Args {
             path: args.path,
@@ -224,6 +229,7 @@ pub fn run(args: Args) -> Result<ExitCode> {
         args.nightly,
         args.workspace.as_deref(),
         gate.as_mut(),
+        growth.as_mut(),
     )
     .inspect_err(|err| {
         if args.workspace_diagnostics
@@ -256,6 +262,11 @@ pub fn run(args: Args) -> Result<ExitCode> {
         files.push(("python-hints.json", hints));
     }
     let mut exit = code;
+    if let Some(growth) = growth {
+        let (decision, effective) = growth.decision(&root, &report, code, &mut summary)?;
+        exit = effective;
+        files.push(("growth.json", decision));
+    }
     if let Some(gate) = gate {
         let (decision, result) = gate.decision(&root, code)?;
         exit = result;
@@ -291,7 +302,7 @@ pub fn run(args: Args) -> Result<ExitCode> {
         report.verdict,
         report.findings.len()
     );
-    if exit != code {
+    if exit != code && args.quarantine.is_some() {
         println!("alchemi-quarantined · raw exit {code} · gate exit {exit}");
     }
     Ok(ExitCode::from(exit))

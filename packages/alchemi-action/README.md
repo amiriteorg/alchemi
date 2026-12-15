@@ -39,6 +39,8 @@ serialization per PR are required for predictable publication.
 | `max-reviews` | 20 | Allow 1–100 published summaries per PR, counted in the owned comment |
 | `max-minutes` | 15 | Allow 1–30 minutes for the build, review and API calls |
 | `max-annotations` | 10 | Show 1–10 findings on the current revision |
+| `max-source-growth-bytes` | Empty | Limit the sum of positive byte increases per source path on PRs |
+| `max-unreached-growth-bytes` | Empty | Limit added web and Python bytes outside recognized test import paths on PRs |
 | `spec`, `sandbox-image`, `sandbox-endpoint` | Empty | Supply all three to run isolated acceptance checks with a local Docker socket and pinned image |
 
 Start with `contents: read`. To enable comments, grant the job
@@ -57,6 +59,23 @@ evidence is incomplete. Read `verdict` and retain `directory` even on
 failure when available. It contains `digest.md`, `review.json` and
 `review.sarif`. Artifacts may disclose project paths, commit IDs, test
 identifiers and findings. Keep retention short and control reader access.
+
+For [source growth budgets](../../docs/decisions/0185-ci-growth.md), pin
+an action revision that includes ADR 0185 and use a matching CLI.
+The example reads `ALCHEMI_MAX_SOURCE_GROWTH_BYTES` and
+`ALCHEMI_MAX_UNREACHED_GROWTH_BYTES` from Actions variables. To use
+fixed settings, replace those two entries under `with`. Each accepts
+a decimal integer from 0 to 67108864. Omit either to disable that limit.
+
+```yaml
+max-source-growth-bytes: '4096'
+max-unreached-growth-bytes: '0'
+```
+
+Scheduled and manual inventories skip both limits. On a budgeted PR,
+read the `growth` output (`within`, `exceeded` or `incomplete`) alongside
+the original `verdict`. A PR can have no new findings and still exceed
+the limit. The job summary and `growth.json` show both exit codes.
 
 Only supported web and Python inputs are reviewed. Behavior is unverified
 without an external contract. See [ADR 0050](../../docs/decisions/0050-suggest-only-ci.md)

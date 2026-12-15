@@ -76,11 +76,14 @@ pub(super) fn listing(root: &Path, args: &[&str]) -> Result<String> {
     Ok(String::from_utf8(bytes)?)
 }
 
-fn included(adapter: &WebSyntax, path: &str, selection: Selection) -> bool {
+pub(super) fn eligible(path: &str) -> bool {
     !path
         .split('/')
         .any(|p| matches!(p, ".git" | "node_modules" | "target" | "dist" | "coverage"))
-        && selection.includes(adapter, path)
+}
+
+fn included(adapter: &WebSyntax, path: &str, selection: Selection) -> bool {
+    eligible(path) && selection.includes(adapter, path)
 }
 
 // The ordinary inventory respects ignore rules even for tracked files. A new

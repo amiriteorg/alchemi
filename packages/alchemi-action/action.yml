@@ -22,6 +22,12 @@ inputs:
   max-annotations:
     description: Maximum number of annotated head findings, from 1 to 10
     default: '10'
+  max-source-growth-bytes:
+    description: Optional PR limit for positive source growth summed by path
+    default: ''
+  max-unreached-growth-bytes:
+    description: Optional PR limit for growth outside recognized test import paths
+    default: ''
   spec:
     description: Absolute path to a trusted external acceptance contract
     default: ''
@@ -36,8 +42,11 @@ outputs:
     description: Directory containing review.json, review.sarif and digest.md
     value: ${{ steps.review.outputs.directory }}
   verdict:
-    description: Review verdict
+    description: Original review verdict before optional growth limits
     value: ${{ steps.review.outputs.verdict }}
+  growth:
+    description: Source growth decision when enabled for a PR (within, exceeded or incomplete)
+    value: ${{ steps.review.outputs.growth }}
 runs:
   using: composite
   steps:
@@ -51,6 +60,8 @@ runs:
         ALCHEMI_MAX_REVIEWS: ${{ inputs.max-reviews }}
         ALCHEMI_MAX_MINUTES: ${{ inputs.max-minutes }}
         ALCHEMI_MAX_ANNOTATIONS: ${{ inputs.max-annotations }}
+        ALCHEMI_MAX_SOURCE_GROWTH_BYTES: ${{ inputs.max-source-growth-bytes }}
+        ALCHEMI_MAX_UNREACHED_GROWTH_BYTES: ${{ inputs.max-unreached-growth-bytes }}
         ALCHEMI_SPEC: ${{ inputs.spec }}
         ALCHEMI_IMAGE: ${{ inputs.sandbox-image }}
         ALCHEMI_ENDPOINT: ${{ inputs.sandbox-endpoint }}

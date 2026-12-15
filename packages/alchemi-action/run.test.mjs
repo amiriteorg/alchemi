@@ -224,3 +224,69 @@ test("reject candidate binaries, including links inside the trusted parent", asy
   );
   assert.deepEqual(p.writes, []);
 });
+
+test("growth gate blocks an otherwise clean PR and reports the measured bytes once", async t => {
+  const p = fixture(t, "growth", "a.js", "export const x=1;", "export const x=100;");
+  p.env.ALCHEMI_MAX_SOURCE_GROWTH_BYTES = "2";
+  p.env.ALCHEMI_MAX_UNREACHED_GROWTH_BYTES = "0";
+  assert.equal(await p.act(), 1);
+  assert.match(read(p.env.GITHUB_OUTPUT), /verdict=no-new-findings\ngrowth=exceeded/);
+  assert.match(read(p.env.GITHUB_STEP_SUMMARY), /Raw review exit 0 · gate exit 1/);
+  assert.match(p.comments[0].body, /Source growth exceeded/);
+  assert.match(p.comments[0].body, /Web and Python outside test import paths · 2 bytes added · limit 0/);
+  assert.match(p.comments[0].body, /`a.js` · \+2 bytes · Check indirect coverage/);
+  assert.equal(await p.act(), 1);
+  assert.deepEqual(p.writes, ["POST"]);
+  p.push("export const x=2;");
+  assert.equal(await p.act(), 0);
+  assert.match(p.comments[0].body, /Source growth · within/);
+  assert.deepEqual(p.writes, ["POST", "PATCH"]);
+});
+
+test("growth budgets preserve failures, skip nightly inventories and keep forks read-only", async t => {
+  const p = fixture(t, "growth", "a.js", "export const x=1;", "export const x=1; debugger;");
+  p.pull.head.repo.full_name = "someone/fork";
+  p.event();
+  p.env.ALCHEMI_MAX_SOURCE_GROWTH_BYTES = "67108864";
+  assert.equal(await p.act(offline), 1);
+  assert.match(read(p.env.GITHUB_OUTPUT), /growth=within/);
+  p.push("export const x=;");
+  assert.equal(await p.act(offline), 2);
+  assert.match(read(p.env.GITHUB_OUTPUT), /growth=incomplete/);
+  p.env.GITHUB_EVENT_NAME = "schedule";
+  p.env.GITHUB_SHA = p.pull.head.sha;
+  assert.equal(await p.act(offline), 2);
+  assert.equal(read(p.env.GITHUB_OUTPUT).match(/growth=/g).length, 2);
+  assert.deepEqual(p.writes, []);
+});
+
+test("malformed growth limits stop before any API access", async t => {
+  const p = fixture(t, "growth", "a.js", "let x=1;", "let x=11;");
+  for (const limit of ["00", "-1", "67108865", "1.5", "1\n", "2e2"]) {
+    p.env.ALCHEMI_MAX_UNREACHED_GROWTH_BYTES = limit;
+    await assert.rejects(p.act(offline), /Invalid source growth budget/);
+  }
+  assert.deepEqual(p.writes, []);
+});
+
+test("growth decision for a different commit or inconsistent total cannot publish", async t => {
+  const p = fixture(t, "growth", "main.js", "let x=1;", "let x=10;");
+  p.env.ALCHEMI_MAX_SOURCE_GROWTH_BYTES = "0";
+  const wrapper = join(p.env.RUNNER_TEMP, "test-reviewer");
+  p.env.ALCHEMI_BIN = wrapper;
+  for (const edit of ["d.headCommit='0'.repeat(40)", "d.sourceBytes++", "d.limits.maxSourceGrowthBytes=1"]) {
+    writeFileSync(wrapper, `#!/usr/bin/env node
+const fs=require("node:fs");
+const args=process.argv.slice(2);
+const result=require("node:child_process").spawnSync(${JSON.stringify(cli)},args);
+const path=args[args.indexOf("--output")+1]+"/growth.json";
+const d=JSON.parse(fs.readFileSync(path));
+${edit};
+fs.writeFileSync(path,JSON.stringify(d));
+process.exitCode=result.status;
+`,{mode:0o700});
+    await assert.rejects(p.act(), /Unexpected or stale growth decision/);
+    assert.deepEqual(p.writes, []);
+    assert.deepEqual(p.logs, []);
+  }
+});

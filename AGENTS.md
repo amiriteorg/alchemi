@@ -10,6 +10,10 @@ MIT OR Apache-2.0. Reviewers, work tracker, supported platform matrix and privac
 ## Repository map and invariants
 
 - `crates/alchemi-core` owns the report types, fingerprinting and configuration.
+- [ADR 0185](docs/decisions/0185-ci-growth.md) covers opt-in PR growth
+  budgets. Run `cargo test --locked -p alchemi-cli --test review growth_`
+  and the 0050 suites. Compare pinned Git sizes and each snapshot's
+  import graph. Keep raw review artifacts and runtime inputs unchanged.
 - [ADR 0184](docs/decisions/0184-watch-telemetry.md) covers opt-in watch
   telemetry. Run the 0155 and 0156 suites, including `make check-github-org`
   and `make check-github-org-runtime`, plus the local collector smoke test.
