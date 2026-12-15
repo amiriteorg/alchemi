@@ -1,3 +1,4 @@
+import {isolationAdvice} from "./isolation.js";
 import type {Integration} from "./integration.js";
 import {evidenceTotals,type TestEvidence} from "./evidence.js";
 import {z} from "zod";
@@ -261,7 +262,16 @@ export function prioritize(r:Inbox, selection:Selection|undefined, focus:z.infer
     }
     if (selection) testActions(selection,add);
     if (operator) evidenceActions(operator,selection,add,"operator");
-    if (integration) evidenceActions(integration,selection,add,"integration",integration.collectionChanges);
+    if (integration) {
+      const comparison=integration.isolation;
+      const effects=comparison && isolationAdvice(comparison);
+      if (comparison && effects) add(Rank.Evidence,{
+        source:"integration",priority:"investigate",reason:"integration-sensitivity",file:comparison.test,side:"head",
+        suggestion:"The integration passed. With one setting changed per trial, the same tests ran twice. "+effects,
+        verify:"Check the affected lines in integration.isolation and reproduce each setting separately. Do not add counts or change assertions to clear a setup failure.",
+      });
+      evidenceActions(integration,selection,add,"integration",integration.collectionChanges);
+    }
     for (const t of challenge?.trials??[]) {
       if (t.status!=="gap" || !t.suggestion || !t.witnesses?.length) continue;
       const regression=challenge?.regression?.mutationId===t.id?challenge.regression:undefined;

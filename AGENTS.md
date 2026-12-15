@@ -10,6 +10,10 @@ MIT OR Apache-2.0. Reviewers, work tracker, supported platform matrix and privac
 ## Repository map and invariants
 
 - `crates/alchemi-core` owns the report types, fingerprinting and configuration.
+- [ADR 0146](docs/decisions/0146-integration-isolation.md) covers
+  one-setting comparisons. Run the 0143 and 0144 suites. Keep the
+  integration approval with the operator and require the same collection
+  on both attempts. Diagnostic trials cannot change a primary verdict.
 - [ADR 0145](docs/decisions/0145-autopilot-regressions.md) covers
   automatic regression proofs. Run the 0134, 0136 and 0144 suites with
   the Python image. Require both opt-ins. Keep patches out of handoffs

@@ -644,6 +644,54 @@ clear an independent failure. When results differ, compare suite IDs,
 guest dependencies and permissions before changing assertions. A new
 commit requires a new plan. See [handoff contents and exit codes](docs/decisions/0143-integration-handoffs.md).
 
+##### Find out why a test only passes in one environment
+
+Start with a passing [integration](#deliver-integration-results-to-each-project-agent).
+Add an `isolation` entry beside `integration` in the same project.
+For example, an installer test might rely on temporary executables or
+read a bundled file. Change each setting separately.
+
+```json
+{
+  "isolation": {
+    "test": "tests/test_install.py",
+    "withoutHelpers": true,
+    "omitFixtures": ["docs/install.md"]
+  }
+}
+```
+
+Keep only the settings you want to compare. Choose a test already in
+the integration plan. Omit `test` for a single-file plan. Each comparison
+starts from the passing settings and runs twice in fresh guests.
+
+| Setting | Change for that comparison |
+| --- | --- |
+| `image` | Use a different operator-approved local `sha256:…` image. It receives the same inputs and permissions. |
+| `withoutHelpers` | Remove temporary command support from a plan that enables it. |
+| `withoutPackages` | Omit the entire approved package group. |
+| `omitFixtures` | Omit one existing fixture per run, up to four. `fixture1` is the first entry. |
+
+Review the updated batch digest. For the example above, enable the
+comparison on the worker with the original helper permission.
+
+```sh
+node tools/autopilot-batch.mjs --plan /private/batch.json \
+  --sha256 "$APPROVED_BATCH_SHA256" --directory /private/batch \
+  --docker-socket /var/run/docker.sock --handoffs --py-integrations \
+  --generated-helpers --py-isolation
+```
+
+Keep any other flags required by the batch. Inspect `integration.isolation`
+in the project inbox. A trial with failures or skips identifies a setting
+worth checking. Compare its lines with the scheduled failure before
+editing code. Results can overlap. An image may differ in several ways.
+
+An `observed` comparison means the same tests produced repeatable results.
+The original suite and integration verdicts remain independent. Missing
+or changed collections leave comparisons unverified and the batch exits
+2. Check [comparison limits and privacy](docs/decisions/0146-integration-isolation.md).
+
 ##### Diagnose Python failures from an agent handoff
 
 For the location of each repeated failure, start with an approved

@@ -30,7 +30,7 @@ function configuration(args) {
   const {tokens,values:v}=parseArgs({args,tokens:true,options:{plan:s,sha256:s,directory:s,
     "docker-socket":s,"file-review":{type:"boolean"},"embedded-python":{type:"boolean"},
     handoffs:{type:"boolean"},"py-suites":{type:"boolean"},"compare-cases":{type:"boolean"},
-    "py-integrations":{type:"boolean"},"generated-helpers":{type:"boolean"},
+    "py-integrations":{type:"boolean"},"py-isolation":{type:"boolean"},"generated-helpers":{type:"boolean"},
     "package-files":{type:"boolean"},"py-challenges":{type:"boolean"},"py-regressions":{type:"boolean"}}});
   const embedded=v["embedded-python"];
   const files=v["file-review"] || v.handoffs;
@@ -39,9 +39,10 @@ function configuration(args) {
   const compareCases=!!v["compare-cases"];
   const challenges=!!v["py-challenges"],regressions=!!v["py-regressions"];
   requirePlan(suites || !(compareCases || challenges));
+  const isolation=!!v["py-isolation"];
   const integrations=!!v["py-integrations"],helpers=!!v["generated-helpers"],packages=!!v["package-files"];
   const count=4+[embedded,v["file-review"],v.handoffs,suites,compareCases,challenges,regressions,
-    integrations,helpers,packages].filter(Boolean).length;
+    isolation,integrations,helpers,packages].filter(Boolean).length;
   requirePlan(tokens.length===count && Object.keys(v).length===count && isAbsolute(v.plan) &&
     isAbsolute(v.directory) && isAbsolute(v["docker-socket"]) && digest(v.sha256));
   const file=privateFile(v.plan);
@@ -63,6 +64,23 @@ function configuration(args) {
         typeof job.image==="string" && /^sha256:[a-f0-9]{64}$/.test(job.image) &&
         typeof job.generatedHelpers==="boolean" && typeof job.packageFiles==="boolean");
       keys.push("integration");
+    }
+    if (p?.isolation!==undefined) {
+      const probe=p.isolation,job=p.integration;
+      const path=x=>typeof x==="string" && x.length<=4096 && !/[\\:\x00-\x1f]/.test(x) &&
+        x.split("/").every(part=>part && !part.startsWith("."));
+      requirePlan(isolation && job && probe && Object.keys(probe).every(k=>
+        ["test","image","withoutHelpers","withoutPackages","omitFixtures"].includes(k)) &&
+        (probe.image || probe.withoutHelpers || probe.withoutPackages || probe.omitFixtures) &&
+        (probe.test===undefined || path(probe.test) && probe.test.endsWith(".py")) &&
+        (probe.image===undefined || typeof probe.image==="string" && /^sha256:[a-f0-9]{64}$/.test(probe.image) &&
+          probe.image!==job.image) &&
+        (probe.withoutHelpers===undefined || probe.withoutHelpers===true && job.generatedHelpers) &&
+        (probe.withoutPackages===undefined || probe.withoutPackages===true && job.packageFiles) &&
+        (probe.omitFixtures===undefined || Array.isArray(probe.omitFixtures) && probe.omitFixtures.length>=1 &&
+          probe.omitFixtures.length<=4 && probe.omitFixtures.every(path) &&
+          new Set(probe.omitFixtures).size===probe.omitFixtures.length));
+      keys.push("isolation");
     }
     if (p?.selection!==undefined) {
       const a=p.selection;
@@ -97,6 +115,7 @@ function configuration(args) {
     ids.set(p.name,p.id);
     seen.add(p.id);
   }
+  requirePlan(isolation===plan.projects.some(p=>p.isolation));
   requirePlan(integrations===plan.projects.some(p=>p.integration) &&
     helpers===plan.projects.some(p=>p.integration?.generatedHelpers) &&
     packages===plan.projects.some(p=>p.integration?.packageFiles));
@@ -104,7 +123,7 @@ function configuration(args) {
   requirePlan(regressions===plan.projects.some(p=>p.regression));
   requirePlan(challenges===plan.projects.some(p=>p.challenge));
   const scope=settings([...ownerArgs,...plan.projects.flatMap(p=>["--repo",p.name])]);
-  return {owner,ownerArgs,scope,ids,embedded,suites,compareCases,challenges,regressions,integrations,projects:plan.projects,dir:v.directory,socket:v["docker-socket"],planSha256:v.sha256,files,handoffs:v.handoffs};
+  return {owner,ownerArgs,scope,ids,embedded,suites,compareCases,challenges,regressions,integrations,isolation,projects:plan.projects,dir:v.directory,socket:v["docker-socket"],planSha256:v.sha256,files,handoffs:v.handoffs};
 }
 
 function job(p,owner,socket) {
@@ -425,6 +444,12 @@ async function collect(config,home,request,analyze,head) {
         try { result.integration=await integrationSuite(p,config,home,analyze,brief); }
         catch { /* Keep contract and selected observations even if the integration is unavailable. */ }
       }
+      if (p.isolation && result.integration?.pin.behavior==="passed") {
+        try {
+          const {isolate}=await import("./integration-isolation.mjs");
+          result.isolation=await isolate(p,config,analyze,result.integration);
+        } catch { /* Missing comparisons must not suppress the approved run. */ }
+      }
       if (p.challenge && result.selected?.record) {
         try { result.challenge=await challengeSuite(p,config,analyze,result); }
         catch { /* Preserve both independent controls if the challenge is unavailable. */ }
@@ -443,6 +468,7 @@ function prepare(output,config) {
   mkdirSync(join(output,"agents"),{mode:0o700});
   if (config.files) mkdirSync(join(output,"files"),{mode:0o700});
   if (config.embedded) mkdirSync(join(output,"hints"),{mode:0o700});
+  if (config.isolation) mkdirSync(join(output,"isolation"),{mode:0o700});
   if (config.integrations) mkdirSync(join(output,"integrations"),{mode:0o700});
   if (config.suites) mkdirSync(join(output,"selected"),{mode:0o700});
   if (config.regressions) mkdirSync(join(output,"regressions"),{mode:0o700});
@@ -452,7 +478,7 @@ function prepare(output,config) {
 
 function status(rows) {
   if (rows.some(r=>r.reason || r.selection?.behavior==="unverified" ||
-      r.integration?.behavior==="unverified" || r.challenge?.status==="unverified" ||
+      r.isolation?.status==="unverified" || r.integration?.behavior==="unverified" || r.challenge?.status==="unverified" ||
       r.challenge?.regression?.status==="unverified")) return 2;
   return rows.some(r=>r.behavior==="failed" || r.selection?.behavior==="failed" ||
     r.integration?.behavior==="failed" || r.challenge?.status==="gap" || r.verdict==="blocked")?1:0;
@@ -487,6 +513,7 @@ function publish(config,{results,tips}) {
     const repository=owner+"/"+p.name;
     const tip=tips.get(p.name),result=results.get(p.name);
     const row={repository,id:p.id,head:tip?.head??null,behavior:"unverified"};
+    if (p.isolation) row.isolation={status:"unverified"};
     if (p.integration) row.integration={behavior:"unverified"};
     if (p.selection) row.selection={behavior:"unverified"};
     if (p.challenge) row.challenge={status:"unverified"};
@@ -506,6 +533,10 @@ function publish(config,{results,tips}) {
     if (result.integration) {
       deliver("integrations",result.integration.receipt);
       row.integration=result.integration.pin;
+      if (result.isolation) {
+        deliver("isolation",result.isolation.receipt);
+        row.isolation=result.isolation.pin;
+      }
     }
     if (result.selected) {
       if (result.selected.record) deliver("selected",result.selected.record);

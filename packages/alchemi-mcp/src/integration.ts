@@ -3,6 +3,7 @@ import {createHash} from "node:crypto";
 import {isDeepStrictEqual} from "node:util";
 import {z} from "zod";
 import {evidenceSummary,summarizeEvidence} from "./evidence.js";
+import {isolationSummary} from "./isolation.js";
 import {projectName,readExternal,type Brief} from "./inbox.js";
 import {inputManifest,parseSelected,testImage} from "./selected.js";
 import {path,planInput} from "./trace.js";
@@ -44,7 +45,7 @@ export function integrationPlan(raw:unknown,pin:string) {
 const trial=z.strictObject({code:z.number().int().min(0).max(2),report:z.unknown()});
 const runs=z.array(trial).min(1).max(4);
 export const integrationSummary=evidenceSummary.extend({
-  planSha256:digest,collectionChanges:z.array(path).max(4),
+  isolation:isolationSummary.optional(),planSha256:digest,collectionChanges:z.array(path).max(4),
 });
 export type Integration=z.infer<typeof integrationSummary>;
 

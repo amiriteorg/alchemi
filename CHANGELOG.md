@@ -2,6 +2,10 @@
 
 ## 0.1.0 (unreleased)
 
+- Private Autopilot batches can isolate a Python integration dependency
+  by changing one setting per trial. Project agents see repeated counts
+  and affected lines without receiving the worker plan or fixture names.
+
 - Autopilot can generate a private regression test for the first missed
   Python mutation. Agents receive the proof and diff ID. The operator
   keeps the patch. `test-strengthen --format bundle` exports both from

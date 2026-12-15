@@ -332,3 +332,63 @@ test("only a bound regression proof guides the agent and a missing proof retains
   assert.match(retry.suggestion,/test-strengthen/);
   assert(!retry.regression);
 });
+
+test("one-setting comparisons require repeated results tied to the same passing collection",async t=>{
+  const f=await project(t);
+  for(const name of ["integrations","isolation"]) mkdirSync(join(f.dir,name));
+  const {head,id,repository}=f.entry;
+  const {image,snapshotId,selectionId}=f.fixture.report;
+  const at=f.contract.generatedAt,test="tests/test_math.py";
+  const sample={suiteId:sha("cases"),failed:0,collected:3,skipped:0};
+  const r={version:1,kind:"integration",repository,id,head,snapshotId,image,framework:"unittest",
+    generatedHelpers:true,packageFileCount:2,planSha256:sha("approval"),behavior:"passed",
+    reviewedAt:at,briefAt:at,generatedAt:at,files:[{test,status:"passed",
+      first:sample,second:sample,diagnostics:{state:"repeated",failures:{},lines:[]},
+      minTests:3,suiteId:sample.suiteId,selectionId,reportSha256:sha("report")}]};
+  const receiptSha256=f.save("integrations/shop.json",r);
+  f.entry.integration={planSha256:r.planSha256,behavior:r.behavior,receiptSha256};
+  const failed={...sample,failed:1,skipped:1,failureId:sha("failed")};
+  const trial={factor:"generatedHelpers",image,generatedHelpers:false,packageFileCount:2,planSha256:sha("trial"),
+    result:{test,status:"unverified",first:failed,second:{...failed},selectionId:sha("probe"),reportSha256:sha("receipt"),
+      diagnostics:{state:"repeated",failures:{permission:1},lines:[{line:7,count:1,kind:"permission"}]}}};
+  const evidence={version:1,referenceId:selectionId,integrationSha256:receiptSha256,trials:[trial]};
+  const publish=(data,status="observed")=>{
+    f.entry.isolation={status,factors:["generatedHelpers"],receiptSha256:f.save("isolation/shop.json",data)};
+    f.metadata.exitCode=status==="observed"?1:2;
+    f.publish();
+  };
+  publish(evidence);
+  const {call}=await f.connect();
+  const read=async()=> (await call("alchemi_inbox")).structuredContent;
+  const next=async()=> (await call("alchemi_next",{focus:"reviewed"})).structuredContent;
+  const inbox=await read();
+  assert.equal(inbox.integration.passed,3);
+  assert.equal(inbox.integration.isolation.trials[0].skipped,1);
+  assert.equal(inbox.integration.isolation.trials[0].failed,1);
+  assert.equal(inbox.verifiedPatch,false);
+  const action=(await next()).actions.find(x=>x.reason==="integration-sensitivity");
+  assert.match(action.suggestion,/temporary commands.*1 failure and 1 skip/);
+  assert.equal(action.file,test);
+  for(const edit of [x=>x.referenceId=sha("wrong"),x=>x.integrationSha256=sha("other"),
+    x=>x.trials.push(trial),x=>x.trials[0].generatedHelpers=true,x=>x.trials[0].image="sha256:"+sha("image"),
+    x=>x.trials[0].packageFileCount++,x=>x.trials[0].factor="image",x=>x.trials[0].result.test="PRIVATE_.py",
+    x=>x.trials[0].result.diagnostics.lines[0].count++,x=>x.trials[0].result.first.skipped++,
+    x=>x.trials[0].result.selectionId=selectionId,x=>x.trials[0].result.reportSha256=sha("report"),
+    x=>x.trials[0].result.diagnostics.next=["PRIVATE_"],x=>x.trials[0].result=null,
+    x=>{for(const t of ["first","second"])x.trials[0].result[t].suiteId=sha("other");}]) {
+    const bad=structuredClone(evidence);
+    edit(bad);
+    publish(bad);
+    const rejected=await read();
+    assert.equal(rejected.integration.passed,3);
+    assert.equal(rejected.challenge.gaps,1);
+    assert.equal(rejected.integration.isolation,undefined);
+    assert(rejected.warnings.includes("isolation-unavailable"));
+  }
+  publish({...evidence,trials:[{...trial,result:null}]},"unverified");
+  const incomplete=await read();
+  assert.equal(incomplete.integration.passed,3);
+  assert.deepEqual(incomplete.integration.isolation.unavailable,["generatedHelpers"]);
+  assert(incomplete.warnings.includes("isolation-unverified"));
+  assert(!(await next()).actions.some(a=>a.reason==="integration-sensitivity"));
+});
