@@ -408,10 +408,13 @@ export function prioritize(r:Inbox, selection:Selection|undefined, focus:z.infer
           ? ` Default pytest discovery retained ${discovered.beforeCollected} cases and found the new one. Only the new case ran. Review the private regression test with the operator.`
           : regression
           ? " Review the private regression test with the operator. Match the diff ID and confirm test discovery before adoption."
-          : " Ask the operator to run test-strengthen --mutation-id with this ID and review the private regression test."),
+          : " Ask the operator to run test-strengthen "+
+            (t.kind==="firstOnly"?"--first-append-only --at FILE:LINE ":"")+
+            "--mutation-id with this ID and review the private regression test."),
         verify:regression
           ? "For a commit adding only this test, ask the operator to rerun test-strengthen --adopted-head COMMIT --diff-id ID"+
-            (directory?" --test-directory "+directory:"")+" with the original pins and mutation. Check CI discovery separately. "+
+            (directory?" --test-directory "+directory:"")+(t.kind==="firstOnly"?" --first-append-only --at FILE:LINE":"")+
+            " with the original pins and mutation. Check CI discovery separately. "+
             (suite?"Repeat --verify-pytest-discovery --verify-pytest-suite on the actual commit.":
               "For pytest, the operator can add --verify-pytest-discovery after reviewing the full tracked tree.")
           : "Repeat the same mutation with a newly approved test report. Require detection and a passing unchanged implementation."});

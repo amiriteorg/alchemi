@@ -1128,6 +1128,7 @@ test("open PRs use the current target branch, compare from the merge base and wr
 test("standalone pull advice agrees with the MCP task builder",()=>{
   const guidance=JSON.parse(execFileSync("python3",["-c",
     'import runpy,json; print(json.dumps(runpy.run_path("tools/alchemi-inbox")["PR_GUIDANCE"]))']));
+  assert(Object.hasOwn(guidance,"quality.partial-collection"));
   assert(Object.hasOwn(guidance,"testing.no-import"));
   assert(Object.hasOwn(guidance,"testing.zero-fallback"));
   assert(Object.hasOwn(guidance,"testing.unchecked-snapshot"));
@@ -2873,6 +2874,7 @@ test("batch challenges require an explicit operator target and execution flag",a
   await assert.rejects(batch([...f.flags(),"--py-suites","--py-regressions"],never),/plan/i);
   delete project.regression;
   for (const bad of [{limit:0},{limit:7},{limit:true},{at:"../price.py:2"},{at:"price.py:0"},
+    {firstAppendOnly:false},{firstAppendOnly:true,limit:2},{firstAppendOnly:true,at:undefined},
     {at:"test.js:4"},{command:"test"},{image:"latest"}]) {
     project.challenge={limit:1,at:"price.py:2",...bad};
     await assert.rejects(batch(args(),never),/plan/i);
@@ -2889,7 +2891,7 @@ test("batch challenges require an explicit operator target and execution flag",a
   assert(!existsSync(join(f.latest,"challenges/store.json")));
 });
 
-function pytestProposal(t,extra) {
+function pytestProposal(t,extra,append=false) {
     const f=batchFixture(t),image=process.env.ALCHEMI_PYTEST_IMAGE;
     f.commit(1);
     const dir=join(f.parent,"1"),project=f.projects[0],read=handoffCheckout(f,1,"store");
@@ -2897,19 +2899,25 @@ function pytestProposal(t,extra) {
     const digest=bytes=>createHash("sha256").update(bytes).digest("hex");
     const cli=(...args)=>execFileSync(resolve("target/release/alchemi"),args,{encoding:"utf8"});
     mkdirSync(join(dir,"tests"));
-    f.change(1,"price.py","def free(x):\n    return x >= 50\n");
-    f.change(1,"tests/test_price.py","from price import free\ndef test_free(): assert free(51)\n");
+    if (append) {
+      f.change(1,"price.py","def free(rows):\n    out = []\n    for row in rows:\n        try:\n            out.append(row)\n        except Exception:\n            pass\n    return out\n");
+      f.change(1,"tests/test_price.py","from price import free\ndef test_free(): assert free([1,2])\n");
+    } else {
+      f.change(1,"price.py","def free(x):\n    return x >= 50\n");
+      f.change(1,"tests/test_price.py","from price import free\ndef test_free(): assert free(51)\n");
+    }
     f.change(1,"pytest.ini","[pytest]\ntestpaths = tests\n");
     if (extra) f.change(1,"tests/test_extra.py",extra);
     const spec=JSON.stringify({version:1,runtime:"python",requirements:[{id:"BOUNDARY",title:"Private threshold",
-      cases:[{module:"price.py",export:"free",args:[50],expect:true}]}]});
+      cases:[{module:"price.py",export:"free",args:append?[[1,2]]:[50],expect:append?[1,2]:true}]}]});
     writeFileSync(contract,spec,{mode:0o600});
     const head=f.commits.get(1),file="tests/test_price.py";
     const plan=JSON.parse(cli("test-plan",dir,"--head",head,"--focus",file));
     const bytes=cli("run-tests",dir,"--test",file,"--head",head,"--diagnose","--framework","pytest",
       "--snapshot-id",plan.snapshotId,"--sandbox-image",image,"--docker-socket",process.env.ALCHEMI_DOCKER_SOCKET);
     writeFileSync(report,bytes,{mode:0o600});
-    Object.assign(project,{contract,sha256:digest(spec),image,challenge:{at:"price.py:2",limit:1},
+    Object.assign(project,{contract,sha256:digest(spec),image,
+      challenge:append?{at:"price.py:5",limit:1,firstAppendOnly:true}:{at:"price.py:2",limit:1},
       selection:{report,image,sha256:digest(bytes)},regression:{pytestDiscovery:true}});
     return {f,dir,project,read,report,digest};
 }
@@ -2959,13 +2967,14 @@ test("pytest proposals require discovery before the patch reaches the operator",
     }
   });
 
-for (const [verdict,extra,code] of [
+for (const [verdict,extra,code,append] of [
+  ["passed","def test_other(): assert True\n",1,true],
   ["passed","def test_other(): assert True\n",1],
   ["failed","from pathlib import Path\ndef test_other(): assert not list(Path(__file__).parent.glob('test_alchemi_*.py')), 'PRIVATE_ERROR'\n",1],
   ["unverified","import pytest\ndef test_other(): pytest.skip('PRIVATE_SKIP')\n",2],
-]) test("pytest proposal suite reports "+verdict+" to the operator and agent",
+]) test((append?"first append ":"")+"pytest proposal suite reports "+verdict+" to the operator and agent",
   {skip:process.env.ALCHEMI_ORG_RUNTIME!=="1" || !process.env.ALCHEMI_PYTEST_IMAGE},async t=>{
-    const {f,dir,project,read,report,digest}=pytestProposal(t,extra);
+    const {f,dir,project,read,report,digest}=pytestProposal(t,extra,append);
     Object.assign(project.regression,{directory:"tests",pytestSuite:true});
     const result=await f.run(undefined,undefined,[...f.flags(),"--handoffs","--py-suites","--py-challenges",
       "--py-regressions","--py-proposal-discovery","--py-proposal-suite"]);
@@ -3005,6 +3014,15 @@ for (const [verdict,extra,code] of [
     };
     const actions=await next(),action=actions.actions.find(a=>a.reason==="test-gap");
     assert.deepEqual(action.regression,row.challenge.regression);
+    if (append) {
+      const [gap]=row.challenge.trials;
+      assert.equal(gap.kind,"firstOnly");
+      assert.equal(gap.line,5);
+      assert.match(gap.suggestion,/last item/);
+      assert(action.suggestion.startsWith(gap.suggestion));
+      for (const text of [action.verify,row.action.suggestion]) assert.match(text,/--first-append-only --at/);
+      assert.equal(action.mutationId,proof.mutationId);
+    }
     assert.match(action.suggestion,pass?/passed twice/:/Patch withheld/);
     if (!pass) {
       assert.doesNotMatch(action.verify+row.action.suggestion,/adopted-head|review the private/i);

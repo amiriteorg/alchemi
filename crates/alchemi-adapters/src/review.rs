@@ -203,13 +203,18 @@ impl Review {
                             .all(|n| n.is_extra() || n.kind() == "pass_statement")
                     }) =>
             {
-                add(
-                    Priority::Review,
-                    "quality.empty-catch",
-                    "An error disappears silently",
-                    "This exception handler only passes.".into(),
-                    "Handle the failure or rethrow it and add a failure-path test.",
-                );
+                if let Some(issue) = super::python::appends::partial_collection(node, file, source)
+                {
+                    self.issues.push(issue);
+                } else {
+                    add(
+                        Priority::Review,
+                        "quality.empty-catch",
+                        "An error disappears silently",
+                        "This exception handler only passes.".into(),
+                        "Handle the failure or rethrow it and add a failure-path test.",
+                    );
+                }
             }
             "raise_statement"
                 if node.named_child(0).is_some_and(|n| {

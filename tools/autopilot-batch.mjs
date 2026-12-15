@@ -123,7 +123,9 @@ export function configuration(args) {
       const c=p.challenge;
       requirePlan(challenges && p.selection && !p.workspace &&
         Number.isSafeInteger(c?.limit) && c.limit>=1 && c.limit<=6 &&
-        (fields(c,["limit"]) || (fields(c,["limit","at"]) && typeof c.at==="string" &&
+        (fields(c,["limit"]) || ((fields(c,["limit","at"]) ||
+          (c.firstAppendOnly===true && c.limit===1 && fields(c,["limit","at","firstAppendOnly"]))) &&
+          typeof c.at==="string" &&
           /^[a-zA-Z0-9._/ -]{1,297}\.py:[1-9][0-9]{0,8}$/.test(c.at) &&
           c.at.split("/").every(part=>part && !part.startsWith(".") && part.trim()===part))));
       keys.push("challenge");
@@ -373,6 +375,7 @@ async function challengeSuite(p,config,analyze,{brief,tests,selected}) {
       "--spec",p.contract,"--spec-sha256",p.sha256,"--sandbox-image",image,"--docker-socket",config.socket,
       "--limit",String(limit)];
     if (at) args.push("--at="+at);
+    if (p.challenge.firstAppendOnly) args.push("--first-append-only");
     const child=spawnSync(binary,["test-challenge",...args],{cwd,env,timeout:600000,killSignal:"SIGKILL",
       maxBuffer:131072,stdio:["ignore","pipe","ignore"]});
     requirePlan(!child.error && [0,1,2].includes(child.status));
@@ -451,7 +454,9 @@ function challengeReceipt(p,{approved,record,summary},tests,r,code) {
     const {id,file,line,column,kind,status,witnesses,testAttemptsPerFile}=t;
     const site=item(t,"inventory");
     requirePlan(digest(id) && site.file && site.line && file.endsWith(".py") &&
-      Number.isSafeInteger(column) && column>0 && ["boundary","equality","logic","arithmetic"].includes(kind) &&
+      Number.isSafeInteger(column) && column>0 &&
+      (p.challenge.firstAppendOnly ? kind==="firstOnly" && available===1 :
+        ["boundary","equality","logic","arithmetic"].includes(kind)) &&
       (!at || file+":"+line===at) && (status==="unverified" || witnesses?.length) &&
       testAttemptsPerFile===(witnesses?.length?2:0) &&
       (witnesses===null || (Array.isArray(witnesses) && witnesses.length<=r.baseline.contractCases &&

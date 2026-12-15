@@ -78,6 +78,10 @@ PR_GUIDANCE = {
     "alchemi.quality.debugger": (
         "Remove the debugger statement from shipped code.",
         "Repeat the scenario and scan the edited file."),
+    "quality.partial-collection": (
+        "Check whether a failed item may be omitted. Preserve valid items and report any loss.",
+        "Fail one item among several and assert the complete output or an explicit diagnostic.",
+    ),
     "quality.empty-catch": (
         "Check what a caller sees on failure. Handle expected errors explicitly and propagate unexpected ones.",
         "Test a failing operation and confirm the caller receives the expected outcome."),
@@ -647,7 +651,7 @@ def file_review(options, hashes, row, brief, receipt):
         embedded = python.get(file) if python else None
         counts = examples.get(file, {"passed": 0, "failed": 0})
         gap = any(t["rule"] == "testing.no-import" for t in items)
-        catches = sum(t["rule"] == "quality.empty-catch" for t in items)
+        catches = sum(t["rule"] in ("quality.empty-catch", "quality.partial-collection") for t in items)
         for task in sorted(items, key=priority):
             if task["rule"] == "testing.no-import" and counts["passed"]:
                 task["suggestion"] = "Direct examples passed. Check for external test harnesses and remaining gaps."
@@ -909,6 +913,7 @@ def repeated_counts(tests, minimum):
 
 # Suggestions are local. A challenge receipt can only select a known operator.
 CHALLENGE_GUIDANCE = {
+    "firstOnly": "Assert the complete collection with multiple distinct items, including the last item.",
     "boundary": "Test the exact boundary and inputs on both sides.",
     "equality": "Assert both matching and non-matching inputs.",
     "logic": "Exercise each condition independently and in combination.",
@@ -1051,6 +1056,8 @@ def challenge_result(options, entry, row, contract, run, selected):
             or len(report["trials"]) != min(pin["limit"], counts["available"])):
         raise ValueError("Invalid challenge sample")
     trials = [challenge_trial(t, base["contractCases"]) for t in report["trials"]]
+    if any(t["kind"] == "firstOnly" for t in trials) and (pin["limit"] != 1 or counts["available"] != 1):
+        raise ValueError("Invalid collection challenge")
     statuses = [t["status"] for t in trials]
     expected = {"sampled": len(trials), "gaps": statuses.count("gap"),
                 "unverified": statuses.count("unverified"), "detected": statuses.count("detected")}
@@ -1656,6 +1663,8 @@ def queue_action(row):
             return 2, "test-gap", discovery_advice(proposal).rstrip()
         directory = proposal["testFile"].rpartition("/")[0]
         flag = " --test-directory " + directory if directory else ""
+        if row["challenge"]["trials"][0]["kind"] == "firstOnly":
+            flag += " --first-append-only --at FILE:LINE"
         return 2, "test-gap", discovery_advice(proposal) + (
             "Review the private regression test with the operator. For a commit adding only this test, ask the operator to "
             f"rerun test-strengthen --adopted-head COMMIT --diff-id ID{flag} with the original pins and mutation. Check CI discovery separately. "
