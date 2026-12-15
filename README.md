@@ -3709,6 +3709,45 @@ per snapshot. The counts exclude expected failures and unexpected
 passes. Test names and skip messages stay in the guest. A skipped case
 remains unverified. See [ADR 0175](docs/decisions/0175-pytest-skip-sites.md).
 
+### Check a new regression test
+
+When a fix adds a Python test file, check whether it would have caught
+the problem before the fix. Review both commits and the new test first.
+Choose a Python source present in both revisions for `--focus`. For
+example, with a pinned local Docker image and socket, run
+
+```sh
+base=$(git rev-parse HEAD^)
+head=$(git rev-parse HEAD)
+before=$(alchemi test-plan . --head "$base" --focus src/price.py | jq -er .snapshotId)
+after=$(alchemi test-plan . --head "$head" --focus src/price.py | jq -er .snapshotId)
+alchemi run-tests . --head "$head" --snapshot-id "$after" \
+  --regression-against "$base" --regression-snapshot-id "$before" \
+  --framework unittest --python-root src --test tests/test_price.py \
+  --diagnose --failure-lines --sandbox-image "$image" --docker-socket "$socket" \
+  > regression.json
+```
+
+Use `--framework pytest` with a pinned pytest image for pytest suites.
+Each selected file must be new. Alchemi stages it in memory with the
+older code, then runs each file twice per revision in fresh guests.
+The selected Python sources must include an implementation change.
+Keep other recognized tests, helpers and pinned fixtures identical.
+Use `--input-manifest` to limit both sides to the same reviewed scope.
+
+Inspect `files[].outcome` and the command exit status.
+
+| Exit | Outcome | Meaning |
+| --- | --- | --- |
+| 0 | `distinguished` | Every file reproduced one or more assertion failures on the baseline and passed on the candidate. |
+| 1 | `noFailure` or `candidateFailed` | A file passed on both versions or still failed on the candidate. |
+| 2 | `inconclusive` or `unconfirmedFailure` | Evidence was incomplete, cases changed or skipped, or some baseline failures lacked repeated assertion locations. Invalid inputs also exit 2 without a report. |
+
+Unverified files take precedence. `files[].changes.nowPassing` counts
+cases that went from failing to passing. Inspect the assertions and
+diff before accepting a fix. The comparison cannot verify a patch or
+approve scheduled runs. See [ADR 0182](docs/decisions/0182-regression-replay.md).
+
 ### Check original assertions
 
 A change can make tests pass by editing what they expect. To check for

@@ -10,6 +10,7 @@ mod originals;
 mod package;
 mod prior;
 mod probe;
+mod regression;
 pub mod review;
 use super::super::{execute, suite};
 use super::{base, trace};
@@ -91,6 +92,13 @@ pub struct Args {
     /// Source snapshot of the approved revision from test-plan.
     #[arg(long, requires = "replay_from")]
     replay_snapshot_id: Option<String>,
+    /// Run newly added Python tests on both implementations. Supply a full baseline commit ID.
+    #[arg(long, requires_all = ["head", "failure_lines", "regression_snapshot_id"],
+        conflicts_with_all = ["replay_from", "probe_fixture", "prior_input", "compare_image", "compare_memory", "generated_helpers", "diagnose_inputs"])]
+    regression_against: Option<String>,
+    /// Source snapshot ID from test-plan at the regression baseline.
+    #[arg(long, requires = "regression_against")]
+    regression_snapshot_id: Option<String>,
     /// Minimum number of collected tests in each file.
     #[arg(long, default_value_t=1, value_parser=clap::value_parser!(u32).range(1..=1_000_000))]
     min_tests: u32,
@@ -335,6 +343,9 @@ pub fn run(args: Args) -> Result<ExitCode> {
                 && args.replay_from.is_none(),
             "package files require Docker, --diagnose and a full commit ID without replay"
         );
+    }
+    if let Some(base) = &args.regression_against {
+        return regression::compare(&args, &root, &input, manifest.as_ref(), base);
     }
     if args.compare_image.is_some() || args.compare_memory.is_some() {
         return images::compare(&args, &root, &input, manifest.as_ref());

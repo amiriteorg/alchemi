@@ -2,6 +2,10 @@
 
 ## 0.1.0 (unreleased)
 
+- Check whether new Python tests detect a regression with
+  `run-tests --regression-against`. Compare the same tests on two
+  pinned implementations and report repeated assertion failures.
+
 - Prioritize eligible findings outside the hourly sample with
   `alchemi-agent --autopilot --inventory --feedback-template FILE`.
   Connect with `--inventory --feedback FILE` to page through ranked

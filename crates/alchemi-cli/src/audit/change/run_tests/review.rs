@@ -152,6 +152,8 @@ pub(super) fn selection(
             compare_cases: false,
             compare_image: None,
             compare_memory: None,
+            regression_against: None,
+            regression_snapshot_id: None,
             memory_limit: None,
             extended_image_check: false,
             replay_snapshot_id: None,

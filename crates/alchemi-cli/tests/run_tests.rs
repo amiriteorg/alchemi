@@ -510,11 +510,7 @@ class Prices(unittest.TestCase):
     }
 }
 
-#[test]
-#[ignore = "uses the pinned Python and pytest images"]
-fn original_assertions_survive_edited_tests_and_helpers() {
-    let tmp = tempfile::tempdir().unwrap();
-    let p = tmp.path();
+fn commit_fixture(p: &Path, focus: &str) -> (String, String) {
     let git = |args: &[&str]| {
         let mut cmd = Command::new("git");
         for (k, _) in std::env::vars_os() {
@@ -526,32 +522,33 @@ fn original_assertions_survive_edited_tests_and_helpers() {
         assert!(out.status.success());
         String::from_utf8(out.stdout).unwrap().trim().to_owned()
     };
-    let commit = || {
-        git(&["add", "."]);
-        git(&[
-            "-c",
-            "user.name=Tests",
-            "-c",
-            "user.email=test@example.invalid",
-            "-c",
-            "commit.gpgSign=false",
-            "commit",
-            "-qm",
-            "fixture",
-        ]);
-        let sha = git(&["rev-parse", "HEAD"]);
-        let snapshot = invoke(
-            p,
-            "test-plan",
-            &["--head", &sha, "--focus", "test_price.py"],
-            0,
-        )["snapshotId"]
-            .as_str()
-            .unwrap()
-            .to_owned();
-        (sha, snapshot)
-    };
     git(&["init", "-q"]);
+    git(&["add", "."]);
+    git(&[
+        "-c",
+        "user.name=Tests",
+        "-c",
+        "user.email=test@example.invalid",
+        "-c",
+        "commit.gpgSign=false",
+        "commit",
+        "-qm",
+        "fixture",
+    ]);
+    let sha = git(&["rev-parse", "HEAD"]);
+    let snapshot = invoke(p, "test-plan", &["--head", &sha, "--focus", focus], 0)["snapshotId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    (sha, snapshot)
+}
+
+#[test]
+#[ignore = "uses the pinned Python and pytest images"]
+fn original_assertions_survive_edited_tests_and_helpers() {
+    let tmp = tempfile::tempdir().unwrap();
+    let p = tmp.path();
+    let commit = || commit_fixture(p, "test_price.py");
     fs::create_dir(p.join("tests")).unwrap();
     fs::write(p.join("tests/__init__.py"), "").unwrap();
     fs::write(p.join("tests/helper.py"), "expected=7\n").unwrap();
@@ -793,4 +790,170 @@ class Price(unittest.TestCase):
     let bad = check(1);
     assert_eq!(bad["suiteId"], good["suiteId"]);
     assert_eq!(bad["failed"], 1);
+}
+
+fn regression_case(root: &Path, name: &str, body: &str) {
+    let source = format!(
+        "import unittest
+from price import value
+class Case(unittest.TestCase):
+ def test_PRIVATE_price(self):
+  {body}
+"
+    );
+    fs::write(root.join(name), source).unwrap();
+}
+
+#[test]
+fn regression_requires_new_tests_and_pinned_distinct_inputs() {
+    let tmp = tempfile::tempdir().unwrap();
+    let p = tmp.path();
+    fs::write(p.join("price.py"), "value=0").unwrap();
+    fs::write(p.join("prices.json"), "[]").unwrap();
+    regression_case(p, "test_old.py", "pass");
+    let commit = || commit_fixture(p, "price.py");
+    let (base, id) = commit();
+    regression_case(p, "test_price.py", "self.assertEqual(value,7)");
+    let test_only = commit();
+    fs::write(p.join("price.py"), "value=7").unwrap();
+    fs::write(p.join("prices.json"), "[7]").unwrap();
+    let fixed = commit();
+    fs::write(p.join("conftest.py"), "# PRIVATE_setup").unwrap();
+    let setup = commit();
+    let image = format!("sha256:{}", "a".repeat(64));
+    let reject = |head: &(String, String), prior: &str, pin: &str, test: &str, extra: &[&str]| {
+        let mut flags = vec![
+            "--snapshot-id",
+            &head.1,
+            "--head",
+            &head.0,
+            "--test",
+            test,
+            "--framework",
+            "unittest",
+            "--sandbox-image",
+            &image,
+            "--docker-socket",
+            "/no-socket",
+            "--diagnose",
+            "--failure-lines",
+            "--regression-against",
+            prior,
+            "--regression-snapshot-id",
+            pin,
+        ];
+        flags.extend_from_slice(extra);
+        assert!(invoke(p, "run-tests", &flags, 2).is_null());
+    };
+    let test = "test_price.py";
+    reject(&test_only, &base, &id, test, &[]);
+    reject(&fixed, &base, &id, "test_old.py", &[]);
+    reject(&fixed, &base, &fixed.1, test, &[]);
+    reject(&fixed, &fixed.0, &fixed.1, test, &[]);
+    reject(&fixed, &base[..8], &id, test, &[]);
+    reject(
+        &fixed,
+        &base,
+        &id,
+        test,
+        &["--replay-from", &base, "--replay-snapshot-id", &id],
+    );
+    let pin = format!("prices.json={}", alchemi_core::strengthen::digest("[7]"));
+    reject(&fixed, &base, &id, test, &["--fixture", &pin]);
+    reject(&setup, &base, &id, test, &[]);
+    reject(&setup, &base, &id, test, &["--test", "conftest.py"]);
+}
+
+fn compare_regression(framework: &str, cases: &[(&str, &str)], code: i32) -> Value {
+    let tmp = tempfile::tempdir().unwrap();
+    let p = tmp.path();
+    fs::write(p.join("price.py"), "value=0").unwrap();
+    let (base, id) = commit_fixture(p, "price.py");
+    fs::write(p.join("price.py"), "value=7").unwrap();
+    for &(name, body) in cases {
+        regression_case(p, name, body);
+    }
+    let (head, snapshot) = commit_fixture(p, "price.py");
+    fs::write(p.join("price.py"), "raise Exception('PRIVATE_dirty')").unwrap();
+    let flags = [
+        "--head",
+        &head,
+        "--diagnose",
+        "--failure-lines",
+        "--regression-against",
+        &base,
+        "--regression-snapshot-id",
+        &id,
+    ];
+    let tests: Vec<_> = cases.iter().map(|(name, _)| *name).collect();
+    let r = run(p, &snapshot, framework, &tests, &flags, code);
+    assert_eq!(r["baseSnapshotId"], id);
+    assert_ne!(r["baselineWithTestsId"], id);
+    r
+}
+
+#[test]
+#[ignore = "uses the pinned Python and pytest images"]
+fn regression_distinguishes_only_repeated_assertions_in_the_same_suite() {
+    for framework in ["unittest", "pytest"] {
+        let r = compare_regression(
+            framework,
+            &[(
+                "test_price.py",
+                "self.assertEqual(value,7,'PRIVATE_message')\n def test_control(self): self.assertGreaterEqual(value,0)",
+            )],
+            0,
+        );
+        assert_eq!(r["kind"], "pythonRegression");
+        assert_ne!(r["baselineSelectionId"], r["candidateSelectionId"]);
+        assert_eq!(r["status"], "passed");
+        assert_eq!(r["verifiedPatch"], false);
+        assert_eq!(r["behavior"], "unverified");
+        let row = &r["files"][0];
+        assert_eq!(row["outcome"], "distinguished");
+        assert_eq!(row["changes"]["nowPassing"], 1);
+        for key in ["baseline", "candidate"] {
+            assert_eq!(row[key]["first"]["collected"], 2);
+            assert_eq!(row[key]["first"], row[key]["second"]);
+        }
+    }
+    let r = compare_regression(
+        "unittest",
+        &[
+            ("test_pass.py", "self.assertGreaterEqual(value,0)"),
+            ("test_fail.py", "self.assertEqual(value,8)"),
+        ],
+        1,
+    );
+    assert_eq!(r["status"], "failed");
+    assert_eq!(r["files"][0]["outcome"], "candidateFailed");
+    assert_eq!(r["files"][1]["outcome"], "noFailure");
+    let r = compare_regression(
+        "unittest",
+        &[
+            ("test_fail.py", "self.assertEqual(value,8)"),
+            (
+                "test_error.py",
+                "if not value: raise ValueError('PRIVATE_exception')",
+            ),
+            ("test_skip.py", "self.skipTest('PRIVATE_reason')"),
+            (
+                "test_drift.py",
+                "self.assertEqual(value,7)\n if value:\n  def test_extra(self): pass",
+            ),
+        ],
+        2,
+    );
+    assert_eq!(r["status"], "unverified");
+    for i in [0, 1, 3] {
+        assert_eq!(
+            r["files"][i]["outcome"],
+            if i == 1 {
+                "unconfirmedFailure"
+            } else {
+                "inconclusive"
+            }
+        );
+        assert!(r["files"][i]["changes"].is_null());
+    }
 }
