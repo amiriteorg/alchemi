@@ -1120,3 +1120,139 @@ fn package_layout_rejects_unreviewed_paths_links_and_roles() {
     commit(root);
     reject(&m, "mode");
 }
+
+#[test]
+fn image_comparison_requires_two_distinct_pins_and_fixed_scope() {
+    let dir = project();
+    let root = dir.path();
+    let details = plan_details(root);
+    let id = details["snapshotId"].as_str().unwrap();
+    let head = details["headCommit"].as_str().unwrap();
+    let m = json!({"version":1,"pythonPaths":["src","test_price.py"],"fixtures":{}}).to_string();
+    let same = format!("sha256:{}", "a".repeat(64));
+    let other = format!("sha256:{}", "b".repeat(64));
+    for (revision, image, flags, reason) in [
+        ("HEAD", &*other, vec!["--diagnose"], "full local commit"),
+        (head, &*same, vec!["--diagnose"], "distinct image"),
+        (head, "python:latest", vec!["--diagnose"], "full image ID"),
+        (head, &*other, vec![], "--diagnose"),
+        (
+            head,
+            &*other,
+            vec!["--diagnose", "--sandbox-backend", "rootless"],
+            "require Docker",
+        ),
+        (
+            head,
+            &*other,
+            vec!["--diagnose", "--extended-image-check", "--test", "other.py"],
+            "one test file",
+        ),
+        (
+            head,
+            &*other,
+            vec!["--diagnose", "--generated-helpers"],
+            "cannot be used with",
+        ),
+        (
+            head,
+            &*other,
+            vec!["--diagnose", "--probe-fixture", "a=1"],
+            "cannot be used with",
+        ),
+        (
+            head,
+            &*other,
+            vec![
+                "--diagnose",
+                "--replay-from",
+                head,
+                "--replay-snapshot-id",
+                id,
+            ],
+            "cannot be used with",
+        ),
+    ] {
+        let mut extra = vec!["--compare-image", image];
+        extra.extend(flags);
+        let (report, error) = run_at(root, id, &m, false, 2, &extra, revision);
+        assert!(report.is_null() && error.contains(reason), "{error}");
+    }
+    let (report, error) = run_at(root, id, &m, false, 2, &["--extended-image-check"], head);
+    assert!(report.is_null() && error.contains("--compare-image"));
+}
+
+#[test]
+#[ignore = "uses the stock Python and pytest images and a local Docker socket"]
+fn image_comparison_keeps_skips_and_tracks_failure_identity() {
+    let dir = project();
+    let root = dir.path();
+    let image = std::env::var("ALCHEMI_PYTEST_IMAGE").unwrap();
+    let manifest =
+        json!({"version":1,"pythonPaths":["src","test_price.py"],"fixtures":{}}).to_string();
+    let compare = |body: &str, extended: bool, code: i32| {
+        let file = root.join("test_price.py");
+        fs::write(&file,format!("import unittest, importlib.util\nextra = importlib.util.find_spec('pytest') is not None\nclass Test(unittest.TestCase):\n{body}\n")).unwrap();
+        commit(root);
+        let details = plan_details(root);
+        let id = details["snapshotId"].as_str().unwrap();
+        let head = details["headCommit"].as_str().unwrap();
+        fs::write(&file, "raise RuntimeError('PRIVATE_dirty')").unwrap();
+        let mut flags = vec!["--compare-image", &image, "--diagnose", "--failure-lines"];
+        if extended {
+            flags.push("--extended-image-check");
+        }
+        let (result, _) = run_at(root, id, &manifest, true, code, &flags, head);
+        assert_eq!(result["headCommit"], head);
+        assert_eq!(result["snapshotId"], id);
+        assert_eq!(result["after"]["image"], image);
+        assert_eq!(result["extendedImageCheck"], extended);
+        assert_eq!(result["verifiedPatch"], false);
+        assert_ne!(
+            result["before"]["selectionId"],
+            result["after"]["selectionId"]
+        );
+        assert!(result.get("selectionId").is_none() && result.get("tests").is_none());
+        for side in ["before", "after"] {
+            let file = &result["files"][0][side];
+            assert_eq!(file["first"], file["second"]);
+            assert!(!file["first"].is_null());
+        }
+        result
+    };
+    let skipped = compare(
+        r#"    @unittest.skipUnless(extra, 'PRIVATE_reason')
+    def test_PRIVATE_skip(self): pass
+    def test_PRIVATE_pass(self): pass"#,
+        true,
+        2,
+    );
+    assert_eq!(skipped["status"], "unverified");
+    assert_eq!(skipped["after"]["status"], "passed");
+    let change = &skipped["files"][0]["transitions"];
+    assert_eq!(change["fromSkipped"]["passed"], 1);
+    assert_eq!(change["fromPassed"]["passed"], 1);
+    let exchanged = compare(
+        r#"    def test_PRIVATE_first(self): self.assertTrue(extra)
+    def test_PRIVATE_second(self): self.assertFalse(extra)"#,
+        false,
+        1,
+    );
+    assert_eq!(exchanged["status"], "failed");
+    let change = &exchanged["files"][0]["transitions"];
+    assert_eq!(change["fromFailed"]["passed"], 1);
+    assert_eq!(change["fromPassed"]["failed"], 1);
+    let mismatch = compare(
+        r#"    def test_PRIVATE_ok(self): pass
+    if extra:
+        def test_PRIVATE_addition(self): pass"#,
+        false,
+        2,
+    );
+    assert_eq!(mismatch["before"]["status"], "passed");
+    assert_eq!(mismatch["after"]["status"], "passed");
+    assert_eq!(mismatch["status"], "unverified");
+    assert!(mismatch["files"][0]["transitions"].is_null());
+    let passes = compare("    def test_PRIVATE_all(self): pass", false, 0);
+    assert_eq!(passes["status"], "passed");
+}

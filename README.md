@@ -3032,6 +3032,41 @@ including comments. Pin its SHA-256 in `fixtures` or try it first with
 It never loads environment variables. A missing file still shows up as
 `unsupported` because diagnostics only inspect the name.
 
+#### Compare a Python test across two Docker images
+
+When a test skips because an optional tool is missing, try the same
+selection with a second trusted local image. Use the full commit,
+snapshot and manifest from the example above. Set `OTHER_IMAGE` to a
+different local `sha256:` image ID. Both images must support the test
+framework.
+
+```sh
+alchemi run-tests . --head "$head" --snapshot-id "$snapshot" \
+  --test tests/test_model.py --framework pytest --python-root src \
+  --diagnose --sandbox-image "$ALCHEMI_PYTEST_IMAGE" --compare-image "$OTHER_IMAGE" \
+  --docker-socket "$ALCHEMI_DOCKER_SOCKET" --input-manifest \
+  < "$MANIFEST" > comparison.json
+```
+
+Check the exit status before inspecting `comparison.json`. A skip on
+either image keeps the result unverified (exit 2), even if every case
+passes on the other. With complete matching collections and no skips,
+repeated failures return 1 and two passing groups return 0.
+
+```sh
+jq '.files[] | {test, before: .before.status, after: .after.status,
+    previouslySkipped: .transitions.fromSkipped}' comparison.json
+```
+
+Each file runs twice per image. A `null` transition table means the
+observations could not be matched reliably. The counts show which
+outcomes changed. Images can differ in several ways, so investigate
+the cause separately. For a slow external tool, add
+`--extended-image-check` with a manifest and one test file to allow
+120 seconds per guest on both sides. Keep the report private. It
+contains paths and cannot approve a new runtime or a repair.
+See [ADR 0176](docs/decisions/0176-python-image-comparison.md).
+
 #### Include shell sources that tests inspect
 
 Some Python tests read a shell script to check that its settings agree

@@ -150,6 +150,8 @@ pub(super) fn selection(
             failure_lines: flag("failureLines")?,
             replay_from: None,
             compare_cases: false,
+            compare_image: None,
+            extended_image_check: false,
             replay_snapshot_id: None,
             min_tests,
             sandbox_image: image.to_owned(),

@@ -261,6 +261,7 @@ impl Docker {
                             | "pytest-suite"
                             | "python-tests"
                             | "python-tool-tests"
+                            | "python-image-tests"
                             | "python-helper-tests"
                             | "python-api"
                             | "python-generator"
@@ -325,6 +326,13 @@ impl Docker {
                 "-c",
                 include_str!("guest/discovery.py"),
                 "suite",
+            ]),
+            "python-image-tests" => command.args([
+                "-I",
+                "-B",
+                "-c",
+                &python_guest(include_str!("guest/suite.py")),
+                "image-comparison",
             ]),
             "python-tests" | "python-tool-tests" | "python-helper-tests" => command.args([
                 "-I",
@@ -399,6 +407,7 @@ fn input(data: &str, stage: &str) -> Result<(std::fs::File, u64)> {
         | "python"
         | "python-tests"
         | "python-tool-tests"
+        | "python-image-tests"
         | "python-helper-tests"
         | "browser"
         | "node-api"
@@ -420,7 +429,7 @@ fn docker_deadline(stage: &str) -> Duration {
         "rust-tests" | "render-browser" | "render-html" => 60,
         name if analyzer(name) || workspace(name) => 60,
         "python-tool-tests" | "pytest-discovery" => 36,
-        "pytest-suite" => 126,
+        "pytest-suite" | "python-image-tests" => 126,
         "python-helper-tests" => 66,
         _ => 10,
     })
@@ -437,9 +446,9 @@ impl Runner for Docker {
         ensure!(
             !matches!(
                 stage,
-                "python-helper-tests" | "pytest-discovery" | "pytest-suite"
+                "python-helper-tests" | "python-image-tests" | "pytest-discovery" | "pytest-suite"
             ) || self.isolation == Isolation::Docker,
-            "generated helpers and default pytest checks require Docker"
+            "generated helpers, extended image checks and default pytest checks require Docker"
         );
         if self.isolation == Isolation::Rootless {
             let mut info = self.docker(temp);
@@ -481,7 +490,10 @@ impl Runner for MacVm {
                 && !workspace(stage)
                 && !matches!(
                     stage,
-                    "python-helper-tests" | "pytest-discovery" | "pytest-suite"
+                    "python-helper-tests"
+                        | "python-image-tests"
+                        | "pytest-discovery"
+                        | "pytest-suite"
                 )
                 && !rust_stage(stage)
                 && !matches!(stage, "browser" | "render-html" | "render-browser"),
@@ -531,7 +543,12 @@ mod tests {
         let image = format!("sha256:{}", "a".repeat(64));
         for mode in [Isolation::Rootless, Isolation::Microvm] {
             let runner = Docker::new(image.clone(), temp.path().into(), mode).unwrap();
-            for stage in ["python-helper-tests", "pytest-discovery", "pytest-suite"] {
+            for stage in [
+                "python-helper-tests",
+                "python-image-tests",
+                "pytest-discovery",
+                "pytest-suite",
+            ] {
                 let err = runner.execute(&temp, "{}", stage).unwrap_err();
                 assert!(err.to_string().contains("require Docker"));
             }
@@ -540,7 +557,12 @@ mod tests {
             image,
             bundle: temp.path().into(),
         };
-        for stage in ["python-helper-tests", "pytest-discovery", "pytest-suite"] {
+        for stage in [
+            "python-helper-tests",
+            "python-image-tests",
+            "pytest-discovery",
+            "pytest-suite",
+        ] {
             let err = mac.execute(&temp, "{}", stage).unwrap_err();
             assert!(err.to_string().contains("requires a Linux guest"));
         }
@@ -625,6 +647,7 @@ mod tests {
             "python",
             "python-tests",
             "python-tool-tests",
+            "python-image-tests",
             "python-helper-tests",
             "pytest-discovery",
             "pytest-suite",
@@ -718,6 +741,13 @@ mod tests {
                 assert_eq!(script.matches("def load_project(target):").count(), 1);
                 assert!(!script.contains("# insert trusted imports.py"));
                 assert!(args.windows(3).any(|a| a == ["-I", "-B", "-c"]));
+            }
+            if stage == "python-image-tests" {
+                assert!(args.contains(&"--entrypoint=python3"));
+                let program = python_guest(include_str!("guest/suite.py"));
+                assert!(args.ends_with(&["-I", "-B", "-c", &program, "image-comparison"]));
+                assert_eq!(docker_deadline(stage), Duration::from_secs(126));
+                assert_eq!(input("{}", stage).unwrap().1, 65536);
             }
             if stage == "pytest-discovery" {
                 assert!(args.contains(&"--entrypoint=python3"));

@@ -2,6 +2,10 @@
 
 ## 0.1.0 (unreleased)
 
+- Compare committed Python tests across two local Docker images with
+  `run-tests --diagnose --compare-image`. See how many skipped cases
+  pass or fail on the second image while keeping both verdicts.
+
 - Group skipped pytest cases by phase and source line with
   `test-strengthen --pytest-skip-sites` during full adoption checks.
 
