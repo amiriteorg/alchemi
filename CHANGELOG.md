@@ -2,6 +2,10 @@
 
 ## 0.1.0 (unreleased)
 
+- Compare candidate tests across a committed PR with `test-plan --target`
+  or `alchemi_pr_test_plan`. Include removed tests and changed Swift files.
+  Recover Swift products using a local variable named `each`.
+
 - Share one pinned Cargo check through `rust-check-read` and the read-only
   `alchemi_rust_check` tool. Surface compiler locations and build guidance
   alongside independent scheduled results.

@@ -29,7 +29,15 @@ fn run(root: &Path, args: &[&str], ok: bool) -> Value {
     let data: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(data["version"], 1);
     assert_eq!(data["behavior"], "unverified");
-    assert_eq!(data["snapshotId"].as_str().unwrap().len(), 64);
+    if args.contains(&"--target") {
+        assert_eq!(data["kind"], "changedTestPlan");
+        for side in ["before", "after"] {
+            assert_eq!(data[side]["snapshotId"].as_str().unwrap().len(), 64);
+            assert_eq!(data[side]["behavior"], "unverified");
+        }
+    } else {
+        assert_eq!(data["snapshotId"].as_str().unwrap().len(), 64);
+    }
     data
 }
 
@@ -107,17 +115,7 @@ fn group_nearest_paths_and_account_for_every_requested_file() {
 fn commit_scope_rejects_bad_requests_and_never_uses_local_edits() {
     let dir = tempdir().unwrap();
     let root = dir.path();
-    let git = |args: &[&str]| {
-        let mut cmd = Command::new("git");
-        for (k, _) in std::env::vars_os() {
-            if k.to_string_lossy().starts_with("GIT_") {
-                cmd.env_remove(k);
-            }
-        }
-        let out = cmd.current_dir(root).args(args).output().unwrap();
-        assert!(out.status.success());
-        String::from_utf8(out.stdout).unwrap().trim().to_owned()
-    };
+    let git = |args: &[&str]| local_git(root, args);
     fs::write(root.join("lib.py"), "v=2").unwrap();
     fs::write(root.join("test_lib.py"), "import lib").unwrap();
     fs::write(root.join("pyproject.toml"), "").unwrap();
@@ -207,4 +205,152 @@ fn rejects_partial_plans_when_paths_or_the_output_are_too_large() {
         &args.iter().map(String::as_str).collect::<Vec<_>>(),
         false,
     );
+}
+
+fn local_git(root: &Path, args: &[&str]) -> String {
+    let mut cmd = Command::new("git");
+    for (k, _) in std::env::vars_os() {
+        if k.to_string_lossy().starts_with("GIT_") {
+            cmd.env_remove(k);
+        }
+    }
+    let out = cmd.current_dir(root).args(args).output().unwrap();
+    assert!(out.status.success());
+    String::from_utf8(out.stdout).unwrap().trim().to_owned()
+}
+
+fn commit(root: &Path) -> String {
+    local_git(root, &["add", "-A"]);
+    local_git(
+        root,
+        &[
+            "-c",
+            "user.name=Tests",
+            "-c",
+            "user.email=test@example.com",
+            "-c",
+            "commit.gpgSign=false",
+            "commit",
+            "-qm",
+            "fixture",
+        ],
+    );
+    local_git(root, &["rev-parse", "HEAD"])
+}
+
+#[test]
+fn comparison_replays_the_merge_base_with_native_links_and_deleted_tests() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    local_git(root, &["init", "-q"]);
+    let scale = include_str!("../../../fixtures/swift-products/Scale.swift");
+    let tests = include_str!("../../../fixtures/swift-products/ScaleTests.swift");
+    fs::write(root.join("Scale.swift"), scale).unwrap();
+    fs::write(root.join("ScaleTests.swift"), tests).unwrap();
+    fs::write(root.join("lib.py"), "v=1").unwrap();
+    fs::write(root.join("test_lib.py"), "import lib").unwrap();
+    let base = commit(root);
+    fs::write(root.join("target_only.py"), "def broken(").unwrap();
+    let target = commit(root);
+    local_git(root, &["checkout", "--detach", &base]);
+    fs::write(
+        root.join("Scale.swift"),
+        format!("// PRIVATE_CHANGE\n{scale}"),
+    )
+    .unwrap();
+    fs::write(root.join("lib.py"), "v=2").unwrap();
+    fs::remove_file(root.join("test_lib.py")).unwrap();
+    fs::write(root.join("test_new.py"), "def test_new(): pass").unwrap();
+    fs::write(root.join("pyproject.toml"), "").unwrap();
+    fs::write(root.join("only.d.ts"), "export {};").unwrap();
+    let head = commit(root);
+    fs::write(root.join("Scale.swift"), "func broken(").unwrap();
+    let args = ["--target", &target, "--head", "HEAD"];
+    let result = run(root, &args, true);
+    assert_eq!(result["headCommit"], head);
+    assert_eq!(result["targetCommit"], target);
+    assert_eq!(result["baseCommit"], base);
+    assert_eq!(
+        result["changes"],
+        json!([
+            {"file":"Scale.swift","kind":"modified","traceable":true},
+            {"file":"lib.py","kind":"modified","traceable":true},
+            {"file":"only.d.ts","kind":"added","traceable":false},
+            {"file":"pyproject.toml","kind":"added","traceable":false},
+            {"file":"test_lib.py","kind":"removed","traceable":true},
+            {"file":"test_new.py","kind":"added","traceable":true}
+        ])
+    );
+    for (side, id, test) in [
+        ("before", &base, "test_lib.py"),
+        ("after", &head, "test_new.py"),
+    ] {
+        let manual = run(
+            root,
+            &[
+                "--head",
+                id,
+                "--focus",
+                "Scale.swift",
+                "--focus",
+                "lib.py",
+                "--focus",
+                test,
+            ],
+            true,
+        );
+        assert_eq!(result[side], manual);
+        assert_eq!(
+            manual["tests"][0]["paths"][0]["steps"][0]["kind"],
+            "swiftCall"
+        );
+    }
+    assert_eq!(result["before"]["unlinked"], json!([]));
+    assert_eq!(result["after"]["unlinked"], json!(["lib.py"]));
+    assert_eq!(result["before"]["tests"][1]["requested"], true);
+    assert_eq!(result["after"]["tests"][1]["requested"], true);
+    run(root, &["--target", &target], false);
+    run(
+        root,
+        &["--target", &target, "--head", &head, "--focus=lib.py"],
+        false,
+    );
+    run(root, &["--target", &head, "--head", &base], false);
+    run(root, &["--target", "gone", "--head", &head], false);
+    commit(root);
+    run(root, &args, false);
+    fs::write(root.join("Scale.swift"), scale).unwrap();
+    let broken = local_git(root, &["rev-parse", "HEAD"]);
+    commit(root);
+    run(root, &["--target", &broken, "--head", "HEAD"], false);
+}
+
+#[test]
+fn comparison_keeps_empty_sides_and_rejects_excess_changes() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    local_git(root, &["init", "-q"]);
+    fs::write(root.join("README.md"), "v1").unwrap();
+    let base = commit(root);
+    fs::write(root.join("README.md"), "v2").unwrap();
+    commit(root);
+    let args = ["--target", &base, "--head", "HEAD"];
+    let empty = run(root, &args, true);
+    assert_eq!(empty["changes"], json!([]));
+    assert_eq!(empty["before"]["tests"], json!([]));
+    assert_eq!(empty["after"]["unlinked"], json!([]));
+    for n in 0..256 {
+        fs::write(root.join(format!("file{n}.js")), "export {};").unwrap();
+    }
+    commit(root);
+    assert_eq!(
+        run(root, &args, true)["after"]["unlinked"]
+            .as_array()
+            .unwrap()
+            .len(),
+        256
+    );
+    fs::write(root.join("extra.js"), "export {};").unwrap();
+    commit(root);
+    run(root, &args, false);
 }

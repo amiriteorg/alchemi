@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {prPage} from "../dist/pr-review.js";
+import {prPage,prPlan} from "../dist/pr-review.js";
 import {brief} from "../../../tools/agent-brief.mjs";
 
 const stamp="2026-12-15T12:00:00.000Z";
@@ -71,5 +71,34 @@ test("PR replay rejects changed identities, incomplete results, bad locations an
     const other=structuredClone(raw);
     change(other);
     assert.throws(()=>prPage(b,{},other,1),String(change));
+  }
+});
+
+test("committed plans require both complete partitions, safe paths and connected steps",()=>{
+  const plan=headCommit=>({version:1,headCommit,snapshotId:"c".repeat(64),behavior:"unverified",tests:[],unlinked:[]});
+  const report={version:1,kind:"changedTestPlan",headCommit:head,baseCommit:base,targetCommit:target,
+    behavior:"unverified",changes:[
+      {file:"lib.py",kind:"modified",traceable:true},
+      {file:"test_old.py",kind:"removed",traceable:true},
+    ],before:plan(base),after:plan(head)};
+  report.before.tests.push({test:"test_old.py",requested:true,
+    paths:[{focus:"lib.py",steps:[{file:"test_old.py",target:"lib.py",line:2,kind:"import"}]}]});
+  report.after.unlinked.push("lib.py");
+  assert.deepEqual(prPlan(b,report).after,report.after);
+  for (const change of [
+    r=>r.before.headCommit=head,r=>r.targetCommit=head,r=>r.after.headCommit=target,
+    r=>r.after.behavior="passed",r=>r.before.tests[0].requested=false,
+    r=>r.before.tests[0].paths[0].steps[0].target="other.py",
+    r=>r.after.unlinked=[],r=>r.after.unlinked.push("lib.py"),
+    r=>r.changes[1].kind="added",r=>r.changes.reverse(),r=>r.changes.push(r.changes[1]),
+    r=>r.changes[0].traceable=false,r=>r.changes.push({file:"secret$.py",kind:"added",traceable:false}),
+    r=>r.changes.push({file:"../outside.py",kind:"added",traceable:false}),
+    r=>r.before.tests[0].paths[0].steps.splice(0,1,
+      {file:"test_old.py",target:"hidden$.py",line:2,kind:"import"},
+      {file:"hidden$.py",target:"lib.py",line:1,kind:"import"}),
+  ]) {
+    const bad=structuredClone(report);
+    change(bad);
+    assert.throws(()=>prPlan(b,bad),String(change));
   }
 });

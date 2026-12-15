@@ -10,6 +10,9 @@ MIT OR Apache-2.0. Reviewers, work tracker, supported platform matrix and privac
 ## Repository map and invariants
 
 - `crates/alchemi-core` owns the report types, fingerprinting and configuration.
+- [ADR 0192](docs/decisions/0192-pr-test-plans.md) covers paired test plans.
+  Run the 0088, 0092 and 0187 suites. Recompute each graph and retain
+  changed tests on both sides. Test only fixed Swift fixtures on the host.
 - [ADR 0191](docs/decisions/0191-compiler-handoff.md) covers read-only
   Cargo evidence. Run the 0179 setup suites and the CLI Rust tests from
   0189. Validate the original report against Git without any runtime flags.

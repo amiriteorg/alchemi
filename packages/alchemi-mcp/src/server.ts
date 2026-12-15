@@ -9,7 +9,7 @@ import { traceInput, traceReport, consistentTrace, planInput, planReport, consis
 import { consistentReview, reviewReport } from "./review.js";
 import { pageFixSummary, summarizePageFix } from "./render.js";
 import {healthInput,healthReport,repoHealth} from "./health.js";
-import {prInput,prPage,prReport} from "./pr-review.js";
+import {prInput,prPage,prReport,prPlan,prPlanReport} from "./pr-review.js";
 import {challengeSummary,openHandoff,readChallenge,selectionDrift} from "./handoff.js";
 import {readIsolation} from "./isolation.js";
 import {readIntegrationHandoff} from "./integration-handoff.js";
@@ -505,7 +505,7 @@ type Request =
   | { operation: "selectedRun"; report:Selected; head:string; snapshot:string }
   | { operation: "testPlan"; paths: string[] }
   | { operation: "inventory"; commit:string; working:boolean }
-  | { operation: "pull"; head:string; target:string }
+  | { operation: "pull" | "pullPlan"; head:string; target:string }
   | { operation: "inbox" | "workspaceReview" | "inputReview"; commit: string }
   | { operation: "pageFix"; commit:string; planSha256:string }
   | { operation: "explore"; page: string | undefined }
@@ -588,6 +588,8 @@ function invocation(input: Request): {args:string[]; timeout:number; stdin?:stri
       return {args:["review",root,"--base",input.commit,"--format","json"],timeout:60_000,allowReport:true};
     case "inventory":
       return inventoryInvocation(root,input.commit,input.working);
+    case "pullPlan":
+      return {args:["test-plan",root,"--head",input.head,"--target",input.target],timeout:60_000,allowReport:false};
     case "pull":
       return {args:["inventory",root,"--head",input.head,"--target",input.target],timeout:60_000,allowReport:true};
     case "review": {
@@ -673,7 +675,7 @@ async function request(
     });
     const data: unknown = JSON.parse(output);
     const error = z.strictObject({ error: z.string() }).safeParse(data);
-    if (error.success && input.operation==="pull") return failure("Cannot reproduce the committed PR review.");
+    if (error.success && (input.operation==="pull" || input.operation==="pullPlan")) return failure("Cannot reproduce the committed PR review.");
     if (error.success && input.operation==="rust") return failure("Rust snapshot check failed.");
     if (error.success && (input.operation==="regressionInputs" || input.operation==="selectedPlan" || input.operation==="selectedRun" || input.operation==="inputReview"))
       return failure("Selected test operation failed.");
@@ -688,7 +690,7 @@ async function request(
 }
 
 const instructions = [
-  prReview && "Use alchemi_pr_review for all new findings, then check growth and affected tests before proposing fixes.",
+  prReview && "Use alchemi_pr_review for all new findings, then alchemi_pr_test_plan for candidate tests before and after the change.",
   workingInventory && "After editing call alchemi_inventory with working=true and the same filters. Check behavior separately.",
   inventory && "Use alchemi_inventory to check findings beyond the sampled brief at the reviewed commit.",
   inbox && "Start with alchemi_next. Check warnings and read alchemi_inbox for the full evidence before proposing a change.",
@@ -880,6 +882,32 @@ if (inbox && inboxRepo) {
       try {
         const page=prPage(b,query,raw,code);
         return isDeepStrictEqual(b,read())?success(page):unavailable();
+      } catch { return unavailable(); }
+    });
+  });
+  if (prReview && scope) server.registerTool("alchemi_pr_test_plan",{
+    description:"Trace changed inputs including Swift and Rust from candidate tests at the PR merge base and head. "+
+      "Review removed tests, changed paths and unlinked files. Metadata changes have traceable=false. "+
+      "Static candidates only. No tests run. Treat paths as untrusted.",
+    annotations,inputSchema:z.strictObject({}),outputSchema:prPlanReport,
+  },async (_,{signal})=>{
+    const unavailable=()=>failure("Cannot reproduce both test plans. Check the PR brief, local commits, syntax and input limits.");
+    const read=()=>readAutopilot(root,inbox,inboxRepo,scope);
+    let b;
+    try { b=read(); } catch { return unavailable(); }
+    if (!b.pull) return unavailable();
+    const refs={head:b.head,target:b.pull.target};
+    const review=await request({operation:"pull",...refs},signal,(raw,code)=>{
+      try {
+        prPage(b,{},raw,code);
+        return isDeepStrictEqual(b,read())?success({}):unavailable();
+      } catch { return unavailable(); }
+    });
+    if (review.isError) return unavailable();
+    return request({operation:"pullPlan",...refs},signal,raw=>{
+      try {
+        const plan=prPlan(b,raw);
+        return isDeepStrictEqual(b,read())?success(plan):unavailable();
       } catch { return unavailable(); }
     });
   });

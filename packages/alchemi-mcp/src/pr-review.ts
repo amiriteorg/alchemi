@@ -5,7 +5,7 @@ import {z} from "zod";
 import {item,selectTasks} from "../../../tools/agent-brief.mjs";
 import {inboxReport,pull,type Brief} from "./inbox.js";
 import {snapshot,measure} from "./inventory.js";
-import {path,traceReport} from "./trace.js";
+import {consistentPlan,path,planReport,traceReport} from "./trace.js";
 
 const sha=inboxReport.shape.reviewedCommit;
 const count=z.number().int().nonnegative();
@@ -130,4 +130,40 @@ export function prPage(b:Brief,query:z.infer<typeof prInput>,raw:unknown,code:nu
     growth:section==="growth"?d.growth.changes.slice(offset,end).map(c=>growthItem(c,hints.get(c.file))):[],
     files:section==="findings" || section==="growth"?[]:d.impact[section].slice(offset,end).map(safe),
   });
+}
+
+// Keep test planning separate. A missing graph must never hide the PR review.
+const committed = planReport.extend({headCommit:sha});
+const comparison = z.strictObject({
+  version:z.literal(1),kind:z.literal("changedTestPlan"),behavior:z.literal("unverified"),
+  headCommit:sha,targetCommit:sha,baseCommit:sha,
+  changes:z.array(z.strictObject({file:path,kind:z.enum(["added","modified","removed"]),
+    traceable:z.boolean()})).max(256),
+  before:committed,after:committed,
+});
+export const prPlanReport=comparison.extend({
+  repository:prReport.shape.repository,pull,generatedAt:prReport.shape.generatedAt,verifiedPatch:z.literal(false),
+});
+
+export function prPlan(b:Brief,raw:unknown) {
+  const r=comparison.parse(raw);
+  if (!b.pull || r.headCommit!==b.head || r.targetCommit!==b.pull.target || r.baseCommit!==b.base ||
+      r.baseCommit===r.headCommit || r.before.headCommit!==r.baseCommit || r.after.headCommit!==r.headCommit)
+    throw Error("Different PR revisions");
+  let previous="",size=0;
+  const before:string[]=[],after:string[]=[];
+  for (const {file,kind,traceable} of r.changes) {
+    size+=Buffer.byteLength(file);
+    if (!safe(file) || file<=previous || size>65536) throw Error("Invalid change list");
+    previous=file;
+    if (!traceable) continue;
+    if (kind!=="added") before.push(file);
+    if (kind!=="removed") after.push(file);
+  }
+  for (const [plan,paths] of [[r.before,before],[r.after,after]] as const) {
+    if (!consistentPlan(plan,{paths}) || plan.tests.some(t=>!safe(t.test) ||
+        t.paths.some(p=>p.steps.some(s=>!safe(s.file) || !safe(s.target)))))
+      throw Error("Invalid committed test plan");
+  }
+  return prPlanReport.parse({...r,repository:b.repository,pull:b.pull,generatedAt:b.generatedAt,verifiedPatch:false});
 }
