@@ -53,6 +53,9 @@ pub(super) struct Request {
         conflicts_with = "check_proposal_discovery"
     )]
     pytest_failure_lines: bool,
+    /// Group ordinary skips by tracked source location and phase on both snapshots.
+    #[arg(long, requires = "verify_pytest_suite", conflicts_with_all = ["pytest_failure_lines", "check_proposal_discovery"])]
+    pytest_skip_sites: bool,
     /// Require default pytest discovery before emitting a proposed test (JSON or bundle).
     #[arg(long, conflicts_with_all = ["adopted_head", "verify_pytest_discovery"])]
     pub(super) check_proposal_discovery: bool,
@@ -320,6 +323,7 @@ impl Proof<'_> {
                     file,
                     &candidate.source,
                     request.pytest_failure_lines,
+                    request.pytest_skip_sites,
                 )?;
                 comparison = Some(suite);
                 exit = code;

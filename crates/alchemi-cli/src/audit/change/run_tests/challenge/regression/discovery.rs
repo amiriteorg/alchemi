@@ -17,6 +17,8 @@ struct Project<'a> {
     test_file: &'a str,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     failure_lines: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    skip_sites: bool,
 }
 
 fn encode(bytes: &[u8]) -> Result<String> {
@@ -125,6 +127,7 @@ impl Proof<'_> {
             asyncio: self.selection.pytest_asyncio,
             test_file: file,
             failure_lines: false,
+            skip_sites: false,
         })
     }
 

@@ -2,6 +2,9 @@
 
 ## 0.1.0 (unreleased)
 
+- Group skipped pytest cases by phase and source line with
+  `test-strengthen --pytest-skip-sites` during full adoption checks.
+
 - Recheck current files under the reviewed commit's rules with
   `alchemi inventory --working`. Hourly agents can opt in with
   `--working-inventory` and compare counts after each edit.
