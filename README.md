@@ -6079,6 +6079,35 @@ after the reviewed commit changes. The per-rule precision figure covers
 only confirmed and false-positive labels in this sample. See
 [the ranking rules](docs/decisions/0172-agent-review-feedback.md).
 
+#### Prioritize findings beyond the first twelve
+
+For a larger project, add `--inventory` when creating the template and
+when connecting. This uses the committed files even if your checkout has edits.
+
+```sh
+./tools/alchemi-agent --root /work/shop --autopilot --inventory \
+  --feedback-template /private/shop-full.json
+# Review the locations and edit only their decision values.
+./tools/alchemi-agent --root /work/shop --autopilot --inventory \
+  --feedback /private/shop-full.json --format codex
+```
+
+The version 2 template includes unique eligible locations throughout the
+scan, including unchecked JSON snapshots and Rust measurement fallbacks.
+Multiple occurrences of one rule at the same file and line are ambiguous.
+Use `alchemi_inventory` to investigate those separately. If the brief
+omitted new findings, use the sampled template until a complete comparison
+or an unchanged scan is available.
+
+Start with `alchemi_next` and `{"focus":"reviewed"}`. Check for
+`feedback.status` equal to `applied`. If you receive `nextCursor`, pass
+its value as `cursor` with the same focus to get five more actions.
+Security reviews still precede confirmed inventory items. An expired
+cursor means you should start again. Each page repeats the committed
+scan and working comparison. Choose `--working-inventory` in the second
+command if you also want to recheck local edits. Feedback always applies
+to the reviewed commit. See [ADR 0181](docs/decisions/0181-inventory-feedback.md).
+
 #### Connect an agent to scheduled tests
 
 For isolated test results, add a [private project handoff](#give-a-coding-agent-the-handoff-over-mcp).

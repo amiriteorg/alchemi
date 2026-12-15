@@ -1,6 +1,7 @@
 // Recompute the complete static inventory from the reviewed local commit.
 // A continuation is valid for just one generation, result and set of filters.
 import {createHash} from "node:crypto";
+import {fileURLToPath} from "node:url";
 import {isDeepStrictEqual} from "node:util";
 import {z} from "zod";
 import {item,selectTasks} from "../../../tools/agent-brief.mjs";
@@ -8,6 +9,11 @@ import {inboxReport,type Brief} from "./inbox.js";
 import {path} from "./trace.js";
 
 const pageSize=20;
+const executable=process.platform==="win32"?"alchemi.exe":"alchemi";
+export const defaultBinary=fileURLToPath(new URL("../../../target/release/"+executable,import.meta.url));
+export function inventoryInvocation(root:string,commit:string,working=false) {
+  return {args:["inventory",root,"--head",commit,...(working?["--working"]:[])],timeout:60_000,allowReport:true};
+}
 const count=z.number().int().min(0).max(10_000);
 const priority=z.enum(["blocker","review"]);
 const rule=z.string().regex(/^[A-Za-z0-9._-]{1,128}$/);
@@ -93,12 +99,12 @@ function compare(report:z.infer<typeof source>,query:Query,b:Brief) {
     reviewedTotal:b.findings,reviewedBlockers:b.blockers,reviewedMatched,fewer,more,removedFileFindings};
 }
 
-export function inventoryPage(b:Brief,query:Query,raw:unknown,code:number) {
+function checkedInventory(b:Brief,working:boolean,raw:unknown,code:number) {
   const report=source.parse(raw);
   const reviewed=measure(report);
   const selected=report.working??report;
   const {total,blockers,verdict}=report.working?measure(selected):reviewed;
-  if (!!query.working!==!!report.working || report.headCommit!==b.head || code!==Number(total>0) ||
+  if (working!==!!report.working || report.headCommit!==b.head || code!==Number(total>0) ||
       b.findings!==reviewed.total || b.blockers!==reviewed.blockers ||
       b.verdict!==reviewed.verdict || b.behavior!=="unverified") throw Error("Different inventory");
   // The worker samples the inventory after giving new tasks precedence.
@@ -107,7 +113,17 @@ export function inventoryPage(b:Brief,query:Query,raw:unknown,code:number) {
   const sampled=selectTasks(report,{findings:delta});
   const expected=b.tasks.map(t=>item(t,t.scope));
   if (!isDeepStrictEqual(sampled,expected)) throw Error("Different sample");
+  return {report,selected,total,blockers,verdict};
+}
 
+export function committedInventory(b:Brief,raw:unknown,code:number) {
+  const {report}=checkedInventory(b,false,raw,code);
+  const digest=createHash("sha256").update(JSON.stringify(report)).digest("hex");
+  return {digest,snapshotId:report.snapshotId,tasks:report.findings.map(f=>item(f,"inventory"))};
+}
+
+export function inventoryPage(b:Brief,query:Query,raw:unknown,code:number) {
+  const {report,selected,total,blockers,verdict}=checkedInventory(b,!!query.working,raw,code);
   const {file,rule,priority,cursor}=query;
   const digest=createHash("sha256").update(JSON.stringify([
     "inventory/v1",b.repository,b.generatedAt,b.base,b.pull,report,file,rule,priority,

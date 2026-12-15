@@ -1,3 +1,4 @@
+import {createHash} from "node:crypto";
 import type {PythonComparisons} from "./python-comparisons.js";
 import {commitId} from "./bisect.js";
 import {isolationAdvice} from "./isolation.js";
@@ -32,7 +33,8 @@ const action=z.strictObject({
   candidateCommit:commandComparison.shape.candidateCommit.optional(),
 });
 type Action=z.infer<typeof action>;
-export const nextInput=z.strictObject({focus:z.enum(["all","reviewed"]).optional()});
+const cursorToken=z.string().regex(/^[1-9][0-9]{0,5}:[0-9a-f]{64}$/);
+export const nextInput=z.strictObject({focus:z.enum(["all","reviewed"]).optional(),cursor:cursorToken.optional()});
 export const nextReport=inboxReport.pick({
   repository:true,reviewedCommit:true,previousCommit:true,pull:true,generatedAt:true,
   warnings:true,behavior:true,verifiedPatch:true,
@@ -46,7 +48,7 @@ export const nextReport=inboxReport.pick({
   challenge:challengeSummary.shape.status.optional(),
   operatorTests:evidenceTotals.optional(),integration:evidenceTotals.optional(),
   originalCommit:inboxReport.shape.reviewedCommit.optional(),
-  actions:z.array(action).max(5),omittedActions:count,
+  actions:z.array(action).max(5),omittedActions:count,nextCursor:cursorToken.optional(),
 });
 
 // Within a tier, prioritize the largest number of affected cases.
@@ -205,7 +207,8 @@ function comparisonActions(controls:PythonComparisons, add:(rank:Rank,a:Action)=
 
 // Only consume the validated inbox. No additional repository access or test execution.
 export function prioritize(r:Inbox, selection:Selection|undefined, focus:z.infer<typeof nextInput>["focus"]="all",
-  challenge?:z.infer<typeof challengeSummary>,operator?:TestEvidence,integration?:Integration,feedback?:Feedback,controls?:PythonComparisons) {
+  challenge?:z.infer<typeof challengeSummary>,operator?:TestEvidence,integration?:Integration,feedback?:Feedback,controls?:PythonComparisons,
+  cursor?:string) {
   const {repository,reviewedCommit,previousCommit,pull,generatedAt,warnings,behavior,verifiedPatch,
     working,autopilot,scheduled,rendered}=r;
   const queue:{rank:Rank;action:Action}[]=[];
@@ -268,7 +271,9 @@ export function prioritize(r:Inbox, selection:Selection|undefined, focus:z.infer
   if (!stale) {
     for (const source of ["working","autopilot"] as const) {
       if (source==="working" && focus==="reviewed") continue;
-      for (const t of r[source].tasks) {
+      const tasks=source==="autopilot" && feedback?.additional
+        ? [...r.autopilot.tasks,...feedback.additional] : r[source].tasks;
+      for (const t of tasks) {
         const {suggestion,verify,side,rule,priority}=t;
         const reviewState=source==="autopilot" && t.scope==="inventory" && priority==="review" && side==="head"
           ? feedback?.ranks.get(siteKey(t)):undefined;
@@ -415,7 +420,7 @@ export function prioritize(r:Inbox, selection:Selection|undefined, focus:z.infer
   }
   queue.sort((a,b)=>a.rank-b.rank || (b.action.cases??0)-(a.action.cases??0));
   const pair=r.command?.comparison;
-  return nextReport.parse({
+  const summary={
     repository,reviewedCommit,previousCommit,pull,generatedAt,warnings,behavior,verifiedPatch,
     focus,snapshotId:working.snapshotId,changedFiles:working.changedFiles,
     reviewedFindings:autopilot.findings,workingFindings:working.findings,
@@ -426,6 +431,18 @@ export function prioritize(r:Inbox, selection:Selection|undefined, focus:z.infer
     ...(!stale && {challenge:challenge?.status,command:r.command?.behavior,rust:r.rust?.behavior,
       ...(r.rust?.approvedHead && {rustApprovedHead:r.rust.approvedHead}),contract:scheduled?.behavior,render:rendered?.status,selected:selection?.behavior,
       originalCommit:selection?.results.testReplay?.baseCommit}),
-    actions:queue.slice(0,5).map(x=>x.action),omittedActions:Math.max(0,queue.length-5),
-  });
+  };
+  // Only a validated full inventory opts into paged actions. Rebuild
+  // the complete ranking on each call, including unsampled locations.
+  const start=cursor?Number(cursor.split(":")[0]):0;
+  const end=start+5;
+  let nextCursor:string|undefined;
+  if (!stale && feedback?.additional) {
+    const digest=createHash("sha256").update(JSON.stringify(["next/v1",summary,queue])).digest("hex");
+    const token=(offset:number)=>offset+":"+createHash("sha256").update(digest+":"+offset).digest("hex");
+    if (cursor && (start%5 || start>=queue.length || cursor!==token(start))) throw Error("Expired cursor");
+    if (end<queue.length) nextCursor=token(end);
+  } else if (cursor) throw Error("Unavailable queue");
+  return nextReport.parse({...summary,actions:queue.slice(start,end).map(x=>x.action),
+    omittedActions:Math.max(0,queue.length-end),...(nextCursor && {nextCursor})});
 }

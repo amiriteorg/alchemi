@@ -1,6 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {inventoryPage} from "../dist/inventory.js";
+import {committedInventory,inventoryPage} from "../dist/inventory.js";
+import {fullFeedback,siteKey} from "../dist/feedback.js";
+import {prioritize} from "../dist/next.js";
 import {brief} from "../../../tools/agent-brief.mjs";
 
 const head="1".repeat(40),base="2".repeat(40),at="2026-12-15T10:00:00.000Z";
@@ -12,6 +14,28 @@ const findings=Array.from({length:42},(_,i)=>({
 const raw={version:1,headCommit:head,snapshotId:"3".repeat(64),behavior:"unverified",verdict:"blocked",findings};
 const sample=data=>brief("sample",{...row,findings:data.findings.length},data,
   {findings:[data.findings[4],{...findings[5],rule:"change.removed-test"}]},at);
+
+test("full feedback excludes new, ambiguous, unlocated and protected sites, including the tail",()=>{
+  const at=(rule,line,file="app.ts")=>({...findings[3],rule,line,file});
+  const data={...raw,findings:[...findings,findings[20],
+    at("testing.zero-fallback",50),at("testing.unchecked-snapshot",51),
+    at("testing.skipped",52,"PRIVATE_UNSAFE\n.ts"),at("testing.skipped",53,"./bad.ts"),
+    at("alchemi.security.dynamic-code",54),at("unrecognized",55),at("unrecognized",56)]};
+  const b=sample(data);
+  const current=committedInventory(b,data,1);
+  const {template,additional}=fullFeedback(b,current);
+  assert.deepEqual(template.sites.map(s=>s.line),[
+    ...findings.slice(2).map(f=>f.line).filter(n=>n!==5 && n!==21),50,51,
+  ]);
+  assert.doesNotMatch(JSON.stringify({template,additional}),/PRIVATE_|bad\.ts/);
+  assert.equal(additional.filter(t=>t.line===21).length,1);
+  assert.equal([...b.tasks,...additional].filter(t=>t.line===54).length,1);
+  assert.throws(()=>fullFeedback({...b,newFindings:3},current));
+  assert.throws(()=>fullFeedback({...b,pull:{}},current));
+  assert.throws(()=>committedInventory(b,{...data,working:{...data,removedFiles:[]}},1));
+  const tail={...data,findings:[...data.findings.slice(0,-1),at("unrecognized",57)]};
+  assert.notEqual(committedInventory(b,tail,1).digest,template.inventorySha256);
+});
 
 test("inventory keeps repeated sites and treats the comparison as a separate sample",()=>{
   const results=[...findings,{...findings[0],file:"PRIVATE_UNSAFE\n.ts",rule:"PRIVATE_BAD!",priority:"review"}];
@@ -29,6 +53,32 @@ test("inventory keeps repeated sites and treats the comparison as a separate sam
   assert.equal(bad.findings[0].file,null);
   assert.equal(bad.findings[0].line,null);
   assert.doesNotMatch(JSON.stringify(bad),/PRIVATE_/);
+});
+
+test("ranked pages keep blockers and new tasks first and cover each eligible action once",()=>{
+  const data={...raw,findings:[...findings.slice(0,16),
+    {...findings[16],rule:"alchemi.security.dynamic-code"}]};
+  const b=sample(data);
+  const {template,additional}=fullFeedback(b,committedInventory(b,data,1));
+  const end=template.sites.at(-1);
+  const feedback={summary:{status:"applied",rules:[]},additional,ranks:new Map([[siteKey(end),"confirmed"]])};
+  const inbox={repository:b.repository,reviewedCommit:head,previousCommit:base,
+    generatedAt:b.generatedAt,warnings:[],behavior:"unverified",verifiedPatch:false,
+    working:{tasks:[],findings:0,snapshotId:"9".repeat(64),changedFiles:0},autopilot:b};
+  const get=cursor=>prioritize(inbox,undefined,"reviewed",undefined,undefined,undefined,feedback,undefined,cursor);
+  const first=get();
+  assert.deepEqual(first.actions.map(a=>a.line),[1,2,5,6,17]);
+  const second=get(first.nextCursor);
+  assert.equal(second.actions[0].line,end.line);
+  assert.equal(second.actions[0].reviewState,"confirmed");
+  const third=get(second.nextCursor),last=get(third.nextCursor);
+  assert.equal(last.actions.length,3);
+  assert.equal(last.nextCursor,undefined);
+  assert.equal(last.omittedActions,0);
+  const keys=[first,second,third,last].flatMap(p=>p.actions.map(a=>[a.reason,a.line].join(":")));
+  assert.equal(new Set(keys).size,18);
+  inbox.working.snapshotId="8".repeat(64);
+  assert.throws(()=>get(first.nextCursor),/Expired/);
 });
 
 test("inconsistent evidence cannot produce pages and cursors cannot span a changed tail",()=>{

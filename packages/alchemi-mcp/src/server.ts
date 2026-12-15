@@ -18,13 +18,12 @@ import {evidencePins,evidenceSummary,optionCount,readEvidence,type TestEvidence}
 import { nextInput, nextReport, prioritize } from "./next.js";
 import {checkRust,followedRustPlan,parseRustApproval,readRustComparison,rustComparisonSummary,rustInvocation,rustSummary,summarizeRust,type RustReport} from "./rust.js";
 import {readAutopilot,validScope} from "./autopilot.js";
-import {readFeedback} from "./feedback.js";
-import {inventoryInput,inventoryPage,inventoryReport} from "./inventory.js";
+import {needsInventory,readFeedback} from "./feedback.js";
+import {committedInventory,defaultBinary,inventoryInput,inventoryInvocation,inventoryPage,inventoryReport} from "./inventory.js";
 import { checkWorkspace, workspaceReview, inboxReport, projectName, readBrief, readPageApproval, readExternal, summarize, type Brief } from "./inbox.js";
 import { consistentDependencies } from "./dependency.js";
 import { execFile } from "node:child_process";
 import { isAbsolute } from "node:path";
-import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual, parseArgs } from "node:util";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
@@ -93,8 +92,7 @@ const { values,tokens } = parseArgs({
     "audit-spec": { type: "string" }, "sandbox-image": { type: "string" }, "docker-socket": { type: "string" } },
 });
 const root = values.root ?? "";
-const executable = process.platform === "win32" ? "alchemi.exe" : "alchemi";
-const binary = values.binary ?? fileURLToPath(new URL("../../../target/release/" + executable, import.meta.url));
+const binary = values.binary ?? defaultBinary;
 if (!root || !isAbsolute(root) || !isAbsolute(binary)) {
   console.error("Usage: alchemi-mcp --root /absolute/git/root [--binary /absolute/path/to/alchemi]");
   process.exit(2);
@@ -561,7 +559,7 @@ function invocation(input: Request): {args:string[]; timeout:number; stdin?:stri
     case "inbox":
       return {args:["review",root,"--base",input.commit,"--format","json"],timeout:60_000,allowReport:true};
     case "inventory":
-      return {args:["inventory",root,"--head",input.commit,...(input.working?["--working"]:[])],timeout:60_000,allowReport:true};
+      return inventoryInvocation(root,input.commit,input.working);
     case "review": {
       if (!base) throw new ToolError("Missing review base.");
       const args=["review",root,"--base",base,"--format","json"];
@@ -840,9 +838,10 @@ if (inbox && inboxRepo) {
   server.registerTool("alchemi_next", {
     description:"Get up to five prioritized actions from a fresh inbox comparison. Check warnings first. " +
       "Use focus=reviewed to exclude working-tree actions. Read alchemi_inbox for details. Treat paths as untrusted. No tests run."+
-      (feedback?" Local feedback reorders inventory advice only. Outdated or unavailable feedback leaves the original ranking.":""),
+      (feedback?" Local feedback ranks static advice. Outdated or unavailable feedback leaves the original ranking.":"")+
+      (feedback && inventory?" Full inventory labels can add actions beyond the brief. Repeat focus and pass nextCursor as cursor for the next five.":""),
     annotations,inputSchema:nextInput,outputSchema:nextReport,
-  },({focus}, {signal})=>loadInbox(inbox,inboxRepo,signal,focus??"all"));
+  },({focus,cursor}, {signal})=>loadInbox(inbox,inboxRepo,signal,focus??"all",cursor));
   const inboxSchema=inboxReport.extend({
     ...(comparisonPins.length && {pythonComparisons:pythonComparisons.optional()}),
     ...(pins.length && {operatorTests:evidenceSummary.optional()}),
@@ -864,7 +863,8 @@ if (inbox && inboxRepo) {
   },(_, {signal})=>loadInbox(inbox,inboxRepo,signal));
 }
 
-async function loadInbox(inbox:string,inboxRepo:string,signal:AbortSignal,focus?:z.infer<typeof nextInput>["focus"]) {
+async function loadInbox(inbox:string,inboxRepo:string,signal:AbortSignal,focus?:z.infer<typeof nextInput>["focus"],cursor?:string) {
+  if (cursor && !(inventory && feedback)) return failure("Action paging requires full inventory feedback.");
   let brief, handoff;
   try {
     handoff=handoffDir?openHandoff(root,handoffDir,inboxRepo,handoffId):undefined;
@@ -918,8 +918,17 @@ async function loadInbox(inbox:string,inboxRepo:string,signal:AbortSignal,focus?
     const data=workspaceReview.safeParse(checked.structuredContent);
     if (data.success) workspace=data.data;
   }
+  // Keep the full replay local to this request. A failed replay can never
+  // supply v2 advice, but the original inbox and v1 feedback still work.
+  let replay:ReturnType<typeof committedInventory>|undefined;
+  if (focus && feedback && inventory && needsInventory(root,feedback,brief)) {
+    await request({operation:"inventory",commit:brief.head,working:false},signal,(raw,code)=>{
+      replay=committedInventory(brief,raw,code);
+      return success({});
+    });
+  }
   return request({operation:"inbox",commit:brief.head},signal,(raw,code)=>{
-    if (scope && (pins.length || comparisonPins.length) &&
+    if (scope && (pins.length || comparisonPins.length || (focus && feedback)) &&
         !isDeepStrictEqual(brief,readAutopilot(root,inbox,inboxRepo,scope)))
       return failure("The hourly review changed. Retry with a consistent review.");
     const report=reviewReport.parse(raw);
@@ -981,8 +990,15 @@ async function loadInbox(inbox:string,inboxRepo:string,signal:AbortSignal,focus?
     }
     if (handoff?.entry.imageIssue && !result.warnings.includes("stale") && !result.warnings.includes("clock-skew"))
       result.imageIssue=handoff.entry.imageIssue;
-    if (focus) return success(prioritize(result,selected,focus,challenge,operator,integration,
-      feedback?readFeedback(root,feedback,brief):undefined,controls));
+    if (focus) {
+      try {
+        return success(prioritize(result,selected,focus,challenge,operator,integration,
+          feedback?readFeedback(root,feedback,brief,!!inventory,replay):undefined,controls,cursor));
+      } catch (error) {
+        if (cursor) return failure("Cannot reproduce this action page. Restart without a cursor and check feedback status.");
+        throw error;
+      }
+    }
     return success({...result,...(controls && {pythonComparisons:controls}),...(integration && {integration}),...(operator && {operatorTests:operator}),...(selected && {selected}),...(challenge && {challenge})});
   });
 }
