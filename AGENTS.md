@@ -10,6 +10,10 @@ MIT OR Apache-2.0. Reviewers, work tracker, supported platform matrix and privac
 ## Repository map and invariants
 
 - `crates/alchemi-core` owns the report types, fingerprinting and configuration.
+- [ADR 0148](docs/decisions/0148-agent-delivery.md) covers recurring
+  agent delivery. Run the 0129 and 0144 suites. Publish only per-project
+  records, keep previous generations intact for in-flight readers and
+  verify a live MCP session across updates and unavailable results.
 - [ADR 0147](docs/decisions/0147-prior-input.md) covers comparing one
   prior input against a passing integration. Run the 0146 suites and
   `make check-python`. Keep both versions operator-pinned. Never use

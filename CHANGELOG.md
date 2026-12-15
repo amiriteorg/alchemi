@@ -2,6 +2,10 @@
 
 ## 0.1.0 (unreleased)
 
+- Autopilot batches can refresh one private path per GitHub repository
+  with `--handoffs --agent-directory`. Connected agents pick up the next
+  review without a restart or access to other projects' results.
+
 - Compare a passing Python integration with a single earlier fixture
   or shell helper. `run-tests --prior-input` and private Autopilot
   comparisons keep the current test suite fixed. Project agents can

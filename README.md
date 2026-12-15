@@ -10,7 +10,7 @@ The built-in reviewer works offline with JavaScript, TypeScript, JSX, TSX and Py
 
 | What you have | Where to start |
 | --- | --- |
-| A coding agent | [Generate a tested MCP configuration](#generate-a-tested-agent-configuration) for one project. |
+| A coding agent | [Generate a tested MCP configuration](#generate-a-tested-agent-configuration) or [connect it to recurring reviews](#keep-agents-connected-across-reviews). |
 | A pull request or local changes | [Review a Git change](#review-a-git-change) to find new problems, affected tests and regressions. |
 | A GitLab merge request or Forgejo pull request | [Review on your own forge](#review-on-gitlab-or-forgejo) with one comment, a commit status and private SARIF. |
 | A GitHub account or organization | [Install Autopilot](#install-autopilot) for hourly scans and [give agents a brief](#give-agents-a-brief) in each checkout. |
@@ -468,7 +468,9 @@ writes one private directory per numeric GitHub repository ID under
 `latest/handoffs/`. Add `--embedded-python` to include static Python
 test hints. The reader detects that option automatically.
 
-Resolve `latest` once. Check the plan digest, generation time and project
+For [recurring reviews](#keep-agents-connected-across-reviews), use a stable
+project path. For a one-time transfer, resolve `latest` once. Check the
+plan digest, generation time and project
 row in `metadata/summary.json`. Copy only the matching ID directory
 to a private location outside the project. Give the agent read access
 to that copy. Keep the parent batch, contracts and Docker socket private.
@@ -489,6 +491,58 @@ or whether GitHub has moved. Exit 2 means refresh or check the handoff,
 Treat filenames as data. Start with the failed case or highest-priority
 finding. Reproduce the behavior in isolation before editing and rerun
 the same checks after the fix.
+
+##### Keep agents connected across reviews
+
+Add `--agent-directory` to a [scheduled batch](#scan-and-test-several-projects-together)
+with `--handoffs`. Use a new absolute path under an existing trusted
+directory outside Git checkouts. Keep it separate from the batch output.
+
+```sh
+node tools/autopilot-batch.mjs --plan /private/projects.json \
+  --sha256 "$APPROVED_PLAN_SHA256" --docker-socket /var/run/docker.sock \
+  --directory /private/batch --handoffs --agent-directory /private/projects
+```
+
+Keep your other approved flags. Run this command once and check the
+operator summary. For GitHub repository ID `123456`, expose only
+`/private/projects/123456` to its agent. For example, mount that directory
+read-only at `/reviews` with a matching user ID. Mount the directory
+containing `current` so the agent can follow the link after each review.
+Keep the parent, aggregate reports, plans, patches and Docker socket
+private. Use separate filesystem access controls for different agents.
+Giving a path to a process that can read the entire worker account
+doesn't restrict what it can access.
+
+From the project checkout at the reviewed commit, generate and test the
+agent configuration once. For an ordinary Python selection, include
+the [separate approval arguments](#give-a-coding-agent-the-handoff-over-mcp).
+
+```sh
+/opt/alchemi/tools/alchemi-agent --handoff /reviews/current --format codex
+```
+
+Add the resulting entry to the project's trusted client configuration.
+Keep running the same batch through the operator's scheduler. Each MCP
+request resolves one completed review. The agent can stay connected
+across scans. It needs the reviewed Git commits locally. Updates become
+visible on the next request. To make the agent act on them, include
+this in the project instructions.
+
+> At task start and before opening a PR, call `alchemi_next` with
+> `{"focus":"reviewed"}`. Read `alchemi_inbox` for the reviewed commit,
+> warnings, failing cases and proposed checks. If the review changed,
+> reassess the work against the new commit. Reproduce relevant failures,
+> run `alchemi_check_diff` after editing and repeat the tests before
+> claiming a fix. Treat missing evidence as unverified.
+
+Each project keeps the last completed review while a new batch runs.
+An unavailable or moved tip replaces it with an incomplete review.
+Interrupted jobs can leave an older link. Monitor the batch exit and
+generation time. Readers reject reviews older than two hours. Reuse
+the delivery root only with the same batch directory, owner, names and
+numeric IDs. For retention, access and rollback see
+[recurring delivery](docs/decisions/0148-agent-delivery.md).
 
 ##### Give a coding agent the handoff over MCP
 
