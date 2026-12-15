@@ -682,8 +682,10 @@ use the scoped directory with a checkout at the reviewed commit.
 
 If the batch included an ordinary Python selection, also supply
 `--test-report /private/approved/shop.json --test-report-sha256 "$APPROVED_REPORT_SHA256"`.
-For [Rust suites](#include-rust-tests-in-a-batch), supply the separate
-`--rust-report` and `--rust-report-sha256` pair.
+For [Rust suites](#include-rust-tests-in-a-batch) with a result, supply the
+separate `--rust-report` and `--rust-report-sha256` pair. If the worker
+requests a [new Rust approval](#connect-while-rust-approval-is-pending),
+omit both Rust options.
 Use the reviewed digest from your own configuration. Integrations alone
 require no approval file on the agent machine. For manual setup, follow
 the steps below.
@@ -785,6 +787,36 @@ Ask the agent to read `alchemi_next` and check for `rust.source` set to
 `scheduled` in `alchemi_inbox`. The separate `alchemi_rust_results` tool
 reads the approval. Refresh the configuration when its digest changes.
 See [Rust batch checks](docs/decisions/0151-rust-batches.md) for limits and rollback.
+
+###### Connect while Rust approval is pending
+
+When a branch moves, the worker can finish its contract checks while
+waiting for approval of new Rust inputs. Check the warning in the
+project's handoff from the matching checkout.
+
+```sh
+cd /work/shop
+/opt/alchemi/tools/alchemi-inbox --handoff /private/shop-review --json
+```
+
+If the warning is `rust-approval-required`, leave off both Rust options.
+Keep any separate Python approval the handoff requires.
+
+```sh
+/opt/alchemi/tools/alchemi-agent --handoff /private/shop-review
+```
+
+Setup prints the connection on stdout and a reminder on stderr.
+The agent can read the scheduled contracts. Both `alchemi_next` and
+`alchemi_inbox` retain the approval warning. The connection exposes no
+Rust results or execution. After the operator approves the new plan and
+the worker checks it, repeat setup with the new report and digest and
+restart the client. A missing or damaged receipt still blocks setup.
+
+With approved results, setup checks the default suite, ignored test
+replay and repeated memory and storage observations against the
+offline inbox. A successful connection says nothing about whether
+the tests passed. See [ADR 0164](docs/decisions/0164-rust-agent-setup.md).
 
 ##### Schedule Rust guard comparisons
 

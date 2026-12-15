@@ -2291,6 +2291,11 @@ test("Rust batch preserves guard evidence, failures and passing contracts withou
         assert.equal(row.action.suggestion.includes("2 GiB"),repeated);
         assert.equal(row.action.suggestion.includes("1% free"),storage);
         assert.equal(row.action.suggestion.includes("instrumented"),(repeated || storage) && phase==="returnProbe");
+        if (repeated && storage) {
+          const configured=setup();
+          assert.equal(configured.status,0,configured.stderr);
+          assert.doesNotMatch(configured.stdout,/socket|--rust-image|PRIVATE/);
+        }
       }
     }
     for (const edit of [r=>r.head="f".repeat(40),r=>r.id=2,r=>r.report.attempts.pop(),
@@ -2316,6 +2321,11 @@ test("Rust batch preserves guard evidence, failures and passing contracts withou
     assert.equal(moved.exitCode,2);
     assert(!existsSync(path));
     assert(get().warnings.includes("rust-approval-required"));
+    assert.equal(setup().status,2,"an obsolete approval must not become a launch binding");
+    const pending=spawnSync(resolve("tools/alchemi-agent"),["--handoff",dir],{cwd,encoding:"utf8"});
+    assert.equal(pending.status,0,pending.stderr);
+    assert.match(pending.stderr,/Rust approval/);
+    assert.doesNotMatch(pending.stdout,/--rust-|socket/);
     const follow=()=>f.run(undefined,undefined,[...f.flags(),"--rust-suites","--handoffs","--rust-follow-inputs"]);
     const approval=json(report);
     f.projects[0].rust.followInputs=true;
@@ -2374,6 +2384,10 @@ test("Rust batch keeps ignored tests visible and reports an expanded failure sep
       assert.deepEqual(row.rust.ignoredReplay,{status:fail?"failed":"passed",passed:fail?1:2,failed:fail?1:0});
       assert.equal(row.action.reason,fail?"rust-replay-failure":"rust-ignored");
       assert.deepEqual(JSON.parse(f.inbox("--rust-suites","--file-review").stdout).repositories[0],row);
+      const configured=spawnSync(resolve("tools/alchemi-agent"),["--handoff",dir,"--rust-report",report,
+        "--rust-report-sha256",digest(plan)],{cwd,encoding:"utf8"});
+      assert.equal(configured.status,0,configured.stderr);
+      assert.doesNotMatch(configured.stdout,/socket|--rust-image|private_case/);
     }
   });
 
@@ -2469,6 +2483,8 @@ test("Rust batch binds both approved images and delivers only reproducible guard
       assert.equal(actual.rust.original.buildOom,undefined);
       assert.equal(actual.action.reason,repeated?"rust-memory":"check-rust");
       if (repeated) assert.match(actual.action.suggestion,/alternative image.*2 GiB/);
+      const verified=setup();
+      assert.equal(verified.status,0,verified.stderr);
     }
     for (const edit of [r=>delete r.alternative,r=>r.alternative.snapshotId=r.original.snapshotId,
       r=>r.comparison.newlyReached=[true],r=>r.comparison.newlySkipped=[],r=>r.comparison.status="differentSuite",

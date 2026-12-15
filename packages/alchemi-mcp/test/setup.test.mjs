@@ -6,7 +6,7 @@ import {join,dirname} from "node:path";
 import {fileURLToPath} from "node:url";
 import {Client} from "@modelcontextprotocol/sdk/client/index.js";
 import {StdioClientTransport} from "@modelcontextprotocol/sdk/client/stdio.js";
-import {setup,sha} from "./selected-fixture.mjs";
+import {binary,setup,sha} from "./selected-fixture.mjs";
 
 const tool=fileURLToPath(new URL("../../../tools/alchemi-agent",import.meta.url));
 const server=fileURLToPath(new URL("../dist/server.js",import.meta.url));
@@ -64,8 +64,15 @@ test("setup keeps files private, refuses overwrites, in-tree outputs, ambiguous 
   assert.throws(()=>statSync(join(root,"config")),/ENOENT/);
 });
 
-function handoffs(t) {
-  const {root,headCommit:head,commit,report}=setup(t);
+function handoffs(t,cargo=false) {
+  const {root,headCommit,commit,report}=setup(t);
+  if (cargo) {
+    mkdirSync(join(root,"src"));
+    writeFileSync(join(root,"src/lib.rs"),"#[test] #[ignore] fn optional() {}");
+    writeFileSync(join(root,"Cargo.toml"),'[package]\nname="shop"\nversion="0.1.0"\nedition="2024"\n');
+    writeFileSync(join(root,"Cargo.lock"),'version=4\n[[package]]\nname="shop"\nversion="0.1.0"\n');
+  }
+  const head=cargo?commit(4):headCommit;
   const parent=dirname(root),current=join(parent,"current review");
   const git=(...args)=>execFileSync("git",args,{cwd:root,env});
   git("config","remote.origin.url","git@github.com:Sample/Shop.git");
@@ -123,6 +130,84 @@ test("a real failure reaches the agent and a replacement project cannot inherit 
   deliver(10);
   assert.equal((await call("alchemi_next")).isError,true);
   assert.equal((await call("alchemi_inbox")).isError,true);
+});
+
+test("a pending Rust approval connects to independent evidence without granting a Rust tool",async t=>{
+  const {root,current,deliver}=handoffs(t);
+  const dir=deliver(9);
+  const path=join(dir,"metadata/summary.json");
+  const summary=JSON.parse(readFileSync(path));
+  const publish=rust=>{
+    summary.repositories[0].rust=rust;
+    summary.exitCode=2;
+    writeFileSync(path,encode(summary));
+  };
+  const pending={behavior:"unverified",approvalRequired:true};
+  publish(pending);
+  const args=["--handoff",current];
+  const result=run(root,...args);
+  assert.equal(result.status,0,result.stderr);
+  assert.match(result.stderr,/Rust approval/);
+  assert.doesNotMatch(result.stdout,/--rust-|--.*socket|PRIVATE_/);
+  const options=JSON.parse(result.stdout).mcpServers.alchemi;
+  const call=await connect(t,options);
+  const inbox=(await call("alchemi_inbox")).structuredContent;
+  assert.equal(inbox.scheduled.failed,1);
+  assert.equal(inbox.rust,undefined);
+  assert.ok(inbox.warnings.includes("rust-approval-required"));
+  const next=(await call("alchemi_next",{focus:"reviewed"})).structuredContent;
+  assert.equal(next.rust,undefined);
+  assert.ok(next.warnings.includes("rust-approval-required"));
+  assert.ok(next.actions.some(a=>a.suggestion.includes("Rust approval")));
+  failed(run(root,...args,"--rust-report",join(dir,"shop.json"),"--rust-report-sha256",sha("old")));
+  for (const invalid of [{behavior:"unverified"},{...pending,approvalRequired:false},
+      {...pending,receiptSha256:sha("bad")},{...pending,approvalRequired:1}]) {
+    publish(invalid);
+    failed(run(root,...args));
+  }
+  publish({behavior:"unverified",approvalSha256:sha("new"),receiptSha256:sha("receipt")});
+  const rotated=(await call("alchemi_inbox")).structuredContent;
+  assert.equal(rotated.rust,undefined);
+  assert.ok(rotated.warnings.includes("rust-unavailable"));
+  failed(run(root,...args));
+});
+
+test("setup validates inconclusive Rust replays and independently checks the approved profile",t=>{
+  const {root,head,current,deliver}=handoffs(t,true);
+  const at=new Date().toISOString(),dir=deliver(9,at);
+  const path=join(dir,"metadata/summary.json"),summary=JSON.parse(readFileSync(path));
+  const plan=execFileSync(binary,["rust-test",root,"--head",head,"--package","shop","--lean-build",
+    "--check-ignored","--sandbox-image","sha256:"+sha("image"),"--plan"]);
+  const approval=join(dirname(root),"approved.json"),approvalSha256=sha(plan);
+  writeFileSync(approval,plan,{mode:0o600});
+  const args=["--handoff",current,"--rust-report",approval,"--rust-report-sha256",approvalSha256];
+  const {snapshotId,minTests,buildProfile}=JSON.parse(plan);
+  mkdirSync(join(dir,"rust"));
+  const publish=report=>{
+    const bytes=encode({version:1,kind:"rust",repository:"sample/shop",id:9,head,briefAt:at,
+      reviewedAt:at,generatedAt:at,approvalSha256,behavior:"unverified",code:2,report});
+    writeFileSync(join(dir,"rust/shop.json"),bytes);
+    summary.repositories[0].rust={behavior:"unverified",approvalSha256,receiptSha256:sha(bytes)};
+    summary.exitCode=2;
+    writeFileSync(path,encode(summary));
+  };
+  const low={stage:"buildUnavailable",lowSpaceLimitMiB:3072};
+  const skipped={stage:"complete",harnesses:1,passed:0,failed:0,ignored:1};
+  const replay={snapshotId,minTests,buildProfile,attempts:[skipped,skipped],reason:"ignoredTests",
+    ignoredReplay:{status:"inconclusive",attempts:[low,low]}};
+  for (const report of [replay,{...replay,reason:"buildUnavailable",attempts:[low,low],
+    ignoredReplay:{status:"notRun",attempts:[]}}]) {
+    publish(report);
+    const config=run(root,...args);
+    assert.equal(config.status,0,config.stderr);
+    assert.doesNotMatch(config.stdout,/socket|--rust-image/);
+  }
+  // Both profiles have the same limits. The receipt still needs its own plan.
+  publish({...replay,buildProfile:"large"});
+  failed(run(root,...args));
+  publish(replay);
+  failed(run(root,"--handoff",current));
+  failed(run(root,...args.slice(0,-1),sha("wrong")));
 });
 
 test("a selected suite requires a separate private approval and a matching local snapshot",async t=>{

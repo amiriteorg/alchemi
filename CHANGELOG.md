@@ -2,6 +2,10 @@
 
 ## 0.1.0 (unreleased)
 
+- Connect a read-only agent while a worker requests a new Rust approval.
+  Keep independent contract results available. Setup also verifies Rust
+  replay counts and build resource warnings on approved handoffs.
+
 - Report nearly full temporary Rust build volumes in failed attempts.
   Workers and agents flag repeated storage pressure separately from
   memory kills. Existing verdicts, budgets and approvals stay unchanged.
