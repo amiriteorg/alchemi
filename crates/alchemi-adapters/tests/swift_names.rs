@@ -89,3 +89,31 @@ fn nested_cast_recovery_has_a_bounded_function_scope() {
     let plain = "func test(_ any: Any?) -> Double? { (any as? Double) }";
     assert!(Indexer::default().extract("Plain.swift", plain).is_ok());
 }
+
+#[test]
+fn products_require_an_earlier_local_in_the_enclosing_function() {
+    let source = include_str!("../../../fixtures/swift-products/Scale.swift");
+    let parse = |s: &str| Indexer::default().extract("Scale.swift", s);
+    let facts = parse(source).unwrap();
+    assert!(
+        facts
+            .calls
+            .iter()
+            .any(|c| c.name == "square" && c.line == 5)
+    );
+    assert!(parse(&format!("// π\n{source}\n{VALUES}").replace('\n', "\r\n")).is_ok());
+    for bad in [
+        source.replace("let each", "let other"),
+        source.replace("let each = scale", "if true { let each = scale }"),
+        source.replace("let each = scale", "func hidden() { let each = scale }"),
+        source
+            .replace("let each = scale", "")
+            .replace("return square", "let each = scale\nreturn square"),
+        source.replace("each * each", "each * ;"),
+        source.replace("each * each", "each * other"),
+        source.replace("each * each", "each * each *"),
+        format!("{source}\nfunc broken("),
+    ] {
+        assert!(parse(&bad).is_err(), "{bad}");
+    }
+}

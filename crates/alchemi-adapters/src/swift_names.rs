@@ -50,7 +50,7 @@ fn declaration(node: Node, name: &str) -> Option<usize> {
             }
             parent(param, "function_declaration")?
         }
-        "weak" | "yield" => {
+        "weak" | "yield" | "each" => {
             let pattern = parent(node, "pattern")?;
             if pattern.child_by_field_name("bound_identifier")? != node {
                 return None;
@@ -58,10 +58,10 @@ fn declaration(node: Node, name: &str) -> Option<usize> {
             let property = parent(pattern, "property_declaration")?;
             parent(
                 property,
-                if name == "weak" {
-                    "statements"
-                } else {
+                if name == "yield" {
                     "class_body"
+                } else {
+                    "statements"
                 },
             )?
         }
@@ -107,15 +107,66 @@ fn use_scope(node: Node, name: &str) -> Option<usize> {
     Some(owner.id())
 }
 
+// A literal product can become a malformed parameter pack. Recover the
+// complete product together or a later factor can start another pack.
+fn product(node: Node, source: &str) -> Option<impl Iterator<Item = (usize, usize)>> {
+    if node.kind() != "value_parameter_pack"
+        || !node.has_error()
+        || node.end_byte() - node.start_byte() > 128
+    {
+        return None;
+    }
+    let text = source.get(node.byte_range())?;
+    let mut parts = text.split_ascii_whitespace();
+    if parts.next()? != "each" || parts.next()? != "*" || parts.next()? != "each" {
+        return None;
+    }
+    if let Some(op) = parts.next()
+        && (op != "*" || parts.next()? != "each" || parts.next().is_some())
+    {
+        return None;
+    }
+    let start = node.start_byte();
+    Some(
+        text.match_indices("each")
+            .map(move |(i, _)| (start + i, start + i + 4)),
+    )
+}
+
+fn product_binding(node: Node, bindings: &BTreeSet<(usize, &str)>) -> Option<()> {
+    let mut cursor = parent(node, "multiplicative_expression")?;
+    for _ in 0..32 {
+        cursor = cursor.parent()?;
+        match cursor.kind() {
+            "statements" => {
+                if bindings.contains(&(cursor.id(), "each")) {
+                    return Some(());
+                }
+                // Permit a local function capturing an earlier outer variable.
+                let function = parent(parent(cursor, "function_body")?, "function_declaration")?;
+                let outer = parent(function, "statements")?;
+                return bindings.contains(&(outer.id(), "each")).then_some(());
+            }
+            "lambda_literal" | "class_declaration" | "property_declaration" => return None,
+            _ => {}
+        }
+    }
+    None
+}
+
 pub(super) fn recover(parser: &mut Parser, tree: Tree, source: &str) -> Result<Tree> {
     let mut sites = BTreeMap::new();
     let mut overflow = false;
     visit(tree.root_node(), |node| {
-        if candidate(node, source).is_some() {
+        let single = candidate(node, source).map(|()| (node.start_byte(), node.end_byte()));
+        for (start, end) in single
+            .into_iter()
+            .chain(product(node, source).into_iter().flatten())
+        {
             if sites.len() == 256 {
                 overflow = true;
             } else {
-                sites.insert(node.start_byte(), node.end_byte());
+                sites.insert(start, end);
             }
         }
     });
@@ -129,7 +180,7 @@ pub(super) fn recover(parser: &mut Parser, tree: Tree, source: &str) -> Result<T
         // Only change the case of one ASCII byte in the parser's private copy.
         // Index and inspection consumers always read the original source.
         let name = &source[start..end];
-        ensure!(matches!(name, "any" | "yield" | "weak"), INVALID);
+        ensure!(matches!(name, "any" | "yield" | "weak" | "each"), INVALID);
         bytes[start..end]
             .last_mut()
             .context(INVALID)?
@@ -147,8 +198,11 @@ pub(super) fn recover(parser: &mut Parser, tree: Tree, source: &str) -> Result<T
             bindings.insert((owner, name));
         }
         if sites.get(&node.start_byte()) == Some(&node.end_byte())
-            && let Some(owner) = use_scope(node, name)
-            && bindings.contains(&(owner, name))
+            && (if name == "each" {
+                product_binding(node, &bindings).is_some()
+            } else {
+                use_scope(node, name).is_some_and(|owner| bindings.contains(&(owner, name)))
+            })
         {
             sites.remove(&node.start_byte());
         }
