@@ -7,6 +7,7 @@ import { isAbsolute, relative, sep } from "node:path";
 import { z } from "zod";
 import { item, selectTasks } from "../../../tools/agent-brief.mjs";
 import {commandSummary} from "./command.js";
+import {rustCheckSummary} from "./rust-check.js";
 import {rustSummary,scheduledRustPair} from "./rust.js";
 import { reviewReport } from "./review.js";
 
@@ -203,10 +204,11 @@ export const imageIssue=z.strictObject({
 });
 
 export const inboxReport = z.strictObject({
+  rustCheck:rustCheckSummary.optional(),
   pull:pull.optional(),
   repository:projectName, reviewedCommit:sha, previousCommit:sha.nullable(), generatedAt:z.iso.datetime(),
   warnings:z.array(z.enum(["stale","clock-skew","incomplete-brief","working-changes","incomplete-review",
-    "tests-unavailable","tests-stale","render-unavailable","selected-unavailable","operator-tests-unavailable","python-comparisons-unavailable","integration-unavailable","challenge-unavailable","rust-unavailable","rust-approval-required",
+    "tests-unavailable","tests-stale","render-unavailable","selected-unavailable","operator-tests-unavailable","python-comparisons-unavailable","integration-unavailable","challenge-unavailable","rust-unavailable","rust-check-unavailable","rust-approval-required",
     "workspace-inputs-changed","workspace-review-unavailable","regression-unavailable","regression-unverified",
     "isolation-unverified","isolation-unavailable",
     "command-unavailable","command-approval-required","command-comparison-unavailable"])),

@@ -2,6 +2,10 @@
 
 ## 0.1.0 (unreleased)
 
+- Share one pinned Cargo check through `rust-check-read` and the read-only
+  `alchemi_rust_check` tool. Surface compiler locations and build guidance
+  alongside independent scheduled results.
+
 - Check Cargo test targets in two offline guests with `rust-check`.
   Locate repeated type errors and unreadable registry sources while
   keeping test execution unverified. When both checks hit the memory

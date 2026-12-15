@@ -75,14 +75,16 @@ impl Attempt {
     }
 }
 
-#[derive(Debug, Serialize, PartialEq, Eq)]
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct Diagnostic {
     pub file: String,
     pub line: usize,
     pub code: Option<String>,
 }
 
-#[derive(Serialize, Debug, PartialEq, Eq)]
+#[derive(Deserialize, Serialize, Debug, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct RegistrySource {
     pub line: usize,
     pub name: String,
@@ -91,7 +93,7 @@ pub struct RegistrySource {
 
 // Resolve just the five bounded lines of a conventional locked registry
 // entry. Never accept names, versions, paths or source URLs from the guest.
-fn registry_source(files: &BTreeMap<String, String>, line: usize) -> Option<RegistrySource> {
+pub fn registry_source(files: &BTreeMap<String, String>, line: usize) -> Option<RegistrySource> {
     let mut lines = files.get("Cargo.lock")?.lines().skip(line.checked_sub(1)?);
     if lines.next()? != "[[package]]" {
         return None;
@@ -127,15 +129,30 @@ fn valid_identity(name: &str, version: &str) -> bool {
         && version.starts_with(|c: char| c.is_ascii_digit())
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct CompilerCandidate {
     pub name: String,
     pub version: String,
 }
 
+impl CompilerCandidate {
+    /// Resolve a published lead against the same locked package identity rules.
+    pub fn matches_lock(&self, files: &BTreeMap<String, String>) -> bool {
+        locked_candidate(files, |name, _| name == self.name).as_ref() == Some(self)
+    }
+}
+
 // Guest process labels are advisory. Resolve just an index against the
 // pinned lockfile and withhold ambiguous Cargo crate names.
 fn compiler_candidate(files: &BTreeMap<String, String>, index: usize) -> Option<CompilerCandidate> {
+    locked_candidate(files, |_, i| i == index)
+}
+
+fn locked_candidate(
+    files: &BTreeMap<String, String>,
+    select: impl Fn(&str, usize) -> bool,
+) -> Option<CompilerCandidate> {
     #[derive(Deserialize)]
     struct Entry {
         name: String,
@@ -147,7 +164,11 @@ fn compiler_candidate(files: &BTreeMap<String, String>, index: usize) -> Option<
         package: Vec<Entry>,
     }
     let mut lock: Lock = toml::from_str(files.get("Cargo.lock")?).ok()?;
-    let pkg = lock.package.get(index)?;
+    let (index, pkg) = lock
+        .package
+        .iter()
+        .enumerate()
+        .find(|(i, p)| select(&p.name, *i))?;
     let source = pkg.source.as_deref()?;
     if !(source.starts_with("git+") || source.starts_with("registry+"))
         || !valid_identity(&pkg.name, &pkg.version)

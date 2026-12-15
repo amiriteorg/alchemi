@@ -1,4 +1,5 @@
 //! Compiler evidence for pinned Cargo test targets, independent of libtest.
+pub mod read;
 use super::{Backend, Runner, RustBuild, fixture_pins, sources_at};
 use alchemi_core::{
     fingerprint,
@@ -35,12 +36,19 @@ pub struct Args {
     docker_socket: Option<PathBuf>,
 }
 
+fn snapshot(files: &super::Files, package: &str, head: &str, image: &str) -> (String, String) {
+    let data = json!({"files":files,"package":package,"standalone":null}).to_string();
+    (
+        fingerprint(["rust-check/test/v1", head, image, &data]),
+        data,
+    )
+}
+
 pub fn run(args: Args) -> Result<ExitCode> {
     alchemi_sandbox::validate_image(&args.sandbox_image)?;
     let fixtures = fixture_pins(&args.fixture)?;
     let files = sources_at(&args.path, None, Some(&args.package), &args.head, &fixtures)?;
-    let data = json!({"files":files,"package":args.package,"standalone":null}).to_string();
-    let snapshot = fingerprint(["rust-check/test/v1", &args.head, &args.sandbox_image, &data]);
+    let (snapshot, data) = snapshot(&files, &args.package, &args.head, &args.sandbox_image);
     ensure!(
         args.snapshot.as_ref().is_none_or(|pin| pin == &snapshot),
         "unexpected Rust check snapshot"
