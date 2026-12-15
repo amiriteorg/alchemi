@@ -2,6 +2,10 @@
 
 ## 0.1.0 (unreleased)
 
+- Report nearly full temporary Rust build volumes in failed attempts.
+  Workers and agents flag repeated storage pressure separately from
+  memory kills. Existing verdicts, budgets and approvals stay unchanged.
+
 - Require pytest to find a generated regression before Alchemi offers
   the test. Use `test-strengthen --check-proposal-discovery` or opt in
   through the private worker plan and `--py-proposal-discovery`.

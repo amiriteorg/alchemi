@@ -2692,7 +2692,8 @@ compiler failure remain unknown. Missing counters or a terminated runner
 can leave the field absent.
 
 When both builds agree, the scheduled job summary and `alchemi_rust_results`
-include `buildOom` with `limitMiB` and a phase of `original` or `returnProbe`.
+include `buildOom` with `limitMiB` and a phase of `original`, `returnProbe`
+or `ignoredReplay`.
 The [agent inbox](#give-agents-rust-results) and offline queue carry the
 same evidence. A `rust-memory` action in the offline queue identifies
 the affected phase and, for comparisons, the affected image.
@@ -2700,6 +2701,33 @@ For a standard Cargo job, review a separate large plan if the worker has
 capacity. If the large job already hit its limit, measure peak usage in
 isolation and check which dependencies dominate the build. Keep the tests
 unverified until they run twice. See [ADR 0117](docs/decisions/0117-rust-build-memory.md).
+
+#### Check temporary Rust build space
+
+If a failed build starts with an empty build volume and leaves at most
+1% free, its attempt can include `lowSpaceLimitMiB`. The value is the
+capacity of the temporary volume. A standard run has 1024 MiB. Large,
+lean and release builds have 3072 MiB.
+
+```json
+[
+  {"stage":"buildUnavailable","lowSpaceLimitMiB":1024},
+  {"stage":"buildUnavailable","lowSpaceLimitMiB":1024}
+]
+```
+
+In this example, the worker and agent report
+`"buildLowSpace":{"phase":"original","limitMiB":1024}` for the
+original builds. The offline inbox suggests `rust-storage`. Inspect
+the largest build artifacts and dependency features in isolation.
+Confirm the cause before changing the approved plan. A build may
+clean up before Alchemi samples it, and an unrelated failure can
+occur on a nearly full volume. Both scenarios remain unverified.
+
+Storage and memory observations must each repeat in the same phase
+and image. When both repeat, the inbox keeps the `rust-memory` action
+and includes both observations. Update strict readers first. See
+[ADR 0163](docs/decisions/0163-rust-build-space.md).
 
 #### Include data in a Cargo test
 

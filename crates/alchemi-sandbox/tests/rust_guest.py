@@ -1,6 +1,7 @@
 """Simulate guest counters without compiling code or consuming guest memory."""
 import io
 from pathlib import Path
+from types import SimpleNamespace
 import runpy
 import unittest
 from unittest.mock import patch
@@ -75,6 +76,29 @@ class RustBuildTests(unittest.TestCase):
         with patch.dict(compile_tests.__globals__, capture=lambda args: (0, ["ok"]),
                         memory_sample=lambda: None):
             self.assertEqual(compile_tests([]), ["ok"])
+
+    def test_build_space_requires_a_fresh_volume_and_a_failed_command(self):
+        def volume(size=1024, free=None):
+            blocks = size * 256
+            available = blocks if free is None else free
+            return SimpleNamespace(f_blocks=blocks, f_frsize=4096, f_bavail=available, f_bfree=available)
+
+        def run(start, end):
+            with patch("os.statvfs", side_effect=[start, end]):
+                return self.attempt(sample() + sample())
+
+        for size in (1024, 3072):
+            threshold = volume(size).f_blocks // 100
+            for free in (0, threshold):
+                self.assertEqual(run(volume(size), volume(size, free)), dict(plain, lowSpaceLimitMiB=size))
+            self.assertEqual(run(volume(size), volume(size, threshold + 1)), plain)
+        for start, end in [(OSError(), volume(free=0)), (volume(), PermissionError()),
+                           (volume(), volume(3072, 0)), (volume(), volume(free=-1)),
+                           (volume(512), volume(512, 0)), (volume(free=40), volume(free=0))]:
+            self.assertEqual(run(start, end), plain)
+        with patch("os.statvfs", side_effect=[volume(), volume(free=1)]):
+            self.assertEqual(self.attempt(sample() + sample(b"oom 2\noom_kill 3")),
+                             dict(plain, oomLimitMiB=2048, lowSpaceLimitMiB=1024))
 
 
 if __name__ == "__main__":

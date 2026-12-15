@@ -1301,9 +1301,11 @@ def rust_outcome(report):
                     or any(type(a[k]) is not int or a[k] < 0 for k in ("passed", "failed", "ignored"))
                     or a["passed"] + a["failed"] + a["ignored"] > 10000):
                 raise ValueError("Invalid Rust counts")
-        elif stage == "buildUnavailable" and "oomLimitMiB" in a:
-            if (set(a) != {"stage", "oomLimitMiB"} or type(a["oomLimitMiB"]) is not int
-                    or a["oomLimitMiB"] != (6144 if "buildProfile" in report else 2048)):
+        elif stage == "buildUnavailable":
+            memory, space = (6144, 3072) if "buildProfile" in report else (2048, 1024)
+            limits = {"oomLimitMiB": memory, "lowSpaceLimitMiB": space}
+            if (set(a) - {"stage", *limits}
+                    or any(k in a and (type(a[k]) is not int or a[k] != limit) for k, limit in limits.items())):
                 raise ValueError("Invalid build limit")
         elif set(a) != {"stage"} or stage not in (
                 "buildUnavailable", "collectionUnavailable", "executionUnavailable", "runnerUnavailable"):
@@ -1374,10 +1376,11 @@ def rust_outcome(report):
     if report.get("ignoredReplay", {}).get("attempts"):
         phase = "ignoredReplay"
     first, second = (a, b) if phase == "original" else report[phase]["attempts"]
-    if first == second and "oomLimitMiB" in first:
-        counts["buildOom"] = dict(phase=phase, limitMiB=first["oomLimitMiB"])
-        if "buildProfile" in report:
-            counts["buildProfile"] = report["buildProfile"]
+    for field, summary in (("oomLimitMiB", "buildOom"), ("lowSpaceLimitMiB", "buildLowSpace")):
+        if field in first and first[field] == second.get(field):
+            counts[summary] = dict(phase=phase, limitMiB=first[field])
+            if "buildProfile" in report:
+                counts["buildProfile"] = report["buildProfile"]
     behavior = {"repeatedPass": "passed", "testFailure": "failed", "ignoredReplayFailure": "failed"}.get(reason, "unverified")
     return dict(behavior=behavior, reason=reason, **counts)
 
@@ -1535,18 +1538,30 @@ def queue_action(row):
         return 2, "image-unlisted", f"Ask the operator to restore the approved Docker images for {roles} and repeat the checks."
     if rust.get("behavior") == "unverified":
         sides = ("original", "alternative") if "comparison" in rust else (None,)
-        observations = []
+        memory, storage = [], []
         for side in sides:
-            hit = (rust[side] if side else rust).get("buildOom")
-            if hit:
+            result = rust[side] if side else rust
+            for key in ("buildOom", "buildLowSpace"):
+                hit = result.get(key)
+                if not hit:
+                    continue
                 phase = {"returnProbe": "instrumented builds", "ignoredReplay": "replay builds"}.get(hit["phase"], "builds")
                 where = f" in the {side} image" if side else ""
-                observations.append(f"Both {phase}{where} recorded an out-of-memory kill at {hit['limitMiB'] // 1024} GiB.")
-        if observations:
-            if any((rust[side] if side else rust).get("buildProfile") == "large" for side in sides):
-                observations.append("Ask the operator to review a separate --lean-build plan with one Cargo job and reduced optimization.")
-            return 2, "rust-memory", " ".join(observations + [
-                "Review peak build memory with the operator and repeat the approved suite in two fresh guests."])
+                size = hit["limitMiB"] // 1024
+                if key == "buildOom":
+                    memory.append(f"Both {phase}{where} recorded an out-of-memory kill at {size} GiB.")
+                else:
+                    storage.append(f"Both failed {phase}{where} left at most 1% free on the {size} GiB build volume.")
+        if memory or storage:
+            advice = memory + storage
+            if storage:
+                advice.append("Check artifact sizes and dependency features in isolation.")
+            if memory:
+                advice.append("Review peak build memory with the operator.")
+                if any((rust[side] if side else rust).get("buildProfile") == "large" for side in sides):
+                    advice.append("Ask the operator to review a separate --lean-build plan with one Cargo job and reduced optimization.")
+            advice.append("Repeat the approved suite in two fresh guests.")
+            return 2, "rust-memory" if memory else "rust-storage", " ".join(advice)
     if "comparison" in rust and rust["behavior"] == "unverified":
         comparison = rust["comparison"]
         if comparison["status"] == "differentSuite":
@@ -1851,6 +1866,8 @@ def print_queue(a, rows, now):
                         print(f"    Expanded suite · {replay['status']}")
                     if hit := side.get("buildOom"):
                         print(f"    Both builds recorded memory kills · {hit['phase']} · {hit['limitMiB']} MiB")
+                    if hit := side.get("buildLowSpace"):
+                        print(f"    Both builds left at most 1% free · {hit['phase']} · {hit['limitMiB']} MiB volume")
                     if "passed" in side:
                         print(f"    {side['passed']} harness passes · {side['failed']} failed · {side['ignored']} ignored"
                               f" · {len(side.get('returnedEarly', []))} observed early returns")

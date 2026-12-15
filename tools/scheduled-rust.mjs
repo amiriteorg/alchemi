@@ -2,7 +2,7 @@
 import {spawnSync} from "node:child_process";
 import {createHash} from "node:crypto";
 import {isDeepStrictEqual} from "node:util";
-import {checkRust,checkRustPair,followedRustPlan,parseRustApproval,repeatedBuildOom,rustInvocation} from "../packages/alchemi-mcp/dist/rust.js";
+import {buildObservations,checkRust,checkRustPair,followedRustPlan,parseRustApproval,rustInvocation} from "../packages/alchemi-mcp/dist/rust.js";
 
 export function approveRust(bytes,digest,image,compareImage) {
   if (createHash("sha256").update(bytes).digest("hex")!==digest) throw Error("Changed approval");
@@ -49,5 +49,5 @@ export function rustJobSummary(report) {
   if (report.alternative) return {reason:report.comparison.status,
     original:rustJobSummary(report.original),alternative:rustJobSummary(report.alternative)};
   return {reason:report.reason,...(report.ignoredReplay && {ignoredReplay:report.ignoredReplay.status}),
-    earlyReturns:report.returnProbe?.returnedEarly.length,buildOom:repeatedBuildOom(report)};
+    earlyReturns:report.returnProbe?.returnedEarly.length,...buildObservations(report)};
 }

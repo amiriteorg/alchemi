@@ -199,7 +199,7 @@ fn rust_test_refuses_ignored_empty_unbuildable_and_falsely_successful_suites() {
         ("#[test] #[ignore] fn private_case(){}", 2, "ignoredTests"),
         ("fn unrelated(){}", 2, "insufficientTests"),
         (
-            "compile_error!(\"PRIVATE_ERROR oom_kill 1 oomLimitMiB 2048\");",
+            "compile_error!(\"PRIVATE_ERROR oom_kill 1 oomLimitMiB 2048 lowSpaceLimitMiB 1024 no space left\");",
             2,
             "buildUnavailable",
         ),
@@ -215,8 +215,42 @@ fn rust_test_refuses_ignored_empty_unbuildable_and_falsely_successful_suites() {
         assert_eq!(r["attempts"].as_array().unwrap().len(), 2);
         for attempt in r["attempts"].as_array().unwrap() {
             assert!(attempt.get("oomLimitMiB").is_none());
+            assert!(attempt.get("lowSpaceLimitMiB").is_none());
         }
     }
+}
+
+#[test]
+#[ignore = "reserves space on the disposable 1 GiB build tmpfs in Docker"]
+fn rust_test_reports_low_space_without_claiming_a_cause() {
+    let (dir, _) = fixture("#[test] fn private_case(){}");
+    let root = dir.path();
+    // Fail deliberately with space left. No compiler error parsing or host files.
+    fs::write(
+        root.join("build.rs"),
+        r#"
+fn main() {
+    let status = std::process::Command::new("python3").args(["-IB", "-c", "
+import os
+fs = os.statvfs('/build')
+assert fs.f_blocks * fs.f_frsize == 1 << 30
+with open('/build/PRIVATE_DATA', 'xb') as f:
+    os.posix_fallocate(f.fileno(), 0, fs.f_bavail * fs.f_frsize - (8 << 20))
+"]).status().unwrap();
+    assert!(status.success());
+    panic!("PRIVATE_FAILURE");
+}"#,
+    )
+    .unwrap();
+    git(root, &["add", "build.rs"]);
+    git(root, &["commit", "-qm", "build pressure"]);
+    let head = git(root, &["rev-parse", "HEAD"]);
+    let r = invoke(root, &head, PACKAGE, true, 2);
+    assert_eq!(r["behavior"], "unverified");
+    assert_eq!(r["reason"], "buildUnavailable");
+    let hit = serde_json::json!({"stage":"buildUnavailable","lowSpaceLimitMiB":1024});
+    assert_eq!(r["attempts"], serde_json::json!([hit, hit]));
+    assert!(!root.join("target").exists());
 }
 
 fn cargo_fixtures() -> (TempDir, String, String, String) {
