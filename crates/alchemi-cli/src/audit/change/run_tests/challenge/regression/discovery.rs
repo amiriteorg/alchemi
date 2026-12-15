@@ -1,4 +1,4 @@
-//! Additional evidence for an exact, already verified test-only commit.
+//! Check the exact proposed test against default collection, before or after adoption.
 use super::{Files, Proof, base};
 use crate::sources;
 use anyhow::{Context, Result, ensure};

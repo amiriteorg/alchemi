@@ -10,6 +10,10 @@ MIT OR Apache-2.0. Reviewers, work tracker, supported platform matrix and privac
 ## Repository map and invariants
 
 - `crates/alchemi-core` owns the report types, fingerprinting and configuration.
+- [ADR 0162](docs/decisions/0162-pytest-proposals.md) covers pytest
+  discovery before generating a private proposal. Run the 0159 suites.
+  Require both worker and project opt-ins. Withhold incomplete proposals
+  and preserve the original gap.
 - [ADR 0161](docs/decisions/0161-ignored-rust-tests.md) covers Rust
   ignored tests and release builds. Run the 0160 suites. Require a separate
   pin and both private signature checks. Preserve the default skipped result.

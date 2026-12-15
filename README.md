@@ -1143,6 +1143,25 @@ directory that directly contains an approved test. Recompute the plan
 digest. This option shares the directory name with project agents. The
 default remains the repository root.
 
+**Require pytest discovery before delivery.** Review the entire tracked
+tree, including project hooks that can execute during collection. Use
+an approved pytest selection. Update the worker and readers, then set
+the project's regression options and review the new plan digest.
+
+```json
+{
+  "regression": {"directory": "tests", "pytestDiscovery": true}
+}
+```
+
+Add `--py-proposal-discovery` to the worker command above. Omit
+`directory` to check a root-level test. The worker checks discovery
+only for the projects that request it. Read
+`challenge.regression.pytestDiscovery` in the project inbox. The counts
+describe collection. During this check only the generated case runs.
+A missing test or incomplete proof leaves the gap visible without a
+patch. Check the project's search paths and collection prerequisites.
+
 If the selected tests miss the shipping boundary, Alchemi tries to
 [prove an extra assertion](#prove-a-regression-test-for-a-missed-example)
 for the first missed mutation. A proven test leaves the gap open until
@@ -3214,6 +3233,26 @@ selected file. Use up to eight slash-separated components, each with
 1–32 ASCII letters, digits, underscores or hyphens and no leading hyphen.
 Omit the flag for a root-level test. The destination affects the diff ID.
 Regenerate the proof instead of moving a patch.
+
+**Check discovery before committing.** For a pinned pytest selection,
+review the full tracked tree first. Collection can execute project hooks
+in the isolated guest. Append these arguments to the command above to
+require default pytest discovery and receive the patch privately.
+
+```sh
+--test-directory tests --check-proposal-discovery --format bundle
+```
+
+Keep the bundle private. Inspect `proof.pytestDiscovery` for the
+collection counts and outcomes. Omit `--format bundle` to get only
+the proof, with `pytestDiscovery` at the top level. Alchemi collects the
+original project, the in-memory proposal and its mutation twice each.
+It requires every original test plus the new case. Only the new case
+runs during discovery. It must pass on the original code and detect the
+mutation. An incomplete result exits 2 without a patch. Patch-only
+output cannot carry this evidence. After adoption, use
+[`--verify-pytest-discovery`](#check-pytest-discovery) on the actual
+commit and check your CI command. See [ADR 0162](docs/decisions/0162-pytest-proposals.md).
 
 Alchemi reproduces that one gap, picks the first missed example in contract
 order and stages a standalone Python test in memory. It checks the original

@@ -211,7 +211,10 @@ fn run_sample(args: Args, request: Option<regression::Request>) -> Result<ExitCo
         .map_err(|_| anyhow::anyhow!("invalid diagnostic report"))?;
     let input = trace::snapshot(&root, Some(&args.head))?;
     let (selection, manifest) = args.selection(&approved, &input)?;
-    if request.as_ref().is_some_and(|r| r.verify_pytest_discovery) {
+    if request
+        .as_ref()
+        .is_some_and(|r| r.verify_pytest_discovery || r.check_proposal_discovery)
+    {
         ensure!(
             selection.framework == "pytest",
             "discovery requires an approved pytest selection"

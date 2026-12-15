@@ -600,6 +600,20 @@ fn adoption_requires_the_reviewed_diff_and_an_isolated_child_commit() {
         assert!(err.contains(reason), "{err}");
     };
     check(&["--verify-pytest-discovery"], "--adopted-head");
+    check(
+        &["--check-proposal-discovery", "--format", "patch"],
+        "JSON or bundle",
+    );
+    check(
+        &[
+            "--check-proposal-discovery",
+            "--adopted-head",
+            &base,
+            "--diff-id",
+            &id,
+        ],
+        "cannot be used",
+    );
     check(&["--adopted-head", &base], "--diff-id");
     check(&["--diff-id", &id], "--adopted-head");
     let candidate = |name: &str, body: &str, extra: bool, executable: bool| {
@@ -825,6 +839,35 @@ fn pytest_discovery_requires_a_new_default_case_and_retains_all_old_cases() {
             String::from_utf8_lossy(&bundle.stderr)
         );
         let proposal: Value = serde_json::from_slice(&bundle.stdout).unwrap();
+        assert!(proposal["proof"].get("pytestDiscovery").is_none());
+        let checked = strengthen()
+            .args(["--format", "bundle", "--check-proposal-discovery"])
+            .output()
+            .unwrap();
+        let mut discovered = Value::Null;
+        if nested {
+            assert!(
+                checked.status.success(),
+                "{}",
+                String::from_utf8_lossy(&checked.stderr)
+            );
+            let mut bundle: Value = serde_json::from_slice(&checked.stdout).unwrap();
+            discovered = bundle["proof"]
+                .as_object_mut()
+                .unwrap()
+                .remove("pytestDiscovery")
+                .unwrap();
+            assert_eq!(bundle, proposal);
+            assert!(
+                !root
+                    .join(proposal["proof"]["testFile"].as_str().unwrap())
+                    .exists()
+            );
+        } else {
+            assert_eq!(checked.status.code(), Some(2));
+            assert!(checked.stdout.is_empty());
+            assert!(String::from_utf8_lossy(&checked.stderr).contains("pytest did not discover"));
+        }
         let patch = home.path().join("candidate.patch");
         fs::write(&patch, proposal["patch"].as_str().unwrap()).unwrap();
         git(root, &["apply", "--cached", patch.to_str().unwrap()]);
@@ -860,6 +903,7 @@ fn pytest_discovery_requires_a_new_default_case_and_retains_all_old_cases() {
             assert!(out.status.success(), "{error}");
             let receipt: Value = serde_json::from_slice(&out.stdout).unwrap();
             let proof = &receipt["adoption"]["pytestDiscovery"];
+            assert_eq!(*proof, discovered);
             assert_eq!(proof["beforeCollected"], 2);
             assert_eq!(proof["afterCollected"], 3);
             assert_eq!(proof["mutation"], "detected");

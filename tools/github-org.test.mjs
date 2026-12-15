@@ -2769,6 +2769,15 @@ test("batch challenges require an explicit operator target and execution flag",a
     project.regression={directory};
     await assert.rejects(batch([...args(),"--py-regressions"],never),/plan/i);
   }
+  const discover=()=>[...args(),"--py-regressions","--py-proposal-discovery"];
+  for (const bad of [true,{}, {directory:"tests"}, {pytestDiscovery:false}, {pytestDiscovery:1},
+    {pytestDiscovery:true,extra:true}, {directory:"../test",pytestDiscovery:true}]) {
+    project.regression=bad;
+    await assert.rejects(batch(discover(),never),/plan/i);
+  }
+  project.regression={directory:"tests",pytestDiscovery:true};
+  await assert.rejects(batch([...args(),"--py-regressions"],never),/plan/i);
+  await assert.rejects(batch([...discover(),"--py-proposal-discovery"],never),/plan/i);
   project.regression=true;
   await assert.rejects(batch(args(),never),/plan/i);
   await assert.rejects(batch([...args(),"--py-regressions","--py-regressions"],never),/plan/i);
@@ -2791,6 +2800,70 @@ test("batch challenges require an explicit operator target and execution flag",a
   assert.deepEqual(result.repositories[0].challenge,{status:"unverified"});
   assert(!existsSync(join(f.latest,"challenges/store.json")));
 });
+
+test("pytest proposals require discovery before the patch reaches the operator",
+  {skip:process.env.ALCHEMI_ORG_RUNTIME!=="1" || !process.env.ALCHEMI_PYTEST_IMAGE},async t=>{
+    const f=batchFixture(t),image=process.env.ALCHEMI_PYTEST_IMAGE;
+    f.commit(1);
+    const dir=join(f.parent,"1"),project=f.projects[0],read=handoffCheckout(f,1,"store");
+    const contract=join(f.parent,"contract.json"),report=join(f.parent,"approval.json");
+    const digest=bytes=>createHash("sha256").update(bytes).digest("hex");
+    const cli=(...args)=>execFileSync(resolve("target/release/alchemi"),args,{encoding:"utf8"});
+    mkdirSync(join(dir,"tests"));
+    f.change(1,"price.py","def free(x):\n    return x >= 50\n");
+    f.change(1,"tests/test_price.py","from price import free\ndef test_free(): assert free(51)\n");
+    f.change(1,"pytest.ini","[pytest]\ntestpaths = tests\n");
+    const spec=JSON.stringify({version:1,runtime:"python",requirements:[{id:"BOUNDARY",title:"Private threshold",
+      cases:[{module:"price.py",export:"free",args:[50],expect:true}]}]});
+    writeFileSync(contract,spec,{mode:0o600});
+    const head=f.commits.get(1),file="tests/test_price.py";
+    const plan=JSON.parse(cli("test-plan",dir,"--head",head,"--focus",file));
+    const bytes=cli("run-tests",dir,"--test",file,"--head",head,"--diagnose","--framework","pytest",
+      "--snapshot-id",plan.snapshotId,"--sandbox-image",image,"--docker-socket",process.env.ALCHEMI_DOCKER_SOCKET);
+    writeFileSync(report,bytes,{mode:0o600});
+    Object.assign(project,{contract,sha256:digest(spec),image,challenge:{at:"price.py:2",limit:1},
+      selection:{report,image,sha256:digest(bytes)},regression:{pytestDiscovery:true}});
+    const run=()=>f.run(undefined,undefined,[...f.flags(),"--handoffs","--py-suites","--py-challenges",
+      "--py-regressions","--py-proposal-discovery"]);
+    const patch=join(f.latest,"private-patches/store.patch"),scope=join(f.latest,"handoffs/1");
+    const missed=await run();
+    assert.equal(missed.exitCode,2);
+    assert.deepEqual(missed.repositories[0].challenge.regression,{status:"unverified"});
+    assert(!existsSync(patch));
+    assert.equal(JSON.parse(read().stdout).repositories[0].challenge.gaps,1);
+    project.regression.directory="tests";
+    const proven=await run();
+    assert.equal(proven.exitCode,1,JSON.stringify(proven));
+    assert.equal(proven.repositories[0].challenge.regression.pytestDiscovery,true);
+    assert.equal(statSync(patch).mode&0o777,0o600);
+    assert(!existsSync(join(scope,"private-patches")));
+    const get=()=>JSON.parse(read().stdout).repositories[0];
+    const row=get();
+    const d=row.challenge.regression.pytestDiscovery;
+    assert.equal(d.beforeCollected,1);
+    assert.equal(d.afterCollected,2);
+    assert.equal(d.otherTestsExecuted,false);
+    assert.match(row.action.suggestion,/Only the new case ran/);
+    assert.doesNotMatch(JSON.stringify(row),/beforeSuiteId|afterSuiteId|Private threshold|diff --git/);
+    const configured=spawnSync(resolve("tools/alchemi-agent"),["--root",dir,"--handoff",scope,
+      "--test-report",report,"--test-report-sha256",project.selection.sha256],{encoding:"utf8"});
+    assert.equal(configured.status,0,configured.stderr);
+    const filePath=join(scope,"regressions/store.json"),meta=join(scope,"metadata/summary.json");
+    const proof=json(filePath),summary=json(meta);
+    for(const edit of [r=>delete r.pytestDiscovery,r=>r.pytestDiscovery.afterCollected++,
+      r=>r.pytestDiscovery.beforeSuiteId=r.pytestDiscovery.afterSuiteId,r=>r.pytestDiscovery.otherTestsExecuted=true,
+      r=>r.pytestDiscovery.attemptsPerSnapshot=1,r=>r.pytestDiscovery.extra="PRIVATE"]) {
+      const bad=structuredClone(proof);
+      edit(bad);
+      const contents=JSON.stringify(bad);
+      writeFileSync(filePath,contents);
+      summary.repositories[0].challenge.regression.receiptSha256=digest(contents);
+      writeFileSync(meta,JSON.stringify(summary));
+      const retained=get();
+      assert.equal(retained.challenge.gaps,1);
+      assert(!retained.challenge.regression && retained.warnings.includes("regression-unavailable"));
+    }
+  });
 
 test("private challenge receipts distinguish missed answers, detected changes and stale approvals",
   {skip:process.env.ALCHEMI_ORG_RUNTIME!=="1" || !process.env.ALCHEMI_PYTHON_IMAGE},async t=>{

@@ -171,7 +171,8 @@ export function readChallenge(root:string,h:Handoff,inbox:z.infer<typeof inboxRe
     try {
       if (regression.status!=="proven") throw Error("Missing test gap");
       const data=readExternal(root,h.regression,regression.receiptSha256,8192,true);
-      result.regression=checkRegression(data,r,regression.diffId,approved.tests).summary;
+      if (regression.pytestDiscovery && approved.framework!=="pytest") throw Error("Different test framework");
+      result.regression=checkRegression(data,r,regression.diffId,approved.tests,regression.pytestDiscovery).summary;
     } catch { inbox.warnings.push("regression-unavailable"); }
   }
   return result;
