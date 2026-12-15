@@ -2736,3 +2736,107 @@ test("integration batch isolates projects and preserves independent results in t
     assert(!existsSync(join(f.latest,"integrations/store.json")));
     assert(queue().warnings.includes("integration-unavailable"));
   });
+
+test("one-setting probes require explicit integration scope and operator opt-in before discovery",async t=>{
+  const {batch}=await import("./autopilot-batch.mjs");
+  const f=batchFixture(t),p=f.projects[0],flag="--py-isolation";
+  const never=()=>assert.fail("Unexpected discovery");
+  const args=()=>[...f.flags(),"--py-integrations",flag];
+  p.isolation={withoutHelpers:true};
+  await assert.rejects(batch([...f.flags(),flag],never),/plan/i);
+  p.integration={plan:join(f.parent,"plan"),sha256:"c".repeat(64),image:p.image,generatedHelpers:false,packageFiles:false};
+  for (const bad of [{},{withoutHelpers:true},{withoutPackages:true},{image:p.image},{image:"latest"},
+    {omitFixtures:[]},{omitFixtures:["x","x"]},{omitFixtures:["../x"]},{command:"anything"},{withoutHelpers:false}]) {
+    p.isolation=bad;
+    await assert.rejects(batch(args(),never),/plan/i);
+  }
+  p.isolation={omitFixtures:["data.txt"]};
+  await assert.rejects(batch([...f.flags(),"--py-integrations"],never),/plan/i);
+  await assert.rejects(batch([...args(),flag],never),/plan/i);
+  delete p.isolation;
+  await assert.rejects(batch(args(),never),/plan/i);
+});
+
+test("one setting at a time reaches both readers without changing the passing integration",
+  {skip:process.env.ALCHEMI_ORG_RUNTIME!=="1" || !process.env.ALCHEMI_PYTHON_IMAGE},async t=>{
+    const f=batchFixture(t),p=f.projects[0],image=process.env.ALCHEMI_PYTHON_IMAGE;
+    f.commit(1,"audit-store");
+    const dir=join(f.parent,"1"),test="test_env.py",read=handoffCheckout(f,1,"store");
+    const source=readFileSync(join(dir,"src/postage.mjs"),"utf8");
+    f.change(1,"src/postage.mjs",source.replace("> 50",">= 50"));
+    f.change(1,test,`import unittest, tempfile
+from pathlib import Path
+class Test(unittest.TestCase):
+    def test_helpers(self): self.assertEqual(tempfile.gettempdir(), "/fixtures")
+    def test_data(self): self.assertEqual(Path("PRIVATE_.txt").read_text(), "PRIVATE_TEXT")
+    if Path("PRIVATE_DISCOVERY.txt").exists():
+        def test_conditional(self): self.assertTrue(True)
+`);
+    f.change(1,"PRIVATE_.txt","PRIVATE_TEXT");
+    f.change(1,"PRIVATE_DISCOVERY.txt","PRIVATE_TEXT");
+    const head=f.commits.get(1),hash=b=>createHash("sha256").update(b).digest("hex");
+    const cli=resolve("target/release/alchemi");
+    const {snapshotId}=JSON.parse(execFileSync(cli,["test-plan",dir,"--head",head,"--focus",test]));
+    const manifest={version:1,pythonPaths:[test],fixtures:{
+      "PRIVATE_.txt":hash("PRIVATE_TEXT"),"PRIVATE_DISCOVERY.txt":hash("PRIVATE_TEXT")}};
+    const trial=JSON.parse(execFileSync(cli,["run-tests",dir,"--test",test,"--head",head,"--diagnose","--framework","unittest",
+      "--snapshot-id",snapshotId,"--sandbox-image",image,"--docker-socket",process.env.ALCHEMI_DOCKER_SOCKET,
+      "--generated-helpers","--input-manifest"],{input:JSON.stringify(manifest)}));
+    const {collected,suiteId}=trial.tests[0].first;
+    const plan=join(f.parent,"operator.json");
+    const bytes=JSON.stringify({version:1,repository:"sample/store",id:1,headCommit:head,snapshotId,image,framework:"unittest",
+      generatedHelpers:true,manifest,tests:[{test,collected,suiteId}]})+"\n";
+    writeFileSync(plan,bytes,{mode:0o600});
+    p.integration={plan,image,sha256:hash(bytes),generatedHelpers:true,packageFiles:false};
+    p.isolation={withoutHelpers:true,omitFixtures:["PRIVATE_.txt"]};
+    const run=()=>f.run(undefined,undefined,[...f.flags(),"--py-integrations","--generated-helpers","--handoffs","--py-isolation"]);
+    const summary=await run();
+    assert.equal(summary.exitCode,0,JSON.stringify(summary));
+    const queue=()=>JSON.parse(f.inbox("--file-review","--py-suites").stdout).repositories[0];
+    const row=queue();
+    assert.equal(row.integration.behavior,"passed");
+    assert.equal(row.integration.passed,3);
+    assert.equal(row.integration.isolation.status,"observed");
+    assert.deepEqual(row.integration.isolation.trials.map(t=>[t.factor,t.failed,t.skipped,t.lines[0].line]),
+      [["generatedHelpers",1,0,4],["fixture1",1,0,5]]);
+    assert.equal(row.action.reason,"integration-sensitivity");
+    assert.deepEqual(row,JSON.parse(read().stdout).repositories[0]);
+    const file=join(f.latest,"isolation/store.json"),raw=readFileSync(file,"utf8");
+    assert.doesNotMatch(JSON.stringify([row,summary,raw]),/PRIVATE_|"manifest"|missingInputs/);
+    const setup=()=>spawnSync(resolve("tools/alchemi-agent"),["--root",dir,"--handoff",join(f.latest,"handoffs/1")],{encoding:"utf8"});
+    const verified=setup();
+    assert.equal(verified.status,0,verified.stderr);
+    for(const edit of [r=>r.referenceId=hash("wrong"),r=>r.integrationSha256=hash("wrong"),
+      r=>r.trials.reverse(),r=>r.trials[0].result.second.failed++,r=>r.trials[0].result.status="passed",
+      r=>r.trials[0].result.diagnostics.next=["PRIVATE_"],r=>r.trials[0].result.first.skipped=true,
+      r=>r.trials[0].result.reportSha256=r.trials[1].result.reportSha256]) {
+      const bad=JSON.parse(raw);
+      edit(bad);
+      const data=JSON.stringify(bad)+"\n";
+      writeFileSync(file,data);
+      summary.repositories[0].isolation.receiptSha256=hash(data);
+      writeFileSync(join(f.latest,"metadata/summary.json"),JSON.stringify(summary));
+      const rejected=queue();
+      assert.equal(rejected.integration.passed,3);
+      assert(!rejected.integration.isolation);
+      assert(rejected.warnings.includes("isolation-unavailable"));
+    }
+    p.isolation={test,withoutHelpers:true,omitFixtures:["PRIVATE_DISCOVERY.txt"]};
+    assert.equal((await run()).exitCode,2);
+    const partial=queue();
+    assert.equal(partial.integration.passed,3);
+    assert.deepEqual(partial.integration.isolation.unavailable,["fixture1"]);
+    assert.equal(partial.integration.isolation.trials.length,1);
+    assert.equal(partial.integration.isolation.trials[0].failed,1);
+    assert(partial.warnings.includes("isolation-unverified"));
+    assert.deepEqual(partial,JSON.parse(read().stdout).repositories[0]);
+    const counts=JSON.parse(f.inbox("--py-suites").stdout).repositories[0].integration.isolation;
+    assert(!counts.test && !counts.trials[0].lines);
+    const connection=setup();
+    assert.equal(connection.status,0,connection.stderr);
+    p.isolation={omitFixtures:["absent.txt"]};
+    assert.equal((await run()).exitCode,2);
+    assert(!existsSync(file));
+    assert.equal(queue().integration.passed,3);
+    assert(queue().warnings.includes("isolation-unavailable"));
+  });

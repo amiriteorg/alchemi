@@ -202,6 +202,7 @@ export const inboxReport = z.strictObject({
   warnings:z.array(z.enum(["stale","clock-skew","incomplete-brief","working-changes","incomplete-review",
     "tests-unavailable","tests-stale","render-unavailable","selected-unavailable","operator-tests-unavailable","integration-unavailable","challenge-unavailable","rust-unavailable","rust-approval-required",
     "workspace-inputs-changed","workspace-review-unavailable","regression-unavailable","regression-unverified",
+    "isolation-unverified","isolation-unavailable",
     "command-unavailable","command-approval-required","command-comparison-unavailable"])),
   rendered:renderSummary.optional(),
   rust:rustSummary.optional(),

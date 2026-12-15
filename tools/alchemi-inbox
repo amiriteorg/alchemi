@@ -1026,6 +1026,71 @@ def print_challenge(challenge):
             print(f"    {trial['suggestion']}")
 
 
+def isolation_results(options, name, pin, digest, base):
+    raw = read_export(options.directory / "isolation" / (name + ".json"), 65536)
+    if (set(pin) != {"status", "factors", "receiptSha256"} or base["behavior"] != "passed"
+            or sha256(raw).hexdigest() != pin["receiptSha256"]):
+        raise ValueError("Unexpected comparison")
+    r = json.loads(raw, object_pairs_hook=unique_fields)
+    allowed = {"image", "generatedHelpers", "packageFiles", "fixture1", "fixture2", "fixture3", "fixture4"}
+    factors = pin["factors"]
+    if (set(r) != {"version", "integrationSha256", "referenceId", "trials"}
+            or type(r["version"]) is not int or r["version"] != 1 or r["integrationSha256"] != digest
+            or not isinstance(r["trials"], list) or not 1 <= len(r["trials"]) <= 7
+            or factors != [t["factor"] for t in r["trials"]]
+            or len(set(factors)) != len(factors) or set(factors) - allowed):
+        raise ValueError("Invalid comparison scope")
+    control, = [f for f in base["files"] if f["selectionId"] == r["referenceId"]]
+    plans = {base["planSha256"]}
+    selections = {f["selectionId"] for f in base["files"]}
+    reports = {f["reportSha256"] for f in base["files"]}
+    trials, unavailable = [], []
+    fixture = 0
+    for t in r["trials"]:
+        k, f = t["factor"], t["result"]
+        if k.startswith("fixture"):
+            fixture += 1
+            if k != "fixture" + str(fixture):
+                raise ValueError("Invalid fixture position")
+        helpers = k == "generatedHelpers"
+        packages = k == "packageFiles"
+        if (set(t) != {"factor", "image", "generatedHelpers", "packageFileCount", "planSha256", "result"}
+                or t["planSha256"] in plans or not re.fullmatch(r"[a-f0-9]{64}", t["planSha256"])
+                or not re.fullmatch(r"sha256:[a-f0-9]{64}", t["image"])
+                or (k == "image") != (t["image"] != base["image"])
+                or (helpers and not base["generatedHelpers"]) or (packages and not base["packageFileCount"])
+                or t["generatedHelpers"] is not (base["generatedHelpers"] and not helpers)
+                or type(t["packageFileCount"]) is not int
+                or t["packageFileCount"] != (0 if packages else base["packageFileCount"])):
+            raise ValueError("Invalid intervention")
+        plans.add(t["planSha256"])
+        if f is None:
+            unavailable.append(k)
+            continue
+        a, b, d = f["first"], f["second"], f["diagnostics"]
+        if (set(f) != {"test", "status", "first", "second", "diagnostics", "selectionId", "reportSha256"}
+                or f["test"] != control["test"] or f["selectionId"] in selections or f["reportSha256"] in reports
+                or not all(re.fullmatch(r"[a-f0-9]{64}", f[x]) for x in ("selectionId", "reportSha256"))
+                or any(set(x) - {"suiteId", "failureId", "collected", "failed", "skipped"} for x in (a, b))
+                or set(d) != {"state", "failures", "lines"} or d["state"] != "repeated"
+                or a["suiteId"] != control["suiteId"] or a["collected"] != control["minTests"]):
+            raise ValueError("Incomparable tests")
+        repeated_counts([f], control["minTests"])
+        python_failure_details(f, base["head"], True)
+        selections.add(f["selectionId"])
+        reports.add(f["reportSha256"])
+        trial = dict(factor=k, failed=a["failed"], skipped=a["skipped"])
+        if options.file_review:
+            trial["lines"] = d["lines"]
+        trials.append(trial)
+    if pin["status"] != ("unverified" if unavailable else "observed"):
+        raise ValueError("Incomplete comparison")
+    result = dict(status=pin["status"], collected=control["minTests"], trials=trials, unavailable=unavailable)
+    if options.file_review:
+        result["test"] = control["test"]
+    return result
+
+
 def integration_tests(options, row, now):
     info = options.summary
     entry, = [e for e in info["repositories"] if e["repository"] == row["repository"] or e["id"] == row["id"]]
@@ -1089,6 +1154,14 @@ def integration_tests(options, row, now):
     result = dict(behavior=behavior, files=len(files), changedCollections=changes, **totals)
     if details:
         result["triage"] = details
+    if "isolation" in entry:
+        try:
+            comparison = isolation_results(options, name, entry["isolation"], pin["receiptSha256"], r)
+            result["isolation"] = comparison
+            if comparison["unavailable"]:
+                row["warnings"].append("isolation-unverified")
+        except READ_ERRORS:
+            row["warnings"].append("isolation-unavailable")
     return result
 
 
@@ -1191,7 +1264,12 @@ def queue_action(row):
         return 2, "test-gap", "Review the private regression test with the operator and repeat the mutation after adoption."
     if row.get("challenge", {}).get("gaps"):
         return 2, "test-gap", "Add assertions for the missed examples and repeat the same mutations with a fresh test report."
+    comparison = row.get("integration", {}).get("isolation", {})
+    if any(t["failed"] or t["skipped"] for t in comparison.get("trials", [])):
+        return 2, "integration-sensitivity", "Compare each setting with the passing integration before changing assertions."
     if row["warnings"]:
+        if "isolation-unavailable" in row["warnings"] or "isolation-unverified" in row["warnings"]:
+            return 2, "refresh-isolation", "Check the approved settings and repeat missing comparisons on the same collection."
         if "inputChanges" in selected:
             return 2, "selection-inputs", "Review the changed Python suite inputs privately before approving new pins."
         if "selection-unverified" in row["warnings"]:
@@ -1296,7 +1374,7 @@ def handoff(a):
         root = Path(git("rev-parse", "--show-toplevel")).resolve(strict=True)
         if not a.handoff.is_absolute() or a.directory == root or root in a.directory.parents:
             raise ValueError("Expected external handoff")
-        for folder in ("metadata", "agents", "files", "hints", "selected", "challenges", "integrations", "regressions"):
+        for folder in ("metadata", "agents", "files", "hints", "selected", "challenges", "integrations", "regressions", "isolation"):
             if (a.directory / folder).is_symlink():
                 raise ValueError("Unexpected link")
         a.heads = a.directory / "metadata/heads.json"
@@ -1316,6 +1394,10 @@ def handoff(a):
             raise ValueError("Unexpected integration")
         failed = failed or integration == "failed"
         incomplete = entry.get("challenge", {}).get("regression") == {"status": "unverified"}
+        if "isolation" in entry:
+            if "integration" not in entry:
+                raise ValueError("Missing integration")
+            incomplete = incomplete or entry["isolation"]["status"] == "unverified"
         incomplete = incomplete or "reason" in entry or "unverified" in (suite, challenge, integration)
         status = 2 if incomplete else int(failed or challenge == "gap")
         if (not pin or set(summary) != fields
@@ -1358,6 +1440,7 @@ def queue(a):
                     or not isinstance(entries, list) or len(entries) != len(pins)
                     or {e["repository"] for e in entries} != {name for name, _ in pins}
                     or not any("selection" in e or "integration" in e for e in entries)
+                    or (a.directory / "isolation").is_symlink()
                     or (a.directory / "integrations").is_symlink() or (a.directory / "regressions").is_symlink()
                     or (a.directory / "selected").is_symlink() or (a.directory / "challenges").is_symlink()):
                 raise ValueError("Missing suite scope")
@@ -1418,6 +1501,12 @@ def print_queue(a, rows, now):
                       f"{suite['passed']} passed · {suite['failed']} failed · {suite['skipped']} skipped · "
                       f"{suite['changedCollections']} changed collections")
                 print_triage(suite, row["head"])
+                if "isolation" in suite:
+                    print("    One setting changed per trial against the passing integration")
+                    for t in suite["isolation"]["trials"]:
+                        print(f"      {t['factor']} · {t['failed']} failed · {t['skipped']} skipped")
+                    for factor in suite["isolation"]["unavailable"]:
+                        print(f"      {factor} · unavailable")
             if "challenge" in row:
                 print_challenge(row["challenge"])
             if "workspaceDrift" in row:

@@ -9,6 +9,7 @@ import {Client} from "@modelcontextprotocol/sdk/client/index.js";
 import {StdioClientTransport} from "@modelcontextprotocol/sdk/client/stdio.js";
 import {z} from "zod";
 import {commitId} from "./bisect.js";
+import {isolationSummary} from "./isolation.js";
 import {regressionSummary} from "./regression.js";
 import {projectName} from "./inbox.js";
 
@@ -37,8 +38,9 @@ const single=z.object({
     id:z.number().int().positive(),repository:projectName,head:commitId,
     review:z.object({generatedAt:z.iso.datetime()}),tests:z.object({failed:z.number().int().nonnegative()}),
     selected:z.object({behavior:z.string(),inputChanges:z.unknown().optional()}).optional(),
-    integration:z.object({behavior:z.string()}).optional(),challenge:z.object({regression:regressionSummary.optional()}).optional(),
-    warnings:z.array(z.enum(["selection-unverified","integration-unverified","challenge-unverified","regression-unverified"])),
+    integration:z.object({behavior:z.string(),isolation:isolationSummary.optional()}).optional(),
+    challenge:z.object({regression:regressionSummary.optional()}).optional(),
+    warnings:z.array(z.enum(["selection-unverified","integration-unverified","isolation-unverified","challenge-unverified","regression-unverified"])),
   })]),
 });
 function inspect(root:string,path:string) {
@@ -80,17 +82,20 @@ async function probe(options:Options,project?:Project) {
     const statuses=z.object({
       scheduled:z.object({failed:z.number()}),
       selected:z.object({behavior:z.string()}).optional(),selectionDrift:z.unknown().optional(),
-      integration:z.object({status:z.string()}).optional(),challenge:z.object({regression:regressionSummary.optional()}).optional(),
+      integration:z.object({status:z.string(),isolation:isolationSummary.optional()}).optional(),
+      challenge:z.object({regression:regressionSummary.optional()}).optional(),
       warnings:z.array(z.string()),
     }).parse(inbox);
     const drift=project.selected?.inputChanges;
     requireValid(statuses.scheduled.failed===project.tests.failed &&
       statuses.integration?.status===project.integration?.behavior &&
+      isDeepStrictEqual(statuses.integration?.isolation,project.integration?.isolation) &&
+      statuses.warnings.includes("isolation-unverified")===project.warnings.includes("isolation-unverified") &&
       statuses.selected?.behavior===(drift?undefined:project.selected?.behavior) &&
       isDeepStrictEqual(statuses.selectionDrift,drift) && !!statuses.challenge===!!project.challenge &&
       isDeepStrictEqual(statuses.challenge?.regression,project.challenge?.regression) &&
       statuses.warnings.includes("regression-unverified")===project.warnings.includes("regression-unverified") &&
-      statuses.warnings.every(w=>w==="working-changes" || w==="regression-unverified" ||
+      statuses.warnings.every(w=>w==="working-changes" || w==="regression-unverified" || w==="isolation-unverified" ||
         (w==="selected-unavailable" && !!drift)));
     if (project.selected) await read("alchemi_test_results");
   } finally { await client.close(); }
