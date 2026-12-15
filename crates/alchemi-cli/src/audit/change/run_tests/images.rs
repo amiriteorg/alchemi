@@ -1,6 +1,6 @@
 //! Recheck one committed Python selection under two operator-pinned runtimes.
 use super::{
-    Args, Backend, Manifest, Status, evaluate_staged, fingerprint, fixtures,
+    Args, Backend, Manifest, Status, evaluate_staged, fingerprint, fixtures, memory,
     probe::{Cases, Evaluation},
     review,
 };
@@ -62,11 +62,14 @@ pub(super) fn compare(
     root: &Path,
     input: &super::super::Files,
     manifest: Option<&Manifest>,
-    other: &str,
 ) -> Result<ExitCode> {
     ensure!(
         matches!(args.sandbox_backend, Backend::Docker),
-        "image comparisons require Docker"
+        "runtime comparisons require Docker"
+    );
+    ensure!(
+        args.compare_memory.is_none() || (args.test.len() == 1 && manifest.is_some()),
+        "memory comparisons require one test file and a manifest"
     );
     ensure!(
         !args.extended_image_check || (args.test.len() == 1 && manifest.is_some()),
@@ -75,18 +78,21 @@ pub(super) fn compare(
     let head = args.head.as_deref().context("missing comparison commit")?;
     review::commit(root, head)?;
     alchemi_sandbox::validate_image(&args.sandbox_image)?;
-    alchemi_sandbox::validate_image(other)?;
-    ensure!(
-        args.sandbox_image != other,
-        "expected two distinct image IDs"
-    );
+    if let Some(other) = &args.compare_image {
+        alchemi_sandbox::validate_image(other)?;
+        ensure!(
+            args.sandbox_image != *other,
+            "expected two distinct image IDs"
+        );
+    }
 
     // Read the pins and stage the same committed bytes for both groups.
     let data = fixtures(root, Some(head), &args.fixture, manifest)?;
-    let run = |image: &str| {
+    let run = |image: &str, limit| {
         let mut selection = args.clone();
         selection.sandbox_image = image.to_owned();
         selection.compare_cases = true;
+        selection.memory_limit = limit;
         evaluate_staged(
             &selection,
             manifest,
@@ -97,8 +103,21 @@ pub(super) fn compare(
             &data,
         )
     };
-    let before = run(&args.sandbox_image)?;
-    let after = run(other)?;
+    let (before, after, kind, domain) = if let Some(other) = &args.compare_image {
+        (
+            run(&args.sandbox_image, None)?,
+            run(other, None)?,
+            "pythonImageComparison",
+            "python-image-comparison/v1",
+        )
+    } else {
+        (
+            run(&args.sandbox_image, Some(512))?,
+            run(&args.sandbox_image, args.compare_memory)?,
+            "pythonMemoryComparison",
+            "python-memory-comparison/v1",
+        )
+    };
     review::commit(root, head)?;
     let (a, b) = (&before.report, &after.report);
     ensure!(
@@ -116,16 +135,20 @@ pub(super) fn compare(
         complete &= counts.is_some();
         files.push(json!({"test":test.test,"before":test,"after":b.tests[i],"transitions":counts}));
     }
+    if args.compare_memory.is_some() {
+        complete &= memory::consistent(before.events, a.status)
+            && memory::consistent(after.events, b.status);
+    }
     let status = if !complete || [a.status, b.status].contains(&Status::Unverified) {
         Status::Unverified
     } else {
         Status::combine([a.status, b.status].into_iter())
     };
     // A comparison is not a SelectedRuns approval, even when both groups pass.
-    let result = json!({
-        "version":1,"kind":"pythonImageComparison","headCommit":head,"snapshotId":a.snapshot_id,
-        "comparisonId":fingerprint(["python-image-comparison/v1",head,&a.selection_id,&b.selection_id]),
-        "backend":a.backend,"extendedImageCheck":args.extended_image_check,"framework":a.framework,"pythonRoot":a.python_root,"minTests":a.min_tests,
+    let mut result = json!({
+        "version":1,"kind":kind,"headCommit":head,"snapshotId":a.snapshot_id,
+        "comparisonId":fingerprint([domain,head,&a.selection_id,&b.selection_id]),
+        "backend":a.backend,"framework":a.framework,"pythonRoot":a.python_root,"minTests":a.min_tests,
         "pytestAsyncio":a.pytest_asyncio,"diagnoseInputs":a.diagnose_inputs,"failureLines":a.failure_lines,
         "pythonPaths":a.python_paths,"fixtures":a.fixtures,"shellSources":a.shell_sources,
         "imageTools":a.image_tools,"packageFiles":a.package_files,
@@ -133,6 +156,11 @@ pub(super) fn compare(
         "after":{"image":b.image,"selectionId":b.selection_id,"status":b.status},
         "files":files,"status":status,"verifiedPatch":false
     });
+    if let Some(limit) = args.compare_memory {
+        result["memory"] = memory::report(&before, &after, status, limit);
+    } else {
+        result["extendedImageCheck"] = json!(args.extended_image_check);
+    }
     let mut out = io::stdout().lock();
     serde_json::to_writer(&mut out, &result)?;
     writeln!(out)?;

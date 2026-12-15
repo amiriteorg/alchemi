@@ -1256,3 +1256,115 @@ fn image_comparison_keeps_skips_and_tracks_failure_identity() {
     let passes = compare("    def test_PRIVATE_all(self): pass", false, 0);
     assert_eq!(passes["status"], "passed");
 }
+
+#[test]
+fn memory_comparison_requires_explicit_fixed_scope() {
+    let dir = project();
+    let root = dir.path();
+    let details = plan_details(root);
+    let id = details["snapshotId"].as_str().unwrap();
+    let head = details["headCommit"].as_str().unwrap();
+    let m = json!({"version":1,"pythonPaths":["src","test_price.py"],"fixtures":{}}).to_string();
+    for limit in ["512", "4096", "01024", "max"] {
+        let (report, error) = run_at(
+            root,
+            id,
+            &m,
+            false,
+            2,
+            &["--compare-memory", limit, "--diagnose"],
+            head,
+        );
+        assert!(
+            report.is_null() && error.contains("choose 1024 or 2048"),
+            "{error}"
+        );
+    }
+    for (revision, flags, reason) in [
+        ("HEAD", vec!["--diagnose"], "full local commit"),
+        (head, vec![], "--diagnose"),
+        (
+            head,
+            vec!["--diagnose", "--sandbox-backend", "rootless"],
+            "require Docker",
+        ),
+        (
+            head,
+            vec!["--diagnose", "--test", "other.py"],
+            "one test file",
+        ),
+        (
+            head,
+            vec!["--diagnose", "--compare-image", "test"],
+            "cannot be used with",
+        ),
+        (
+            head,
+            vec!["--diagnose", "--generated-helpers"],
+            "cannot be used with",
+        ),
+        (
+            head,
+            vec!["--diagnose", "--probe-fixture", "path=hash"],
+            "cannot be used with",
+        ),
+        (
+            head,
+            vec!["--diagnose", "--extended-image-check"],
+            "cannot be used with",
+        ),
+    ] {
+        let mut extra = vec!["--compare-memory", "1024"];
+        extra.extend(flags);
+        let (report, error) = run_at(root, id, &m, false, 2, &extra, revision);
+        assert!(report.is_null() && error.contains(reason), "{error}");
+    }
+}
+
+#[test]
+#[ignore = "uses a local cgroup v2 Docker engine and the stock Python image"]
+fn memory_comparison_keeps_failures_and_never_treats_an_assertion_as_an_oom() {
+    let dir = project();
+    let root = dir.path();
+    let manifest =
+        json!({"version":1,"pythonPaths":["src","test_price.py"],"fixtures":{}}).to_string();
+    let compare = |body: &str, limit: &str, code: i32| {
+        let file = root.join("test_price.py");
+        fs::write(&file,format!("import unittest\nfrom pathlib import Path\nclass Test(unittest.TestCase):\n    def test_PRIVATE_case(self):\n        cap=int(Path('/sys/fs/cgroup/memory.max').read_text()) >> 20\n        {body}\n")).unwrap();
+        commit(root);
+        let details = plan_details(root);
+        let head = details["headCommit"].as_str().unwrap();
+        fs::write(&file, "raise ValueError('PRIVATE_dirty')").unwrap();
+        let (result, _) = run_at(
+            root,
+            details["snapshotId"].as_str().unwrap(),
+            &manifest,
+            true,
+            code,
+            &["--compare-memory", limit, "--diagnose", "--failure-lines"],
+            head,
+        );
+        assert_eq!(result["kind"], "pythonMemoryComparison");
+        assert_eq!(result["verifiedPatch"], false);
+        assert!(result.get("selectionId").is_none() && result.get("extendedImageCheck").is_none());
+        assert_ne!(
+            result["before"]["selectionId"],
+            result["after"]["selectionId"]
+        );
+        assert_eq!(result["before"]["image"], result["after"]["image"]);
+        for (side, cap) in [("before", 512), ("after", limit.parse::<i32>().unwrap())] {
+            assert_eq!(result["memory"][side]["events"], json!(["quiet", "quiet"]));
+            assert_eq!(result["memory"][side]["limitMiB"], cap);
+        }
+        result
+    };
+    let failed = compare("self.assertEqual(cap,1024,'PRIVATE_oomKill')", "1024", 1);
+    assert_eq!(failed["status"], "failed");
+    assert_eq!(failed["files"][0]["transitions"]["fromFailed"]["passed"], 1);
+    assert_eq!(failed["memory"]["assessment"], "inconclusive");
+    let clean = compare("self.assertIn(cap,[512,2048])", "2048", 0);
+    assert_eq!(clean["memory"]["assessment"], "passedAtBothLimits");
+    let skipped = compare("self.skipTest('PRIVATE_reason')", "1024", 2);
+    assert_eq!(skipped["status"], "unverified");
+    assert_eq!(skipped["memory"]["assessment"], "inconclusive");
+}

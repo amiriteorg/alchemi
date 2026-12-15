@@ -3067,6 +3067,36 @@ the cause separately. For a slow external tool, add
 contains paths and cannot approve a new runtime or a repair.
 See [ADR 0176](docs/decisions/0176-python-image-comparison.md).
 
+#### Check whether a Python failure changes with more memory
+
+If a subprocess exits during a test, compare the default 512 MiB limit
+with an explicit second limit of `1024` or `2048` MiB. Use one pinned
+image, one committed test file and a reviewed manifest. Both groups get
+one CPU and 120 seconds per guest. This requires local Docker with
+private cgroup v2 counters and swap disabled for each guest.
+
+```sh
+alchemi run-tests . --head "$head" --snapshot-id "$snapshot" \
+  --test tests/test_model.py --framework pytest --python-root src \
+  --diagnose --failure-lines --compare-memory 1024 \
+  --sandbox-image "$ALCHEMI_PYTEST_IMAGE" --docker-socket "$ALCHEMI_DOCKER_SOCKET" \
+  --input-manifest < "$MANIFEST" > memory.json
+```
+
+Inspect the exit status, then run `jq '{status, memory, files}' memory.json`.
+The assessment `passedWithMoreMemory` means the same cases failed twice
+at 512 MiB with local out-of-memory kills and passed twice with no such
+events at the higher limit. The comparison still **fails** (exit 1).
+Review the subprocess and its peak memory usage before changing any
+budget. The counters cannot identify the killed process or prove why
+a test failed.
+
+Two clean groups give `passedAtBothLimits` (exit 0). Other assessments
+are `inconclusive`. Repeated failures with complete evidence return 1.
+Skips, unstable results, missing samples and inconsistent evidence
+remain unverified (exit 2). The command never updates approvals or
+changes scheduled jobs. See [ADR 0177](docs/decisions/0177-python-memory-comparison.md).
+
 #### Include shell sources that tests inspect
 
 Some Python tests read a shell script to check that its settings agree

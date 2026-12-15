@@ -10,6 +10,10 @@ MIT OR Apache-2.0. Reviewers, work tracker, supported platform matrix and privac
 ## Repository map and invariants
 
 - `crates/alchemi-core` owns the report types, fingerprinting and configuration.
+- [ADR 0177](docs/decisions/0177-python-memory-comparison.md) covers
+  explicit Python memory comparisons. Run the 0176 suites on Docker
+  with private cgroup v2 counters. Keep the image fixed, require two
+  independent observations per limit and preserve baseline failures.
 - [ADR 0176](docs/decisions/0176-python-image-comparison.md) covers
   two-image Python comparisons. Run the 0096 suites with distinct Python
   and pytest images. Keep case positions private and require repeated

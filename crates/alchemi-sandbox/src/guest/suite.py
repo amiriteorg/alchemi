@@ -234,7 +234,9 @@ def package_input(path, content):
 
 
 # Only the fixed Docker entry point can select the longer deadline.
-extended = sys.argv[1:] == ["image-comparison"]
+memory_mode = sys.argv[1:] in (["memory-512"], ["memory-1024"], ["memory-2048"])
+memory_limit = sys.argv[1][7:] if memory_mode else None
+extended = memory_mode or sys.argv[1:] == ["image-comparison"]
 if extended:
     del sys.argv[1:]
 request = json.load(sys.stdin)
@@ -403,7 +405,9 @@ if "target" in request:
         entries = [item for path in original_paths for item in
                    (path, hashlib.sha256(request["files"][path].encode()).hexdigest())]
         material.extend(["original-python/v1", hashlib.sha256("\0".join(entries).encode()).hexdigest()])
-    if extended:
+    if memory_mode:
+        material.append(f"memory-comparison/{memory_limit}/120/v1")
+    elif extended:
         material.append("image-comparison/120/v1")
     if request.get("compareCases"):
         if not diagnose or request.get("probe"):

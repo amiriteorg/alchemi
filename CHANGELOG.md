@@ -2,6 +2,10 @@
 
 ## 0.1.0 (unreleased)
 
+- Use `run-tests --compare-memory 1024` or `2048` to investigate Python
+  failures under a second Docker memory limit. Keep the original result
+  alongside repeated test outcomes and guest memory observations.
+
 - Compare committed Python tests across two local Docker images with
   `run-tests --diagnose --compare-image`. See how many skipped cases
   pass or fail on the second image while keeping both verdicts.
