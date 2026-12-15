@@ -10,6 +10,10 @@ MIT OR Apache-2.0. Reviewers, work tracker, supported platform matrix and privac
 ## Repository map and invariants
 
 - `crates/alchemi-core` owns the report types, fingerprinting and configuration.
+- [ADR 0183](docs/decisions/0183-agent-regression-evidence.md) covers
+  regression evidence in agent setup and MCP. Run the 0131, 0178 and 0182
+  suites. Reconstruct both selections without execution. Check assertion
+  locations at head and keep scheduled results independent.
 - [ADR 0182](docs/decisions/0182-regression-replay.md) covers newly
   added Python tests. Run the 0093 suites and CLI run_tests tests.
   Require matching collections and complete repeated assertion locations.

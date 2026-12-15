@@ -3297,8 +3297,9 @@ verdict. See [evidence limits and interpretation](docs/decisions/0141-operator-e
 
 #### Give an agent Python image and memory comparisons
 
-Save the original compact JSON from [image comparisons](docs/decisions/0176-python-image-comparison.md)
-or [memory comparisons](docs/decisions/0177-python-memory-comparison.md)
+Save the original compact JSON from [image comparisons](docs/decisions/0176-python-image-comparison.md),
+[memory comparisons](docs/decisions/0177-python-memory-comparison.md)
+or [new regression tests](#check-a-new-regression-test)
 outside the project. Review the origin of each report and keep its SHA-256
 in trusted settings. The digest detects changes to the report. It cannot
 establish who ran the tests.
@@ -3310,7 +3311,7 @@ node packages/alchemi-mcp/dist/server.js --root "$project" \
 ```
 
 Ask the agent to call `alchemi_python_comparisons` with `{}`. Check
-`headCommit` first. For each file, inspect `transitions.fromSkipped` to
+`headCommit` first. For image and memory reports, inspect `transitions.fromSkipped` to
 see how many cases started passing or failing. A memory comparison can
 show that the same cases passed at a higher limit while the original
 failure still stands. Profile memory use before proposing a change.
@@ -3747,6 +3748,43 @@ Unverified files take precedence. `files[].changes.nowPassing` counts
 cases that went from failing to passing. Inspect the assertions and
 diff before accepting a fix. The comparison cannot verify a patch or
 approve scheduled runs. See [ADR 0182](docs/decisions/0182-regression-replay.md).
+
+#### Give the regression result to your coding agent
+
+Keep the original compact `regression.json` outside the project. Review
+its origin and record its SHA-256 independently. Both commits must be
+available in the project's local Git history. From your trusted Alchemi
+installation, create read-only client settings with
+
+```sh
+./tools/alchemi-agent --root /work/shop \
+  --python-comparison "$regression_sha=/private/reports/regression.json" \
+  --format codex --output "$HOME/shop-regression.toml"
+```
+
+Ask the agent to call `alchemi_python_comparisons` with `{}` and check
+`headCommit` and `reports[].baseCommit`. For a `pythonRegression`
+report, `before` shows the older code running the added tests and
+`after` shows the proposed code. Inspect `files[].outcome` and
+`files[].advice`. A `noFailure` result calls for a stronger test.
+A `candidateFailed` result calls for checking the fix. For
+`distinguished`, review the failing assertions against the requirement.
+All line numbers point into the new test at the candidate commit.
+
+Add the same pin to a matching Autopilot or scheduled handoff to see
+the recommendation in `alchemi_next`. The reader checks both snapshots
+and reconstructs the exact test inputs. You can run that check separately
+without Docker or access to a test runner.
+
+```sh
+alchemi test-input-review /work/shop --regression --head "$head" \
+  --report /private/reports/regression.json --report-sha256 "$regression_sha"
+```
+
+Exit 0 with `inputsMatch` confirms input identity only. Invalid inputs
+exit 2. A match can include failing tests. No report authorizes execution,
+verifies a patch or overrides a scheduled failure. See
+[ADR 0183](docs/decisions/0183-agent-regression-evidence.md).
 
 ### Check original assertions
 
@@ -5958,7 +5996,7 @@ Use SHA-256 digests recorded independently when you reviewed the reports.
 
 Use either flag up to 16 times. Setup checks the reports through the
 running MCP server before creating settings. All reports must describe
-the same commit and snapshot. With `--autopilot` or `--handoff`, they
+the same candidate commit and snapshot. With `--autopilot` or `--handoff`, they
 must match the reviewed commit. Leave out `--autopilot` for historical
 reports alone. Omit `--format codex` for JSON.
 

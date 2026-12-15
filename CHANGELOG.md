@@ -2,6 +2,10 @@
 
 ## 0.1.0 (unreleased)
 
+- Deliver pinned Python regression results through `alchemi-agent`
+  and MCP. Inspect both revisions, failing lines and suggested next
+  steps without granting the agent a test runner.
+
 - Check whether new Python tests detect a regression with
   `run-tests --regression-against`. Compare the same tests on two
   pinned implementations and report repeated assertion failures.

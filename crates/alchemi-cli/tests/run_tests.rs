@@ -957,3 +957,98 @@ fn regression_distinguishes_only_repeated_assertions_in_the_same_suite() {
         assert!(r["files"][i]["changes"].is_null());
     }
 }
+
+#[test]
+fn regression_input_review_reconstructs_both_selections_without_a_runtime() {
+    use alchemi_core::strengthen::digest;
+    let tmp = tempfile::tempdir().unwrap();
+    let p = tmp.path();
+    fs::write(p.join("price.py"), "value=0").unwrap();
+    fs::write(p.join("rates.json"), "[]").unwrap();
+    let (base, id) = commit_fixture(p, "price.py");
+    fs::write(p.join("price.py"), "value=7").unwrap();
+    regression_case(p, "test_price.py", "self.assertEqual(value,7)");
+    let (head, snapshot) = commit_fixture(p, "price.py");
+    let report = invoke(
+        p,
+        "run-tests",
+        &[
+            "--head",
+            &head,
+            "--snapshot-id",
+            &snapshot,
+            "--test",
+            "test_price.py",
+            "--framework",
+            "unittest",
+            "--diagnose",
+            "--failure-lines",
+            "--sandbox-image",
+            &format!("sha256:{}", "a".repeat(64)),
+            "--docker-socket",
+            p.join("no-socket").to_str().unwrap(),
+            "--fixture",
+            &format!("rates.json={}", digest("[]")),
+            "--regression-against",
+            &base,
+            "--regression-snapshot-id",
+            &id,
+        ],
+        2,
+    );
+    assert_eq!(report["status"], "unverified");
+    let out = tempfile::tempdir().unwrap();
+    let path = out.path().join("report.json");
+    fs::write(p.join("price.py"), "raise Exception('PRIVATE_dirty')").unwrap();
+    let review = |data: &Value, code| {
+        let text = format!("{data}\n");
+        fs::write(&path, &text).unwrap();
+        invoke(
+            p,
+            "test-input-review",
+            &[
+                "--head",
+                &head,
+                "--regression",
+                "--report",
+                path.to_str().unwrap(),
+                "--report-sha256",
+                &digest(&text),
+            ],
+            code,
+        )
+    };
+    let result = review(&report, 0);
+    assert_eq!(result["inputsMatch"], true);
+    assert_eq!(result["comparisonId"], report["comparisonId"]);
+    assert_eq!(result["behavior"], "unverified");
+    assert_eq!(result["verifiedPatch"], false);
+    assert!(result.get("files").is_none());
+    for key in [
+        "baselineWithTestsId",
+        "baseSnapshotId",
+        "snapshotId",
+        "comparisonId",
+        "baselineSelectionId",
+        "candidateSelectionId",
+    ] {
+        let mut bad = report.clone();
+        bad[key] = Value::from(digest("changed"));
+        assert!(review(&bad, 2).is_null());
+    }
+    for (field, value) in [
+        ("framework", Value::from("pytest")),
+        ("image", Value::from(format!("sha256:{}", "b".repeat(64)))),
+        ("minTests", Value::from(2)),
+        ("fixtures", serde_json::json!({})),
+        ("baseCommit", Value::from(head.as_str())),
+        ("packageFiles", serde_json::json!({})),
+    ] {
+        let mut bad = report.clone();
+        bad[field] = value;
+        assert!(review(&bad, 2).is_null());
+    }
+    let mut bad = report.clone();
+    bad["files"][0]["baseline"]["diagnostics"]["lines"] = serde_json::json!([{"line":500}]);
+    assert!(review(&bad, 2).is_null());
+}

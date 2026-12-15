@@ -61,7 +61,7 @@ const shellSource=(p:string)=>p.endsWith(".sh") || hook(p);
 const versionFile=(p:string)=>/(?:^|\/)(?:VERSION|versions\.env)$/.test(p);
 const dataFile=(p:string)=>/\.(txt|json|csv|order|svg|yaml|yml|md|toml|conf)$/.test(p) || versionFile(p);
 const probePins=z.record(visiblePath.refine(p=>Buffer.byteLength(p)<=512 && dataFile(p)),hash);
-const transition=z.strictObject({nowPassing:count,nowFailing:count,stillFailing:count}).nullable();
+export const transition=z.strictObject({nowPassing:count,nowFailing:count,stillFailing:count}).nullable();
 const imageTools=z.record(visiblePath.refine(p=>Buffer.byteLength(p)<=512 &&
   /(?:^|\/)(?:bin\/[A-Za-z0-9_-]+|[A-Za-z0-9_-]+\.sh)$/.test(p)),hash).optional();
 const descriptors=[".claude-plugin/plugin.json",".claude-plugin/marketplace.json",
@@ -162,12 +162,12 @@ function consistentInputs(r:Selected) {
   });
 }
 
-function aggregate(files:File[]) {
+export function aggregate(files:File[]) {
   return files.some(f=>f.status==="unverified") ? "unverified" :
     files.some(f=>f.status==="failed") ? "failed" : "passed";
 }
 
-function checkTransition(base:File,file:File,delta:NonNullable<z.infer<typeof transition>>,min:number) {
+export function checkTransition(base:File,file:File,delta:NonNullable<z.infer<typeof transition>>,min:number) {
   const a=base.first, b=file.first;
   if (!a || !b || base.diagnostics.state!=="repeated" || file.diagnostics.state!=="repeated" ||
       a.suiteId!==b.suiteId || a.collected!==b.collected || a.collected<min ||

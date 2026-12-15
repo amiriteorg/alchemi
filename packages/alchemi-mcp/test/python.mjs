@@ -1,3 +1,4 @@
+import {addedTest} from "./regression-fixture.mjs";
 import {schedule} from "./scheduled-fixture.mjs";
 import {inspect,run} from "../../../crates/alchemi-cli/github-snapshot.mjs";
 import { setup, file, binary, sha } from "./selected-fixture.mjs";
@@ -300,4 +301,26 @@ def test_PRIVATE_second(): assert twice(2)==6
   assert.equal(result.structuredContent.status,"failed");
   assert.deepEqual(result.structuredContent.files[0].caseChange,{nowPassing:1,nowFailing:1,stillFailing:0});
   assert.equal(result.structuredContent.verifiedPatch,false);
+});
+
+test("agent setup delivers a real pinned regression comparison without runtime access",async t=>{
+  const f=setup(t),r=addedTest(f,true),text=JSON.stringify(r)+"\n";
+  writeFileSync(f.path,text);
+  const tool=fileURLToPath(new URL("../../../tools/alchemi-agent",import.meta.url));
+  const config=JSON.parse(execFileSync(tool,["--root",f.root,"--python-comparison",sha(text)+"="+f.path],
+    {env:{PATH:process.env.PATH},stdio:["ignore","pipe","pipe"]}));
+  const client=new Client({name:"regression",version:"1"});
+  t.after(()=>client.close());
+  await client.connect(new StdioClientTransport({...config.mcpServers.alchemi,stderr:"pipe"}));
+  assert(!(await client.listTools()).tools.some(t=>t.name==="alchemi_recheck_tests"));
+  const result=await client.callTool({name:"alchemi_python_comparisons",arguments:{}});
+  assert(!result.isError);
+  assert(!JSON.stringify(result).includes("PRIVATE_"));
+  const report=result.structuredContent.reports[0];
+  assert.equal(report.inputsMatch,true);
+  assert.equal(report.behavior,"unverified");
+  assert.equal(report.files[0].changes.nowPassing,1);
+  assert.equal(report.files[0].advice.reason,"regression-detected");
+  assert.equal(report.files[0].advice.line,5);
+  assert.equal(report.files[0].outcome,"distinguished");
 });

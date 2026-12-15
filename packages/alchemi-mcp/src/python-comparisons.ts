@@ -4,7 +4,8 @@ import {commitId} from "./bisect.js";
 import type {evidencePins} from "./evidence.js";
 import {fingerprint} from "./fingerprint.js";
 import {readExternal} from "./inbox.js";
-import {checkComparisonGroup,selectedFile,testImage} from "./selected.js";
+import {inputResult,outcome,regressionAdvice,regressionReceipt,validateRegression} from "./python-regression.js";
+import {checkComparisonGroup,selectedFile,testImage,transition} from "./selected.js";
 import {path,planInput} from "./trace.js";
 
 const digest=z.string().regex(/^[0-9a-f]{64}$/);
@@ -107,7 +108,8 @@ function observe(f:File["before"]) {
 }
 const advice=z.strictObject({
   reason:z.enum(["memory-recovery","memory-pressure","incomparable","new-failures","persistent-failures",
-    "changed-outcome","lost-coverage","skipped","new-coverage"]),
+    "changed-outcome","lost-coverage","skipped","new-coverage","candidate-failed","missed-regression","regression-detected","unconfirmed-failure"]),
+  line:count.positive().optional(),lineCases:count.positive().optional(),side:z.literal("head").optional(),
   suggestion:z.string(),verify:z.string(),cases:count.positive().optional(),
 }).optional();
 
@@ -148,27 +150,50 @@ const summary=z.strictObject({
   memory:memory.optional(),extendedImageCheck:z.boolean().optional(),
   files:z.array(z.strictObject({test:path,before:observation,after:observation,transitions,advice})).min(1).max(64),
 });
+const regressionSummary=summary.omit({memory:true,extendedImageCheck:true}).extend({
+  kind:z.literal("pythonRegression"),baseCommit:commitId,baseSnapshotId:digest,baselineWithTestsId:digest,
+  behavior:z.literal("unverified"),inputsMatch:z.literal(true),
+  files:z.array(z.strictObject({test:path,before:observation,after:observation,outcome,changes:transition,advice})).min(1).max(64),
+});
 export const pythonComparisons=z.strictObject({
   headCommit:commitId,snapshotId:digest,verifiedPatch:z.literal(false),
-  reports:z.array(summary).min(1).max(16),
+  reports:z.array(z.discriminatedUnion("kind",[summary,regressionSummary])).min(1).max(16),
 });
 export type PythonComparisons=z.infer<typeof pythonComparisons>;
 
 export async function readPythonComparisons(root:string,entries:ReturnType<typeof evidencePins>,
-  plan:(paths:string[],head:string)=>Promise<string>,expectedHead?:string):Promise<PythonComparisons> {
+  plan:(paths:string[],head:string)=>Promise<string>,expectedHead?:string,
+  review?:(file:string,pin:string,head:string)=>Promise<unknown>):Promise<PythonComparisons> {
+  const checks:(()=>Promise<void>)[]=[];
   const paths=new Set<string>(), ids=new Set<string>();
   let head=expectedHead,snapshot:string|undefined,total=0;
   const reports=entries.map(({file,digest})=>{
-    const r=receipt.parse(readExternal(root,file,digest,1024*1024,true));
+    const data=readExternal(root,file,digest,1024*1024,true);
+    const r=z.union([receipt,regressionReceipt]).parse(data);
     head??=r.headCommit;
     snapshot??=r.snapshotId;
     total+=r.files.length;
     if (r.headCommit!==head || r.snapshotId!==snapshot || ids.has(r.comparisonId) || total>64)
       throw Error("Incompatible comparisons");
-    validate(r);
     ids.add(r.comparisonId);
     for (const f of r.files) paths.add(f.test);
-    const {comparisonId,kind,before,after,framework,minTests,status}=r;
+    const {comparisonId,kind,framework,minTests,status}=r;
+    if (kind==="pythonRegression") {
+      if (!review) throw Error("Missing regression input check");
+      const {before,after}=validateRegression(r);
+      const {baseCommit,baseSnapshotId,baselineWithTestsId,behavior}=r;
+      checks.push(async()=>{
+        const result=inputResult.parse(await review(file,digest,r.headCommit));
+        if (result.headCommit!==r.headCommit || result.baseCommit!==baseCommit ||
+            result.reportSha256!==digest || result.comparisonId!==comparisonId) throw Error("Regression inputs changed");
+      });
+      return {reportSha256:digest,comparisonId,kind,before,after,framework,minTests,status,behavior,
+        baseCommit,baseSnapshotId,baselineWithTestsId,inputsMatch:true,
+        files:r.files.map(f=>({test:f.test,before:observe(f.baseline),after:observe(f.candidate),
+          outcome:f.outcome,changes:f.changes,advice:regressionAdvice(f)}))};
+    }
+    validate(r);
+    const {before,after}=r;
     return {reportSha256:digest,comparisonId,kind,before,after,framework,minTests,status,
       ...(r.kind==="pythonMemoryComparison"?{memory:r.memory}:{extendedImageCheck:r.extendedImageCheck}),
       files:r.files.map(f=>({test:f.test,before:observe(f.before),after:observe(f.after),transitions:f.transitions,advice:guidance(r,f)}))};
@@ -176,5 +201,6 @@ export async function readPythonComparisons(root:string,entries:ReturnType<typeo
   // The same file can appear at several limits. Replan it once and never sum cases across controls.
   const tests=planInput.parse({paths:[...paths]}).paths;
   if (!head || await plan(tests,head)!==snapshot) throw Error("Snapshot mismatch");
+  for (const check of checks) await check();
   return pythonComparisons.parse({headCommit:head,snapshotId:snapshot,verifiedPatch:false,reports});
 }
