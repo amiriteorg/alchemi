@@ -933,9 +933,13 @@ def challenge_trial(t, cases):
     return {**t, "suggestion": CHALLENGE_GUIDANCE[t["kind"]]} if status == "gap" else t
 
 
-def regression_result(directory, name, pin, report, trials, tests):
+def regression_result(directory, name, pin, report, trials, run):
     gap = next((t for t in trials if t["status"] == "gap"), None)
-    if not gap or set(pin) != {"status", "receiptSha256", "diffId"} or pin["status"] != "proven":
+    discovery = pin.get("pytestDiscovery") is True
+    keys = {"status", "receiptSha256", "diffId"}
+    if discovery:
+        keys.add("pytestDiscovery")
+    if not gap or set(pin) != keys or pin["status"] != "proven":
         raise ValueError("Invalid regression scope")
     raw = read_export(directory / "regressions" / (name + ".json"), 8192)
     if sha256(raw).hexdigest() != pin["receiptSha256"]:
@@ -948,6 +952,20 @@ def regression_result(directory, name, pin, report, trials, tests):
     controls = {"original": "passed", "mutant": "failed", "invertedOriginal": "failed", "invertedMutant": "passed"}
     counts = {"version": 1, "attemptsPerControl": 2, "originalFiles": report["baseline"]["testFiles"],
               "contractMismatches": len(gap["witnesses"])}
+    if discovery:
+        other.add("pytestDiscovery")
+        d = proof["pytestDiscovery"]
+        if (run["framework"] != "pytest"
+                or set(d) != {"beforeCollected", "afterCollected", "beforeSuiteId", "afterSuiteId",
+                              "originalCollectionPreserved", "attemptsPerSnapshot", "original", "mutation", "otherTestsExecuted"}
+                or not positive(d["beforeCollected"]) or d["beforeCollected"] > 1_000_000
+                or not positive(d["afterCollected"]) or d["afterCollected"] != d["beforeCollected"] + 1
+                or not positive(d["attemptsPerSnapshot"]) or d["attemptsPerSnapshot"] != 2
+                or not all(re.fullmatch(r"[a-f0-9]{64}", d[k]) for k in ("beforeSuiteId", "afterSuiteId"))
+                or d["beforeSuiteId"] == d["afterSuiteId"] or d["originalCollectionPreserved"] is not True
+                or d["original"] != "passed" or d["mutation"] != "detected" or d["otherTestsExecuted"] is not False):
+            raise ValueError("Invalid proposal discovery")
+    tests = run["tests"]
     if (set(proof) != bindings | summary | other or any(proof[k] != report[k] for k in bindings)
             or any(not positive(proof[k]) or proof[k] != v for k, v in counts.items())
             or proof["originalCollectionPreserved"] is not True or proof["verifiedPatch"] is not True
@@ -960,7 +978,10 @@ def regression_result(directory, name, pin, report, trials, tests):
             or proof["diffId"] != pin["diffId"] or not all(re.fullmatch(r"[a-f0-9]{64}", proof[k])
                                                          for k in ("diffId", "suiteId"))):
         raise ValueError("Invalid regression proof")
-    return {k: proof[k] for k in sorted(summary)}
+    result = {k: proof[k] for k in sorted(summary)}
+    if discovery:
+        result["pytestDiscovery"] = {k: v for k, v in d.items() if k not in ("beforeSuiteId", "afterSuiteId")}
+    return result
 
 
 def challenge_result(options, entry, row, contract, run, selected):
@@ -1010,16 +1031,25 @@ def challenge_result(options, entry, row, contract, run, selected):
             row["warnings"].append("regression-unverified")
         else:
             try:
-                result["regression"] = regression_result(options.directory, name, pin["regression"], report, trials, run["tests"])
+                result["regression"] = regression_result(options.directory, name, pin["regression"], report, trials, run)
             except READ_ERRORS:
                 row["warnings"].append("regression-unavailable")
     return result
+
+
+def discovery_advice(proof):
+    if d := proof.get("pytestDiscovery"):
+        return (f"Default pytest discovery retained {d['beforeCollected']} cases and found the new one. "
+                "Only the new case ran. ")
+    return ""
 
 
 def print_challenge(challenge):
     print(f"  Test challenge · {challenge['sampled']} of {challenge['available']} sampled · "
           f"{challenge['gaps']} missed · {challenge['detected']} detected · {challenge['unverified']} unverified")
     if proof := challenge.get("regression"):
+        if advice := discovery_advice(proof):
+            print("  " + advice.rstrip())
         print(f"  Private regression test · {proof['testFile']}:{proof['assertionLine']} · diff {proof['diffId']}")
     for trial in challenge["trials"]:
         if trial["status"] == "gap":
@@ -1544,7 +1574,7 @@ def queue_action(row):
     if proposal := row.get("challenge", {}).get("regression"):
         directory = proposal["testFile"].rpartition("/")[0]
         flag = " --test-directory " + directory if directory else ""
-        return 2, "test-gap", (
+        return 2, "test-gap", discovery_advice(proposal) + (
             "Review the private regression test with the operator. For a commit adding only this test, ask the operator to "
             f"rerun test-strengthen --adopted-head COMMIT --diff-id ID{flag} with the original pins and mutation. Check CI discovery separately. "
             "For pytest, the operator can add --verify-pytest-discovery after reviewing the full tracked tree.")

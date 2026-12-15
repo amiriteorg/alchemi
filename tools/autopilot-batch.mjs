@@ -34,7 +34,8 @@ export function configuration(args) {
     "docker-socket":s,"agent-directory":s,"file-review":{type:"boolean"},"embedded-python":{type:"boolean"},
     handoffs:{type:"boolean"},"recheck-moved":{type:"boolean"},"py-suites":{type:"boolean"},"compare-cases":{type:"boolean"},
     "py-integrations":{type:"boolean"},"py-isolation":{type:"boolean"},"py-prior-input":{type:"boolean"},"generated-helpers":{type:"boolean"},
-    "rust-suites":{type:"boolean"},"rust-comparisons":{type:"boolean"},"rust-follow-inputs":{type:"boolean"},"package-files":{type:"boolean"},"py-challenges":{type:"boolean"},"py-regressions":{type:"boolean"}}});
+    "rust-suites":{type:"boolean"},"rust-comparisons":{type:"boolean"},"rust-follow-inputs":{type:"boolean"},"package-files":{type:"boolean"},"py-challenges":{type:"boolean"},"py-regressions":{type:"boolean"},
+    "py-proposal-discovery":{type:"boolean"}}});
   const agentDirectory=v["agent-directory"];
   requirePlan(agentDirectory===undefined || v.handoffs && isAbsolute(agentDirectory) &&
     resolve(agentDirectory)===agentDirectory && agentDirectory!=="/");
@@ -45,11 +46,12 @@ export function configuration(args) {
   const rust=!!v["rust-suites"],comparisons=!!v["rust-comparisons"],follow=!!v["rust-follow-inputs"];
   const compareCases=!!v["compare-cases"];
   const challenges=!!v["py-challenges"],regressions=!!v["py-regressions"];
+  const discovery=!!v["py-proposal-discovery"];
   requirePlan(suites || !(compareCases || challenges));
   const isolation=!!v["py-isolation"];
   const integrations=!!v["py-integrations"],helpers=!!v["generated-helpers"],packages=!!v["package-files"];
   const recheck=!!v["recheck-moved"];
-  const count=4+[recheck,agentDirectory,embedded,v["file-review"],v.handoffs,suites,compareCases,challenges,regressions,
+  const count=4+[recheck,agentDirectory,embedded,v["file-review"],v.handoffs,suites,compareCases,challenges,regressions,discovery,
     isolation,v["py-prior-input"],integrations,helpers,packages,rust,comparisons,follow].filter(Boolean).length;
   requirePlan(tokens.length===count && Object.keys(v).length===count && isAbsolute(v.plan) &&
     isAbsolute(v.directory) && isAbsolute(v["docker-socket"]) && digest(v.sha256));
@@ -108,9 +110,13 @@ export function configuration(args) {
     }
     if (p?.regression!==undefined) {
       const dest=p.regression;
+      const discover=dest?.pytestDiscovery===true;
+      const nested=dest?.directory!==undefined;
+      const options=[...(nested?["directory"]:[]),...(discover?["pytestDiscovery"]:[])];
       requirePlan(regressions && p.challenge && (dest===true ||
-        fields(dest,["directory"]) && typeof dest.directory==="string" &&
-        /^[A-Za-z0-9_][A-Za-z0-9_-]{0,31}(?:\/[A-Za-z0-9_][A-Za-z0-9_-]{0,31}){0,7}$/.test(dest.directory)));
+        options.length>0 && fields(dest,options) && (!discover || discovery) &&
+        (!nested || typeof dest.directory==="string" &&
+        /^[A-Za-z0-9_][A-Za-z0-9_-]{0,31}(?:\/[A-Za-z0-9_][A-Za-z0-9_-]{0,31}){0,7}$/.test(dest.directory))));
       keys.push("regression");
     }
     if (p?.challenge!==undefined) {
@@ -145,6 +151,7 @@ export function configuration(args) {
   requirePlan(follow===plan.projects.some(p=>p.rust?.followInputs));
   requirePlan(comparisons===plan.projects.some(p=>p.rust?.compareImage));
   requirePlan(regressions===plan.projects.some(p=>p.regression));
+  requirePlan(discovery===plan.projects.some(p=>p.regression?.pytestDiscovery===true));
   requirePlan(challenges===plan.projects.some(p=>p.challenge));
   const scope=settings([...ownerArgs,...plan.projects.flatMap(p=>["--repo",p.name])]);
   return {owner,ownerArgs,scope,ids,recheck,agentDirectory,embedded,suites,rust,compareCases,challenges,regressions,integrations,isolation,projects:plan.projects,dir:v.directory,socket:v["docker-socket"],planSha256:v.sha256,files,handoffs:v.handoffs};
@@ -373,9 +380,10 @@ async function challengeSuite(p,config,analyze,{brief,tests,selected}) {
     if (p.regression && gap) {
       result.pin.regression={status:"unverified"};
       try {
-        result.regression=await generateRegression({binary,cwd,env},args,result.receipt.report,gap.id,approved.tests,p.regression.directory);
+        result.regression=await generateRegression({binary,cwd,env},args,result.receipt.report,gap.id,approved,p.regression);
         const {proof}=result.regression;
-        result.pin.regression={status:"proven",diffId:proof.diffId,receiptSha256:hash(JSON.stringify(proof)+"\n")};
+        result.pin.regression={status:"proven",diffId:proof.diffId,
+          ...(proof.pytestDiscovery && {pytestDiscovery:true}),receiptSha256:hash(JSON.stringify(proof)+"\n")};
       } catch { /* A missing proposal must not erase the observed gap. */ }
     }
     return result;
@@ -384,9 +392,13 @@ async function challengeSuite(p,config,analyze,{brief,tests,selected}) {
 
 // Only this process receives the private examples embedded in the patch.
 // Check the Rust fingerprint and the entire add-only envelope before saving.
-async function generateRegression({binary,cwd,env},args,challenge,id,tests,directory) {
+async function generateRegression({binary,cwd,env},args,challenge,id,approved,{directory,pytestDiscovery=false}) {
   const {checkRegression}=await import("../packages/alchemi-mcp/dist/regression.js");
   const destination=directory?["--test-directory",directory]:[];
+  if (pytestDiscovery) {
+    requirePlan(approved.framework==="pytest");
+    destination.push("--check-proposal-discovery");
+  }
   const child=spawnSync(binary,["test-strengthen",...args,...destination,"--mutation-id",id,"--format","bundle"],
     {cwd,env,timeout:900000,killSignal:"SIGKILL",maxBuffer:524288,stdio:["ignore","pipe","ignore"]});
   requirePlan(!child.error && child.status===0);
@@ -396,7 +408,7 @@ async function generateRegression({binary,cwd,env},args,challenge,id,tests,direc
   const size=Buffer.alloc(8);
   size.writeBigUInt64BE(BigInt(Buffer.byteLength(patch)));
   const diffId=createHash("sha256").update(size).update(patch).digest("hex");
-  const {proof}=checkRegression(bundle.proof,challenge,diffId,tests);
+  const {proof}=checkRegression(bundle.proof,challenge,diffId,approved.tests,pytestDiscovery);
   const file=proof.testFile,lines=patch.split("\n");
   requirePlan(file.slice(0,file.lastIndexOf("/")+1)===(directory?directory+"/":"") &&
     lines.pop()==="" && lines.length===5+proof.assertionLine &&

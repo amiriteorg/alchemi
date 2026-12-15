@@ -328,11 +328,14 @@ export function prioritize(r:Inbox, selection:Selection|undefined, focus:z.infer
     for (const t of challenge?.trials??[]) {
       if (t.status!=="gap" || !t.suggestion || !t.witnesses?.length) continue;
       const regression=challenge?.regression?.mutationId===t.id?challenge.regression:undefined;
+      const discovered=regression?.pytestDiscovery;
       const directory=regression?.testFile.split("/").slice(0,-1).join("/");
       add(Rank.Coverage,{source:"challenge",priority:"investigate",reason:"test-gap",side:"head",
         file:t.file,line:t.line,column:t.column,mutationId:t.id,witnesses:t.witnesses,cases:t.witnesses.length,
         ...(regression && {regression}),
-        suggestion:t.suggestion+(regression
+        suggestion:t.suggestion+(discovered
+          ? ` Default pytest discovery retained ${discovered.beforeCollected} cases and found the new one. Only the new case ran. Review the private regression test with the operator.`
+          : regression
           ? " Review the private regression test with the operator. Match the diff ID and confirm test discovery before adoption."
           : " Ask the operator to run test-strengthen --mutation-id with this ID and review the private regression test."),
         verify:regression

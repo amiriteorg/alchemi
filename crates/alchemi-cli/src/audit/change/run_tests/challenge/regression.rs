@@ -39,6 +39,9 @@ pub(super) struct Request {
     /// Also collect all tracked files with pytest in Docker and replay the new case.
     #[arg(long, requires = "adopted_head")]
     pub(super) verify_pytest_discovery: bool,
+    /// Require default pytest discovery before emitting a proposed test (JSON or bundle).
+    #[arg(long, conflicts_with_all = ["adopted_head", "verify_pytest_discovery"])]
+    pub(super) check_proposal_discovery: bool,
     /// Exact diffId of the privately reviewed test proposal.
     #[arg(long, requires = "adopted_head")]
     diff_id: Option<String>,
@@ -72,6 +75,10 @@ enum Format {
 }
 
 pub fn run(args: StrengthenArgs) -> Result<ExitCode> {
+    ensure!(
+        !args.request.check_proposal_discovery || !matches!(args.request.format, Format::Patch),
+        "proposal discovery requires JSON or bundle evidence"
+    );
     if args.request.adopted_head.is_some() {
         ensure!(
             matches!(args.request.format, Format::Json),
@@ -281,10 +288,16 @@ impl Proof<'_> {
             );
             controls.insert(name.to_string(), json!(observed.status));
         }
-        if request.verify_pytest_discovery {
-            let receipt = adoption.as_mut().context("missing adoption proof")?;
-            receipt["pytestDiscovery"] = self.discover(clean, mutant, file, &candidate.source)?;
-        }
+        let proposal_discovery = if request.check_proposal_discovery {
+            Some(self.discover(clean, mutant, file, &candidate.source)?)
+        } else {
+            if request.verify_pytest_discovery {
+                let receipt = adoption.as_mut().context("missing adoption proof")?;
+                receipt["pytestDiscovery"] =
+                    self.discover(clean, mutant, file, &candidate.source)?;
+            }
+            None
+        };
         self.args.check(self.root)?;
         if adopted.is_some() {
             request.check_adoption(self.root, &self.args.head)?;
@@ -305,6 +318,9 @@ impl Proof<'_> {
                     "suiteId":suite,"attemptsPerControl":2,"controls":controls,
                     "diffId":diff_id,"verifiedPatch":adopted.is_none(),"behavior":"unverified"
                 });
+                if let Some(discovery) = proposal_discovery {
+                    report["pytestDiscovery"] = discovery;
+                }
                 if let Some(evidence) = adoption {
                     report["adoption"] = evidence;
                 }

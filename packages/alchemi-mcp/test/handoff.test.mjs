@@ -19,11 +19,12 @@ test("handoff mode requires an absolute external project directory and an explic
   }
 });
 
-async function project(t) {
+async function project(t,framework="unittest") {
   const fixture=setup(t),{report,headCommit:head}=fixture;
   const first={suiteId:"1".repeat(64),collected:1,failed:0,skipped:0};
   Object.assign(report.tests[0],{status:"passed",first,second:first,diagnostics:{state:"repeated",failures:{},next:["PRIVATE_"]}});
   report.status="passed";
+  report.framework=framework;
   const f=schedule(fixture);
   const base={baseCommit:head,baseSnapshotId:report.snapshotId,files:[]};
   const replay={...report,testReplay:base,selectionId:"e".repeat(64)};
@@ -288,7 +289,7 @@ test("integration handoff rechecks both trials, local snapshot and digest withou
 });
 
 test("only a bound regression proof guides the agent and a missing proof retains the gap",async t=>{
-  const f=await project(t);
+  const f=await project(t,"pytest");
   const c=f.challenge.report;
   mkdirSync(join(f.dir,"regressions"));
   const proof={version:1,headCommit:c.headCommit,selectionId:c.selectionId,snapshotId:c.snapshotId,
@@ -331,6 +332,32 @@ test("only a bound regression proof guides the agent and a missing proof retains
     assert(!r.challenge.regression);
     assert(r.warnings.includes("regression-unavailable"));
     assert.doesNotMatch(JSON.stringify(r),/PRIVATE_/);
+  }
+  const pytestDiscovery={attemptsPerSnapshot:2,beforeCollected:10,afterCollected:11,
+    beforeSuiteId:sha("before"),afterSuiteId:sha("after"),originalCollectionPreserved:true,
+    original:"passed",mutation:"detected",otherTestsExecuted:false};
+  const proposed={...proof,pytestDiscovery};
+  save(proposed);
+  assert((await read()).warnings.includes("regression-unavailable"));
+  const pin=data=>{
+    save(data);
+    f.entry.challenge.regression.pytestDiscovery=true;
+    f.publish();
+  };
+  pin(proposed);
+  const discovered=(await next()).actions[0];
+  assert.equal(discovered.regression.pytestDiscovery.afterCollected,11);
+  assert.match(discovered.suggestion,/retained 10 cases/);
+  assert.doesNotMatch(JSON.stringify(discovered),/beforeSuiteId|afterSuiteId/);
+  for (const edit of [r=>delete r.pytestDiscovery,r=>r.pytestDiscovery.afterCollected++,
+    r=>r.pytestDiscovery.beforeSuiteId=r.pytestDiscovery.afterSuiteId,r=>r.pytestDiscovery.otherTestsExecuted=true,
+    r=>r.pytestDiscovery.mutation="unknown",r=>r.pytestDiscovery.attemptsPerSnapshot=1]) {
+    const bad=structuredClone(proposed);
+    edit(bad);
+    pin(bad);
+    const retained=await read();
+    assert.equal(retained.challenge.gaps,1);
+    assert(!retained.challenge.regression && retained.warnings.includes("regression-unavailable"));
   }
   f.entry.challenge.regression={status:"unverified"};
   f.metadata.exitCode=2;

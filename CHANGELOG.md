@@ -2,6 +2,10 @@
 
 ## 0.1.0 (unreleased)
 
+- Require pytest to find a generated regression before Alchemi offers
+  the test. Use `test-strengthen --check-proposal-discovery` or opt in
+  through the private worker plan and `--py-proposal-discovery`.
+
 - Inspect skipped Rust tests with a separately approved `--check-ignored`
   replay. Agents see the expanded outcome alongside the default result.
   Use `--release-build` for Cargo tests that require the release profile.
