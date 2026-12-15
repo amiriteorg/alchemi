@@ -3432,3 +3432,236 @@ test("recheck moved heads delivers only the corrected contract to the queue and 
     assert(!existsSync(join(current,"metadata/rechecks.json")));
     assert(!JSON.stringify(row).includes(old));
   });
+
+// Watch keeps only scheduling metadata. Every published receipt comes from a new batch.
+function watchFixture(t,names) {
+  const f=batchFixture(t,names),agents=join(f.parent,"agents");
+  const args=()=>["--",...f.flags(),"--handoffs","--agent-directory",agents];
+  const head=repo=>f.commits.get(f.projects.find(p=>repo.endsWith("/"+p.name)).id);
+  const review=id=>join(agents,String(id),"current");
+  const events=[];
+  const run=async(cycles,options={},argv=args())=>{
+    const {watch}=await import("./autopilot-watch.mjs");
+    return watch(["--cycles",String(cycles),...argv],{request:f.request,analyze:f.analyze,head,
+      sleep:async()=>{},emit:event=>events.push(event),...options});
+  };
+  return {...f,agents,args,head,review,events,watch:run};
+}
+
+test("watch validates scope and cadence before discovery and drains on shutdown",async t=>{
+  const f=watchFixture(t);
+  const flags=f.args();
+  const fail=()=>assert.fail("unexpected discovery");
+  for (const extra of [["--interval-minutes","0"],["--interval-minutes","2"],["--interval-minutes","61"],
+    ["--cycles","1"],["--token","secret"],["--interval-minutes","05"]])
+    await assert.rejects(f.watch(1,{request:fail},[...extra,...flags]));
+  await assert.rejects(f.watch(1,{request:fail},flags.slice(1)));
+  await assert.rejects(f.watch(1,{request:fail},["--",...f.flags()]));
+  assert(!existsSync(f.dir));
+  const stop=new AbortController();
+  const finished=await f.watch(3,{signal:stop.signal,request:async()=>{stop.abort();throw Error("offline");}});
+  assert.equal(finished.exitCode,2);
+  assert.equal(f.events.length,1);
+  assert.equal(f.events[0].projects[0].reason,"head-unavailable");
+  assert(!existsSync(join(f.dir,".batch-lock")));
+  assert(!existsSync(join(f.agents,".delivery-lock")));
+});
+
+test("watch retries discovery, refuses swapped IDs and never reuses prior state after restart",async t=>{
+  const f=watchFixture(t),[p]=f.projects;
+  p.id=77;
+  let requests=0;
+  const result=await f.watch(2,{request:(...args)=>{requests++;return f.request(...args);},
+    head:assert.fail,analyze:assert.fail,sleep:async ms=>{
+      assert.equal(ms,600000);
+      await assert.rejects(f.watch(1,{request:assert.fail}),/EEXIST/);
+    }});
+  assert.equal(requests,2);
+  assert.equal(result.exitCode,2);
+  assert.equal(result.projects[0].reason,"identity");
+  assert.equal(result.refreshed,0);
+  assert.equal(f.events[0].refreshed,1);
+  const first=readlinkSync(f.review(77));
+  const restarted=await f.watch(1,{head:assert.fail,analyze:assert.fail});
+  assert.equal(restarted.refreshed,1);
+  assert.notEqual(readlinkSync(f.review(77)),first);
+  assert.deepEqual(json(join(f.dir,"status.json")),restarted);
+  assert.equal(statSync(join(f.dir,"status.json")).mode&0o777,0o600);
+  assert.doesNotMatch(JSON.stringify(restarted),/socket|contract|\/Users\/|report\.json/);
+  await assert.rejects(f.run(),/watch/i);
+});
+
+test("watch rejects a changed plan before the next request and releases both locks",async t=>{
+  const f=watchFixture(t);
+  let discovery=0;
+  await assert.rejects(f.watch(2,{request:async()=>{discovery++;throw Error("offline");},
+    sleep:async()=>writeFileSync(f.plan,"{}")}),/plan/);
+  assert.equal(discovery,1);
+  assert.equal(json(join(f.dir,"status.json")).state,"failed");
+  assert(!existsSync(join(f.dir,".batch-lock")));
+  assert(!existsSync(join(f.agents,".delivery-lock")));
+});
+
+test("watch follows one moving branch, expires unchanged reviews and invalidates lost access",
+  {skip:process.env.ALCHEMI_ORG_RUNTIME!=="1"},async t=>{
+    const f=watchFixture(t,["store","shop"]);
+    for (const i of [1,2]) f.commit(i,"audit-store");
+    let time=Date.now(),offline=false;
+    const tests=[],links=[];
+    const result=await f.watch(6,{
+      now:()=>time,request:(...args)=>offline?Promise.reject(Error("offline")):f.request(...args),
+      analyze:input=>{
+        if (input.runtime) tests.push(input.repository);
+        return f.analyze(input);
+      },
+      sleep:async()=>{
+        links.push([readlinkSync(f.review(1)),readlinkSync(f.review(2))]);
+        switch (links.length) {
+          case 1:break;
+          case 2:f.change(1,"notes.txt","new");break;
+          case 3:time+=3600001;break;
+          case 4:offline=true;break;
+          case 5:
+            for (const i of [1,2]) {
+              const dir=f.review(i);
+              assert.equal(json(join(dir,"metadata/summary.json")).exitCode,2);
+              assert(!existsSync(join(dir,"agents",i===1?"store.json":"shop.json")));
+            }
+            offline=false;
+        }
+      },
+    });
+    assert.deepEqual(f.events.map(e=>e.refreshed),[2,0,1,2,2,2]);
+    assert.deepEqual(links[0],links[1]);
+    assert.notEqual(links[2][0],links[1][0]);
+    assert.equal(links[2][1],links[1][1]);
+    assert.notEqual(links[2][1],links[3][1]);
+    assert.deepEqual(tests.map(repo=>repo.split("/")[1]),["store","shop","store","store","shop","store","shop"]);
+    assert.equal(result.exitCode,1);
+    for(const row of result.projects) {
+      assert.equal(row.head,f.commits.get(row.id));
+      assert.equal(row.exitCode,1);
+      const review=json(join(f.review(row.id),"metadata/summary.json"));
+      assert.equal(review.generatedAt,row.generatedAt);
+      assert.equal(review.repositories[0].behavior,"failed");
+      assert.deepEqual(json(join(f.dir,"updates",row.batch,"handoffs",String(row.id),"metadata/summary.json")),review);
+    }
+  });
+
+test("watch refuses unsafe roots and preserves unrelated files",async t=>{
+  const f=watchFixture(t);
+  const never={request:assert.fail,analyze:assert.fail};
+  mkdirSync(f.dir,{mode:0o700});
+  const keep=join(f.dir,"status.json");
+  writeFileSync(keep,"do not replace");
+  await assert.rejects(f.watch(1,never),/scope/);
+  assert.equal(readFileSync(keep,"utf8"),"do not replace");
+  rmSync(keep);
+  mkdirSync(join(f.dir,".git"));
+  await assert.rejects(f.watch(1,never),/scope/);
+  assert(!existsSync(join(f.dir,".batch-lock")));
+});
+
+test("watch keeps a connected agent current and withdraws a rotated contract even on an idle branch",
+  {skip:process.env.ALCHEMI_ORG_RUNTIME!=="1"},async t=>{
+    const f=watchFixture(t);
+    const checkout=join(f.parent,"1"),current=f.review(1);
+    f.commit(1,"audit-store");
+    handoffCheckout(f,1,"store");
+    const [p]=f.projects;
+    const bytes=readFileSync(p.contract);
+    p.contract=join(f.parent,"operator.json");
+    writeFileSync(p.contract,bytes,{mode:0o600});
+    const sdk=createRequire(new URL("../packages/alchemi-mcp/package.json",import.meta.url));
+    const {Client}=sdk("@modelcontextprotocol/sdk/client/index.js");
+    const {StdioClientTransport}=sdk("@modelcontextprotocol/sdk/client/stdio.js");
+    const client=new Client({name:"watch-test",version:"1"});
+    t.after(()=>client.close());
+    const next=()=>client.callTool({name:"alchemi_next",arguments:{focus:"reviewed"}});
+    let executions=0;
+    await f.watch(4,{analyze:input=>{
+      if (input.runtime) executions++;
+      return f.analyze(input);
+    },sleep:async()=>{
+      switch (f.events.length) {
+        case 1:{
+          const {mcpServers}=JSON.parse(execFileSync(resolve("tools/alchemi-agent"),["--handoff",current],{cwd:checkout}));
+          await client.connect(new StdioClientTransport({...mcpServers.alchemi,cwd:checkout,env:{PATH:process.env.PATH},stderr:"pipe"}));
+          assert((await client.listTools()).tools.every(tool=>tool.annotations.readOnlyHint));
+          assert.equal((await next()).structuredContent.contract,"failed");
+          const file="src/postage.mjs";
+          f.change(1,file,readFileSync(join(checkout,file),"utf8").replace("> 50",">= 50"));
+          break;
+        }
+        case 2:
+          assert.equal((await next()).structuredContent.contract,"passed");
+          writeFileSync(p.contract,"{}");
+          break;
+        case 3:
+          assert.equal((await next()).isError,true);
+          assert.equal(f.events.at(-1).projects[0].reason,"approval-changed");
+          writeFileSync(p.contract,bytes);
+      }
+    }});
+    assert.equal(executions,3);
+    assert.deepEqual(f.events.map(e=>e.exitCode),[1,0,2,0]);
+    const currentAction=(await next()).structuredContent;
+    assert.equal(currentAction.reviewedCommit,f.commits.get(1));
+    assert.equal(currentAction.contract,"passed");
+    assert.equal(currentAction.verifiedPatch,false);
+  });
+
+test("watch withdraws an idle project moving during a sibling's review and checks it next",
+  {skip:process.env.ALCHEMI_ORG_RUNTIME!=="1"},async t=>{
+    const f=watchFixture(t,["store","shop"]);
+    for (const i of [1,2]) f.commit(i,"audit-store");
+    const executed=[];
+    await f.watch(3,{analyze:input=>{
+      if (input.runtime) {
+        executed.push(input.repository);
+        if (f.events.length===1) f.change(2,"other.txt","second tip");
+      }
+      return f.analyze(input);
+    },sleep:async()=>{
+      if (f.events.length===1) f.change(1,"notes.txt","first tip");
+      else {
+        const idle=f.events.at(-1).projects[1];
+        assert.equal(idle.reason,"head-changed");
+        assert.equal(idle.exitCode,2);
+        assert(!existsSync(join(f.review(2),"agents/shop.json")));
+      }
+    }});
+    assert.deepEqual(executed,["sample/store","sample/shop","sample/store","sample/shop"]);
+    assert.equal(f.events.at(-1).projects[1].head,f.commits.get(2));
+    assert.equal(f.events.at(-1).projects[1].trigger,"retry");
+    assert.equal(f.events.at(-1).refreshed,1);
+  });
+
+test("watch repairs a missing current link and stops promptly during the poll delay",async t=>{
+  const f=watchFixture(t);
+  const control=new AbortController();
+  f.projects[0].id=77;
+  let first;
+  const result=await f.watch(3,{head:assert.fail,analyze:assert.fail,
+    signal:control.signal,sleep:async()=>{
+      if (f.events.length===1) {
+        first=readlinkSync(f.review(77));
+        rmSync(f.review(77));
+      } else control.abort();
+    }});
+  assert.equal(result.cycle,2);
+  assert.equal(result.refreshed,1);
+  assert.notEqual(readlinkSync(f.review(77)),first);
+  assert(!existsSync(join(f.dir,".batch-lock")));
+});
+
+test("watch rejects a plan edited during discovery before publishing any results",async t=>{
+  const f=watchFixture(t);
+  await assert.rejects(f.watch(1,{request:async(...args)=>{
+    writeFileSync(f.plan,"{}");
+    return f.request(...args);
+  },head:()=>{throw Error("unavailable");}}),/plan/);
+  assert(!existsSync(f.review(1)));
+  assert(!existsSync(join(f.dir,"updates")));
+  assert.equal(json(join(f.dir,"status.json")).state,"failed");
+});

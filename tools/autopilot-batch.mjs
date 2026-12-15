@@ -27,7 +27,7 @@ function fields(value,names) {
   return value && Object.keys(value).length===names.length && names.every(k=>Object.hasOwn(value,k));
 }
 
-function configuration(args) {
+export function configuration(args) {
   const s={type:"string"};
   const {tokens,values:v}=parseArgs({args,tokens:true,options:{plan:s,sha256:s,directory:s,
     "docker-socket":s,"agent-directory":s,"file-review":{type:"boolean"},"embedded-python":{type:"boolean"},
@@ -157,7 +157,7 @@ const save=(path,data)=>writeFileSync(path,JSON.stringify(data)+"\n",{flag:"wx",
 
 // Only allow an existing pointer created by this command. During a run (or
 // after interruption) no consumer should see the previous run as current.
-function invalidate(latest) {
+export function invalidate(latest) {
   const entry=lstatSync(latest,{throwIfNoEntry:false});
   if (!entry) return;
   if (!entry.isSymbolicLink() || !/^batch-[0-9a-f-]{36}$/.test(readlinkSync(latest))) throw Error("Unexpected output");
@@ -179,7 +179,7 @@ export function publicHead(repository,cwd,execute=execFileSync) {
   return match[1];
 }
 
-async function publicTips(config,request,head) {
+export async function publicTips(config,request,head) {
   const {owner,ownerArgs,ids}=config;
   const {text}=await organization([...ownerArgs,"--list"],{PATH:process.env.PATH},request);
   const known=new Map(JSON.parse(text).visible.map(r=>[r.name.toLowerCase(),r]));
@@ -517,7 +517,7 @@ async function scanProjects(config,home,request,analyze,head) {
   return results;
 }
 
-async function collect(config,home,request,analyze,head) {
+export async function collect(config,home,request,analyze,head) {
   const initial=await scanProjects(config,home,request,analyze,head);
   const results=initial??new Map();
   const sample=()=>publicTips(config,request,head).catch(()=>new Map());
@@ -543,7 +543,7 @@ function prepare(output,config) {
   mkdirSync(join(output,"metadata"),{mode:0o700});
 }
 
-function status(rows) {
+export function batchStatus(rows) {
   if (rows.some(r=>r.reason || r.selection?.behavior==="unverified" || r.rust?.behavior==="unverified" ||
       r.isolation?.status==="unverified" || r.integration?.behavior==="unverified" || r.challenge?.status==="unverified" ||
       r.challenge?.regression?.status==="unverified")) return 2;
@@ -551,7 +551,7 @@ function status(rows) {
     r.integration?.behavior==="failed" || r.challenge?.status==="gap" || r.verdict==="blocked")?1:0;
 }
 
-function publish(config,{results,tips,rechecks},delivery) {
+export function publish(config,{results,tips,rechecks},delivery) {
   const {owner,projects,dir,planSha256}=config;
   const name="batch-"+randomUUID(),output=join(dir,name);
   prepare(output,config);
@@ -592,7 +592,7 @@ function publish(config,{results,tips,rechecks},delivery) {
       return incomplete(tip?.reason??"head-unavailable");
     }
     heads[repository]={id:p.id,head:tip.head};
-    if (!result?.brief.head || result.brief.verdict==="incomplete") return incomplete("inventory");
+    if (!result?.brief.head || result.brief.verdict==="incomplete") return incomplete(tip.reason??"inventory");
     const {brief,tests}=result;
     if (brief.head!==tip.head) return incomplete("head-changed");
     const age=now-Date.parse(brief.generatedAt);
@@ -643,7 +643,7 @@ function publish(config,{results,tips,rechecks},delivery) {
   });
   // Pin files must represent the entire operator selection.
   save(join(metadata,"heads.json"),heads);
-  const exitCode=status(repositories);
+  const exitCode=batchStatus(repositories);
   const summary={version:1,planSha256,generatedAt:new Date(now).toISOString(),repositories,exitCode};
   save(join(metadata,"summary.json"),summary);
   if (rechecks) save(join(metadata,"rechecks.json"),{version:1,planSha256,generatedAt:summary.generatedAt,projects:rechecks});
@@ -653,10 +653,10 @@ function publish(config,{results,tips,rechecks},delivery) {
       const folder=join(copy,"metadata");
       save(join(folder,"heads.json"),{[row.repository]:heads[row.repository]});
       save(join(folder,"summary.json"),{version:1,scope:"handoff",generatedAt:summary.generatedAt,
-        embeddedPython:Boolean(config.embedded),digests:receipts,repositories:[row],exitCode:status([row])});
+        embeddedPython:Boolean(config.embedded),digests:receipts,repositories:[row],exitCode:batchStatus([row])});
     }
   }
-  delivery?.publish();
+  delivery?.publish(projects.map(p=>p.id));
   symlinkSync(name,join(dir,"latest"));
   return summary;
 }
@@ -670,6 +670,7 @@ export async function batch(args,request=fetch,analyze=inspect,head) {
   const lock=join(dir,".batch-lock");
   mkdirSync(lock,{mode:0o700});
   try {
+    if (lstatSync(join(dir,".watch"),{throwIfNoEntry:false})) throw Error("Reserved watch directory");
     const delivery=startDelivery(config);
     try {
       invalidate(join(dir,"latest"));

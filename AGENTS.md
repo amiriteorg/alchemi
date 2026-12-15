@@ -10,6 +10,10 @@ MIT OR Apache-2.0. Reviewers, work tracker, supported platform matrix and privac
 ## Repository map and invariants
 
 - `crates/alchemi-core` owns the report types, fingerprinting and configuration.
+- [ADR 0155](docs/decisions/0155-project-watch.md) covers the foreground
+  test worker. Run the 0064 and 0148 suites. Test multiple polls and
+  shutdown. Never refresh an idle receipt's timestamp or expose a sibling's
+  results. Keep Docker access off the static worker and agent.
 - [ADR 0154](docs/decisions/0154-rust-stable-inputs.md) covers following
   unchanged Rust inputs on the default branch. Run the 0153 suites and
   `cargo test --locked -p alchemi-cli --test rust_test`. Compare the full

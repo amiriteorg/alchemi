@@ -76,21 +76,27 @@ export function startDelivery(config) {
   try {
     const targets=scope(root,config,output);
     return {
+      current(id) {
+        const {folder,validate}=targets.get(id);
+        validate();
+        return pointer(folder);
+      },
       generation(id) {
         const {folder,name,validate}=targets.get(id);
         validate();
         return join(folder,name);
       },
-      publish() {
+      publish(ids) {
+        const selected=ids.map(id=>targets.get(id));
         // Check every destination before switching any. Links are relative
         // so each ID directory can be mounted under a different absolute path.
-        for (const {folder,previous,name,validate} of targets.values()) {
+        for (const {folder,previous,name,validate} of selected) {
           validate();
           check(pointer(folder)===previous);
           const info=stat(join(folder,name));
           check(owned(info) && info.isDirectory());
         }
-        for (const {folder,name} of targets.values()) {
+        for (const {folder,name} of selected) {
           const pending=join(folder,"."+name);
           symlinkSync(name,pending);
           renameSync(pending,join(folder,"current"));
