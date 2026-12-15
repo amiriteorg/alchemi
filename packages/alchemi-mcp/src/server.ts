@@ -15,7 +15,7 @@ import {readIntegrationHandoff} from "./integration-handoff.js";
 import {integrationSummary,readIntegration,type Integration} from "./integration.js";
 import {evidencePins,evidenceSummary,readEvidence,type TestEvidence} from "./evidence.js";
 import { nextInput, nextReport, prioritize } from "./next.js";
-import {checkRust,parseRustApproval,readRustComparison,rustComparisonSummary,rustInvocation,rustSummary,summarizeRust,type RustReport} from "./rust.js";
+import {checkRust,followedRustPlan,parseRustApproval,readRustComparison,rustComparisonSummary,rustInvocation,rustSummary,summarizeRust,type RustReport} from "./rust.js";
 import { checkWorkspace, workspaceReview, inboxReport, projectName, readBrief, readPageApproval, readExternal, summarize, type Brief } from "./inbox.js";
 import { consistentDependencies } from "./dependency.js";
 import { execFile } from "node:child_process";
@@ -454,7 +454,7 @@ type Request =
   | { operation: "bisect"; test: string }
   | { operation: "review" }
   | { operation: "trace"; embeddedPython?: boolean | undefined; focus: string; test?: string | undefined }
-  | { operation: "rust"; report:RustReport; run:boolean }
+  | { operation: "rust"; report:RustReport; run:boolean; followHead?:string }
   | { operation: "selectedPlan"; paths:string[]; head:string }
   | { operation: "selectedRun"; report:Selected; head:string; snapshot:string }
   | { operation: "testPlan"; paths: string[] }
@@ -473,7 +473,7 @@ function invocation(input: Request): {args:string[]; timeout:number; stdin?:stri
   switch (input.operation) {
     case "rust":
       if (input.run && (!rustSocket || input.report.image!==rustImage)) throw new ToolError("Unapproved Rust runtime.");
-      return rustInvocation(root,input.report,input.run?rustSocket:undefined);
+      return rustInvocation(root,input.report,input.run?rustSocket:undefined,input.followHead);
     case "selectedPlan":
       return {args:["test-plan",root,"--head",input.head,...input.paths.map(file=>"--focus="+file)],
         timeout:60_000, allowReport:false};
@@ -688,7 +688,28 @@ async function rustEvidence(signal:AbortSignal,brief?:Brief,runSnapshot?:string,
   if (!rustFile || !rustDigest) throw Error("Rust results disabled");
   const approval=parseRustApproval(readExternal(root,rustFile,rustDigest,2*1024*1024,"pretty"));
   const approved="original" in approval?approval.original:approval;
-  if (brief && brief.head!==approved.headCommit) throw new RustApprovalRequired();
+  if (brief && brief.head!==approved.headCommit) {
+    // Moved approvals authorize read-only reconstruction in the scheduled inbox only.
+    const file=handoff?.rust??inboxRust;
+    const pin=handoff?.entry.rust;
+    if (!file || brief.pull || approved.reason!=="notRun" || runSnapshot!==undefined ||
+        (handoff && (!pin || !("approvedHead" in pin) || pin.approvedHead!==approved.headCommit)))
+      throw new RustApprovalRequired();
+    if (!handoff) {
+      const job=readExternal(root,file,undefined,2*1024*1024,true);
+      if (z.object({stage:z.literal("approval-required"),repository:z.literal(brief.repository),
+        kind:z.literal("rust"),head:z.null(),behavior:z.literal("unverified")}).safeParse(job).success)
+        throw new RustApprovalRequired();
+    }
+    const follow=async(report:RustReport)=>{
+      const result=await request({operation:"rust",report,run:false,followHead:brief.head},signal,raw=>
+        ({content:[],structuredContent:{plan:raw}}));
+      return followedRustPlan(result.structuredContent?.plan,report,brief.head);
+    };
+    const current="original" in approval?parseRustApproval({...approval,
+      original:await follow(approved),alternative:await follow(approval.alternative)}):await follow(approved);
+    return readScheduledRust(root,file,brief,current,rustDigest,false,handoff,approved.headCommit);
+  }
   const canRun=!("original" in approval) && !!rustSocket && rustImage===approved.image;
   const run=runSnapshot!==undefined;
   if (run && (!canRun || runSnapshot!==approved.snapshotId)) throw Error("Unapproved Rust recheck");

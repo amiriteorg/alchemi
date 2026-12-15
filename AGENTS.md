@@ -10,6 +10,10 @@ MIT OR Apache-2.0. Reviewers, work tracker, supported platform matrix and privac
 ## Repository map and invariants
 
 - `crates/alchemi-core` owns the report types, fingerprinting and configuration.
+- [ADR 0154](docs/decisions/0154-rust-stable-inputs.md) covers following
+  unchanged Rust inputs on the default branch. Run the 0153 suites and
+  `cargo test --locked -p alchemi-cli --test rust_test`. Compare the full
+  staged maps before execution and bind fresh results to both commits.
 - [ADR 0153](docs/decisions/0153-scheduled-rust-comparisons.md) covers
   scheduled Rust comparisons. Run the 0151 and 0152 suites with both
   fixture images. Preserve both approvals, private suite comparisons,
@@ -20,7 +24,7 @@ MIT OR Apache-2.0. Reviewers, work tracker, supported platform matrix and privac
   private identities before comparing lines. Keep MCP reads historical.
 - [ADR 0151](docs/decisions/0151-rust-batches.md) covers Rust batch results.
   Run the 0116 and 0144 suites with `ALCHEMI_RUST_MCP=1` and the Rust image.
-  Keep the approval separate, require a matching commit and never substitute
+  Keep the approval separate, require a matching commit by default and never substitute
   approved counts for a missing scheduled receipt.
 - [ADR 0150](docs/decisions/0150-test-adoption.md) covers committed regression
   tests. Run the 0145 suites, `cargo test --locked -p alchemi-cli --test test_challenge`

@@ -3,7 +3,7 @@ import type {SelectionBinding} from "./handoff.js";
 import {isDeepStrictEqual} from "node:util";
 import {z} from "zod";
 import {checkedCommand,commandPlan,commandSummary} from "./command.js";
-import {checkRust,checkRustPair,rustObservations,rustSummary,scheduledRustPair,summarizePair,summarizeRust,type RustApproval,type RustReport} from "./rust.js";
+import {checkRust,checkRustPair,followedRustSelection,rustObservations,rustSummary,scheduledRustPair,summarizePair,summarizeRust,type RustApproval,type RustReport} from "./rust.js";
 import {commitId} from "./bisect.js";
 import {projectName,pull,readExternal,type Brief} from "./inbox.js";
 import {checkedReplay,selectedSummary,summarizeSelected,type Selected} from "./selected.js";
@@ -31,7 +31,7 @@ const receipt=scope.extend({
   replayOriginal:z.literal(true).optional(),compareCases:z.literal(true).optional(),
 });
 const commandReceipt=scope.extend({kind:z.literal("command")});
-const rustReceipt=scope.extend({kind:z.literal("rust")});
+const rustReceipt=scope.extend({kind:z.literal("rust"),approvedHead:commitId.optional()});
 export const scheduledSelection=z.strictObject({
   changedTests:changed,behavior,results:selectedSummary,
   generatedAt:z.iso.datetime(),reviewedAt:z.iso.datetime(),
@@ -109,7 +109,9 @@ function restore(approved:RustReport,observed:z.infer<typeof rustObservations>,o
 export function exportRust(raw:unknown,b:Brief,approved:RustApproval,digest:string) {
   const r=rustReceipt.parse(raw);
   checkScope(r,b,digest);
-  if (b.pull) throw Error("Unexpected Rust job");
+  const origin="original" in approved?approved.original.headCommit:approved.headCommit;
+  if (b.pull || r.approvedHead!==(origin===b.head?undefined:origin)) throw Error("Unexpected Rust job");
+  if (r.approvedHead) approved=followedRustSelection(r.report,approved,b.head);
   if ("original" in approved) {
     const pair=checkRustPair(r.report,r.code,approved);
     if (r.head!==pair.original.headCommit || r.behavior!==pair.behavior) throw Error("Unexpected comparison");
@@ -124,15 +126,17 @@ export function exportRust(raw:unknown,b:Brief,approved:RustApproval,digest:stri
 
 // The caller has already reconstructed the approved Rust plans from local Git.
 export function readScheduledRust(root:string,file:string,b:Brief,approved:RustApproval,
-  digest:string,canRun:boolean,binding?:SelectionBinding) {
+  digest:string,canRun:boolean,binding?:SelectionBinding,approvedHead?:string) {
   const pin=binding?.entry.rust;
   const sha=pin && "receiptSha256" in pin ? pin.receiptSha256 : undefined;
   if (binding && !sha) throw Error("Missing Rust pin");
   const r=rustReceipt.parse(readExternal(root,file,sha,binding?65536:2*1024*1024,true));
   checkScope(r,b,digest);
-  if (binding && (!pin || !("approvalSha256" in pin) || pin.approvalSha256!==digest || binding.entry.id!==r.id ||
+  if (r.approvedHead!==approvedHead || approvedHead===b.head) throw Error("Different Rust approval");
+  if (binding && (!pin || !("approvalSha256" in pin) || pin.approvedHead!==approvedHead ||
+      pin.approvalSha256!==digest || binding.entry.id!==r.id ||
       r.behavior!==pin.behavior || Date.parse(r.generatedAt)>binding.end)) throw Error("Rust job outside handoff");
-  const times={reviewedAt:r.reviewedAt,generatedAt:r.generatedAt};
+  const times={reviewedAt:r.reviewedAt,generatedAt:r.generatedAt,...(approvedHead && {approvedHead})};
   if ("original" in approved) {
     if (binding) {
       const o=pairObservations.parse(r.report);

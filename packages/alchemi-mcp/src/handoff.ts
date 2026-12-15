@@ -26,7 +26,7 @@ const project=z.strictObject({
   selection:selection.optional(),
   rust:z.union([
     z.strictObject({behavior:z.literal("unverified"),approvalRequired:z.literal(true).optional()}),
-    z.strictObject({behavior,approvalSha256:digest,receiptSha256:digest}),
+    z.strictObject({behavior,approvalSha256:digest,receiptSha256:digest,approvedHead:commitId.optional()}),
   ]).optional(),
   isolation:isolationPin.optional(),
   integration:z.strictObject({behavior,planSha256:digest.optional(),receiptSha256:digest.optional()}).optional(),

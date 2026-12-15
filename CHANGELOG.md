@@ -2,6 +2,10 @@
 
 ## 0.1.0 (unreleased)
 
+- Opt in to `--rust-follow-inputs` to rerun an approved Rust plan after
+  unrelated default branch changes. Alchemi compares all staged paths
+  and bytes, runs fresh tests and reports both commits to agents.
+
 - Autopilot can run a pinned Rust guard comparison with
   `--rust-comparisons`. The private queue and MCP inbox show both
   outcomes and point agents to the guards that changed.

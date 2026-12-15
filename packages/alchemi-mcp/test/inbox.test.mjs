@@ -903,6 +903,8 @@ test("scheduled Rust evidence requires a current scan and never falls back to th
     assert.equal((await check(unexpected,bad)).behavior,"unverified");
   }
   for(const extra of ["--selection","--contract","--plan"]) await assert.rejects(check(unexpected,[...args,extra,f.rustFile]));
+  assert.equal((await check(unexpected,[...args,"--rust-follow-inputs"])).stage,"approval");
+  await assert.rejects(check(unexpected,[...args,"--pr","1","--rust-follow-inputs"]));
   assert.equal((await check(async()=>({code:0,report}))).stage,"evidence");
   writeFileSync(join(f.root,"guards.rs"),"// changed");
   f.git("add","guards.rs");
@@ -1399,7 +1401,40 @@ test("scheduled Rust comparisons bind both images and rank the observed side wit
   const readPlan=(await rustCall(client)).structuredContent;
   assert.equal(readPlan.reason,"notRun");
   assert.equal(readPlan.canRecheck,false);
-  const changed=await check(async()=>{f.approve(f.plan);return {code:2,report:different};});
+  writeFileSync(join(f.root,"README.md"),"updated docs");
+  f.git("add","README.md");
+  f.git("-c","user.name=Tests","-c","user.email=test@example.invalid","-c","commit.gpgSign=false","commit","-qm","docs");
+  const head=f.git("rev-parse","HEAD");
+  f.save({...f.data,head});
+  write(join(dir,"agents/shop.json"),{...f.data,head});
+  write(join(dir,"summary.json"),{version:1,org:"sample",repositories:[{name:"shop",id:9,head,verdict:"review"}]});
+  const followPlan=JSON.parse(execFileSync(binary,["rust-test",f.root,"--head",head,"--standalone","guards.rs",
+    "--probe-returns","guards.rs","--plan","--sandbox-image",f.plan.image,"--compare-image",other]));
+  const report={...compare(true,false),original:trial(followPlan.original,true),alternative:trial(followPlan.alternative,false)};
+  const options=[...both,"--rust-follow-inputs"];
+  const publishMoved=async (patch={})=>check(async input=>{
+    assert.equal(input.head,head);
+    assert.equal(input.base,f.head);
+    return {code:2,report,followPlan,...patch};
+  },options);
+  assert.equal((await check(assert.fail)).stage,"approval-required");
+  assert((await next()).warnings.includes("rust-approval-required"));
+  for (const patch of [{followPlan:plan},{report:compare(true,false)},{followPlan:undefined},
+    {followPlan:{...followPlan,alternative:{...followPlan.alternative,image:"sha256:"+"c".repeat(64)}}}])
+    assert.equal((await publishMoved(patch)).stage,"evidence");
+  assert.equal((await publishMoved()).approvedHead,f.head);
+  const moved=(await inbox()).rust;
+  assert.equal(moved.approvedHead,f.head);
+  assert.equal(moved.original.headCommit,head);
+  assert.equal(moved.alternative.snapshotId,followPlan.alternative.snapshotId);
+  assert.equal((await next()).rustApprovedHead,f.head);
+  assert.equal((await rustCall(client)).structuredContent.headCommit,f.head);
+  const receipt=JSON.parse(readFileSync(file));
+  for (const approvedHead of [undefined,head,"f".repeat(40)]) {
+    write(file,{...receipt,approvedHead});
+    assert.equal((await inbox()).rust,undefined);
+  }
+  const changed=await check(async()=>{f.approve(f.plan);return {code:2,report,followPlan};},options);
   assert.equal(changed.stage,"evidence");
   assert((await inbox()).warnings.includes("rust-unavailable"));
 });

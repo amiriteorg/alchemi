@@ -353,6 +353,21 @@ test("replaced, missing and newly visible projects cannot silently pass",async t
   assert.equal(f.snapshots.length,4);
 });
 
+test("both disposable Git fetches leave no background maintenance racing cleanup",async()=>{
+  const head="a".repeat(40),base="b".repeat(40),fetches=[];
+  let directory;
+  const result=await inspect({repository:"sample/store",head,base,env:{PATH:process.env.PATH},
+    selected:({cwd})=>{directory=cwd;return "planned";}},async(command,args)=>{
+    assert.equal(command,"git");
+    if (args.includes("fetch")) fetches.push(args);
+    return 0;
+  });
+  assert.equal(result,"planned");
+  assert.equal(existsSync(directory),false);
+  assert.deepEqual(fetches.map(args=>args.at(-1)),[head,base]);
+  for (const args of fetches) assert(args.includes("--no-auto-maintenance"));
+});
+
 test("invalid baseline metadata fails before transport",async t=>{
   const f = setup(t);
   const path = join(f.parent,"bad.json");
@@ -2177,6 +2192,14 @@ test("Rust batch requires both opt-ins and a private pinned approval",async t=>{
     p.rust={...rust,...bad};
     await assert.rejects(f.run(never,never,flags()),/plan/i);
   }
+  const following=()=>[...flags(),"--rust-follow-inputs"];
+  for (const followInputs of [false,null,1,"true",undefined]) {
+    p.rust={...rust,followInputs};
+    await assert.rejects(f.run(never,never,following()),/plan/i);
+  }
+  p.rust={...rust,followInputs:true};
+  await assert.rejects(f.run(never,never,flags()),/plan/i);
+  await assert.rejects(f.run(never,never,[...following(),"--rust-follow-inputs"]),/plan/i);
   const comparisons=()=>[...flags(),"--rust-comparisons"];
   p.rust=rust;
   await assert.rejects(f.run(never,never,comparisons()),/plan/i);
@@ -2258,6 +2281,26 @@ test("Rust batch preserves guard evidence, failures and passing contracts withou
     assert.equal(moved.exitCode,2);
     assert(!existsSync(path));
     assert(get().warnings.includes("rust-approval-required"));
+    const follow=()=>f.run(undefined,undefined,[...f.flags(),"--rust-suites","--handoffs","--rust-follow-inputs"]);
+    const approval=json(report);
+    f.projects[0].rust.followInputs=true;
+    assert.equal((await follow()).exitCode,2);
+    assert.equal(get().rust.approvedHead,approval.headCommit);
+    assert.equal(json(path).head,f.commits.get(1));
+    assert.notEqual(json(path).report.snapshotId,approval.snapshotId);
+    assert.equal(get().rust.reason,"earlyReturnObserved");
+    const followed=setup();
+    assert.equal(followed.status,0,followed.stderr);
+    const changed=json(meta);
+    changed.repositories[0].rust.approvedHead=f.commits.get(1);
+    writeFileSync(meta,JSON.stringify(changed)+"\n");
+    assert(get().warnings.includes("rust-unavailable"));
+    f.change(1,"guard.rs","#[test] fn changed() {}");
+    assert.equal((await follow()).exitCode,2);
+    assert(!existsSync(path));
+    assert(get().warnings.includes("rust-approval-required"));
+    assert.equal(get().tests.behavior,"passed");
+    assert.deepEqual(json(report),approval);
     approve('panic!("PRIVATE_FAILURE");');
     assert.equal((await batch()).exitCode,1);
     assert.equal(get().action.reason,"rust-failure");
@@ -2328,6 +2371,22 @@ test("Rust batch binds both approved images and delivers only reproducible guard
     }
     f.change(1,"other.txt","another commit");
     await batch(input=>{assert(!input.selected);return f.analyze(input);});
+    assert(!existsSync(path));
+    assert(get().warnings.includes("rust-approval-required"));
+    pin.followInputs=true;
+    const follow=()=>f.run(undefined,undefined,[...f.flags(),"--rust-suites","--rust-comparisons","--rust-follow-inputs","--handoffs"]);
+    assert.equal((await follow()).exitCode,2);
+    const original=json(report),receipt=json(path);
+    assert.equal(receipt.approvedHead,original.original.headCommit);
+    assert.equal(receipt.head,f.commits.get(1));
+    for (const key of ["original","alternative"]) {
+      assert.notEqual(receipt.report[key].snapshotId,original[key].snapshotId);
+    }
+    assert.deepEqual(get().rust.comparison,row.rust.comparison);
+    const followed=setup();
+    assert.equal(followed.status,0,followed.stderr);
+    f.change(1,"private_guard.rs","#[test] fn changed(){if true{return;}}");
+    assert.equal((await follow()).exitCode,2);
     assert(!existsSync(path));
     assert(get().warnings.includes("rust-approval-required"));
     approve('#[test] fn private_a(){if false{return;} assert!(option_env!("ALCHEMI_FIXTURE_GUARD").is_none());}');

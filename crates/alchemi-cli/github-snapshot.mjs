@@ -49,8 +49,9 @@ export async function inspect({repository, head, base, output, runtime, render, 
       auth.GIT_CONFIG_KEY_0 = "http.https://github.com/.extraHeader";
       auth.GIT_CONFIG_VALUE_0 = "Authorization: Basic " + basic;
     }
+    // A background repack can still be writing when this disposable repository is removed.
     const fetch = id => execute("git", ["-c","http.followRedirects=false","-c","fetch.fsckObjects=true",
-      "fetch","--depth=1","--no-tags","--no-recurse-submodules","--no-write-fetch-head",
+      "fetch","--no-auto-maintenance","--depth=1","--no-tags","--no-recurse-submodules","--no-write-fetch-head",
       "https://github.com/" + repository + ".git", id], {cwd,env:auth}, 120000);
     if (await fetch(head) !== 0) return {error:"download"};
     if (selected) {

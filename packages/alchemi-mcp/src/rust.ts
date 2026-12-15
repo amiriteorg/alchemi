@@ -48,7 +48,7 @@ export const rustObservations=report.pick({snapshotId:true,minTests:true,buildPr
 export const rustSummary=z.strictObject({
   ...report.pick({headCommit:true,snapshotId:true,image:true,package:true,standalone:true,minTests:true,
     buildProfile:true,behavior:true,reason:true}).shape,
-  approvalSha256:digest,source:z.enum(["approved","recheck","scheduled"]),canRecheck:z.boolean(),
+  approvedHead:report.shape.headCommit.optional(),approvalSha256:digest,source:z.enum(["approved","recheck","scheduled"]),canRecheck:z.boolean(),
   reviewedAt:z.iso.datetime().optional(),generatedAt:z.iso.datetime().optional(),
   inputs:count,fixtures:count,observed:complete.optional(),
   probe:z.strictObject({file:path,guards:count,returnedEarly:lines}).optional(),
@@ -112,7 +112,8 @@ export function checkRust(raw:unknown,code:number,approved:RustReport,run:boolea
   return run?r:approved;
 }
 
-export function rustInvocation(root:string,r:RustReport,socket?:string) {
+export function rustInvocation(root:string,r:RustReport,socket?:string,followHead?:string) {
+  check(followHead===undefined || socket===undefined);
   const args=["rust-test",root,"--head",r.headCommit,"--sandbox-image",r.image,"--min-tests",String(r.minTests),
     "--snapshot",r.snapshotId,r.package?"--package="+r.package:"--standalone="+r.standalone];
   if (r.buildProfile) args.push("--large-build");
@@ -120,6 +121,7 @@ export function rustInvocation(root:string,r:RustReport,socket?:string) {
   for (const [file,hash] of Object.entries(r.fixtures??{})) args.push("--fixture="+file+"="+hash);
   if (socket) args.push("--docker-socket",socket);
   else args.push("--plan");
+  if (followHead!==undefined) args.push("--follow-head",followHead);
   const seconds=(r.buildProfile?240:60)*(r.returnProbe?4:2)+60;
   return {args,timeout:socket?seconds*1000:60_000,allowReport:!!socket};
 }
@@ -167,7 +169,7 @@ export const rustComparisonSummary=pair.pick({behavior:true,comparison:true,veri
 const pairPlan=pair.extend({comparison:z.strictObject({status:z.literal("notRun")}),behavior:z.literal("unverified")});
 export type RustApproval=RustReport | z.infer<typeof pairPlan>;
 export const scheduledRustPair=rustComparisonSummary.extend({
-  source:z.literal("scheduled"),reviewedAt:z.iso.datetime(),generatedAt:z.iso.datetime(),
+  approvedHead:report.shape.headCommit.optional(),source:z.literal("scheduled"),reviewedAt:z.iso.datetime(),generatedAt:z.iso.datetime(),
 });
 
 function sameSelection(a:RustReport,b:RustReport) {
@@ -185,6 +187,31 @@ export function parseRustApproval(raw:unknown):RustApproval {
   for (const r of [approved.original,approved.alternative]) check(parseRust(r).reason==="notRun");
   sameSelection(approved.original,approved.alternative);
   return approved;
+}
+
+// Git content equality is established by the CLI. Keep every other approval
+// field fixed, including both image IDs and the exact set of probe lines.
+export function followedRustPlan(raw:unknown,approved:RustApproval,target:string) {
+  const current=parseRustApproval(raw);
+  function side(before:RustReport,after:RustReport) {
+    check(before.reason==="notRun" && before.headCommit!==target && before.snapshotId!==after.snapshotId &&
+      isDeepStrictEqual({...before,headCommit:target,snapshotId:after.snapshotId},after));
+  }
+  if ("original" in current && "original" in approved) {
+    side(approved.original,current.original);
+    side(approved.alternative,current.alternative);
+  } else if (!("original" in current) && !("original" in approved)) side(approved,current);
+  else throw Error("Different Rust plan type");
+  return current;
+}
+
+// Revalidate the selection before removing private input names from a receipt.
+export function followedRustSelection(raw:unknown,approved:RustApproval,target:string) {
+  if ("original" in approved) {
+    const run=pair.parse(raw);
+    return followedRustPlan({...approved,original:plan(run.original),alternative:plan(run.alternative)},approved,target);
+  }
+  return followedRustPlan(plan(parseRust(raw)),approved,target);
 }
 
 // Only the CLI has both private harness signatures. Public counts can

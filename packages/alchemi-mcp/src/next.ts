@@ -1,3 +1,4 @@
+import {commitId} from "./bisect.js";
 import {isolationAdvice} from "./isolation.js";
 import type {Integration} from "./integration.js";
 import {evidenceTotals,type TestEvidence} from "./evidence.js";
@@ -36,7 +37,7 @@ export const nextReport=inboxReport.pick({
   snapshotId:inboxReport.shape.working.shape.snapshotId,
   changedFiles:count,reviewedFindings:count,workingFindings:count,
   commandComparison:commandComparison.pick({candidateCommit:true,outcome:true}).optional(),
-  command:status.optional(),rust:status.optional(),contract:status.optional(),render:status.optional(),selected:status.optional(),
+  command:status.optional(),rust:status.optional(),rustApprovedHead:commitId.optional(),contract:status.optional(),render:status.optional(),selected:status.optional(),
   challenge:challengeSummary.shape.status.optional(),
   operatorTests:evidenceTotals.optional(),integration:evidenceTotals.optional(),
   originalCommit:inboxReport.shape.reviewedCommit.optional(),
@@ -335,7 +336,8 @@ export function prioritize(r:Inbox, selection:Selection|undefined, focus:z.infer
     ...(!stale && integration && {integration:operatorTotals(integration)}),
     ...(!stale && operator && {operatorTests:operatorTotals(operator)}),
     ...(!stale && pair && {commandComparison:{candidateCommit:pair.candidateCommit,outcome:pair.outcome}}),
-    ...(!stale && {challenge:challenge?.status,command:r.command?.behavior,rust:r.rust?.behavior,contract:scheduled?.behavior,render:rendered?.status,selected:selection?.behavior,
+    ...(!stale && {challenge:challenge?.status,command:r.command?.behavior,rust:r.rust?.behavior,
+      ...(r.rust?.approvedHead && {rustApprovedHead:r.rust.approvedHead}),contract:scheduled?.behavior,render:rendered?.status,selected:selection?.behavior,
       originalCommit:selection?.results.testReplay?.baseCommit}),
     actions:queue.slice(0,5).map(x=>x.action),omittedActions:Math.max(0,queue.length-5),
   });
