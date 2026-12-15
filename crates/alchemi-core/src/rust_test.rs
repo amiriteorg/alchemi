@@ -15,6 +15,11 @@ pub enum Attempt {
     ExecutionUnavailable,
     #[serde(skip_deserializing)]
     RunnerUnavailable,
+    #[serde(skip_deserializing)]
+    RunnerDeadline {
+        #[serde(rename = "limitSeconds")]
+        limit_seconds: u64,
+    },
     Complete {
         harnesses: u32,
         passed: u32,
@@ -33,6 +38,9 @@ pub enum Attempt {
 impl Attempt {
     pub fn matches_budget(&self, large: bool) -> bool {
         match self {
+            Self::RunnerDeadline { limit_seconds } => {
+                *limit_seconds == if large { 240 } else { 60 }
+            }
             Self::BuildUnavailable {
                 oom_limit_mib,
                 low_space_limit_mib,
@@ -47,6 +55,7 @@ impl Attempt {
 
     pub fn valid(&self) -> bool {
         match self {
+            Self::RunnerDeadline { limit_seconds } => matches!(limit_seconds, 60 | 240),
             Self::Complete {
                 harnesses,
                 passed,
@@ -322,6 +331,7 @@ pub fn verdict(attempts: &[Attempt], minimum: u32) -> (Status, &'static str) {
         Attempt::CollectionUnavailable => (Unverified, "collectionUnavailable"),
         Attempt::ExecutionUnavailable => (Unverified, "executionUnavailable"),
         Attempt::RunnerUnavailable => (Unverified, "runnerUnavailable"),
+        Attempt::RunnerDeadline { .. } => (Unverified, "runnerDeadline"),
         Attempt::Complete {
             passed,
             failed,
@@ -400,6 +410,28 @@ mod tests {
             assert_eq!(replay.status, "inconclusive");
         }
         assert!(!run(2, 0, 0, "b", Some("x")).valid());
+    }
+
+    #[test]
+    fn runner_deadline_is_host_only_and_requires_a_matching_pair() {
+        let hit = || Attempt::RunnerDeadline { limit_seconds: 60 };
+        let large = Attempt::RunnerDeadline { limit_seconds: 240 };
+        let wire = r#"{"stage":"runnerDeadline","limitSeconds":60}"#;
+        assert_eq!(serde_json::to_string(&hit()).unwrap(), wire);
+        assert!(serde_json::from_str::<Attempt>(wire).is_err());
+        assert!(hit().matches_budget(false) && !hit().matches_budget(true));
+        assert!(large.matches_budget(true) && !large.matches_budget(false));
+        assert!(!Attempt::RunnerDeadline { limit_seconds: 2 }.valid());
+        assert_eq!(
+            verdict(&[hit(), hit()], 1),
+            (Status::Unverified, "runnerDeadline")
+        );
+        for other in [large, Attempt::RunnerUnavailable] {
+            assert_eq!(
+                verdict(&[hit(), other], 1),
+                (Status::Unverified, "inconsistentRuns")
+            );
+        }
     }
 
     #[test]

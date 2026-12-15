@@ -2262,14 +2262,16 @@ test("Rust batch preserves guard evidence, failures and passing contracts withou
     assert.doesNotMatch(config.stdout,/socket|--rust-image/);
     const plain={stage:"buildUnavailable"},hit={...plain,oomLimitMiB:2048};
     const low={...plain,lowSpaceLimitMiB:1024},both={...hit,...low};
+    const deadline={stage:"runnerDeadline",limitSeconds:60};
     for (const phase of ["original","returnProbe"]) {
       for (const attempts of [[hit,hit],[hit,plain],[plain,hit],[plain,plain],
-        [low,low],[hit,low],[both,hit],[low,both],[both,both]]) {
+        [low,low],[hit,low],[both,hit],[low,both],[both,both],[deadline,deadline],[deadline,plain]]) {
+        const timed=attempts.every(a=>a===deadline);
         const r=JSON.parse(bytes);
         const probe=r.report.returnProbe;
         probe.returnedEarly=[];
         if (phase==="original") {
-          r.report.reason="buildUnavailable";
+          r.report.reason=timed?"runnerDeadline":attempts.includes(deadline)?"inconsistentRuns":"buildUnavailable";
           r.report.attempts=attempts;
           probe.attempts=[];
         } else {
@@ -2287,11 +2289,13 @@ test("Rust batch preserves guard evidence, failures and passing contracts withou
         assert.equal(row.rust.behavior,"unverified");
         assert.deepEqual(row.rust.buildOom,repeated?{phase,limitMiB:2048}:undefined);
         assert.deepEqual(row.rust.buildLowSpace,storage?{phase,limitMiB:1024}:undefined);
-        assert.equal(row.action.reason,repeated?"rust-memory":storage?"rust-storage":"check-rust");
+        assert.deepEqual(row.rust.runnerDeadline,timed?{phase,limitSeconds:60}:undefined);
+        assert.equal(row.action.reason,repeated?"rust-memory":storage?"rust-storage":timed?"rust-deadline":"check-rust");
+        assert.equal(row.action.suggestion.includes("60-second host deadline"),timed);
         assert.equal(row.action.suggestion.includes("2 GiB"),repeated);
         assert.equal(row.action.suggestion.includes("1% free"),storage);
-        assert.equal(row.action.suggestion.includes("instrumented"),(repeated || storage) && phase==="returnProbe");
-        if (repeated && storage) {
+        assert.equal(row.action.suggestion.includes("instrumented"),(repeated || storage || timed) && phase==="returnProbe");
+        if ((repeated && storage) || timed) {
           const configured=setup();
           assert.equal(configured.status,0,configured.stderr);
           assert.doesNotMatch(configured.stdout,/socket|--rust-image|PRIVATE/);
@@ -2299,6 +2303,8 @@ test("Rust batch preserves guard evidence, failures and passing contracts withou
       }
     }
     for (const edit of [r=>r.head="f".repeat(40),r=>r.id=2,r=>r.report.attempts.pop(),
+      r=>{r.report.reason="returnProbeIncomplete";r.report.returnProbe.returnedEarly=[];
+        r.report.returnProbe.attempts=[deadline,{...deadline,limitSeconds:240}];},
       r=>{r.report.reason="buildUnavailable";r.report.attempts=[low,{...low,lowSpaceLimitMiB:3072}];
         r.report.returnProbe.attempts=[];r.report.returnProbe.returnedEarly=[];},
       r=>r.report.attempts[0].failed=1,r=>r.report.returnProbe.returnedEarly=[],

@@ -342,10 +342,15 @@ pub fn run(args: Args) -> Result<ExitCode> {
         let pair = |input: &str, phase: Phase| {
             (0..2)
                 .map(|_| {
-                    runner
-                        .rust_tests(input, profile)
-                        .ok()
-                        .and_then(|bytes| serde_json::from_slice::<Attempt>(&bytes).ok())
+                    let result = match runner.rust_tests(input, profile) {
+                        Ok(bytes) => serde_json::from_slice::<Attempt>(&bytes).ok(),
+                        Err(error) => error
+                            .downcast_ref::<alchemi_sandbox::ProcessDeadline>()
+                            .map(|deadline| Attempt::RunnerDeadline {
+                                limit_seconds: deadline.seconds(),
+                            }),
+                    };
+                    result
                         .filter(Attempt::valid)
                         .filter(|a| a.matches_budget(build_profile.is_some()))
                         .filter(|a| match a {

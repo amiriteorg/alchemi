@@ -221,6 +221,20 @@ fn rust_test_refuses_ignored_empty_unbuildable_and_falsely_successful_suites() {
 }
 
 #[test]
+#[ignore = "waits for two real 60-second Docker deadlines"]
+fn rust_test_reports_repeated_host_deadlines_without_claiming_a_stage() {
+    let (dir, head) = fixture(
+        "#[test] fn private_case(){std::thread::sleep(std::time::Duration::from_secs(90));}",
+    );
+    let r = invoke(dir.path(), &head, UNIT, true, 2);
+    assert_eq!(r["behavior"], "unverified");
+    assert_eq!(r["reason"], "runnerDeadline");
+    let hit = serde_json::json!({"stage":"runnerDeadline","limitSeconds":60});
+    assert_eq!(r["attempts"], serde_json::json!([hit, hit]));
+    assert!(!dir.path().join("target").exists());
+}
+
+#[test]
 #[ignore = "reserves space on the disposable 1 GiB build tmpfs in Docker"]
 fn rust_test_reports_low_space_without_claiming_a_cause() {
     let (dir, _) = fixture("#[test] fn private_case(){}");

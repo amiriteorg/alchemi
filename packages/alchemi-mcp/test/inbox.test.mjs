@@ -1405,6 +1405,18 @@ test("scheduled Rust comparisons bind both images and rank the observed side wit
     if (repeated) assert.match(action.suggestion,/Original image.*1 GiB/);
     if (repeated) assert.match(action.suggestion,/Alternative image.*2 GiB/);
   }
+  const deadline={stage:"runnerDeadline",limitSeconds:60};
+  for (const repeated of [false,true]) {
+    const mixed={attempts:[plain,deadline],reason:"inconsistentRuns"};
+    const summary=await publish({...plan,comparison:{status:"inconclusive"},
+      original:{...plan.original,...mixed},
+      alternative:{...plan.alternative,...(repeated?{attempts:[deadline,deadline],reason:"runnerDeadline"}:mixed)}});
+    const action=(await next()).actions.find(x=>x.source==="rust");
+    assert.equal(action.suggestion.includes("host deadline"),repeated);
+    assert.equal(summary.original.runnerDeadline,undefined);
+    assert.deepEqual(summary.alternative.runnerDeadline,repeated?{phase:"original",limitSeconds:60}:undefined);
+    if (repeated) assert.match(action.suggestion,/Alternative image.*60-second host deadline/);
+  }
   const different={...compare(false,false),comparison:{status:"differentSuite"}};
   await publish(different);
   const action=(await next()).actions.find(x=>x.source==="rust");

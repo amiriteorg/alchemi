@@ -15,8 +15,12 @@ const spaceMiB=z.union([z.literal(1024),z.literal(3072)]);
 const build=z.strictObject({stage:z.literal("buildUnavailable"),oomLimitMiB:limitMiB.optional(),
   lowSpaceLimitMiB:spaceMiB.optional()});
 const unavailable=z.enum(["collectionUnavailable","executionUnavailable","runnerUnavailable"]);
-const attempts=z.array(z.union([complete,build,z.strictObject({stage:unavailable})])).max(2);
-const buildOom=z.strictObject({phase:z.enum(["original","returnProbe","ignoredReplay"]),limitMiB});
+const limitSeconds=z.union([z.literal(60),z.literal(240)]);
+const deadline=z.strictObject({stage:z.literal("runnerDeadline"),limitSeconds});
+const attempts=z.array(z.union([complete,build,deadline,z.strictObject({stage:unavailable})])).max(2);
+const phase=z.enum(["original","returnProbe","ignoredReplay"]);
+const runnerDeadline=z.strictObject({phase,limitSeconds});
+const buildOom=z.strictObject({phase,limitMiB});
 const buildLowSpace=buildOom.extend({limitMiB:spaceMiB});
 const guidance={
   notRun:"This is a plan. Review the inputs and run the pinned snapshot in isolation.",
@@ -30,6 +34,7 @@ const guidance={
   collectionUnavailable:"Check native test discovery and harness compatibility in isolation.",
   executionUnavailable:"Check harness execution, time limits and guest resources.",
   runnerUnavailable:"Check the isolated runner and approved image before retrying.",
+  runnerDeadline:"Check runner startup, compilation, discovery and test duration in isolation.",
   returnProbeIncomplete:"Check the instrumented build and repeat both pairs before drawing conclusions about test guards.",
   earlyReturnObserved:"Inspect the opening guards at the reported lines. Restore their prerequisites and verify that the assertions run.",
 };
@@ -57,7 +62,8 @@ export const rustSummary=z.strictObject({
   reviewedAt:z.iso.datetime().optional(),generatedAt:z.iso.datetime().optional(),
   inputs:count,fixtures:count,observed:complete.optional(),
   probe:z.strictObject({file:path,guards:count,returnedEarly:lines}).optional(),
-  buildOom:buildOom.optional(),buildLowSpace:buildLowSpace.optional(),nextStep:z.string(),verifiedPatch:z.literal(false),
+  buildOom:buildOom.optional(),buildLowSpace:buildLowSpace.optional(),runnerDeadline:runnerDeadline.optional(),
+  nextStep:z.string(),verifiedPatch:z.literal(false),
 });
 
 function check(ok:boolean) {
@@ -80,6 +86,7 @@ export function parseRust(raw:unknown) {
   const r=report.parse(raw), p=r.returnProbe, replay=r.ignoredReplay;
   check((r.package===null)!==(r.standalone===null) && (!r.buildProfile || !!r.package) && Object.keys(r.fixtures??{}).length<=32);
   for (const a of [...r.attempts,...(p?.attempts??[]),...(replay?.attempts??[])]) {
+    if (a.stage==="runnerDeadline") check(a.limitSeconds===(r.buildProfile?240:60));
     if (a.stage==="buildUnavailable" && a.oomLimitMiB!==undefined)
       check(a.oomLimitMiB===(r.buildProfile?6144:2048));
     if (a.stage==="buildUnavailable" && a.lowSpaceLimitMiB!==undefined)
@@ -151,10 +158,13 @@ export function rustInvocation(root:string,r:RustReport,socket?:string,followHea
 
 // A failed original pair and a failed instrumented pair are separate observations.
 export function buildObservations(r:RustReport):{
-  buildOom?:z.infer<typeof buildOom>,buildLowSpace?:z.infer<typeof buildLowSpace>
+  buildOom?:z.infer<typeof buildOom>,buildLowSpace?:z.infer<typeof buildLowSpace>,
+  runnerDeadline?:z.infer<typeof runnerDeadline>
 } {
   const phase=r.reason==="returnProbeIncomplete"?"returnProbe":r.ignoredReplay?.attempts.length?"ignoredReplay":"original";
   const [a,b]=phase==="original"?r.attempts:r[phase]?.attempts??[];
+  if (a?.stage==="runnerDeadline" && b?.stage===a.stage && a.limitSeconds===b.limitSeconds)
+    return {runnerDeadline:{phase,limitSeconds:a.limitSeconds}};
   if (a?.stage!=="buildUnavailable" || b?.stage!==a.stage) return {};
   return {
     ...(a.oomLimitMiB && a.oomLimitMiB===b.oomLimitMiB && {buildOom:{phase,limitMiB:a.oomLimitMiB}}),
@@ -185,8 +195,10 @@ function memoryGuidance(r:RustReport,oom:z.infer<typeof buildOom>) {
 export function summarizeRust(r:RustReport,approvalSha256:string,canRecheck:boolean,recheck=false) {
   const {headCommit,snapshotId,image,buildProfile,minTests,standalone,behavior,reason,returnProbe:p}=r;
   const first=r.attempts[0],observations=buildObservations(r);
-  const {buildOom:oom,buildLowSpace:space}=observations;
+  const {buildOom:oom,buildLowSpace:space,runnerDeadline:timeout}=observations;
+  const run=timeout?.phase==="returnProbe"?"instrumented":timeout?.phase==="ignoredReplay"?"expanded":"original";
   const advice=[
+    timeout && `Both ${run} runs reached the ${timeout.limitSeconds}-second host deadline. ${guidance.runnerDeadline}`,
     oom && memoryGuidance(r,oom),
     space && `Both failed ${buildLabel(space.phase)} left at most 1% free on the ${space.limitMiB/1024} GiB build volume. Check artifact sizes and dependency features in isolation before changing the approved plan.`,
   ].filter(Boolean);
@@ -300,7 +312,7 @@ export function summarizePair(result:z.infer<typeof pair>,approvalSha256:string,
   const summary=(r:RustReport)=>({...summarizeRust(r,approvalSha256,false),
     ...(times && {source:"scheduled" as const,...times})});
   const original=summary(a),alternative=summary(b);
-  const resources=[original,alternative].flatMap((side,index)=>side.buildOom || side.buildLowSpace?
+  const resources=[original,alternative].flatMap((side,index)=>side.buildOom || side.buildLowSpace || side.runnerDeadline?
     [(index===0?"Original":"Alternative")+" image. "+side.nextStep]:[]);
   const nextStep=behavior==="unverified" && resources.length?resources.join(" "):
     c.status==="differentSuite"?"Align test discovery before comparing guard lines.":

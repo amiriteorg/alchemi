@@ -2761,6 +2761,33 @@ and image. When both repeat, the inbox keeps the `rust-memory` action
 and includes both observations. Update strict readers first. See
 [ADR 0163](docs/decisions/0163-rust-build-space.md).
 
+#### Investigate a Rust run that timed out
+
+When the Docker process is still running at the host deadline, the
+attempt records the time limit. For example, two standard runs can
+produce the following evidence.
+
+```json
+[
+  {"stage":"runnerDeadline","limitSeconds":60},
+  {"stage":"runnerDeadline","limitSeconds":60}
+]
+```
+
+The original pair above returns exit 2 with reason `runnerDeadline`.
+Large, lean and release profiles have a 240-second deadline per run.
+This clock covers Docker startup, compilation, discovery and execution.
+Check the runner and time each step in isolation before changing any
+inputs. A timeout alone cannot identify a slow compiler or a hanging test.
+
+The offline inbox suggests `rust-deadline` when both runs reached the
+limit in the same phase and image. The worker and MCP report the phase
+(`original`, `returnProbe` or `ignoredReplay`) and `limitSeconds` under
+`runnerDeadline`. A probe stays incomplete. An expanded run keeps the
+original skipped result. No time limit or approval changes automatically.
+Update readers before the CLI as described in
+[ADR 0165](docs/decisions/0165-rust-deadlines.md).
+
 #### Include data in a Cargo test
 
 If a test reads a JSON fixture or uses `include_str!` to check a

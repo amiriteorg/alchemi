@@ -58,6 +58,40 @@ test("Rust probes require two comparable pairs and an ordered subset of the plan
   assert.equal(checkRust(incomplete,2,base,true).behavior,"unverified");
 });
 
+test("Rust deadlines require a matching host budget and pair in a single phase",()=>{
+  const hit={stage:"runnerDeadline",limitSeconds:240},missing={stage:"runnerUnavailable"};
+  const original={...plan,attempts:[hit,hit],reason:"runnerDeadline"};
+  const summary=raw=>summarizeRust(parseRust(raw),digest,false);
+  const observed=summary(checkRust(original,2,plan,true));
+  assert.deepEqual(observed.runnerDeadline,{phase:"original",limitSeconds:240});
+  assert.equal(observed.observed,undefined);
+  assert.match(observed.nextStep,/original runs reached the 240-second host deadline/);
+  for (const limitSeconds of [undefined,0,60,241,"240",true])
+    assert.throws(()=>summary({...original,attempts:[hit,{...hit,limitSeconds}]}));
+  assert.throws(()=>summary({...original,attempts:[hit,{...hit,oomLimitMiB:6144}]}));
+  assert.throws(()=>summary({...original,buildProfile:undefined}));
+  assert.throws(()=>summary({...original,reason:"runnerUnavailable"}));
+  assert.throws(()=>summary({...original,behavior:"passed"}));
+  for (const attempts of [[missing,hit],[hit,row],[hit,missing]]) {
+    assert.throws(()=>summary({...original,attempts}));
+    const mixed=summary({...original,attempts,reason:"inconsistentRuns"});
+    assert.equal(mixed.runnerDeadline,undefined);
+    assert.doesNotMatch(mixed.nextStep,/deadline/);
+  }
+  const probe={file:"src/lib.rs",lines:[1],attempts:[hit,hit],returnedEarly:[]};
+  const incomplete={...pass,behavior:"unverified",reason:"returnProbeIncomplete",returnProbe:probe};
+  assert.deepEqual(summary(incomplete).runnerDeadline,{phase:"returnProbe",limitSeconds:240});
+  const skipped={...row,ignored:1};
+  const replay={...plan,reason:"ignoredTests",attempts:[skipped,skipped],
+    ignoredReplay:{status:"inconclusive",attempts:[hit,hit]}};
+  const result=summary(replay);
+  assert.deepEqual(result.runnerDeadline,{phase:"ignoredReplay",limitSeconds:240});
+  assert.equal(result.reason,"ignoredTests");
+  assert.equal(result.observed.ignored,1);
+  assert.match(result.nextStep,/expanded runs/);
+  assert.throws(()=>summary({...replay,buildProfile:undefined}));
+});
+
 test("Rust memory evidence requires the pinned limit and two observations in the same build phase",()=>{
   const plain={stage:"buildUnavailable"},hit={...plain,oomLimitMiB:6144};
   const failed={...plan,attempts:[hit,hit],reason:"buildUnavailable"};

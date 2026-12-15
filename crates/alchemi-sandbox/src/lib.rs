@@ -27,16 +27,36 @@ pub struct Docker {
     socket: PathBuf,
 }
 
+/// The host still observed a running child at the process deadline.
+/// A guest exit code, output or failed wait cannot produce this error.
+#[derive(Debug)]
+pub struct ProcessDeadline(Duration);
+
+impl ProcessDeadline {
+    pub fn seconds(&self) -> u64 {
+        self.0.as_secs()
+    }
+}
+
+impl std::fmt::Display for ProcessDeadline {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Sandbox process exceeded its deadline")
+    }
+}
+
+impl std::error::Error for ProcessDeadline {}
+
 fn wait(child: &mut Child, limit: Duration) -> Result<ExitStatus> {
     let start = Instant::now();
     loop {
         match child.try_wait() {
             Ok(Some(status)) => return Ok(status),
             Ok(None) if start.elapsed() < limit => thread::sleep(Duration::from_millis(20)),
-            _ => {
+            outcome => {
                 let _ = child.kill();
                 let _ = child.wait();
-                bail!("Sandbox operation timed out or failed");
+                outcome?;
+                return Err(ProcessDeadline(limit).into());
             }
         }
     }
@@ -529,6 +549,31 @@ mod tests {
                     .contains("macOS worker")
             );
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn host_wait_distinguishes_deadline_from_exit_code_and_invalid_output() {
+        let mut sleep = Command::new("/bin/sleep");
+        sleep.arg("10");
+        let error = run(sleep, Duration::from_secs(1), 32).unwrap_err();
+        assert_eq!(
+            error.downcast_ref::<ProcessDeadline>().unwrap().seconds(),
+            1
+        );
+        let mut exit = Command::new("/bin/sh");
+        exit.args(["-c", "exit 124"]);
+        assert_eq!(
+            run(exit, Duration::from_secs(2), 32).unwrap().0.code(),
+            Some(124)
+        );
+        let mut excess = Command::new("/usr/bin/printf");
+        excess.arg("12345");
+        assert!(
+            !run(excess, Duration::from_secs(2), 4)
+                .unwrap_err()
+                .is::<ProcessDeadline>()
+        );
     }
 
     #[cfg(unix)]
