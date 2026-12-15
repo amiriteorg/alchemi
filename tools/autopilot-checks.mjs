@@ -159,7 +159,7 @@ export async function checkProject(args,home=homedir(),analyze=inspect) {
     "integration-plan":s,"generated-helpers":{type:"boolean"},"package-files":{type:"boolean"},
     repo:s,id:s,pr:s,selection:s,"replay-original":{type:"boolean"},"compare-cases":{type:"boolean"},contract:s,sha256:s,workspace:s,"workspace-sha256":s,"sandbox-image":s,"docker-socket":s,
     "command-plan":s,"command-spec":s,"command-base":s,
-    "rust-report":s,plan:s,template:s,"python-image":s,"browser-image":s,
+    "rust-report":s,"rust-compare-image":s,plan:s,template:s,"python-image":s,"browser-image":s,
   }});
   const v=parsed.values;
   const repository=v.repo.toLowerCase();
@@ -175,6 +175,7 @@ export async function checkProject(args,home=homedir(),analyze=inspect) {
   const rust=v["rust-report"]!==undefined,command=v["command-plan"]!==undefined;
   requireValid(command ? !rust && !selection && !rendering && v.contract===undefined :
     v["command-spec"]===undefined && v["command-base"]===undefined);
+  requireValid(rust || v["rust-compare-image"]===undefined);
   requireValid(!rust || (!selection && !rendering && v.contract===undefined));
   const originals=v["compare-cases"]?"cases":v["replay-original"]===true;
   requireValid(!originals || selection);
@@ -287,20 +288,24 @@ export async function checkProject(args,home=homedir(),analyze=inspect) {
         unverified:report.cases.filter(c=>c.behavior==="unverified").length};
     }
     if (rust) {
-      requireValid(count===6+(pr?1:0) && pinned(image) && isAbsolute(v["rust-report"]));
+      const other=v["rust-compare-image"];
+      requireValid(count===6+(pr?1:0)+(other!==undefined?1:0) && pinned(image) && isAbsolute(v["rust-report"]) &&
+        (other===undefined || pinned(other) && other!==image));
       stage="approval";
       const {approveRust,runRust,validateRust,rustJobSummary}=await import("./scheduled-rust.mjs");
-      const approved=approveRust(read(v["rust-report"],1024*1024),v.sha256,image);
+      const approval=()=>approveRust(read(v["rust-report"],(other?2:1)*1024*1024),v.sha256,image,other);
+      const approved=approval();
       stage="inventory";
       const current=()=>revision(root,owner,name,id,{selection:true,pr});
       const pin=current();
       // A newer commit never inherits permission to execute Cargo or build scripts.
-      if (pin.head!==approved.headCommit) return incomplete("approval-required");
+      if (pin.head!==(approved.original??approved).headCommit) return incomplete("approval-required");
       stage="tests";
       const trial=await analyze({repository,head:pin.head,base:pin.head,env:{PATH:process.env.PATH},
         selected:context=>runRust(context,approved,socket)});
       stage="evidence";
       const record=validateRust(trial,approved);
+      requireValid(isDeepStrictEqual(approval(),approved));
       requireValid(isDeepStrictEqual(pin,current()));
       const {report,code,...summary}=publish({...pin,id,approvalSha256:v.sha256,...record});
       return {...summary,...rustJobSummary(report)};

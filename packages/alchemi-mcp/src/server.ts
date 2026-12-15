@@ -15,7 +15,7 @@ import {readIntegrationHandoff} from "./integration-handoff.js";
 import {integrationSummary,readIntegration,type Integration} from "./integration.js";
 import {evidencePins,evidenceSummary,readEvidence,type TestEvidence} from "./evidence.js";
 import { nextInput, nextReport, prioritize } from "./next.js";
-import {checkRust,parseRust,readRustComparison,rustComparisonSummary,rustInvocation,rustSummary,summarizeRust,type RustReport} from "./rust.js";
+import {checkRust,parseRustApproval,readRustComparison,rustComparisonSummary,rustInvocation,rustSummary,summarizeRust,type RustReport} from "./rust.js";
 import { checkWorkspace, workspaceReview, inboxReport, projectName, readBrief, readPageApproval, readExternal, summarize, type Brief } from "./inbox.js";
 import { consistentDependencies } from "./dependency.js";
 import { execFile } from "node:child_process";
@@ -686,21 +686,27 @@ if (rustPair && rustPairDigest) server.registerTool("alchemi_rust_comparison",{
 class RustApprovalRequired extends Error {}
 async function rustEvidence(signal:AbortSignal,brief?:Brief,runSnapshot?:string,handoff?:ReturnType<typeof openHandoff>) {
   if (!rustFile || !rustDigest) throw Error("Rust results disabled");
-  const approved=parseRust(readExternal(root,rustFile,rustDigest,1024*1024,"pretty"));
+  const approval=parseRustApproval(readExternal(root,rustFile,rustDigest,2*1024*1024,"pretty"));
+  const approved="original" in approval?approval.original:approval;
   if (brief && brief.head!==approved.headCommit) throw new RustApprovalRequired();
-  const canRun=!!rustSocket && rustImage===approved.image;
+  const canRun=!("original" in approval) && !!rustSocket && rustImage===approved.image;
   const run=runSnapshot!==undefined;
   if (run && (!canRun || runSnapshot!==approved.snapshotId)) throw Error("Unapproved Rust recheck");
-  const check=async (execute:boolean)=>{
-    const result=await request({operation:"rust",report:approved,run:execute},signal,(raw,code)=>
-      success(summarizeRust(checkRust(raw,code,approved,execute),rustDigest,canRun,execute)));
+  const check=async (execute:boolean,report=approved)=>{
+    const result=await request({operation:"rust",report,run:execute},signal,(raw,code)=>
+      success(summarizeRust(checkRust(raw,code,report,execute),rustDigest,canRun,execute)));
     return rustSummary.parse(result.structuredContent);
   };
   const existing=await check(false);
+  if ("original" in approval) {
+    await check(false,approval.alternative);
+    existing.nextStep="This is the original side of a paired plan. Read alchemi_inbox for both scheduled results.";
+    if (brief && !handoff && !inboxRust) throw Error("Missing scheduled pair");
+  }
   // A new generation can drop Rust entirely. Never substitute the result
   // in the original approval for a missing scheduled receipt.
-  if (brief && handoff) return readScheduledRust(root,handoff.rust,brief,approved,rustDigest,canRun,handoff);
-  if (brief && inboxRust) return readScheduledRust(root,inboxRust,brief,approved,rustDigest,canRun);
+  if (brief && handoff) return readScheduledRust(root,handoff.rust,brief,approval,rustDigest,canRun,handoff);
+  if (brief && inboxRust) return readScheduledRust(root,inboxRust,brief,approval,rustDigest,canRun);
   return run?check(true):existing;
 }
 
@@ -797,7 +803,7 @@ async function loadInbox(inbox:string,inboxRepo:string,signal:AbortSignal,focus?
     try { operator=await operatorEvidence(signal,brief.head,selected?approved:undefined); }
     catch { /* The other inbox sources remain independent. */ }
   }
-  let rust:z.infer<typeof rustSummary>|undefined,needsApproval=false;
+  let rust:z.infer<typeof inboxReport>["rust"],needsApproval=false;
   const rustPin=handoff?.entry.rust;
   if (rustPin && "approvalRequired" in rustPin) needsApproval=true;
   else if (rustFile) {

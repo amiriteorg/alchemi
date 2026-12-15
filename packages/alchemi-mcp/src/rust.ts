@@ -164,17 +164,36 @@ export const rustComparisonSummary=pair.pick({behavior:true,comparison:true,veri
   approvalSha256:digest,original:rustSummary,alternative:rustSummary,nextStep:z.string(),
 });
 
-// The pinned CLI output attests to private identities. Public counts can
-// disprove a match but cannot establish one. Reconstruct both plans locally.
-export async function readRustComparison(raw:unknown,approvalSha256:string,
-  reconstruct:(r:RustReport)=>Promise<void>) {
-  const {original:a,alternative:b,behavior,comparison:c}=pair.parse(raw);
-  for (const r of [a,b]) {
-    parseRust(r);
-    check(r.attempts.length===2 && !!r.returnProbe);
-  }
-  check(a.image!==b.image && a.snapshotId!==b.snapshotId &&
+const pairPlan=pair.extend({comparison:z.strictObject({status:z.literal("notRun")}),behavior:z.literal("unverified")});
+export type RustApproval=RustReport | z.infer<typeof pairPlan>;
+export const scheduledRustPair=rustComparisonSummary.extend({
+  source:z.literal("scheduled"),reviewedAt:z.iso.datetime(),generatedAt:z.iso.datetime(),
+});
+
+function sameSelection(a:RustReport,b:RustReport) {
+  check(!!a.returnProbe && !!b.returnProbe && a.image!==b.image && a.snapshotId!==b.snapshotId &&
     isDeepStrictEqual({...plan(a),image:b.image,snapshotId:b.snapshotId},plan(b)));
+}
+
+export function parseRustApproval(raw:unknown):RustApproval {
+  if (!raw || typeof raw!=="object" || !("kind" in raw)) {
+    const single=parseRust(raw);
+    check(Buffer.byteLength(JSON.stringify(raw,null,2)+"\n")<=1024*1024);
+    return single;
+  }
+  const approved=pairPlan.parse(raw);
+  for (const r of [approved.original,approved.alternative]) check(parseRust(r).reason==="notRun");
+  sameSelection(approved.original,approved.alternative);
+  return approved;
+}
+
+// Only the CLI has both private harness signatures. Public counts can
+// disprove a match but cannot establish one.
+function parsePair(raw:unknown) {
+  const result=pair.parse(raw);
+  const {original:a,alternative:b,behavior,comparison:c}=result;
+  for (const r of [a,b]) check(parseRust(r).attempts.length===2);
+  sameSelection(a,b);
   const comparable=[a,b].every(r=>r.reason==="repeatedPass" || r.reason==="earlyReturnObserved");
   check(comparable===(c.status!=="inconclusive"));
   if (c.status==="matched") {
@@ -187,11 +206,33 @@ export async function readRustComparison(raw:unknown,approvalSha256:string,
   const failed=a.behavior==="failed" || b.behavior==="failed";
   const passed=c.status==="matched" && a.behavior==="passed" && b.behavior==="passed";
   check(behavior===(failed?"failed":passed?"passed":"unverified"));
-  await reconstruct(a);
-  await reconstruct(b);
+  return result;
+}
+
+export function checkRustPair(raw:unknown,code:number,approved:z.infer<typeof pairPlan>) {
+  const result=parsePair(raw);
+  for (const key of ["original","alternative"] as const)
+    check(isDeepStrictEqual(plan(result[key]),approved[key]));
+  check(code===({passed:0,failed:1,unverified:2})[result.behavior]);
+  return result;
+}
+
+export function summarizePair(result:z.infer<typeof pair>,approvalSha256:string,
+  times?:{reviewedAt:string,generatedAt:string}) {
+  const {original:a,alternative:b,behavior,comparison:c}=result;
+  const summary=(r:RustReport)=>({...summarizeRust(r,approvalSha256,false),
+    ...(times && {source:"scheduled" as const,...times})});
   const nextStep=c.status==="differentSuite"?"Align test discovery before comparing guard lines.":
     c.status==="inconclusive"?"Check each image’s outcome and repeat the incomplete or failing checks.":
     "Review skipped lines and the prerequisites that differ between images. Reaching a guard’s next statement does not prove later assertions ran.";
-  return rustComparisonSummary.parse({approvalSha256,original:summarizeRust(a,approvalSha256,false),
-    alternative:summarizeRust(b,approvalSha256,false),behavior,comparison:c,nextStep,verifiedPatch:false});
+  return rustComparisonSummary.parse({approvalSha256,original:summary(a),
+    alternative:summary(b),behavior,comparison:c,nextStep,verifiedPatch:false});
+}
+
+export async function readRustComparison(raw:unknown,approvalSha256:string,
+  reconstruct:(r:RustReport)=>Promise<void>) {
+  const result=parsePair(raw);
+  await reconstruct(result.original);
+  await reconstruct(result.alternative);
+  return summarizePair(result,approvalSha256);
 }

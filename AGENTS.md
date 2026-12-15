@@ -10,6 +10,10 @@ MIT OR Apache-2.0. Reviewers, work tracker, supported platform matrix and privac
 ## Repository map and invariants
 
 - `crates/alchemi-core` owns the report types, fingerprinting and configuration.
+- [ADR 0153](docs/decisions/0153-scheduled-rust-comparisons.md) covers
+  scheduled Rust comparisons. Run the 0151 and 0152 suites with both
+  fixture images. Preserve both approvals, private suite comparisons,
+  independent contract results and read-only handoffs.
 - [ADR 0152](docs/decisions/0152-rust-guard-comparison.md) covers Rust guard
   comparisons. Run the 0115 suites and `make check-rust-comparison` with
   both fixture images. Require both pins before execution and matching

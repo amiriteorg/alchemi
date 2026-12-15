@@ -2,6 +2,10 @@
 
 ## 0.1.0 (unreleased)
 
+- Autopilot can run a pinned Rust guard comparison with
+  `--rust-comparisons`. The private queue and MCP inbox show both
+  outcomes and point agents to the guards that changed.
+
 - Compare early returns in the same Rust tests across two pinned images
   with `rust-test --compare-image`. Agents can read a reviewed result
   through `alchemi_rust_comparison` without access to Docker.

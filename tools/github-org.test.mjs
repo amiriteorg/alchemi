@@ -2177,6 +2177,16 @@ test("Rust batch requires both opt-ins and a private pinned approval",async t=>{
     p.rust={...rust,...bad};
     await assert.rejects(f.run(never,never,flags()),/plan/i);
   }
+  const comparisons=()=>[...flags(),"--rust-comparisons"];
+  p.rust=rust;
+  await assert.rejects(f.run(never,never,comparisons()),/plan/i);
+  for (const compareImage of [rust.image,"latest",null]) {
+    p.rust={...rust,compareImage};
+    await assert.rejects(f.run(never,never,comparisons()),/plan/i);
+  }
+  p.rust={...rust,compareImage:"sha256:"+"d".repeat(64)};
+  await assert.rejects(f.run(never,never,flags()),/plan/i);
+  await assert.rejects(f.run(never,never,[...comparisons(),"--rust-comparisons"]),/plan/i);
   p.rust=rust;
   p.sha256="0".repeat(64);
   f.commit(1);
@@ -2253,6 +2263,80 @@ test("Rust batch preserves guard evidence, failures and passing contracts withou
     assert.equal(get().action.reason,"rust-failure");
     assert.equal(read().status,3);
     approve("assert_eq!(3,3);");
+    assert.equal((await batch()).exitCode,0);
+    assert.equal(get().rust.behavior,"passed");
+    assert.equal(read().status,0);
+  });
+
+test("Rust batch binds both approved images and delivers only reproducible guard differences",
+  {skip:process.env.ALCHEMI_ORG_RUNTIME!=="1" || !process.env.ALCHEMI_RUST_COMPARE_IMAGE},async t=>{
+    const f=batchFixture(t),image=process.env.ALCHEMI_RUST_IMAGE,compareImage=process.env.ALCHEMI_RUST_COMPARE_IMAGE;
+    f.commit(1,"audit-store");
+    const cwd=join(f.parent,"1"),report=join(f.parent,"pair.json");
+    const read=handoffCheckout(f,1,"store");
+    const source=join(cwd,"src/postage.mjs");
+    f.change(1,"src/postage.mjs",readFileSync(source,"utf8").replace("> 50",">= 50"));
+    const digest=b=>createHash("sha256").update(b).digest("hex");
+    const dir=join(f.latest,"handoffs/1"),path=join(dir,"rust/store.json"),meta=join(dir,"metadata/summary.json");
+    const approve=body=>{
+      f.change(1,"private_guard.rs",body);
+      const bytes=execFileSync(resolve("target/release/alchemi"),["rust-test",cwd,"--head",f.commits.get(1),
+        "--standalone","private_guard.rs","--probe-returns","private_guard.rs","--sandbox-image",image,
+        "--compare-image",compareImage,"--plan"]);
+      writeFileSync(report,bytes,{mode:0o600});
+      f.projects[0].rust={image,compareImage,report,sha256:digest(bytes)};
+    };
+    const batch=analyze=>f.run(undefined,analyze,[...f.flags(),"--rust-suites","--rust-comparisons","--handoffs"]);
+    const setup=()=>spawnSync(resolve("tools/alchemi-agent"),["--handoff",dir,"--rust-report",report,
+      "--rust-report-sha256",f.projects[0].rust.sha256],{cwd,encoding:"utf8"});
+    const get=()=>JSON.parse(read().stdout).repositories[0];
+    approve(`#[test] fn private_a(){if option_env!("ALCHEMI_FIXTURE_GUARD").is_none(){return;} assert!(true);}
+#[test] fn private_b(){if option_env!("ALCHEMI_FIXTURE_GUARD").is_some(){return;} assert!(true);}
+#[test] fn private_c(){if true{return;} panic!("PRIVATE_FAILURE");}`);
+    const pin=f.projects[0].rust;
+    pin.compareImage="sha256:"+"d".repeat(64);
+    const invalid=await batch(input=>{assert(!input.selected);return f.analyze(input);});
+    assert.equal(invalid.exitCode,2);
+    assert(!existsSync(path));
+    pin.compareImage=compareImage;
+    assert.equal((await batch()).exitCode,2);
+    const row=get();
+    assert.equal(row.tests.behavior,"passed");
+    assert.deepEqual(row.rust.comparison,{status:"matched",newlyReached:[1],newlySkipped:[2],stillSkipped:[3]});
+    assert.equal(row.rust.original.passed,3);
+    assert.equal(row.rust.alternative.passed,3);
+    assert.equal(row.action.reason,"rust-guards");
+    assert.deepEqual(JSON.parse(f.inbox("--rust-suites","--file-review").stdout).repositories[0],row);
+    const config=setup();
+    assert.equal(config.status,0,config.stderr);
+    assert.doesNotMatch(config.stdout,/socket|--rust-image/);
+    const bytes=readFileSync(path,"utf8"),summary=json(meta);
+    assert.doesNotMatch(bytes,/private_|PRIVATE|inputs|fixtures|sha256:|ALCHEMI_FIXTURE_GUARD/);
+    for (const edit of [r=>delete r.alternative,r=>r.alternative.snapshotId=r.original.snapshotId,
+      r=>r.comparison.newlyReached=[true],r=>r.comparison.newlySkipped=[],r=>r.comparison.status="differentSuite",
+      r=>r.alternative.returnProbe.lines=[1,2,4],r=>r.alternative.minTests++,
+      r=>r.original.behavior="passed",r=>r.original.attempts.pop(),r=>r.alternative.image=image]){
+      const r=JSON.parse(bytes);
+      edit(r.report);
+      const data=JSON.stringify(r)+"\n";
+      writeFileSync(path,data);
+      summary.repositories[0].rust.receiptSha256=digest(data);
+      writeFileSync(meta,JSON.stringify(summary)+"\n");
+      const bad=get();
+      assert(!bad.rust && bad.warnings.includes("rust-unavailable"));
+      assert.equal(bad.tests.behavior,"passed");
+    }
+    f.change(1,"other.txt","another commit");
+    await batch(input=>{assert(!input.selected);return f.analyze(input);});
+    assert(!existsSync(path));
+    assert(get().warnings.includes("rust-approval-required"));
+    approve('#[test] fn private_a(){if false{return;} assert!(option_env!("ALCHEMI_FIXTURE_GUARD").is_none());}');
+    assert.equal((await batch()).exitCode,1);
+    assert.equal(read().status,3);
+    assert.equal(get().rust.alternative.failed,1);
+    assert.match(get().action.suggestion,/alternative image/);
+    assert.equal(setup().status,0);
+    approve('#[test] fn private_a(){if false{return;} assert!(true);}');
     assert.equal((await batch()).exitCode,0);
     assert.equal(get().rust.behavior,"passed");
     assert.equal(read().status,0);

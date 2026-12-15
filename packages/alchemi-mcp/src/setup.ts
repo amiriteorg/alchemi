@@ -11,7 +11,8 @@ import {z} from "zod";
 import {commitId} from "./bisect.js";
 import {isolationSummary} from "./isolation.js";
 import {regressionSummary} from "./regression.js";
-import {projectName} from "./inbox.js";
+import {inboxReport,projectName} from "./inbox.js";
+import {rustSummary,scheduledRustPair} from "./rust.js";
 
 const usage=`Usage: alchemi-agent [--root DIR] [--format json|codex] [--output FILE]
                      [--handoff DIR [--test-report FILE --test-report-sha256 SHA256]
@@ -33,14 +34,30 @@ function requireValid(value:unknown):asserts value {
 
 // The standalone reader checks the local origin and exact HEAD, including
 // after reading the files. A failed test is a valid review to deliver.
+const rustSide=z.strictObject({behavior:z.string(),reason:z.string(),passed:z.number().optional(),
+  failed:z.number().optional(),ignored:z.number().optional(),returnedEarly:z.array(z.number()).optional()});
+const rustQueue=z.union([rustSide,z.strictObject({
+  behavior:z.string(),original:rustSide,alternative:rustSide,comparison:scheduledRustPair.shape.comparison,
+})]);
+
+function queueRust(rust:z.infer<typeof inboxReport>["rust"]) {
+  const side=(r:z.infer<typeof rustSummary>)=>({
+    behavior:r.behavior,reason:r.reason,
+    ...(r.observed && {passed:r.observed.passed,failed:r.observed.failed,ignored:r.observed.ignored}),
+    ...(r.probe && {returnedEarly:r.probe.returnedEarly}),
+  });
+  if (!rust) return;
+  return "comparison" in rust?{behavior:rust.behavior,original:side(rust.original),
+    alternative:side(rust.alternative),comparison:rust.comparison}:side(rust);
+}
+
 const single=z.object({
   source:z.literal("handoff"),checkoutCommit:commitId,exitCode:z.number().int(),
   repositories:z.tuple([z.object({
     id:z.number().int().positive(),repository:projectName,head:commitId,
     review:z.object({generatedAt:z.iso.datetime()}),tests:z.object({failed:z.number().int().nonnegative()}),
     selected:z.object({behavior:z.string(),inputChanges:z.unknown().optional()}).optional(),
-    rust:z.object({behavior:z.string(),reason:z.string(),passed:z.number().optional(),
-      failed:z.number().optional(),ignored:z.number().optional(),returnedEarly:z.array(z.number()).optional()}).optional(),
+    rust:rustQueue.optional(),
     integration:z.object({behavior:z.string(),isolation:isolationSummary.optional()}).optional(),
     challenge:z.object({regression:regressionSummary.optional()}).optional(),
     warnings:z.array(z.enum(["selection-unverified","rust-unverified","integration-unverified","isolation-unverified","challenge-unverified","regression-unverified"])),
@@ -84,20 +101,15 @@ async function probe(options:Options,project?:Project) {
     identity.parse(next);
     const statuses=z.object({
       scheduled:z.object({failed:z.number()}),
-      rust:z.object({source:z.literal("scheduled"),behavior:z.string(),reason:z.string(),
-        observed:z.object({passed:z.number(),failed:z.number(),ignored:z.number()}).optional(),
-        probe:z.object({returnedEarly:z.array(z.number())}).optional()}).optional(),
+      rust:inboxReport.shape.rust,
       selected:z.object({behavior:z.string()}).optional(),selectionDrift:z.unknown().optional(),
       integration:z.object({status:z.string(),isolation:isolationSummary.optional()}).optional(),
       challenge:z.object({regression:regressionSummary.optional()}).optional(),
       warnings:z.array(z.string()),
     }).parse(inbox);
     const drift=project.selected?.inputChanges;
-    const rust=statuses.rust;
-    requireValid(rust?.behavior===project.rust?.behavior && rust?.reason===project.rust?.reason &&
-      rust?.observed?.passed===project.rust?.passed && rust?.observed?.failed===project.rust?.failed &&
-      rust?.observed?.ignored===project.rust?.ignored &&
-      isDeepStrictEqual(rust?.probe?.returnedEarly,project.rust?.returnedEarly));
+    requireValid((!statuses.rust || statuses.rust.source==="scheduled") &&
+      isDeepStrictEqual(queueRust(statuses.rust),project.rust) && z.object({rust:z.string().optional()}).parse(next).rust===project.rust?.behavior);
     requireValid(statuses.scheduled.failed===project.tests.failed &&
       statuses.integration?.status===project.integration?.behavior &&
       isDeepStrictEqual(statuses.integration?.isolation,project.integration?.isolation) &&
