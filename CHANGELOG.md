@@ -2,6 +2,10 @@
 
 ## 0.1.0 (unreleased)
 
+- Compare Python tests with and without executable temporary helpers
+  using `run-tests --compare-generated-helpers`. Share repeated case
+  transitions and the original failures through read-only MCP reports.
+
 - Compare candidate tests across a committed PR with `test-plan --target`
   or `alchemi_pr_test_plan`. Include removed tests and changed Swift files.
   Recover Swift products using a local variable named `each`.

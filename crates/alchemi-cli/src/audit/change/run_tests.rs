@@ -65,6 +65,11 @@ pub struct Args {
     /// Give one committed test file a disposable executable TMPDIR in Docker.
     #[arg(long, requires_all = ["head", "input_manifest", "diagnose"], conflicts_with = "replay_from")]
     generated_helpers: bool,
+    /// Compare one committed file twice per TMPDIR mount mode. Allows disposable executables in Docker.
+    #[arg(long, requires_all = ["head", "input_manifest", "diagnose"],
+        conflicts_with_all = ["generated_helpers", "compare_image", "compare_memory", "probe_fixture",
+                              "prior_input", "replay_from", "regression_against"])]
+    compare_generated_helpers: bool,
     /// Compare the manifest against an additional pinned data file (PATH=SHA256). Repeat up to 32 times.
     #[arg(long, requires_all = ["input_manifest","head","diagnose"], conflicts_with = "replay_from")]
     probe_fixture: Vec<String>,
@@ -308,7 +313,7 @@ pub fn run(args: Args) -> Result<ExitCode> {
             .transpose()
     };
     let head_commit = resolve()?;
-    if args.generated_helpers {
+    if args.generated_helpers || args.compare_generated_helpers {
         ensure!(
             matches!(args.sandbox_backend, Backend::Docker),
             "generated helpers require Docker"
@@ -347,7 +352,10 @@ pub fn run(args: Args) -> Result<ExitCode> {
     if let Some(base) = &args.regression_against {
         return regression::compare(&args, &root, &input, manifest.as_ref(), base);
     }
-    if args.compare_image.is_some() || args.compare_memory.is_some() {
+    if args.compare_image.is_some()
+        || args.compare_memory.is_some()
+        || args.compare_generated_helpers
+    {
         return images::compare(&args, &root, &input, manifest.as_ref());
     }
     if let Some(pin) = &args.prior_input {
@@ -629,6 +637,8 @@ fn prepare<'a>(
     }
     if let Some(limit) = args.memory_limit {
         binding.push_str(&format!("\0memory-comparison/{limit}/120/v1"));
+    } else if args.compare_generated_helpers {
+        binding.push_str("\0helper-comparison/60/v1");
     } else if args.extended_image_check {
         binding.push_str("\0image-comparison/120/v1");
     }
@@ -764,6 +774,8 @@ fn evaluate_staged(
             } else {
                 framed = if args.extended_image_check {
                     runner.python_image_suite(&data)
+                } else if args.compare_generated_helpers {
+                    runner.python_helper_comparison(&data, args.generated_helpers)
                 } else if args.generated_helpers {
                     runner.python_helper_suite(&data)
                 } else if image_tools.is_some() {

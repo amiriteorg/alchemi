@@ -237,7 +237,9 @@ def package_input(path, content):
 memory_mode = sys.argv[1:] in (["memory-512"], ["memory-1024"], ["memory-2048"])
 memory_limit = sys.argv[1][7:] if memory_mode else None
 extended = memory_mode or sys.argv[1:] == ["image-comparison"]
-if extended:
+helper_pair = sys.argv[1:] in (["python-helper-noexec"], ["python-helper-exec"])
+executable = sys.argv[1:] == ["python-helper-exec"]
+if extended or helper_pair:
     del sys.argv[1:]
 request = json.load(sys.stdin)
 if extended and (not request.get("compareCases") or not request.get("diagnose")
@@ -251,12 +253,17 @@ if package_files and (not request.get("target") or not request.get("pythonPaths"
     sys.exit(125)
 staged_package = {}
 helpers = request.get("generatedHelpers", False)
-if helpers:
+if helper_pair and (helpers is not executable or request.get("compareCases") is not True
+                    or request.get("probe")):
+    sys.exit(125)
+if helpers or helper_pair:
     import tempfile
-    if (helpers is not True or not request.get("target") or not request.get("pythonPaths")
-            or not request.get("diagnose") or request.get("original") or request.get("compareCases")
+    if (type(helpers) is not bool or not request.get("target") or not request.get("pythonPaths")
+            or not request.get("diagnose") or request.get("original")
+            or (request.get("compareCases") and not helper_pair)
             or os.environ.get("TMPDIR") != "/fixtures" or tempfile.gettempdir() != "/fixtures"
-            or not os.path.ismount("/fixtures") or os.statvfs("/fixtures").f_flag & os.ST_NOEXEC):
+            or not os.path.ismount("/fixtures")
+            or bool(os.statvfs("/fixtures").f_flag & os.ST_NOEXEC) == helpers):
         sys.exit(125)
 paths = []
 fixtures = {}
@@ -330,7 +337,7 @@ channel = os.dup(1)
 with open(os.devnull, "w") as sink:
     for fd in (1, 2):
         os.dup2(sink.fileno(), fd)
-signal.alarm(120 if extended else 60 if helpers else 30 if staged_tools else 6)
+signal.alarm(120 if extended else 60 if helpers or helper_pair else 30 if staged_tools else 6)
 os.environ["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] = "1"
 if request["framework"] == "pytest":
     import pytest
@@ -407,6 +414,8 @@ if "target" in request:
         material.extend(["original-python/v1", hashlib.sha256("\0".join(entries).encode()).hexdigest()])
     if memory_mode:
         material.append(f"memory-comparison/{memory_limit}/120/v1")
+    elif helper_pair:
+        material.append("helper-comparison/60/v1")
     elif extended:
         material.append("image-comparison/120/v1")
     if request.get("compareCases"):

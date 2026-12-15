@@ -192,7 +192,7 @@ function comparisonActions(controls:PythonComparisons, add:(rank:Rank,a:Action)=
   const ranks={
     "candidate-failed":Rank.Failure,"missed-regression":Rank.Coverage,
     "regression-detected":Rank.Recovery,"unconfirmed-failure":Rank.Evidence,
-    "memory-recovery":Rank.Evidence,"memory-pressure":Rank.Evidence,incomparable:Rank.Evidence,
+    "helper-recovery":Rank.Evidence,"memory-recovery":Rank.Evidence,"memory-pressure":Rank.Evidence,incomparable:Rank.Evidence,
     "new-failures":Rank.Failure,"persistent-failures":Rank.Failure,"changed-outcome":Rank.Recovery,
     "lost-coverage":Rank.Coverage,skipped:Rank.Coverage,"new-coverage":Rank.Coverage,
   };

@@ -145,6 +145,7 @@ pub(super) fn selection(
             fixture,
             input_manifest: manifest.is_some(),
             generated_helpers: false,
+            compare_generated_helpers: false,
             probe_fixture: vec![],
             prior_input: None,
             input_from: None,

@@ -10,6 +10,9 @@ MIT OR Apache-2.0. Reviewers, work tracker, supported platform matrix and privac
 ## Repository map and invariants
 
 - `crates/alchemi-core` owns the report types, fingerprinting and configuration.
+- [ADR 0193](docs/decisions/0193-temporary-helper-comparison.md) covers
+  paired temporary helper tests. Run the 0139, 0177 and 0178 suites.
+  Keep both profiles operator-only and preserve the restricted verdict.
 - [ADR 0192](docs/decisions/0192-pr-test-plans.md) covers paired test plans.
   Run the 0088, 0092 and 0187 suites. Recompute each graph and retain
   changed tests on both sides. Test only fixed Swift fixtures on the host.
