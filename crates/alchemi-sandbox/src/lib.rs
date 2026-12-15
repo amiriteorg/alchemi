@@ -258,6 +258,7 @@ impl Docker {
                         stage,
                         "python"
                             | "pytest-discovery"
+                            | "pytest-suite"
                             | "python-tests"
                             | "python-tool-tests"
                             | "python-helper-tests"
@@ -318,6 +319,13 @@ impl Docker {
             "pytest-discovery" => {
                 command.args(["-I", "-B", "-c", include_str!("guest/discovery.py")])
             }
+            "pytest-suite" => command.args([
+                "-I",
+                "-B",
+                "-c",
+                include_str!("guest/discovery.py"),
+                "suite",
+            ]),
             "python-tests" | "python-tool-tests" | "python-helper-tests" => command.args([
                 "-I",
                 "-B",
@@ -383,7 +391,7 @@ fn input(data: &str, stage: &str) -> Result<(std::fs::File, u64)> {
         "build" | "typecheck" | "test" => 0,
         name if workspace(name) => 0,
         "node-command" => 512,
-        "pytest-discovery" => 4096,
+        "pytest-discovery" | "pytest-suite" => 4096,
         "python-generator" => 160 * 1024,
         name if rust_stage(name) => 65536,
         "node"
@@ -412,6 +420,7 @@ fn docker_deadline(stage: &str) -> Duration {
         "rust-tests" | "render-browser" | "render-html" => 60,
         name if analyzer(name) || workspace(name) => 60,
         "python-tool-tests" | "pytest-discovery" => 36,
+        "pytest-suite" => 126,
         "python-helper-tests" => 66,
         _ => 10,
     })
@@ -426,9 +435,11 @@ impl Runner for Docker {
             "workspace requires Docker"
         );
         ensure!(
-            !matches!(stage, "python-helper-tests" | "pytest-discovery")
-                || self.isolation == Isolation::Docker,
-            "generated helpers and pytest discovery require Docker"
+            !matches!(
+                stage,
+                "python-helper-tests" | "pytest-discovery" | "pytest-suite"
+            ) || self.isolation == Isolation::Docker,
+            "generated helpers and default pytest checks require Docker"
         );
         if self.isolation == Isolation::Rootless {
             let mut info = self.docker(temp);
@@ -468,7 +479,10 @@ impl Runner for MacVm {
         ensure!(
             !analyzer(stage)
                 && !workspace(stage)
-                && !matches!(stage, "python-helper-tests" | "pytest-discovery")
+                && !matches!(
+                    stage,
+                    "python-helper-tests" | "pytest-discovery" | "pytest-suite"
+                )
                 && !rust_stage(stage)
                 && !matches!(stage, "browser" | "render-html" | "render-browser"),
             "stage requires a Linux guest"
@@ -517,17 +531,19 @@ mod tests {
         let image = format!("sha256:{}", "a".repeat(64));
         for mode in [Isolation::Rootless, Isolation::Microvm] {
             let runner = Docker::new(image.clone(), temp.path().into(), mode).unwrap();
-            let err = runner
-                .execute(&temp, "{}", "python-helper-tests")
-                .unwrap_err();
-            assert!(err.to_string().contains("require Docker"));
+            for stage in ["python-helper-tests", "pytest-discovery", "pytest-suite"] {
+                let err = runner.execute(&temp, "{}", stage).unwrap_err();
+                assert!(err.to_string().contains("require Docker"));
+            }
         }
         let mac = MacVm {
             image,
             bundle: temp.path().into(),
         };
-        let err = mac.execute(&temp, "{}", "python-helper-tests").unwrap_err();
-        assert!(err.to_string().contains("requires a Linux guest"));
+        for stage in ["python-helper-tests", "pytest-discovery", "pytest-suite"] {
+            let err = mac.execute(&temp, "{}", stage).unwrap_err();
+            assert!(err.to_string().contains("requires a Linux guest"));
+        }
     }
 
     #[test]
@@ -611,6 +627,7 @@ mod tests {
             "python-tool-tests",
             "python-helper-tests",
             "pytest-discovery",
+            "pytest-suite",
             "python-api",
             "python-generator",
             "node-command",
@@ -706,6 +723,18 @@ mod tests {
                 assert!(args.contains(&"--entrypoint=python3"));
                 assert_eq!(*args.last().unwrap(), include_str!("guest/discovery.py"));
                 assert_eq!(docker_deadline(stage), Duration::from_secs(36));
+                assert_eq!(input("{}", stage).unwrap().1, 4096);
+            }
+            if stage == "pytest-suite" {
+                assert!(args.contains(&"--entrypoint=python3"));
+                assert!(args.ends_with(&[
+                    "-I",
+                    "-B",
+                    "-c",
+                    include_str!("guest/discovery.py"),
+                    "suite"
+                ]));
+                assert_eq!(docker_deadline(stage), Duration::from_secs(126));
                 assert_eq!(input("{}", stage).unwrap().1, 4096);
             }
             if stage == "python-generator" {

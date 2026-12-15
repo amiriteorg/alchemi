@@ -1,4 +1,4 @@
-"""Collect without path arguments, run only the generated item, export no names."""
+"""Default pytest discovery or an explicitly authorized suite. Export no names."""
 import hashlib
 import json
 import os
@@ -10,7 +10,10 @@ channel = os.dup(1)
 with open(os.devnull, "w") as sink:
     for fd in (1, 2):
         os.dup2(sink.fileno(), fd)
-signal.alarm(30)
+# Only the host's fixed Docker entry point selects full execution.
+full = sys.argv[1:] == ["suite"]
+del sys.argv[1:]
+signal.alarm(120 if full else 30)
 os.environ["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] = "1"
 import pytest
 
@@ -75,13 +78,14 @@ class Observation:
                 or (chosen and (not present or [item.nodeid for item in chosen] != [expected_id]))
                 or (expected_id in self.names) != self.selected):
             self.invalid = True
-        session.items[:] = [] if self.invalid else chosen
+        if self.invalid or not full:
+            session.items[:] = [] if self.invalid else chosen
         return (yield)
 
     @pytest.hookimpl(wrapper=True, tryfirst=True)
     def pytest_runtest_makereport(self, item, call):
         report = yield
-        if report.failed and call.excinfo is not None and isinstance(call.excinfo.value, AssertionError):
+        if not full and report.failed and call.excinfo is not None and isinstance(call.excinfo.value, AssertionError):
             trace = call.excinfo.value.__traceback__
             while trace is not None:
                 if trace.tb_frame.f_code.co_filename == str(work / target):
@@ -95,8 +99,53 @@ class Observation:
         self.phases.append((report.when, report.outcome))
 
 
-stats = Observation()
+class Suite(Observation):
+    def __init__(self):
+        super().__init__()
+        self.records = {}
+
+    def pytest_runtest_logreport(self, report):
+        self.records.setdefault(report.nodeid, []).append(
+            (report.when, report.outcome, hasattr(report, "wasxfail")))
+
+    def evidence(self, status):
+        if (self.invalid or not self.names or self.selected != present
+                or set(self.names) != self.records.keys()):
+            sys.exit(125)
+        outcomes = {}
+        for name, records in self.records.items():
+            # A skipped or failed setup prevents the call. Always require teardown.
+            expected = ["setup", "teardown"]
+            if records[0][1] == "passed":
+                expected.insert(1, "call")
+            if ([phase for phase, _, _ in records] != expected
+                    or any(result not in ("passed", "failed", "skipped") for _, result, _ in records)):
+                sys.exit(125)
+            if any(result == "failed" for _, result, _ in records):
+                outcomes[name] = "failed"
+            elif any(xfail for _, _, xfail in records):
+                outcomes[name] = "xfailed" if any(r == "skipped" for _, r, _ in records) else "xpassed"
+            elif any(result == "skipped" for _, result, _ in records):
+                outcomes[name] = "skipped"
+            else:
+                outcomes[name] = "passed"
+        if status != int("failed" in outcomes.values()):
+            sys.exit(125)
+        added = outcomes.pop(expected_id, "absent")
+        # Bind every original identity to its phase results, even when counts tie.
+        original = [(name, self.records[name]) for name in outcomes]
+        counts = list(outcomes.values())
+        return dict(suiteId=digest(self.names), retainedId=digest(outcomes),
+                    outcomesId=digest(original), allOutcomesId=digest(self.records.items()), added=added,
+                    retained={k: counts.count(k) for k in ("passed", "failed", "skipped", "xfailed", "xpassed")})
+
+
+stats = Suite() if full else Observation()
 status = pytest.main(["-q", "-p", "no:cacheprovider"], plugins=[stats, *plugins])
+if full:
+    with os.fdopen(channel, "w") as stream:
+        json.dump(stats.evidence(status), stream)
+    sys.exit(0)
 phases = [("setup", "passed"), ("call", "failed" if stats.line else "passed"), ("teardown", "passed")]
 if (stats.invalid or not stats.names or stats.phases != (phases if stats.selected else [])
         or status != int(bool(stats.line))):

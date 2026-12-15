@@ -39,6 +39,13 @@ pub(super) struct Request {
     /// Also collect all tracked files with pytest in Docker and replay the new case.
     #[arg(long, requires = "adopted_head")]
     pub(super) verify_pytest_discovery: bool,
+    /// Also compare every default pytest outcome twice on the parent and adopted child.
+    #[arg(
+        long,
+        requires = "verify_pytest_discovery",
+        conflicts_with = "check_proposal_discovery"
+    )]
+    verify_pytest_suite: bool,
     /// Require default pytest discovery before emitting a proposed test (JSON or bundle).
     #[arg(long, conflicts_with_all = ["adopted_head", "verify_pytest_discovery"])]
     pub(super) check_proposal_discovery: bool,
@@ -288,13 +295,19 @@ impl Proof<'_> {
             );
             controls.insert(name.to_string(), json!(observed.status));
         }
+        let mut exit = ExitCode::SUCCESS;
         let proposal_discovery = if request.check_proposal_discovery {
-            Some(self.discover(clean, mutant, file, &candidate.source)?)
+            Some(self.discover(clean, mutant, file, &candidate.source)?.proof)
         } else {
             if request.verify_pytest_discovery {
                 let receipt = adoption.as_mut().context("missing adoption proof")?;
-                receipt["pytestDiscovery"] =
-                    self.discover(clean, mutant, file, &candidate.source)?;
+                let discovered = self.discover(clean, mutant, file, &candidate.source)?;
+                if request.verify_pytest_suite {
+                    let (suite, code) = self.compare_suite(&discovered, file, &candidate.source)?;
+                    receipt["pytestSuite"] = suite;
+                    exit = code;
+                }
+                receipt["pytestDiscovery"] = discovered.proof;
             }
             None
         };
@@ -332,6 +345,6 @@ impl Proof<'_> {
                 writeln!(out)?;
             }
         }
-        Ok(ExitCode::SUCCESS)
+        Ok(exit)
     }
 }

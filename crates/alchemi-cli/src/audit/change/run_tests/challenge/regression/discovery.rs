@@ -1,4 +1,5 @@
 //! Check the exact proposed test against default collection, before or after adoption.
+mod suite;
 use super::{Files, Proof, base};
 use crate::sources;
 use anyhow::{Context, Result, ensure};
@@ -32,6 +33,12 @@ struct Observation {
     retained_id: String,
     executed: u8,
     assertion_line: usize,
+}
+
+pub(super) struct Discovery {
+    pub(super) proof: Value,
+    before: Observation,
+    after: Observation,
 }
 
 fn digest(id: &str) -> bool {
@@ -118,20 +125,27 @@ impl Proof<'_> {
         })
     }
 
-    fn observe(&self, project: &Project<'_>) -> Result<Observation> {
+    fn observe<T: serde::de::DeserializeOwned + PartialEq>(
+        &self,
+        project: &Project<'_>,
+        full: bool,
+    ) -> Result<T> {
         let data = serde_json::to_string(project)?;
         ensure!(
             data.len() <= 64 * 1024 * 1024,
             "pytest discovery request exceeds 64 MiB"
         );
-        let attempt = || -> Result<Observation> {
-            let raw = self.runner.pytest_discovery(&data)?;
+        let attempt = || -> Result<T> {
+            let raw = self.runner.pytest_default(&data, full)?;
             serde_json::from_slice(&raw)
                 .ok()
-                .context("invalid pytest discovery observation")
+                .context("invalid default pytest observation")
         };
         let first = attempt()?;
-        ensure!(first == attempt()?, "pytest discovery did not repeat");
+        ensure!(
+            first == attempt()?,
+            "default pytest observations did not repeat"
+        );
         Ok(first)
     }
 
@@ -141,13 +155,13 @@ impl Proof<'_> {
         mutant: &Files,
         file: &str,
         source: &str,
-    ) -> Result<Value> {
+    ) -> Result<Discovery> {
         let mut project = self.project(file)?;
-        let before = self.observe(&project)?;
+        let before = self.observe(&project, false)?;
         project
             .files
             .insert(file.to_owned(), encode(source.as_bytes())?);
-        let after = self.observe(&project)?;
+        let after: Observation = self.observe(&project, false)?;
         ensure!(
             after.executed == 1,
             "pytest did not discover the generated test. Review testpaths and python_files, then regenerate with --test-directory in a selected folder"
@@ -167,8 +181,13 @@ impl Proof<'_> {
             "discovery module changed"
         );
         *content = encode(body.as_bytes())?;
-        let changed = self.observe(&project)?;
-        validate(&before, &after, &changed, source.lines().count())
+        let changed = self.observe(&project, false)?;
+        let proof = validate(&before, &after, &changed, source.lines().count())?;
+        Ok(Discovery {
+            proof,
+            before,
+            after,
+        })
     }
 }
 

@@ -2,6 +2,10 @@
 
 ## 0.1.0 (unreleased)
 
+- Compare default pytest results before and after adopting a regression
+  with `test-strengthen --verify-pytest-discovery --verify-pytest-suite`.
+  The opt-in comparison checks every original identity and phase twice.
+
 - Distinguish Rust runs that reach the host deadline from unavailable
   runners. The inbox and agent show the time limit when both attempts
   reach it in the same phase and image. Upgrade readers before the CLI.
