@@ -581,6 +581,55 @@ and incomplete runs cannot earn a pass. A repeated original failure can
 still fail a run where the edited tests pass. Review changed fixture
 pins privately and approve new inputs only after inspecting them.
 
+##### Deliver integration results to each project agent
+
+Use [a private integration plan](#schedule-integration-tests-for-one-commit)
+when a specific commit needs a different guest environment. For example,
+an installer can require temporary executables while the ordinary suite
+runs with a non-executable temporary directory. Keep both results so the
+agent can compare the same cases across environments.
+
+Add this object to the matching project in the batch plan. Keep the
+contract. An ordinary `selection` is optional.
+
+```json
+{
+  "integration": {
+    "plan": "/private/approved/shop.plan.json",
+    "sha256": "INTEGRATION_PLAN_SHA256",
+    "image": "sha256:INTEGRATION_IMAGE_ID",
+    "generatedHelpers": true,
+    "packageFiles": false
+  }
+}
+```
+
+Review and pin the updated batch plan. On the trusted worker, after
+`make build-mcp`, run the batch with its own digest.
+
+```sh
+node tools/autopilot-batch.mjs --plan /private/batch.json \
+  --sha256 "$APPROVED_BATCH_SHA256" --directory /private/batch \
+  --docker-socket /var/run/docker.sock --handoffs --py-integrations --generated-helpers
+```
+
+Add `--generated-helpers` only when at least one integration needs temporary
+commands. Use `--package-files` the same way for packaged inputs. Each job
+also needs the matching settings in both plans. Include `--py-suites` on
+the worker when any project has an ordinary selection.
+
+Read the [operator queue](#run-approved-python-tests-alongside-contracts)
+with `--tests --py-suites` even for integrations alone. Add `--file-review`
+for locations. Give each agent only its own [handoff](#give-each-agent-its-own-review).
+The CLI and MCP handoff readers pick up integrations automatically.
+Keep the separate approval for an ordinary selection if configured.
+
+Check `integration.behavior` in the CLI or `integration.status` in MCP.
+The counts cover repeated cases once per selected file. A pass cannot
+clear an independent failure. When results differ, compare suite IDs,
+guest dependencies and permissions before changing assertions. A new
+commit requires a new plan. See [handoff contents and exit codes](docs/decisions/0143-integration-handoffs.md).
+
 ##### Diagnose Python failures from an agent handoff
 
 For the location of each repeated failure, start with an approved

@@ -10,6 +10,10 @@ MIT OR Apache-2.0. Reviewers, work tracker, supported platform matrix and privac
 ## Repository map and invariants
 
 - `crates/alchemi-core` owns the report types, fingerprinting and configuration.
+- [ADR 0143](docs/decisions/0143-integration-handoffs.md) covers
+  integration checks in private project handoffs. Run the 0135 and 0142
+  suites. Keep plans on the worker, require explicit permissions and
+  preserve failures across independent environments.
 - [ADR 0142](docs/decisions/0142-scheduled-integrations.md) covers
   scheduled Python integrations. Run the 0097 and 0100 suites with
   `ALCHEMI_INTEGRATION_MCP=1`. Require a separate operator plan at the

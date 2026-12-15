@@ -867,6 +867,17 @@ def print_triage(suite, head):
                 print(f"        {detail['skipped']} skipped · Check skip conditions and guest prerequisites.")
 
 
+def check_trial(trial):
+    if (not re.fullmatch(r"[a-f0-9]{64}", trial["suiteId"])
+            or ("failureId" in trial) != bool(trial["failed"])
+            or (trial["failed"] and (not re.fullmatch(r"[a-f0-9]{64}", trial["failureId"])
+                or (trial["suiteId"] == trial["failureId"]) != (trial["failed"] == trial["collected"])))
+            or any(type(trial[k]) is not int or not 0 <= trial[k] <= 1000000
+                   for k in ("collected", "failed", "skipped"))
+            or trial["failed"] + trial["skipped"] > trial["collected"]):
+        raise ValueError("Inconsistent Python observations")
+
+
 def repeated_counts(tests, minimum):
     # Count a test once, only when both guest observations agreed.
     counts = dict(observedFiles=0, collected=0, failed=0, skipped=0)
@@ -875,16 +886,10 @@ def repeated_counts(tests, minimum):
         if state in ("changed", "incomplete") and test["status"] == "unverified":
             continue
         trial = test["first"]
-        if (state != "repeated" or not trial or trial != test["second"]
-                or not re.fullmatch(r"[a-f0-9]{64}", trial["suiteId"])
-                or ("failureId" in trial) != bool(trial["failed"])
-                or (trial["failed"] and (not re.fullmatch(r"[a-f0-9]{64}", trial["failureId"])
-                    or (trial["suiteId"] == trial["failureId"]) != (trial["failed"] == trial["collected"])))
-                or any(type(test["second"][k]) is not int for k in ("collected", "failed", "skipped"))
-                or any(type(trial[k]) is not int or not 0 <= trial[k] <= 1000000
-                       for k in ("collected", "failed", "skipped"))
-                or trial["failed"] + trial["skipped"] > trial["collected"]):
+        if state != "repeated" or not trial or trial != test["second"]:
             raise ValueError("Inconsistent Python observations")
+        for sample in (trial, test["second"]):
+            check_trial(sample)
         incomplete = trial["collected"] < minimum or trial["skipped"]
         expected = "unverified" if incomplete else "failed" if trial["failed"] else "passed"
         if test["status"] != expected:
@@ -982,6 +987,72 @@ def print_challenge(challenge):
             print(f"    {trial['suggestion']}")
 
 
+def integration_tests(options, row, now):
+    info = options.summary
+    entry, = [e for e in info["repositories"] if e["repository"] == row["repository"] or e["id"] == row["id"]]
+    if "integration" not in entry:
+        return None
+    pin = entry["integration"]
+    name = row["repository"].split("/")[1]
+    raw = read_export(options.directory / "integrations" / (name + ".json"), 131072)
+    if (set(pin) != {"behavior", "planSha256", "receiptSha256"}
+            or sha256(raw).hexdigest() != pin["receiptSha256"]):
+        raise ValueError("Unexpected integration receipt")
+    r = json.loads(raw, object_pairs_hook=unique_fields)
+    files = r["files"]
+    times = [timestamp(r[key], now) for key in ("briefAt", "reviewedAt", "generatedAt")]
+    if (set(r) != {"version", "kind", "repository", "id", "head", "planSha256", "behavior",
+                   "briefAt", "reviewedAt", "generatedAt", "snapshotId", "image", "framework",
+                   "generatedHelpers", "packageFileCount", "files"}
+            or type(r["version"]) is not int or r["version"] != 1 or r["kind"] != "integration"
+            or not positive(r["id"]) or not positive(entry["id"])
+            or any(r[k] != row[k] or entry[k] != row[k] for k in ("repository", "id", "head"))
+            or times != sorted(times) or times[-1] > timestamp(info["generatedAt"], now)
+            or r["briefAt"] != row["review"]["generatedAt"] or r["planSha256"] != pin["planSha256"]
+            or not all(re.fullmatch(r"[a-f0-9]{64}", r[k]) for k in ("planSha256", "snapshotId"))
+            or not re.fullmatch(r"sha256:[a-f0-9]{64}", r["image"]) or r["framework"] not in ("unittest", "pytest")
+            or type(r["generatedHelpers"]) is not bool or type(r["packageFileCount"]) is not int
+            or not 0 <= r["packageFileCount"] <= 32 or not isinstance(files, list) or not 1 <= len(files) <= 4
+            or any(len({f[k] for f in files}) != len(files) for k in ("test", "selectionId", "reportSha256"))):
+        raise ValueError("Unexpected integration scope")
+    totals = dict(observedFiles=0, collected=0, failed=0, passed=0, skipped=0)
+    changes, details = 0, []
+    for f in files:
+        path, d = f["test"], f["diagnostics"]
+        if (set(f) != {"test", "status", "diagnostics", "first", "second", "suiteId", "minTests",
+                       "selectionId", "reportSha256"} or set(d) - {"state", "failures", "lines"}
+                or not path.endswith(".py") or len(path.encode()) > 4096 or not path.isprintable()
+                or "\\" in path or ":" in path or any(not part or part.startswith(".") for part in path.split("/"))
+                or not positive(f["minTests"]) or f["minTests"] > 1000000
+                or not all(re.fullmatch(r"[a-f0-9]{64}", f[k]) for k in ("selectionId", "reportSha256", "suiteId"))):
+            raise ValueError("Invalid integration file")
+        a, b = f["first"], f["second"]
+        for trial in (a, b):
+            if trial is not None:
+                if set(trial) - {"suiteId", "failureId", "collected", "failed", "skipped"}:
+                    raise ValueError("Invalid integration observation")
+                check_trial(trial)
+        if ((d["state"] == "incomplete") != (a is None or b is None)
+                or (d["state"] == "changed" and a == b and not a["failed"])):
+            raise ValueError("Invalid integration attempt")
+        counts = repeated_counts([f], f["minTests"])
+        for key in totals:
+            totals[key] += counts[key]
+        changed = d["state"] == "repeated" and (a["suiteId"] != f["suiteId"] or a["collected"] != f["minTests"])
+        changes += int(changed)
+        detail = python_failure_details(f, row["head"], True)
+        if options.file_review and (changed or f["status"] != "passed"):
+            details.append(dict(test=path if valid_file(path) else None, current=detail, collectionChanged=changed))
+    incomplete = changes or any(f["status"] == "unverified" for f in files)
+    behavior = "unverified" if incomplete else "failed" if totals["failed"] else "passed"
+    if behavior != r["behavior"] or behavior != pin["behavior"]:
+        raise ValueError("Contradictory integration result")
+    result = dict(behavior=behavior, files=len(files), changedCollections=changes, **totals)
+    if details:
+        result["triage"] = details
+    return result
+
+
 def selected_tests(options, row, now, contract):
     # The operator verified both Git snapshots against the private approval.
     # This offline projection validates the receipt binding, never executes it.
@@ -1070,6 +1141,8 @@ def queue_action(row):
         if selected.get("caseChanges", {}).get("nowFailing"):
             return 0, "selected-failure", "Reproduce newly failing cases with the approved assertions, even when other cases recovered."
         return 0, "selected-failure", "Reproduce the failing Python files in isolation and repeat the approved suite twice."
+    if row.get("integration", {}).get("behavior") == "failed":
+        return 0, "integration-failure", "Reproduce the failed integration cases in the approved image before editing assertions."
     if review.get("blockers") or review.get("comparison") == "blocked":
         return 1, "blocker", (task["suggestion"] if task and task["priority"] == "blocker"
                               else "Inspect the full review for blockers before editing.")
@@ -1086,6 +1159,10 @@ def queue_action(row):
             return 2, "check-selection", "Check Python failures, skips, collection and changed test inputs against the approved run."
         if "selection-unavailable" in row["warnings"]:
             return 2, "refresh-selection", "Repeat the approved Python selection for the same scan and commit."
+        if "integration-unavailable" in row["warnings"]:
+            return 2, "refresh-integration", "Review the plan for this commit and repeat the integration job after a fresh scan."
+        if "integration-unverified" in row["warnings"]:
+            return 2, "check-integration", "Check discovery, skips and repeatability against the approved integration cases."
         if "challenge-behind" in row["warnings"]:
             return 2, "refresh-challenge", "Review a passing test report at this commit before challenging the new revision."
         if "challenge-unverified" in row["warnings"]:
@@ -1151,6 +1228,15 @@ def queue_row(project, pin, brief, receipt, hashes, options, now):
                     warnings.append("selection-unverified")
         except READ_ERRORS:
             warnings.append("selection-unavailable")
+        if options.summary and any("integration" in entry for entry in options.summary["repositories"]):
+            try:
+                integration = integration_tests(options, row, now)
+                if integration:
+                    row["integration"] = integration
+                    if integration["behavior"] == "unverified":
+                        warnings.append("integration-unverified")
+            except READ_ERRORS:
+                warnings.append("integration-unavailable")
     rank, reason, suggestion = queue_action(row)
     row["action"] = {"reason": reason, "suggestion": suggestion} if reason else None
     return rank, project, row
@@ -1169,7 +1255,7 @@ def handoff(a):
         root = Path(git("rev-parse", "--show-toplevel")).resolve(strict=True)
         if not a.handoff.is_absolute() or a.directory == root or root in a.directory.parents:
             raise ValueError("Expected external handoff")
-        for folder in ("metadata", "agents", "files", "hints", "selected", "challenges"):
+        for folder in ("metadata", "agents", "files", "hints", "selected", "challenges", "integrations"):
             if (a.directory / folder).is_symlink():
                 raise ValueError("Unexpected link")
         a.heads = a.directory / "metadata/heads.json"
@@ -1184,7 +1270,11 @@ def handoff(a):
         challenge = entry["challenge"]["status"] if "challenge" in entry else None
         if "challenge" in entry and (suite is None or challenge not in ("gap", "detected", "unverified")):
             raise ValueError("Unexpected challenge")
-        status = 2 if "reason" in entry or "unverified" in (suite, challenge) else int(failed or challenge == "gap")
+        integration = entry["integration"]["behavior"] if "integration" in entry else None
+        if "integration" in entry and integration not in ("passed", "failed", "unverified"):
+            raise ValueError("Unexpected integration")
+        failed = failed or integration == "failed"
+        status = 2 if "reason" in entry or "unverified" in (suite, challenge, integration) else int(failed or challenge == "gap")
         if (not pin or set(summary) != fields
                 or type(summary["version"]) is not int or summary["version"] != 1
                 or summary["scope"] != "handoff" or type(summary["embeddedPython"]) is not bool
@@ -1197,7 +1287,7 @@ def handoff(a):
             raise ValueError("Mismatched project")
         check_checkout(project, pin["head"])
         a.summary = summary
-        a.py_suites = "selection" in entry
+        a.py_suites = "selection" in entry or "integration" in entry
         a.tests = a.file_review = True
         a.embedded_python = summary["embeddedPython"]
         batch = collect(a, project, pin)
@@ -1224,7 +1314,8 @@ def queue(a):
             if (type(summary["version"]) is not int or summary["version"] != 1
                     or not isinstance(entries, list) or len(entries) != len(pins)
                     or {e["repository"] for e in entries} != {name for name, _ in pins}
-                    or not any("selection" in e for e in entries)
+                    or not any("selection" in e or "integration" in e for e in entries)
+                    or (a.directory / "integrations").is_symlink()
                     or (a.directory / "selected").is_symlink() or (a.directory / "challenges").is_symlink()):
                 raise ValueError("Missing suite scope")
             a.summary = summary
@@ -1242,7 +1333,8 @@ def queue(a):
 def print_queue(a, rows, now):
     incomplete = any(r["warnings"] for r in rows)
     failed = any(r.get("tests", {}).get("failed") or r.get("selected", {}).get("behavior") == "failed" for r in rows)
-    failed = failed or any(r.get("challenge", {}).get("gaps") for r in rows)
+    failed = failed or any(r.get("challenge", {}).get("gaps") or r.get("integration", {}).get("behavior") == "failed"
+                           for r in rows)
     code = 2 if incomplete else 3 if failed else 0
     if a.json:
         source = {"source": "github" if a.github else "heads"}
@@ -1276,6 +1368,12 @@ def print_queue(a, rows, now):
                     if counts:
                         print(f"    {label} · {counts['observedFiles']}/{suite['files']} files repeated · "
                               f"{counts['passed']} passed · {counts['failed']} failed · {counts['skipped']} skipped")
+                print_triage(suite, row["head"])
+            if "integration" in row:
+                suite = row["integration"]
+                print(f"  Integration · {suite['behavior']} · {suite['observedFiles']}/{suite['files']} files repeated · "
+                      f"{suite['passed']} passed · {suite['failed']} failed · {suite['skipped']} skipped · "
+                      f"{suite['changedCollections']} changed collections")
                 print_triage(suite, row["head"])
             if "challenge" in row:
                 print_challenge(row["challenge"])

@@ -22,6 +22,7 @@ const project=z.strictObject({
   total:positive.optional(),failed:count.optional(),reason:z.string().optional(),
   filesSha256:digest.optional(),pythonHintsSha256:digest.optional(),pythonSnapshotId:digest.optional(),
   selection:selection.optional(),
+  integration:z.strictObject({behavior,planSha256:digest.optional(),receiptSha256:digest.optional()}).optional(),
   challenge:z.strictObject({status,limit:positive.max(6).optional(),selectionId:digest.optional(),
     receiptSha256:digest.optional()}).optional(),
 });
@@ -35,7 +36,7 @@ const heads=z.record(projectName,z.strictObject({id:positive,head:commitId}));
 export function openHandoff(root:string,directory:string,repository:string) {
   const dir=realpathSync(directory);
   const repo=repository.toLowerCase(),name=repo.split("/")[1]+".json";
-  for (const folder of ["metadata","agents","selected","challenges"]) {
+  for (const folder of ["metadata","agents","selected","challenges","integrations"]) {
     if (lstatSync(join(dir,folder),{throwIfNoEntry:false})?.isSymbolicLink()) throw Error("Unexpected handoff link");
   }
   const meta=(file:string)=>readExternal(root,join(dir,"metadata",file),undefined,65536,true);
@@ -43,9 +44,11 @@ export function openHandoff(root:string,directory:string,repository:string) {
   const [entry]=summary.repositories;
   const target=heads.parse(meta("heads.json"));
   const brief=readBrief(root,join(dir,"agents",name),repo,summary.digests.brief);
-  const {id,head,selection,challenge}=entry;
-  const incomplete=entry.reason!==undefined || selection?.behavior==="unverified" || challenge?.status==="unverified";
-  const failed=entry.behavior==="failed" || entry.verdict==="blocked" || selection?.behavior==="failed" || challenge?.status==="gap";
+  const {id,head,selection,challenge,integration}=entry;
+  const incomplete=entry.reason!==undefined || selection?.behavior==="unverified" ||
+    integration?.behavior==="unverified" || challenge?.status==="unverified";
+  const failed=entry.behavior==="failed" || entry.verdict==="blocked" || selection?.behavior==="failed" ||
+    integration?.behavior==="failed" || challenge?.status==="gap";
   const end=Date.parse(summary.generatedAt),age=Date.now()-end;
   if (Object.keys(target).length!==1 || target[repo]?.id!==id || target[repo].head!==head ||
       entry.repository!==repo || brief.head!==head || brief.pull || brief.verdict!==entry.verdict ||
@@ -53,7 +56,7 @@ export function openHandoff(root:string,directory:string,repository:string) {
       age>7200000 || age< -60000 || Date.parse(brief.generatedAt)>end ||
       summary.exitCode!==(incomplete?2:failed?1:0)) throw Error("Mismatched handoff");
   return {brief,entry,end,tests:{root,file:join(dir,name),binding:{entry,end,sha256:summary.digests.tests}},
-    selected:join(dir,"selected",name),challenge:join(dir,"challenges",name)};
+    integration:join(dir,"integrations",name),selected:join(dir,"selected",name),challenge:join(dir,"challenges",name)};
 }
 type Handoff=ReturnType<typeof openHandoff>;
 export type ContractBinding=Handoff["tests"]["binding"];

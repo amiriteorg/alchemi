@@ -30,7 +30,8 @@ function configuration(args) {
   const {tokens,values:v}=parseArgs({args,tokens:true,options:{plan:s,sha256:s,directory:s,
     "docker-socket":s,"file-review":{type:"boolean"},"embedded-python":{type:"boolean"},
     handoffs:{type:"boolean"},"py-suites":{type:"boolean"},"compare-cases":{type:"boolean"},
-    "py-challenges":{type:"boolean"}}});
+    "py-integrations":{type:"boolean"},"generated-helpers":{type:"boolean"},
+    "package-files":{type:"boolean"},"py-challenges":{type:"boolean"}}});
   const embedded=v["embedded-python"];
   const files=v["file-review"] || v.handoffs;
   requirePlan(!embedded || files);
@@ -38,7 +39,9 @@ function configuration(args) {
   const compareCases=!!v["compare-cases"];
   const challenges=!!v["py-challenges"];
   requirePlan(suites || !(compareCases || challenges));
-  const count=4+[embedded,v["file-review"],v.handoffs,suites,compareCases,challenges].filter(Boolean).length;
+  const integrations=!!v["py-integrations"],helpers=!!v["generated-helpers"],packages=!!v["package-files"];
+  const count=4+[embedded,v["file-review"],v.handoffs,suites,compareCases,challenges,
+    integrations,helpers,packages].filter(Boolean).length;
   requirePlan(tokens.length===count && Object.keys(v).length===count && isAbsolute(v.plan) &&
     isAbsolute(v.directory) && isAbsolute(v["docker-socket"]) && digest(v.sha256));
   const file=privateFile(v.plan);
@@ -53,6 +56,14 @@ function configuration(args) {
   const ids=new Map(),seen=new Set();
   for (const p of plan.projects) {
     const keys=["name","id","contract","sha256","image"];
+    if (p?.integration!==undefined) {
+      const job=p.integration;
+      requirePlan(integrations && fields(job,["plan","sha256","image","generatedHelpers","packageFiles"]) &&
+        typeof job.plan==="string" && isAbsolute(job.plan) && digest(job.sha256) &&
+        typeof job.image==="string" && /^sha256:[a-f0-9]{64}$/.test(job.image) &&
+        typeof job.generatedHelpers==="boolean" && typeof job.packageFiles==="boolean");
+      keys.push("integration");
+    }
     if (p?.selection!==undefined) {
       const a=p.selection;
       requirePlan(suites && fields(a,["report","sha256","image"]) &&
@@ -82,10 +93,13 @@ function configuration(args) {
     ids.set(p.name,p.id);
     seen.add(p.id);
   }
+  requirePlan(integrations===plan.projects.some(p=>p.integration) &&
+    helpers===plan.projects.some(p=>p.integration?.generatedHelpers) &&
+    packages===plan.projects.some(p=>p.integration?.packageFiles));
   requirePlan(suites===plan.projects.some(p=>p.selection));
   requirePlan(challenges===plan.projects.some(p=>p.challenge));
   const scope=settings([...ownerArgs,...plan.projects.flatMap(p=>["--repo",p.name])]);
-  return {owner,ownerArgs,scope,ids,embedded,suites,compareCases,challenges,projects:plan.projects,dir:v.directory,socket:v["docker-socket"],planSha256:v.sha256,files,handoffs:v.handoffs};
+  return {owner,ownerArgs,scope,ids,embedded,suites,compareCases,challenges,integrations,projects:plan.projects,dir:v.directory,socket:v["docker-socket"],planSha256:v.sha256,files,handoffs:v.handoffs};
 }
 
 function job(p,owner,socket) {
@@ -264,6 +278,30 @@ async function selectedSuite(p,config,home,analyze,brief) {
     ...(config.compareCases && {compareCases:true}),files:result.files,changedTestFiles:result.changedTestFiles}};
 }
 
+// Only the trusted worker sees the private plan. Keep executable approvals
+// out of the directory delivered to the agent.
+async function integrationSuite(p,config,home,analyze,brief) {
+  const {plan,sha256,image,generatedHelpers,packageFiles}=p.integration;
+  const repository=config.owner+"/"+p.name;
+  const result=await checkProject(["--repo",repository,"--id",String(p.id),"--integration-plan",plan,
+    "--sha256",sha256,"--sandbox-image",image,"--docker-socket",config.socket,
+    ...(generatedHelpers?["--generated-helpers"]:[]),...(packageFiles?["--package-files"]:[])],home,analyze);
+  requirePlan(result.repository===repository && result.id===p.id && result.head===brief.head &&
+    result.briefAt===brief.generatedAt && result.planSha256===sha256);
+  const path=join(home,".local/share/alchemi-integration",config.owner,p.name+".json");
+  const stat=privateFile(path);
+  requirePlan(stat?.isFile() && stat.size<=2*1024*1024);
+  const {exportIntegration}=await import("../packages/alchemi-mcp/dist/integration.js");
+  const receipt=exportIntegration(JSON.parse(readFileSync(path)),sha256);
+  requirePlan(receipt.image===image && receipt.generatedHelpers===generatedHelpers &&
+    !!receipt.packageFileCount===packageFiles && receipt.files.length===result.reportFiles &&
+    ["repository","id","head","behavior","planSha256","briefAt","reviewedAt","generatedAt"]
+      .every(key=>receipt[key]===result[key]));
+  const bytes=JSON.stringify(receipt)+"\n";
+  requirePlan(Buffer.byteLength(bytes)<=131072);
+  return {receipt,pin:{behavior:receipt.behavior,planSha256:sha256,receiptSha256:hash(bytes)}};
+}
+
 // Keep challenge execution behind the same private approvals as both
 // independent controls. Never generate an approval for a newer branch tip.
 async function challengeSuite(p,config,analyze,{brief,tests,selected}) {
@@ -341,6 +379,10 @@ async function collect(config,home,request,analyze,head) {
         try { result.selected=await selectedSuite(p,config,home,analyze,brief); }
         catch { /* An incomplete suite must not discard the separate contract. */ }
       }
+      if (p.integration) {
+        try { result.integration=await integrationSuite(p,config,home,analyze,brief); }
+        catch { /* Keep contract and selected observations even if the integration is unavailable. */ }
+      }
       if (p.challenge && result.selected?.record) {
         try { result.challenge=await challengeSuite(p,config,analyze,result); }
         catch { /* Preserve both independent controls if the challenge is unavailable. */ }
@@ -359,14 +401,17 @@ function prepare(output,config) {
   mkdirSync(join(output,"agents"),{mode:0o700});
   if (config.files) mkdirSync(join(output,"files"),{mode:0o700});
   if (config.embedded) mkdirSync(join(output,"hints"),{mode:0o700});
+  if (config.integrations) mkdirSync(join(output,"integrations"),{mode:0o700});
   if (config.suites) mkdirSync(join(output,"selected"),{mode:0o700});
   if (config.challenges) mkdirSync(join(output,"challenges"),{mode:0o700});
   mkdirSync(join(output,"metadata"),{mode:0o700});
 }
 
 function status(rows) {
-  if (rows.some(r=>r.reason || r.selection?.behavior==="unverified" || r.challenge?.status==="unverified")) return 2;
-  return rows.some(r=>r.behavior==="failed" || r.selection?.behavior==="failed" || r.challenge?.status==="gap" || r.verdict==="blocked")?1:0;
+  if (rows.some(r=>r.reason || r.selection?.behavior==="unverified" ||
+      r.integration?.behavior==="unverified" || r.challenge?.status==="unverified")) return 2;
+  return rows.some(r=>r.behavior==="failed" || r.selection?.behavior==="failed" ||
+    r.integration?.behavior==="failed" || r.challenge?.status==="gap" || r.verdict==="blocked")?1:0;
 }
 
 function publish(config,{results,tips}) {
@@ -397,6 +442,7 @@ function publish(config,{results,tips}) {
     const repository=owner+"/"+p.name;
     const tip=tips.get(p.name),result=results.get(p.name);
     const row={repository,id:p.id,head:tip?.head??null,behavior:"unverified"};
+    if (p.integration) row.integration={behavior:"unverified"};
     if (p.selection) row.selection={behavior:"unverified"};
     if (p.challenge) row.challenge={status:"unverified"};
     const incomplete=reason=>({...row,reason});
@@ -412,6 +458,10 @@ function publish(config,{results,tips}) {
     if (!(age>=-60000 && age<=7200000)) return incomplete("stale");
     row.verdict=brief.verdict;
     deliver("agents",brief);
+    if (result.integration) {
+      deliver("integrations",result.integration.receipt);
+      row.integration=result.integration.pin;
+    }
     if (result.selected) {
       if (result.selected.record) deliver("selected",result.selected.record);
       row.selection=result.selected.summary;

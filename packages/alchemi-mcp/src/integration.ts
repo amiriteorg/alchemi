@@ -95,3 +95,23 @@ export async function readIntegration(root:string,file:string,pin:string,b:Brief
   requireMatch(record.behavior===result.status && await plan(p.tests.map(t=>t.test),b.head)===p.snapshotId);
   return result;
 }
+
+// Construct a new record from allowed fields. Never forward the private
+// approval, input paths, missing input hints or diagnostic prose.
+export function exportIntegration(raw:unknown,pin:string) {
+  const record=receipt.parse(raw);
+  const {plan,runs,repository,id,head,planSha256,behavior,briefAt,reviewedAt,generatedAt}=record;
+  const p=integrationPlan(plan,pin);
+  const result=validateIntegration(plan,pin,runs);
+  requireMatch(repository===p.repository && id===p.id && head===p.headCommit &&
+    planSha256===pin && behavior===result.status);
+  const files=runs.map(({report},i)=>{
+    const {selectionId,minTests,reportSha256}=result.reports[i]!;
+    const {test,status,first,second,diagnostics:{state,failures,lines}}=parseSelected(report).tests[0]!;
+    return {test,status,first,second,diagnostics:{state,failures,...(lines && {lines})},
+      minTests,suiteId:p.tests[i]!.suiteId,selectionId,reportSha256};
+  });
+  return {version:1,kind:"integration",repository,id,head,planSha256,behavior,briefAt,reviewedAt,generatedAt,
+    snapshotId:p.snapshotId,image:p.image,framework:p.framework,generatedHelpers:p.generatedHelpers,
+    packageFileCount:Object.keys(p.manifest.packageFiles??{}).length,files};
+}
