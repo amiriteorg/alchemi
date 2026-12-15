@@ -723,6 +723,44 @@ and 3 in the inbox. A detected sample says nothing about untested changes.
 See [agent challenge handoffs](docs/decisions/0134-agent-challenges.md)
 for limits and rollback.
 
+##### Generate a private regression test automatically
+
+For a project with an approved Python selection, add these fields to
+its entry in the batch plan. Review the new digest and use the updated
+readers and worker from `make build-mcp`.
+
+```json
+{
+  "challenge": {"at": "price.py:2", "limit": 1},
+  "regression": true
+}
+```
+
+```sh
+node tools/autopilot-batch.mjs --plan /private/projects.json \
+  --sha256 "$APPROVED_PLAN_SHA256" --directory /private/batch \
+  --docker-socket /var/run/docker.sock --handoffs --py-suites \
+  --py-challenges --py-regressions
+```
+
+If the selected tests miss the shipping boundary, Alchemi tries to
+[prove an extra assertion](#prove-a-regression-test-for-a-missed-example)
+for the first missed mutation. A proven test leaves the gap open until
+you adopt it and rerun the challenge. An inconclusive proof keeps the
+gap visible, withholds the patch and returns exit 2.
+
+- **Operator** — Keep `latest/private-patches/shop.patch` private.
+  It includes example inputs. Review the test and check that your normal
+  test command will discover it. The matching proof is in
+  `latest/regressions/shop.json`. Replace `shop` with the project name.
+- **Agent** — Look for `regression` on the matching `alchemi_next`
+  action or under `challenge` in the inbox. Match the diff ID with the
+  operator before reviewing the test. The handoff excludes the patch.
+  After adoption, check the same mutation with a newly approved suite.
+
+See [private regression proposals](docs/decisions/0145-autopilot-regressions.md)
+for compatibility, checks and rollback.
+
 ##### Rank findings by file
 
 A short brief can miss repeated problems in one module. Add
@@ -2638,7 +2676,9 @@ stays unverified. A missing ID, changed input, detected mutation or failed
 control returns exit 2 without a patch.
 
 **Keep the patch private.** Append `--format patch` to repeat the proof
-and print an add-only diff. It includes the function name and example
+and print an add-only diff. Use `--format bundle` to receive both
+`proof` and `patch` in one private JSON document from the same run.
+The patch includes the function name and example
 arguments. The expected output is represented by a digest, which may be
 guessable. Inspect the inputs and assertion before sharing anything with
 an agent. Run `git apply --check` against the reviewed commit. If you

@@ -31,16 +31,16 @@ function configuration(args) {
     "docker-socket":s,"file-review":{type:"boolean"},"embedded-python":{type:"boolean"},
     handoffs:{type:"boolean"},"py-suites":{type:"boolean"},"compare-cases":{type:"boolean"},
     "py-integrations":{type:"boolean"},"generated-helpers":{type:"boolean"},
-    "package-files":{type:"boolean"},"py-challenges":{type:"boolean"}}});
+    "package-files":{type:"boolean"},"py-challenges":{type:"boolean"},"py-regressions":{type:"boolean"}}});
   const embedded=v["embedded-python"];
   const files=v["file-review"] || v.handoffs;
   requirePlan(!embedded || files);
   const suites=!!v["py-suites"];
   const compareCases=!!v["compare-cases"];
-  const challenges=!!v["py-challenges"];
+  const challenges=!!v["py-challenges"],regressions=!!v["py-regressions"];
   requirePlan(suites || !(compareCases || challenges));
   const integrations=!!v["py-integrations"],helpers=!!v["generated-helpers"],packages=!!v["package-files"];
-  const count=4+[embedded,v["file-review"],v.handoffs,suites,compareCases,challenges,
+  const count=4+[embedded,v["file-review"],v.handoffs,suites,compareCases,challenges,regressions,
     integrations,helpers,packages].filter(Boolean).length;
   requirePlan(tokens.length===count && Object.keys(v).length===count && isAbsolute(v.plan) &&
     isAbsolute(v.directory) && isAbsolute(v["docker-socket"]) && digest(v.sha256));
@@ -71,6 +71,10 @@ function configuration(args) {
         typeof a.image==="string" && /^sha256:[a-f0-9]{64}$/.test(a.image));
       keys.push("selection");
     }
+    if (p?.regression!==undefined) {
+      requirePlan(regressions && p.regression===true && p.challenge);
+      keys.push("regression");
+    }
     if (p?.challenge!==undefined) {
       const c=p.challenge;
       requirePlan(challenges && p.selection && !p.workspace &&
@@ -97,9 +101,10 @@ function configuration(args) {
     helpers===plan.projects.some(p=>p.integration?.generatedHelpers) &&
     packages===plan.projects.some(p=>p.integration?.packageFiles));
   requirePlan(suites===plan.projects.some(p=>p.selection));
+  requirePlan(regressions===plan.projects.some(p=>p.regression));
   requirePlan(challenges===plan.projects.some(p=>p.challenge));
   const scope=settings([...ownerArgs,...plan.projects.flatMap(p=>["--repo",p.name])]);
-  return {owner,ownerArgs,scope,ids,embedded,suites,compareCases,challenges,integrations,projects:plan.projects,dir:v.directory,socket:v["docker-socket"],planSha256:v.sha256,files,handoffs:v.handoffs};
+  return {owner,ownerArgs,scope,ids,embedded,suites,compareCases,challenges,regressions,integrations,projects:plan.projects,dir:v.directory,socket:v["docker-socket"],planSha256:v.sha256,files,handoffs:v.handoffs};
 }
 
 function job(p,owner,socket) {
@@ -312,17 +317,54 @@ async function challengeSuite(p,config,analyze,{brief,tests,selected}) {
     tests.contractSha256===p.sha256 && tests.repository===repository && !summary.changedTestFiles);
   const {limit,at}=p.challenge;
   const {report,sha256,image}=p.selection;
-  const result=await analyze({repository,head,base:head,env:{PATH:process.env.PATH},selected:({binary,cwd,env})=>{
-    const args=["test-challenge",cwd,"--head",head,"--report",report,"--report-sha256",sha256,
+  return analyze({repository,head,base:head,env:{PATH:process.env.PATH},selected:async({binary,cwd,env})=>{
+    const args=[cwd,"--head",head,"--report",report,"--report-sha256",sha256,
       "--spec",p.contract,"--spec-sha256",p.sha256,"--sandbox-image",image,"--docker-socket",config.socket,
       "--limit",String(limit)];
     if (at) args.push("--at="+at);
-    const child=spawnSync(binary,args,{cwd,env,timeout:600000,killSignal:"SIGKILL",
+    const child=spawnSync(binary,["test-challenge",...args],{cwd,env,timeout:600000,killSignal:"SIGKILL",
       maxBuffer:131072,stdio:["ignore","pipe","ignore"]});
     requirePlan(!child.error && [0,1,2].includes(child.status));
-    return {code:child.status,data:JSON.parse(child.stdout)};
+    const result=challengeReceipt(p,selected,tests,JSON.parse(child.stdout),child.status);
+    const gap=result.receipt.report.trials.find(t=>t.status==="gap");
+    if (p.regression && gap) {
+      result.pin.regression={status:"unverified"};
+      try {
+        result.regression=await generateRegression({binary,cwd,env},args,result.receipt.report,gap.id);
+        const {proof}=result.regression;
+        result.pin.regression={status:"proven",diffId:proof.diffId,receiptSha256:hash(JSON.stringify(proof)+"\n")};
+      } catch { /* A missing proposal must not erase the observed gap. */ }
+    }
+    return result;
   }});
-  const {data:r,code}=result;
+}
+
+// Only this process receives the private examples embedded in the patch.
+// Check the Rust fingerprint and the entire add-only envelope before saving.
+async function generateRegression({binary,cwd,env},args,challenge,id) {
+  const {checkRegression}=await import("../packages/alchemi-mcp/dist/regression.js");
+  const child=spawnSync(binary,["test-strengthen",...args,"--mutation-id",id,"--format","bundle"],
+    {cwd,env,timeout:900000,killSignal:"SIGKILL",maxBuffer:524288,stdio:["ignore","pipe","ignore"]});
+  requirePlan(!child.error && child.status===0);
+  const bundle=JSON.parse(child.stdout);
+  const {patch}=bundle;
+  requirePlan(fields(bundle,["proof","patch"]) && typeof patch==="string" && Buffer.byteLength(patch)<=65536);
+  const size=Buffer.alloc(8);
+  size.writeBigUInt64BE(BigInt(Buffer.byteLength(patch)));
+  const diffId=createHash("sha256").update(size).update(patch).digest("hex");
+  const {proof}=checkRegression(bundle.proof,challenge,diffId);
+  const file=proof.testFile,lines=patch.split("\n");
+  requirePlan(lines.pop()==="" && lines.length===5+proof.assertionLine &&
+    isDeepStrictEqual(lines.slice(0,5),["diff --git a/"+file+" b/"+file,"new file mode 100644",
+      "--- /dev/null","+++ b/"+file,"@@ -0,0 +1,"+proof.assertionLine+" @@"]) &&
+    lines.slice(5).every(line=>line.startsWith("+")));
+  return {proof,patch};
+}
+
+function challengeReceipt(p,{approved,record,summary},tests,r,code) {
+  const {repository,head}=record;
+  const {limit,at}=p.challenge;
+  const {sha256,image}=p.selection;
   requirePlan(r.version===1 && r.headCommit===head && r.reportSha256===sha256 && r.specSha256===p.sha256 &&
     r.image===image && r.snapshotId===approved.snapshotId && r.selectionId===approved.selectionId &&
     r.behavior==="unverified" && r.verifiedPatch===false &&
@@ -403,13 +445,15 @@ function prepare(output,config) {
   if (config.embedded) mkdirSync(join(output,"hints"),{mode:0o700});
   if (config.integrations) mkdirSync(join(output,"integrations"),{mode:0o700});
   if (config.suites) mkdirSync(join(output,"selected"),{mode:0o700});
+  if (config.regressions) mkdirSync(join(output,"regressions"),{mode:0o700});
   if (config.challenges) mkdirSync(join(output,"challenges"),{mode:0o700});
   mkdirSync(join(output,"metadata"),{mode:0o700});
 }
 
 function status(rows) {
   if (rows.some(r=>r.reason || r.selection?.behavior==="unverified" ||
-      r.integration?.behavior==="unverified" || r.challenge?.status==="unverified")) return 2;
+      r.integration?.behavior==="unverified" || r.challenge?.status==="unverified" ||
+      r.challenge?.regression?.status==="unverified")) return 2;
   return rows.some(r=>r.behavior==="failed" || r.selection?.behavior==="failed" ||
     r.integration?.behavior==="failed" || r.challenge?.status==="gap" || r.verdict==="blocked")?1:0;
 }
@@ -418,6 +462,7 @@ function publish(config,{results,tips}) {
   const {owner,projects,dir,planSha256}=config;
   const name="batch-"+randomUUID(),output=join(dir,name);
   prepare(output,config);
+  if (config.regressions) mkdirSync(join(output,"private-patches"),{mode:0o700});
   if (config.handoffs) mkdirSync(join(output,"handoffs"),{mode:0o700});
   const metadata=join(output,"metadata");
   const heads={};
@@ -472,6 +517,11 @@ function publish(config,{results,tips}) {
     if (result.challenge) {
       deliver("challenges",result.challenge.receipt);
       row.challenge=result.challenge.pin;
+      if (result.challenge.regression && row.challenge.regression.status==="proven") {
+        const {proof,patch}=result.challenge.regression;
+        deliver("regressions",proof);
+        writeFileSync(join(output,"private-patches",p.name+".patch"),patch,{flag:"wx",mode:0o600});
+      }
     }
     const completed={...row,behavior:tests.behavior,total:tests.total,failed:tests.failed};
     if (config.files) {

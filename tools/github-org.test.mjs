@@ -2416,6 +2416,13 @@ test("batch challenges require an explicit operator target and execution flag",a
   project.selection={report:join(f.parent,"suite.json"),sha256:"c".repeat(64),image:"sha256:"+"c".repeat(64)};
   await assert.rejects(batch([...f.flags(),"--py-suites"],never),/plan/i);
   await assert.rejects(batch([...args(),"--py-challenges"],never),/plan/i);
+  await assert.rejects(batch([...args(),"--py-regressions"],never),/plan/i);
+  project.regression=true;
+  await assert.rejects(batch(args(),never),/plan/i);
+  await assert.rejects(batch([...args(),"--py-regressions","--py-regressions"],never),/plan/i);
+  delete project.challenge;
+  await assert.rejects(batch([...f.flags(),"--py-suites","--py-regressions"],never),/plan/i);
+  delete project.regression;
   for (const bad of [{limit:0},{limit:7},{limit:true},{at:"../price.py:2"},{at:"price.py:0"},
     {at:"test.js:4"},{command:"test"},{image:"latest"}]) {
     project.challenge={limit:1,at:"price.py:2",...bad};
@@ -2523,6 +2530,51 @@ test("private challenge receipts distinguish missed answers, detected changes an
       writeFileSync(path,bytes);
       invalid();
     }
+    project.regression=true;
+    const generated=await run("--py-regressions");
+    assert.equal(generated.exitCode,1,JSON.stringify(generated));
+    const regression=generated.repositories[0].challenge.regression;
+    assert.equal(regression.status,"proven");
+    const patch=join(f.latest,"private-patches/store.patch");
+    assert.equal(statSync(patch).mode&0o777,0o600);
+    assert(!existsSync(join(scoped,"private-patches")));
+    execFileSync("git",["apply","--check",patch],{cwd:dir});
+    const setup=()=>spawnSync(resolve("tools/alchemi-agent"),["--root",dir,"--handoff",scoped,
+      "--test-report",report,"--test-report-sha256",project.selection.sha256],{encoding:"utf8"});
+    const connection=setup();
+    assert.equal(connection.status,0,connection.stderr);
+    assert.doesNotMatch(connection.stdout,/private-patches|diff --git/);
+    const proofPath=join(scoped,"regressions/store.json");
+    const proof=json(proofPath);
+    assert.equal(proof.mutationId,gap.id);
+    assert.equal(proof.diffId,generated.repositories[0].challenge.regression.diffId);
+    assert.doesNotMatch(readFileSync(proofPath,"utf8"),/Private threshold|assertEqual|diff --git/);
+    const proven=read();
+    assert.equal(proven.status,3,proven.stderr);
+    const [proposal]=JSON.parse(proven.stdout).repositories;
+    assert.equal(proposal.challenge.regression.diffId,proof.diffId);
+    assert.equal(proposal.challenge.regression.testFile,proof.testFile);
+    assert.match(proposal.action.suggestion,/private regression/);
+    assert.deepEqual(proposal,JSON.parse(f.inbox("--file-review","--py-suites").stdout).repositories[0]);
+    const update=json(meta);
+    for(const edit of [r=>r.controls.mutant="passed",r=>r.reportSha256=digest("wrong"),r=>r.attemptsPerControl=1,
+      r=>r.witness.case=true,r=>r.mutationId=digest("wrong"),r=>r.testFile="../untrusted.py",r=>r.patch="untrusted"]) {
+      const bad=structuredClone(proof);
+      edit(bad);
+      const bytes=JSON.stringify(bad);
+      writeFileSync(proofPath,bytes);
+      update.repositories[0].challenge.regression.receiptSha256=digest(bytes);
+      writeFileSync(meta,JSON.stringify(update));
+      const response=read();
+      assert.equal(response.status,2);
+      const [retained]=JSON.parse(response.stdout).repositories;
+      assert.equal(retained.challenge.gaps,1);
+      assert(!retained.challenge.regression);
+      assert(retained.warnings.includes("regression-unavailable"));
+      assert.doesNotMatch(response.stdout,/untrusted/);
+    }
+    assert.equal(setup().status,2);
+    delete project.regression;
     examples(51);
     assert.equal((await run()).exitCode,2);
     const incomplete=read();
@@ -2536,20 +2588,44 @@ test("private challenge receipts distinguish missed answers, detected changes an
     assert(!stale.challenge);
     assert(stale.warnings.includes("challenge-behind"));
     approve();
-    const caught=await run();
+    project.regression=true;
+    const caught=await run("--py-regressions");
     assert.equal(caught.exitCode,0,JSON.stringify(caught));
+    assert(!caught.repositories[0].challenge.regression);
+    assert(!existsSync(patch));
     const next=read();
     assert.equal(next.status,0,next.stderr);
     const [strong]=JSON.parse(next.stdout).repositories;
     assert.equal(strong.challenge.detected,1);
     assert.equal(strong.challenge.trials[0].id,gap.id);
     assert.notEqual(strong.action?.reason,"test-gap");
+    delete project.regression;
     examples(49);
     assert.equal((await run()).exitCode,2);
     const failed=JSON.parse(read().stdout).repositories[0];
     assert.equal(failed.action.reason,"test-failure");
     assert(!failed.challenge);
     assert.equal(failed.selected.behavior,"passed");
+    // An existing test notices the generated file. Preserve the observed
+    // gap, but withhold the patch when the original suite no longer passes.
+    examples(50);
+    f.change(1,test,body(51)+"    def test_isolated(self): self.assertFalse(list(__import__('pathlib').Path('.').glob('test_alchemi_*.py')))\n");
+    approve();
+    project.regression=true;
+    const rejected=await run("--py-regressions");
+    assert.equal(rejected.exitCode,2);
+    assert.equal(rejected.repositories[0].challenge.status,"gap");
+    assert.deepEqual(rejected.repositories[0].challenge.regression,{status:"unverified"});
+    assert(!existsSync(patch));
+    assert(!existsSync(proofPath));
+    const retained=read();
+    assert.equal(retained.status,2,retained.stderr);
+    const [remaining]=JSON.parse(retained.stdout).repositories;
+    assert(remaining.warnings.includes("regression-unverified"));
+    const partial=setup();
+    assert.equal(partial.status,0,partial.stderr);
+    assert.equal(remaining.challenge.gaps,1);
+    assert.equal(remaining.selected.behavior,"passed");
   });
 
 test("integration batch requires explicit grants and cannot fall back to a normal selection",async t=>{

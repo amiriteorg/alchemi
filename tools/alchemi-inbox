@@ -933,11 +933,39 @@ def challenge_trial(t, cases):
     return {**t, "suggestion": CHALLENGE_GUIDANCE[t["kind"]]} if status == "gap" else t
 
 
+def regression_result(directory, name, pin, report, trials):
+    gap = next((t for t in trials if t["status"] == "gap"), None)
+    if not gap or set(pin) != {"status", "receiptSha256", "diffId"} or pin["status"] != "proven":
+        raise ValueError("Invalid regression scope")
+    raw = read_export(directory / "regressions" / (name + ".json"), 8192)
+    if sha256(raw).hexdigest() != pin["receiptSha256"]:
+        raise ValueError("Mismatched regression digest")
+    proof = json.loads(raw, object_pairs_hook=unique_fields)
+    bindings = {"headCommit", "selectionId", "snapshotId", "image", "reportSha256", "specSha256"}
+    summary = {"mutationId", "diffId", "testFile", "assertionLine", "witness", "attemptsPerControl"}
+    other = {"version", "originalFiles", "originalCollectionPreserved", "suiteId", "contractMismatches",
+             "controls", "verifiedPatch", "behavior"}
+    controls = {"original": "passed", "mutant": "failed", "invertedOriginal": "failed", "invertedMutant": "passed"}
+    counts = {"version": 1, "attemptsPerControl": 2, "originalFiles": report["baseline"]["testFiles"],
+              "contractMismatches": len(gap["witnesses"])}
+    if (set(proof) != bindings | summary | other or any(proof[k] != report[k] for k in bindings)
+            or any(not positive(proof[k]) or proof[k] != v for k, v in counts.items())
+            or proof["originalCollectionPreserved"] is not True or proof["verifiedPatch"] is not True
+            or proof["behavior"] != "unverified" or proof["controls"] != controls or proof["mutationId"] != gap["id"]
+            or proof["witness"] != gap["witnesses"][0] or not all(map(positive, proof["witness"].values()))
+            or not positive(proof["assertionLine"]) or proof["assertionLine"] > 65536
+            or not re.fullmatch(r"test_alchemi_[a-f0-9]{16}\.py", proof["testFile"])
+            or proof["diffId"] != pin["diffId"] or not all(re.fullmatch(r"[a-f0-9]{64}", proof[k])
+                                                         for k in ("diffId", "suiteId"))):
+        raise ValueError("Invalid regression proof")
+    return {k: proof[k] for k in sorted(summary)}
+
+
 def challenge_result(options, entry, row, contract, run, selected):
     pin = entry["challenge"]
     name = row["repository"].split("/")[1]
     raw = read_export(options.directory / "challenges" / (name + ".json"), 131072)
-    if (set(pin) != {"status", "receiptSha256", "selectionId", "limit"}
+    if (set(pin) - {"regression"} != {"status", "receiptSha256", "selectionId", "limit"}
             or sha256(raw).hexdigest() != pin["receiptSha256"]
             or not positive(pin["limit"]) or pin["limit"] > 6):
         raise ValueError("Invalid challenge scope")
@@ -974,12 +1002,23 @@ def challenge_result(options, entry, row, contract, run, selected):
     if (len({t["id"] for t in trials}) != len(trials) or status != pin["status"]
             or any(type(counts[k]) is not int or counts[k] != v for k, v in expected.items())):
         raise ValueError("Inconsistent challenge outcomes")
-    return {"status": status, **counts, "contractCases": base["contractCases"], "trials": trials}
+    result = {"status": status, **counts, "contractCases": base["contractCases"], "trials": trials}
+    if "regression" in pin:
+        if pin["regression"] == {"status": "unverified"} and expected["gaps"]:
+            row["warnings"].append("regression-unverified")
+        else:
+            try:
+                result["regression"] = regression_result(options.directory, name, pin["regression"], report, trials)
+            except READ_ERRORS:
+                row["warnings"].append("regression-unavailable")
+    return result
 
 
 def print_challenge(challenge):
     print(f"  Test challenge · {challenge['sampled']} of {challenge['available']} sampled · "
           f"{challenge['gaps']} missed · {challenge['detected']} detected · {challenge['unverified']} unverified")
+    if proof := challenge.get("regression"):
+        print(f"  Private regression test · {proof['testFile']}:{proof['assertionLine']} · diff {proof['diffId']}")
     for trial in challenge["trials"]:
         if trial["status"] == "gap":
             cases = ", ".join(f"requirement {w['requirement']} case {w['case']}" for w in trial["witnesses"])
@@ -1148,6 +1187,8 @@ def queue_action(row):
                               else "Inspect the full review for blockers before editing.")
     if not review:
         return 2, "refresh-review", "Confirm the current branch tip and run a fresh static review."
+    if row.get("challenge", {}).get("regression"):
+        return 2, "test-gap", "Review the private regression test with the operator and repeat the mutation after adoption."
     if row.get("challenge", {}).get("gaps"):
         return 2, "test-gap", "Add assertions for the missed examples and repeat the same mutations with a fresh test report."
     if row["warnings"]:
@@ -1255,7 +1296,7 @@ def handoff(a):
         root = Path(git("rev-parse", "--show-toplevel")).resolve(strict=True)
         if not a.handoff.is_absolute() or a.directory == root or root in a.directory.parents:
             raise ValueError("Expected external handoff")
-        for folder in ("metadata", "agents", "files", "hints", "selected", "challenges", "integrations"):
+        for folder in ("metadata", "agents", "files", "hints", "selected", "challenges", "integrations", "regressions"):
             if (a.directory / folder).is_symlink():
                 raise ValueError("Unexpected link")
         a.heads = a.directory / "metadata/heads.json"
@@ -1274,7 +1315,9 @@ def handoff(a):
         if "integration" in entry and integration not in ("passed", "failed", "unverified"):
             raise ValueError("Unexpected integration")
         failed = failed or integration == "failed"
-        status = 2 if "reason" in entry or "unverified" in (suite, challenge, integration) else int(failed or challenge == "gap")
+        incomplete = entry.get("challenge", {}).get("regression") == {"status": "unverified"}
+        incomplete = incomplete or "reason" in entry or "unverified" in (suite, challenge, integration)
+        status = 2 if incomplete else int(failed or challenge == "gap")
         if (not pin or set(summary) != fields
                 or type(summary["version"]) is not int or summary["version"] != 1
                 or summary["scope"] != "handoff" or type(summary["embeddedPython"]) is not bool
@@ -1315,7 +1358,7 @@ def queue(a):
                     or not isinstance(entries, list) or len(entries) != len(pins)
                     or {e["repository"] for e in entries} != {name for name, _ in pins}
                     or not any("selection" in e or "integration" in e for e in entries)
-                    or (a.directory / "integrations").is_symlink()
+                    or (a.directory / "integrations").is_symlink() or (a.directory / "regressions").is_symlink()
                     or (a.directory / "selected").is_symlink() or (a.directory / "challenges").is_symlink()):
                 raise ValueError("Missing suite scope")
             a.summary = summary

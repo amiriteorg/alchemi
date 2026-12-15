@@ -322,6 +322,10 @@ fn exercise(body: &str, examples: &[(u32, i32, &str)], rejection: Option<&str>) 
             );
             let text = String::from_utf8(out.stdout).unwrap();
             let proof: Value = serde_json::from_str(&text).unwrap();
+            let bundle = strengthen(&id, "bundle");
+            assert!(bundle.status.success());
+            let bundle: Value = serde_json::from_slice(&bundle.stdout).unwrap();
+            assert_eq!(bundle, json!({"proof":proof,"patch":patch}));
             assert_eq!(proof["mutationId"], id);
             assert_eq!(proof["diffId"], alchemi_core::fingerprint([patch.as_str()]));
             assert_eq!(proof["verifiedPatch"], true);
@@ -439,4 +443,15 @@ fn generated_file_must_not_disrupt_the_original_selection() {
         &[(50, 1, "gap")],
         Some("original selection"),
     );
+}
+
+#[test]
+fn bundle_requires_explicit_private_output() {
+    let output = Command::new(env!("CARGO_BIN_EXE_alchemi"))
+        .args(["test-strengthen", "--help"])
+        .output()
+        .unwrap();
+    let help = String::from_utf8(output.stdout).unwrap();
+    assert!(help.contains("json, patch, bundle"), "{help}");
+    assert!(help.contains("[default: json]"));
 }

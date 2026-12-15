@@ -28,7 +28,7 @@ pub(super) struct Request {
     /// Exact ID from test-challenge. Use the same sampling arguments.
     #[arg(long)]
     pub(super) mutation_id: String,
-    /// Patch output contains private example inputs. Review before sharing.
+    /// Patch and bundle output contain private example inputs. Review before sharing.
     #[arg(long, value_enum, default_value = "json")]
     format: Format,
 }
@@ -37,6 +37,7 @@ pub(super) struct Request {
 enum Format {
     Json,
     Patch,
+    Bundle,
 }
 
 pub fn run(args: StrengthenArgs) -> Result<ExitCode> {
@@ -203,7 +204,7 @@ impl Proof<'_> {
         let mut out = io::stdout().lock();
         match request.format {
             Format::Patch => out.write_all(patch.as_bytes())?,
-            Format::Json => {
+            Format::Json | Format::Bundle => {
                 let report = json!({
                     "version":1,"headCommit":self.args.head,"selectionId":self.baseline.selection_id,
                     "snapshotId":self.baseline.snapshot_id,"image":self.args.sandbox_image,
@@ -214,7 +215,11 @@ impl Proof<'_> {
                     "suiteId":suite,"attemptsPerControl":2,"controls":controls,
                     "diffId":fingerprint([patch.as_str()]),"verifiedPatch":true,"behavior":"unverified"
                 });
-                serde_json::to_writer_pretty(&mut out, &report)?;
+                let output = match request.format {
+                    Format::Bundle => json!({"proof":report,"patch":patch}),
+                    _ => report,
+                };
+                serde_json::to_writer_pretty(&mut out, &output)?;
                 writeln!(out)?;
             }
         }
