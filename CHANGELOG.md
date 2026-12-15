@@ -2,6 +2,10 @@
 
 ## 0.1.0 (unreleased)
 
+- Run `tools/autopilot-watch.mjs` to monitor approved public projects,
+  test changed branches in isolation and refresh read-only agent reviews.
+  Unchanged projects keep their original evidence until the next refresh.
+
 - Opt in to `--rust-follow-inputs` to rerun an approved Rust plan after
   unrelated default branch changes. Alchemi compares all staged paths
   and bytes, runs fresh tests and reports both commits to agents.

@@ -13,7 +13,7 @@ The built-in reviewer works offline with JavaScript, TypeScript, JSX, TSX and Py
 | A coding agent | [Generate a tested MCP configuration](#generate-a-tested-agent-configuration) or [connect it to recurring reviews](#keep-agents-connected-across-reviews). |
 | A pull request or local changes | [Review a Git change](#review-a-git-change) to find new problems, affected tests and regressions. |
 | A GitLab merge request or Forgejo pull request | [Review on your own forge](#review-on-gitlab-or-forgejo) with one comment, a commit status and private SARIF. |
-| A GitHub account or organization | [Install Autopilot](#install-autopilot) for hourly scans and [give agents a brief](#give-agents-a-brief) in each checkout. |
+| A GitHub account or organization | [Install Autopilot](#install-autopilot) for hourly scans or [monitor approved projects](#monitor-approved-projects) for isolated tests and agent updates. |
 | A self-hosted GitHub review job | [Preview a PR summary](#review-a-pull-request) or update one comment with links to the reviewed lines. |
 | A call that needs closer review | [Inspect linked functions](#inspect-linked-functions) and see evidence at both ends of a call. |
 | A mistake that keeps coming back | [Compile a local rule](#compile-a-local-rule) from accepted findings and catch repeats in scans and PRs. |
@@ -155,7 +155,8 @@ It reads GitHub, runs static checks and leaves behavior unverified. It
 has no Docker socket, runs no project scripts and posts nothing to GitHub.
 For open PRs, [add selected projects](#review-open-pull-requests).
 Use the [Action](packages/alchemi-action/README.md) for per-event CI.
-For isolated behavior tests use the [one-off job](#review-a-github-organization).
+For isolated behavior tests use the [one-off job](#review-a-github-organization)
+or [monitor approved projects](#monitor-approved-projects).
 
 Check `~/.local/share/alchemi/amiriteorg/status.json` and
 `latest/digest.md` under the same owner directory. A failed attempt can
@@ -473,6 +474,52 @@ This reads the last sampled tips. Before editing, check the project
 checkout against its brief. Give individual agents access only to their
 own brief and receipt. See [ADR 0125](docs/decisions/0125-contract-batch.md)
 for retention, interrupted runs and rollback.
+
+##### Monitor approved projects
+
+To run tests when a public default branch changes, start one foreground
+worker on your trusted test host. It checks the account or organization,
+tests the approved projects immediately, then checks GitHub every ten
+minutes. A change to one project triggers a fresh review for that project.
+The worker refreshes unchanged projects after an hour.
+
+Use the [batch prerequisites and approved plan](#scan-and-test-several-projects-together).
+Choose two new, separate directories under an existing private parent
+outside all checkouts. Run from a trusted Alchemi checkout with Node 22+.
+Only the worker gets the Docker socket.
+
+```sh
+npm ci --prefix packages/alchemi-mcp --ignore-scripts
+make build-mcp
+node tools/autopilot-watch.mjs --interval-minutes 10 -- \
+  --plan /private/projects.json --sha256 "$APPROVED_PLAN_SHA256" \
+  --directory /private/watch --agent-directory /private/projects \
+  --docker-socket /var/run/docker.sock --handoffs --recheck-moved
+```
+
+For a trial add `--cycles 2` before the standalone `--`. Choose 5–60
+minutes between completed polls. Keep all your approved batch switches
+after the separator, including any Python, Rust or integration options.
+A service manager can supervise this process. No cron entry is needed.
+
+Read `/private/watch/status.json` or the JSON line after each poll.
+`refreshed` counts newly delivered reviews, including withdrawals.
+For each project check `head`, `generatedAt`, `exitCode` and any `reason`.
+The operator files are in `/private/watch/updates/BATCH` using that
+project's `batch` value. An update can cover only part of the plan.
+
+Give each [agent](#keep-agents-connected-across-reviews) read-only access
+to its own numeric folder. For example, from a checkout at the reviewed
+commit, use the matching GitHub repository ID and trusted tool path.
+
+```sh
+/opt/alchemi/tools/alchemi-agent --handoff /private/projects/123456/current --format codex
+```
+
+Missing access withdraws the affected review. A failed test remains
+visible. Approval changes require operator review. Stop with SIGTERM,
+let the current poll finish, then restart with the new digest. Monitor
+disk usage and review age. See [operations and recovery](docs/decisions/0155-project-watch.md).
 
 ##### Give each agent its own review
 
