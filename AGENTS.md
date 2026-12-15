@@ -10,6 +10,9 @@ MIT OR Apache-2.0. Reviewers, work tracker, supported platform matrix and privac
 ## Repository map and invariants
 
 - `crates/alchemi-core` owns the report types, fingerprinting and configuration.
+- [ADR 0172](docs/decisions/0172-agent-review-feedback.md) covers private
+  inventory feedback. Run the 0104 and 0169 suites. Keep ranking local,
+  preserve raw findings and require exact sites at the reviewed commit.
 - [ADR 0171](docs/decisions/0171-scanner-evidence.md) covers scanner
   evidence. Run `python3 -IB tools/test_scanner_evidence.py` with Python 3.9+,
   `./.agents/bin/eng security --require` and the 0042 suites. Preserve

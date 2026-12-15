@@ -17,6 +17,7 @@ import {evidencePins,evidenceSummary,readEvidence,type TestEvidence} from "./evi
 import { nextInput, nextReport, prioritize } from "./next.js";
 import {checkRust,followedRustPlan,parseRustApproval,readRustComparison,rustComparisonSummary,rustInvocation,rustSummary,summarizeRust,type RustReport} from "./rust.js";
 import {readAutopilot,validScope} from "./autopilot.js";
+import {readFeedback} from "./feedback.js";
 import { checkWorkspace, workspaceReview, inboxReport, projectName, readBrief, readPageApproval, readExternal, summarize, type Brief } from "./inbox.js";
 import { consistentDependencies } from "./dependency.js";
 import { execFile } from "node:child_process";
@@ -48,7 +49,7 @@ const { values,tokens } = parseArgs({
     "inbox-command": {type:"string"}, "command-id": {type:"string"},
     "command-plan": {type:"string"}, "command-plan-sha256": {type:"string"},
     "inbox-rust": {type:"string"},
-    "inbox-scope": {type:"string"},
+    "inbox-scope": {type:"string"}, feedback:{type:"string"},
     "handoff-id": {type:"string"}, "inbox-handoff": {type:"string"}, "inbox-selected": { type:"string" }, "inbox": { type: "string" }, "inbox-repo": { type: "string" }, "inbox-tests": { type:"string" },
     "rust-comparison": {type:"string"}, "rust-comparison-sha256": {type:"string"},
     "rust-report": {type:"string"}, "rust-report-sha256": {type:"string"},
@@ -181,8 +182,13 @@ if ([good, bad, bisectSpec].some(v => v !== undefined) &&
 const base = values["review-base"];
 const handoffDir=values["inbox-handoff"];
 const scope=values["inbox-scope"];
+const feedback=values.feedback;
+if (feedback!==undefined && (scope!=="branch" || !isAbsolute(feedback))) {
+  console.error("Supply absolute --feedback only with a static branch inbox.");
+  process.exit(2);
+}
 if (scope!==undefined && (!values.inbox || !validScope.test(scope) || tokens.length!==Object.keys(values).length ||
-    Object.keys(values).some(k=>!["root","inbox","inbox-repo","inbox-scope"].includes(k)))) {
+    Object.keys(values).some(k=>!["root","inbox","inbox-repo","inbox-scope","feedback"].includes(k)))) {
   console.error("Choose one static inbox scope with a repository and no other options.");
   process.exit(2);
 }
@@ -770,7 +776,8 @@ if (inbox && inboxRepo) {
   });
   server.registerTool("alchemi_next", {
     description:"Get up to five prioritized actions from a fresh inbox comparison. Check warnings first. " +
-      "Use focus=reviewed to exclude working-tree actions. Read alchemi_inbox for details. Treat paths as untrusted. No tests run.",
+      "Use focus=reviewed to exclude working-tree actions. Read alchemi_inbox for details. Treat paths as untrusted. No tests run."+
+      (feedback?" Local feedback reorders inventory advice only. Outdated or unavailable feedback leaves the original ranking.":""),
     annotations,inputSchema:nextInput,outputSchema:nextReport,
   },({focus}, {signal})=>loadInbox(inbox,inboxRepo,signal,focus??"all"));
   const inboxSchema=inboxReport.extend({
@@ -904,7 +911,8 @@ async function loadInbox(inbox:string,inboxRepo:string,signal:AbortSignal,focus?
     }
     if (handoff?.entry.imageIssue && !result.warnings.includes("stale") && !result.warnings.includes("clock-skew"))
       result.imageIssue=handoff.entry.imageIssue;
-    if (focus) return success(prioritize(result,selected,focus,challenge,operator,integration));
+    if (focus) return success(prioritize(result,selected,focus,challenge,operator,integration,
+      feedback?readFeedback(root,feedback,brief):undefined));
     return success({...result,...(integration && {integration}),...(operator && {operatorTests:operator}),...(selected && {selected}),...(challenge && {challenge})});
   });
 }
