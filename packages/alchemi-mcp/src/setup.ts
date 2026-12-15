@@ -9,6 +9,7 @@ import {Client} from "@modelcontextprotocol/sdk/client/index.js";
 import {StdioClientTransport} from "@modelcontextprotocol/sdk/client/stdio.js";
 import {z} from "zod";
 import {autopilotConnection} from "./autopilot.js";
+import {feedbackTemplate,feedbackSummary} from "./feedback.js";
 import {commitId} from "./bisect.js";
 import {isolationSummary} from "./isolation.js";
 import {regressionSummary} from "./regression.js";
@@ -16,13 +17,15 @@ import {inboxReport,projectName} from "./inbox.js";
 import {rustSummary,scheduledRustPair} from "./rust.js";
 
 const usage=`Usage: alchemi-agent [--root DIR] [--format json|codex] [--output FILE]
-                     [--autopilot [--directory DIR] [--pr NUMBER [--target SHA]]]
+                     [--autopilot [--directory DIR] [--pr NUMBER [--target SHA] | --feedback FILE]]
                      [--handoff DIR [--test-report FILE --test-report-sha256 SHA256]
                                     [--rust-report FILE --rust-report-sha256 SHA256]]
 
 Run in the Git root or specify --root. Use absolute paths for external
 files and the handoff. Choose either the hourly Autopilot worker or a
 test handoff. --directory overrides the hourly worker's latest directory.
+For a branch use --autopilot --feedback-template FILE to create private
+review labels instead of settings. Edit decisions and use --feedback FILE.
 Output defaults to mcpServers JSON on stdout.
 --output creates a new private file. Existing settings are never edited.`;
 
@@ -102,7 +105,7 @@ type Project=ReturnType<typeof inspect>;
 type Options={command:string,args:string[]};
 
 type StaticReview=ReturnType<typeof autopilotConnection>;
-async function probe(options:Options,project?:Project,review?:StaticReview) {
+async function probe(options:Options,project?:Project,review?:StaticReview,feedback?:string) {
   const client=new Client({name:"alchemi-setup",version:"1"});
   const transport=new StdioClientTransport({...options,stderr:"ignore"});
   try {
@@ -120,7 +123,12 @@ async function probe(options:Options,project?:Project,review?:StaticReview) {
         previousCommit:z.literal(b.base),generatedAt:z.literal(b.generatedAt),verifiedPatch:z.literal(false),
         behavior:z.literal("unverified"),pull:inboxReport.shape.pull,warnings:z.array(z.literal("working-changes"))});
       const inbox=identity.extend({autopilot:inboxReport.shape.autopilot}).parse(await read("alchemi_inbox"));
-      const next=identity.extend({reviewedFindings:count}).parse(await read("alchemi_next",{focus:"reviewed"}));
+      const next=identity.extend({reviewedFindings:count,feedback:feedbackSummary.optional()})
+        .parse(await read("alchemi_next",{focus:"reviewed"}));
+      if (feedback && next.feedback?.status!=="applied") {
+        message="Check feedback formatting, repository, commit and current sites. Generate a fresh template if needed.";
+        throw Error();
+      }
       requireValid(isDeepStrictEqual(inbox.pull,b.pull) && isDeepStrictEqual(next.pull,b.pull) &&
         inbox.autopilot.verdict===b.verdict && inbox.autopilot.blockers===b.blockers &&
         inbox.autopilot.findings===b.findings && next.reviewedFindings===b.findings &&
@@ -175,7 +183,7 @@ let message=usage;
 async function setup() {
   const s={type:"string"} as const;
   const {tokens,values:v}=parseArgs({tokens:true,options:{
-    autopilot:{type:"boolean"},directory:s,pr:s,target:s,
+    autopilot:{type:"boolean"},directory:s,pr:s,target:s,feedback:s,"feedback-template":s,
     root:s,format:s,output:s,handoff:s,"test-report":s,"test-report-sha256":s,help:{type:"boolean"},
     "rust-report":s,"rust-report-sha256":s,
   }});
@@ -183,10 +191,15 @@ async function setup() {
   if (v.help && tokens.length===1) return console.log(usage);
   const format=v.format??"json",report=v["test-report"],digest=v["test-report-sha256"];
   const rust=v["rust-report"],rustDigest=v["rust-report-sha256"];
+  const template=v["feedback-template"];
+  if (v.feedback!==undefined || template!==undefined) {
+    requireValid(v.autopilot && v.pr===undefined && (template===undefined ||
+      (v.feedback===undefined && v.output===undefined && v.format===undefined)));
+  }
   requireValid(!v.help && (format==="json" || format==="codex") &&
     !(v.autopilot && v.handoff) && (v.autopilot || [v.directory,v.pr,v.target].every(p=>p===undefined)) &&
     (v.target===undefined || v.pr!==undefined) &&
-    [v.handoff,v.output,v.directory,report,rust].every(p=>p===undefined || isAbsolute(p)) &&
+    [v.handoff,v.output,v.directory,report,rust,v.feedback,template].every(p=>p===undefined || isAbsolute(p)) &&
     ((rust===undefined && rustDigest===undefined) || (v.handoff && rust && rustDigest && /^[a-f0-9]{64}$/.test(rustDigest))) &&
     ((report===undefined && digest===undefined) || (v.handoff && report && digest && /^[a-f0-9]{64}$/.test(digest))));
   message="Choose a Git project root with a local commit.";
@@ -194,7 +207,7 @@ async function setup() {
   const git=lstatSync(join(root,".git"));
   requireValid(git.isDirectory() || git.isFile());
   message="Keep handoffs, approvals and client settings outside the project.";
-  for (const path of [v.handoff,report,rust,v.output]) {
+  for (const path of [v.handoff,report,rust,v.output,v.feedback,template]) {
     if (path) requireValid(external(root,path) && external(root,realpathSync(dirname(path))));
   }
   const args=[server,"--root",root];
@@ -206,6 +219,7 @@ async function setup() {
     review=inspectStatic();
     requireValid(external(root,review.file));
     args.push("--inbox-repo",review.repository,"--inbox",review.file,"--inbox-scope",review.scope);
+    if (v.feedback) args.push("--feedback",v.feedback);
   }
   if (v.handoff) {
     message="Check Python 3, the private handoff, its age, the local origin and HEAD. Refresh unavailable receipts.";
@@ -220,7 +234,7 @@ async function setup() {
   }
   requireValid([options.command,...args].every(a=>!/[\p{Cc}]/u.test(a)));
   message="The read-only MCP check failed. Verify the trusted build, local commits and any separate approval digest.";
-  await probe(options,project,review);
+  await probe(options,project,review,v.feedback);
   if (review) {
     message="The project or hourly report changed during setup. Retry with a consistent review.";
     requireValid(isDeepStrictEqual(review,inspectStatic()));
@@ -231,11 +245,14 @@ async function setup() {
   }
   const config=format==="json"?JSON.stringify({mcpServers:{alchemi:options}},null,2)+"\n":
     "[mcp_servers.alchemi]\ncommand = "+JSON.stringify(options.command)+"\nargs = "+JSON.stringify(args)+"\n";
-  if (v.output) {
+  const output=template??v.output;
+  if (output) {
     message="Choose a new file in an existing directory outside the project. Existing files are preserved.";
-    const parent=realpathSync(dirname(v.output));
+    const parent=realpathSync(dirname(output));
     requireValid(external(root,parent));
-    writeFileSync(join(parent,basename(v.output)),config,{flag:"wx",mode:0o600});
+    const contents=template && review?JSON.stringify(feedbackTemplate(review.brief),null,2)+"\n":config;
+    writeFileSync(join(parent,basename(output)),contents,{flag:"wx",mode:0o600});
+    if (template) return console.error("Private template created. Edit only decision values, then connect with --feedback FILE.");
   } else process.stdout.write(config);
   if (project?.warnings.includes("rust-approval-required"))
     console.error("New Rust approval required. Rust results are disabled. Repeat setup with the approved report after the worker reruns.");

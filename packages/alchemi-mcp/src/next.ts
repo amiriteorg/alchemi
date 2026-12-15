@@ -6,6 +6,7 @@ import {z} from "zod";
 import {commandAdvice,commandComparison} from "./command.js";
 import {challengeSummary,witnesses} from "./handoff.js";
 import {inboxReport} from "./inbox.js";
+import {feedbackSummary,siteKey,type Feedback} from "./feedback.js";
 import type {scheduledSelection} from "./scheduled.js";
 import {actions as failureActions, inputActions} from "./selected.js";
 import {path} from "./trace.js";
@@ -17,6 +18,7 @@ const status=z.enum(["passed","failed","unverified"]);
 const action=z.strictObject({
   source:z.enum(["workspace","evidence","working","autopilot","contract","render","selected","original","fixtureProbe","rust","command","challenge","operator","integration"]),
   priority:z.enum(["blocker","investigate","review"]),
+  reviewState:z.enum(["confirmed","lowered","dismissed"]).optional(),
   reason:z.string(),suggestion:z.string(),verify:z.string(),
   file:z.string().optional(),line:count.positive().optional(),side:z.enum(["base","head"]).optional(),
   cases:count.positive().optional(),lineCases:count.positive().optional(),
@@ -34,6 +36,7 @@ export const nextReport=inboxReport.pick({
   warnings:true,behavior:true,verifiedPatch:true,
 }).extend({
   focus:nextInput.shape.focus.unwrap(),
+  feedback:feedbackSummary.optional(),
   snapshotId:inboxReport.shape.working.shape.snapshotId,
   changedFiles:count,reviewedFindings:count,workingFindings:count,
   commandComparison:commandComparison.pick({candidateCommit:true,outcome:true}).optional(),
@@ -48,13 +51,18 @@ export const nextReport=inboxReport.pick({
 // Stable ties preserve input order, including the scanner's rule diversity.
 enum Rank {
   Refresh, Blocker, Regression, Evidence, Failure, Recovery, Coverage,
-  Change, SecurityReview, Review, TestHint, Tooling,
+  Change, SecurityReview, Confirmed, Review, TestHint, Tooling, Lowered, Dismissed,
 }
 
-function staticRank(t:Inbox["working"]["tasks"][number]) {
+function staticRank(t:Inbox["working"]["tasks"][number],state?:Action["reviewState"]) {
   if (t.priority==="blocker") return Rank.Blocker;
   if (t.scope==="new") return Rank.Change;
   if (t.rule.startsWith("alchemi.security.")) return Rank.SecurityReview;
+  switch (state) {
+    case "confirmed": return Rank.Confirmed;
+    case "lowered": return Rank.Lowered;
+    case "dismissed": return Rank.Dismissed;
+  }
   if (t.file?.startsWith(".agents/")) return Rank.Tooling;
   return t.rule==="testing.no-import" ? Rank.TestHint : Rank.Review;
 }
@@ -166,7 +174,7 @@ function evidenceActions(evidence:TestEvidence,selection:Selection|undefined,add
 
 // Only consume the validated inbox. No additional repository access or test execution.
 export function prioritize(r:Inbox, selection:Selection|undefined, focus:z.infer<typeof nextInput>["focus"]="all",
-  challenge?:z.infer<typeof challengeSummary>,operator?:TestEvidence,integration?:Integration) {
+  challenge?:z.infer<typeof challengeSummary>,operator?:TestEvidence,integration?:Integration,feedback?:Feedback) {
   const {repository,reviewedCommit,previousCommit,pull,generatedAt,warnings,behavior,verifiedPatch,
     working,autopilot,scheduled,rendered}=r;
   const queue:{rank:Rank;action:Action}[]=[];
@@ -229,8 +237,11 @@ export function prioritize(r:Inbox, selection:Selection|undefined, focus:z.infer
       if (source==="working" && focus==="reviewed") continue;
       for (const t of r[source].tasks) {
         const {suggestion,verify,side,rule,priority}=t;
-        add(staticRank(t),{
+        const reviewState=source==="autopilot" && t.scope==="inventory" && priority==="review" && side==="head"
+          ? feedback?.ranks.get(siteKey(t)):undefined;
+        add(staticRank(t,reviewState),{
           source,priority,reason:rule,side,suggestion,verify,
+          ...(reviewState && {reviewState}),
           ...(t.file && {file:t.file,line:t.line??undefined}),
         });
       }
@@ -374,6 +385,7 @@ export function prioritize(r:Inbox, selection:Selection|undefined, focus:z.infer
     repository,reviewedCommit,previousCommit,pull,generatedAt,warnings,behavior,verifiedPatch,
     focus,snapshotId:working.snapshotId,changedFiles:working.changedFiles,
     reviewedFindings:autopilot.findings,workingFindings:working.findings,
+    ...(!stale && feedback && {feedback:feedback.summary}),
     ...(!stale && integration && {integration:operatorTotals(integration)}),
     ...(!stale && operator && {operatorTests:operatorTotals(operator)}),
     ...(!stale && pair && {commandComparison:{candidateCommit:pair.candidateCommit,outcome:pair.outcome}}),

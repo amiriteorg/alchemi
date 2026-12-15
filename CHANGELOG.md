@@ -2,6 +2,10 @@
 
 ## 0.1.0 (unreleased)
 
+- Use private reviewer decisions to rank hourly branch advice in
+  `alchemi_next`. The optional feedback file expires on a changed commit.
+  The original findings and verification gates are unchanged.
+
 - Reject Semgrep exports with skipped rules or inconsistent declared
   targets in `scan` and `audit`. Repository checks require fresh JSON
   from file-based scanners and retain finding counts on partial runs.

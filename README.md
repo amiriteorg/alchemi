@@ -5800,6 +5800,50 @@ current remote tip or prove that tests passed. Keep worker credentials
 and other repositories' results off the agent machine. See
 [ADR 0169](docs/decisions/0169-hourly-agent-setup.md) for limitations.
 
+#### Teach the agent which findings to prioritize
+
+If the hourly queue keeps suggesting a fallback you already checked,
+create a private review file in an existing directory outside the
+checkout. This works with default branch scans only.
+
+```sh
+./tools/alchemi-agent --root /work/shop --autopilot \
+  --feedback-template /private/shop-feedback.json
+```
+
+Edit only the `decision` values. Keep the two-space indentation and
+final newline. Never paste code or a review comment into this file.
+
+| Decision | When to use it |
+| --- | --- |
+| `unreviewed` | You have not investigated this location. |
+| `confirmed` | You reproduced the issue. Raise its priority. |
+| `false-positive` | The rule misidentified the behavior. |
+| `intentional` | The code behaves as intended. |
+| `covered-elsewhere` | You verified the behavior through another test. |
+
+Generate the agent settings with that file. For a copied brief add the
+same `--directory /private/review` to both commands.
+
+```sh
+./tools/alchemi-agent --root /work/shop --autopilot \
+  --feedback /private/shop-feedback.json --format codex
+```
+
+The template includes eligible empty catches, stubs, missing import
+hints and skipped tests from the sampled inventory. Dismissed items move
+to the end. After four dismissals with the same reason for one rule
+in one directory, similar unreviewed items there also move down unless
+you confirmed an issue in that group. Look for `reviewState` in
+`alchemi_next`. Blockers, new findings, security reviews and working
+changes keep their priority. The complete brief remains in `alchemi_inbox`.
+
+Check `feedback.status`. An existing connection uses the original
+ordering for `outdated` or `unavailable` feedback. Generate a new file
+after the reviewed commit changes. The per-rule precision figure covers
+only confirmed and false-positive labels in this sample. See
+[the ranking rules](docs/decisions/0172-agent-review-feedback.md).
+
 #### Connect an agent to scheduled tests
 
 For isolated test results, add a [private project handoff](#give-a-coding-agent-the-handoff-over-mcp).

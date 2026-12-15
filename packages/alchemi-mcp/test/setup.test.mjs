@@ -408,3 +408,128 @@ test("hourly setup rejects unsafe paths, stale or mixed evidence and ambiguous s
   symlinkSync(file,path);
   failed(run());
 });
+
+test("hourly feedback ranks exact inventory sites and expires on rotation without hiding the inbox",async t=>{
+  const {home,run,publish,row,full,commit}=hourly(t);
+  const feedback=join(home,"decisions.json");
+  full.findings=[
+    ...Array.from({length:5},(_,i)=>({rule:"quality.empty-catch",file:"src/app.ts",line:i+1,priority:"review"})),
+    {rule:"quality.empty-catch",file:"other/app.ts",line:6,priority:"review"},
+    {rule:"testing.no-import",file:"src/b.ts",line:7,priority:"review"},
+    {rule:"alchemi.security.dynamic-code",file:"src/a.ts",line:8,priority:"review"},
+    {rule:"testing.skipped",file:"test.ts",line:9,priority:"blocker"},
+  ];
+  const batch={...row,findings:9,blockers:1,verdict:"blocked"};
+  const path=publish(batch);
+  const template=run("--feedback-template",feedback);
+  assert.equal(template.status,0,template.stderr);
+  assert.equal(template.stdout,"");
+  assert.equal(statSync(feedback).mode&0o777,0o600);
+  const data=JSON.parse(readFileSync(feedback));
+  assert.equal(data.head,row.head);
+  assert.deepEqual(data.sites.map(s=>s.line).sort(),[1,2,3,4,5,6,7]);
+  const save=(value=data)=>writeFileSync(feedback,JSON.stringify(value,null,2)+"\n");
+  const label=(line,value)=>data.sites.find(s=>s.line===line).decision=value;
+  for (const n of [1,2,3]) label(n,"intentional");
+  save();
+  const configured=run("--feedback",feedback);
+  assert.equal(configured.status,0,configured.stderr);
+  const call=await connect(t,JSON.parse(configured.stdout).mcpServers.alchemi);
+  const next=async()=> (await call("alchemi_next",{focus:"reviewed"})).structuredContent;
+  const before=(await call("alchemi_inbox")).structuredContent;
+  const first=await next();
+  assert.equal(first.reviewedFindings,9);
+  assert.equal(first.omittedActions,4);
+  assert.deepEqual(first.actions.map(a=>a.line),[9,8,4,5,6]);
+  label(4,"intentional");
+  save();
+  const after=await next();
+  assert.deepEqual(after.actions.map(a=>a.line),[9,8,6,7,5]);
+  assert.deepEqual(after.actions.map(a=>a.reviewState),[undefined,undefined,undefined,undefined,"lowered"]);
+  assert.equal(after.feedback.status,"applied");
+  const stats=after.feedback.rules.find(r=>r.rule==="quality.empty-catch");
+  assert.equal(stats.dismissed,4);
+  assert.equal(stats.lowered,1);
+  assert.equal(stats.precision,null);
+  assert.deepEqual((await call("alchemi_inbox")).structuredContent,before);
+  label(5,"confirmed");
+  save();
+  assert.equal((await next()).actions[2].reviewState,"confirmed");
+  label(5,"unreviewed");
+  label(4,"false-positive");
+  label(3,"confirmed");
+  save();
+  const changed=await next();
+  assert.equal(changed.actions[2].line,3);
+  assert.equal(changed.actions[2].reviewState,"confirmed");
+  assert.equal(changed.feedback.rules.find(r=>r.rule==="quality.empty-catch").precision,0.5);
+  assert.doesNotMatch(JSON.stringify(changed),/intentional|false-positive|decisions.json/);
+  const plain=run();
+  const normal=await connect(t,JSON.parse(plain.stdout).mcpServers.alchemi);
+  const expected=(await normal("alchemi_next",{focus:"reviewed"})).structuredContent;
+  assert.equal(expected.feedback,undefined);
+  for (const bad of [{...data,repository:"other/shop"},{...data,sites:[...data.sites,data.sites[0]]},
+    {...data,sites:data.sites.slice(1)},{...data,sites:data.sites.map(s=>({...s,decision:"PRIVATE_TEXT"}))},
+    {...data,sites:data.sites.map(s=>({...s,line:8}))},{...data,comment:"PRIVATE_TEXT"}]) {
+    save(bad);
+    const fallback=await next();
+    assert.deepEqual(fallback.actions,expected.actions);
+    assert.deepEqual(fallback.feedback,{status:"unavailable"});
+    assert.doesNotMatch(JSON.stringify(fallback),/PRIVATE_TEXT/);
+  }
+  failed(run("--feedback",feedback));
+  writeFileSync(feedback,JSON.stringify(data,null,2).replace('"version": 1','"version": 1, "version": 1')+"\n");
+  assert.deepEqual((await next()).feedback,{status:"unavailable"});
+  save();
+  publish({...batch,base:row.head,changes:{verdict:"unchanged"}});
+  assert.equal((await next()).feedback.status,"applied");
+  publish({...batch,head:commit(7)});
+  const rotated=await next();
+  assert.deepEqual(rotated.feedback,{status:"outdated"});
+  assert.deepEqual(rotated.actions,expected.actions);
+  failed(run("--feedback",feedback));
+  unlinkSync(feedback);
+  symlinkSync(path,feedback);
+  assert.deepEqual((await next()).feedback,{status:"unavailable"});
+});
+
+test("feedback never generalizes through a confirmed peer or a different reason",async t=>{
+  const {home,run,publish,row,full}=hourly(t);
+  full.findings=Array.from({length:6},(_,i)=>({
+    rule:"quality.stub",file:"app.ts",line:i+1,priority:"review",
+  }));
+  publish({...row,findings:6});
+  const file=join(home,"decisions.json");
+  const created=run("--feedback-template",file);
+  assert.equal(created.status,0,created.stderr);
+  const data=JSON.parse(readFileSync(file));
+  const connected=run("--feedback",file);
+  assert.equal(connected.status,0,connected.stderr);
+  const call=await connect(t,JSON.parse(connected.stdout).mcpServers.alchemi);
+  for (const [fourth,fifth,lowered] of [
+    ["intentional","confirmed",0],["covered-elsewhere","unreviewed",0],["intentional","unreviewed",2],
+  ]) {
+    const decisions=["intentional","intentional","intentional",fourth,fifth,"unreviewed"];
+    data.sites.forEach((s,i)=>s.decision=decisions[i]);
+    writeFileSync(file,JSON.stringify(data,null,2)+"\n");
+    const next=(await call("alchemi_next")).structuredContent;
+    assert.equal(next.feedback.rules[0].lowered,lowered);
+    assert.equal(next.actions.find(a=>a.line===6).reviewState,lowered?"lowered":undefined);
+    assert.equal(next.actions.at(-1).reviewState,"dismissed");
+    assert.equal(next.omittedActions,1);
+    assert.equal(next.verifiedPatch,false);
+  }
+});
+
+test("feedback setup is branch only and cannot overwrite files or enable execution",t=>{
+  const {home,root,publish,run}=hourly(t);
+  publish();
+  const out=join(home,"labels.json");
+  const flags=["--feedback-template",out];
+  for (const args of [["--feedback-template","relative"],["--feedback-template",join(root,"labels")],
+    [...flags,"--output",out],[...flags,"--format","codex"],[...flags,"--feedback",out],
+    [...flags,"--pr","3"],["--feedback",out,"--pr","3"],["--feedback","relative"]]) failed(run(...args));
+  writeFileSync(out,"existing");
+  failed(run(...flags));
+  assert.equal(readFileSync(out,"utf8"),"existing");
+});
