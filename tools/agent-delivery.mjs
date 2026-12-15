@@ -2,8 +2,9 @@
 // mount of its numeric directory, never the parent or a resolved generation.
 import {createHash,randomUUID} from "node:crypto";
 import {lstatSync,mkdirSync,readdirSync,readFileSync,readlinkSync,realpathSync,renameSync,
-  rmdirSync,symlinkSync,writeFileSync} from "node:fs";
+  symlinkSync,writeFileSync} from "node:fs";
 import {basename,dirname,join,sep} from "node:path";
+import {workerLock} from "./worker-lock.mjs";
 
 function check(ok) {
   if (!ok) throw Error("Invalid private agent directory or delivery scope");
@@ -61,7 +62,7 @@ function scope(root,config,output) {
   }));
 }
 
-export function startDelivery(config) {
+export function startDelivery(config,service=false) {
   if (!config.agentDirectory) return;
   const path=config.agentDirectory,output=realpathSync(config.dir);
   const root=join(realpathSync(dirname(path)),basename(path));
@@ -71,8 +72,7 @@ export function startDelivery(config) {
     if (parent===dirname(parent)) break;
   }
   check(directory(root)===root);
-  const lock=join(root,".delivery-lock");
-  mkdirSync(lock,{mode:0o700});
+  const close=workerLock(join(root,".delivery-lock"),service);
   try {
     const targets=scope(root,config,output);
     return {
@@ -102,10 +102,10 @@ export function startDelivery(config) {
           renameSync(pending,join(folder,"current"));
         }
       },
-      close:()=>rmdirSync(lock),
+      close,
     };
   } catch (error) {
-    rmdirSync(lock);
+    close();
     throw error;
   }
 }

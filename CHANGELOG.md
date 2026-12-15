@@ -2,6 +2,10 @@
 
 ## 0.1.0 (unreleased)
 
+- Generate a Linux user service with `--systemd-unit`. Its worker holds
+  kernel locks so a restart can publish fresh agent reviews after a crash.
+  Installation and activation remain explicit.
+
 - Run `tools/autopilot-watch.mjs` to monitor approved public projects,
   test changed branches in isolation and refresh read-only agent reviews.
   Unchanged projects keep their original evidence until the next refresh.

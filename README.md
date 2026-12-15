@@ -521,6 +521,46 @@ visible. Approval changes require operator review. Stop with SIGTERM,
 let the current poll finish, then restart with the new digest. Monitor
 disk usage and review age. See [operations and recovery](docs/decisions/0155-project-watch.md).
 
+##### Run continuously on a Linux server
+
+Use the trusted test host and the same approved command as above.
+The host needs a systemd user manager with private temporary directories,
+`/usr/bin/flock` from util-linux and a local filesystem. Choose **fresh**
+watch and agent directories. Keep the checkout, socket and all inputs
+outside `/tmp` and `/var/tmp`. Use simple absolute paths without spaces.
+Keep any additional approved batch flags after `--`.
+
+Generate and inspect a unit as the operator. This step is offline.
+
+```sh
+umask 077
+units="$HOME/.config/systemd/user"
+mkdir -p "$units"
+draft=$(mktemp -d "$units/.review-XXXXXXXX")/alchemi-watch.service
+node tools/autopilot-watch.mjs --systemd-unit --interval-minutes 10 -- \
+  --plan /private/projects.json --sha256 "$APPROVED_PLAN_SHA256" \
+  --directory /private/service-watch --agent-directory /private/service-projects \
+  --docker-socket /var/run/docker.sock --handoffs --recheck-moved > "$draft" &&
+  systemd-analyze --user verify "$draft" && cat "$draft"
+```
+
+After reviewing and approving the unit, install it once in the same shell.
+The link step refuses to replace an existing unit.
+
+```sh
+ln -T "$draft" "$units/alchemi-watch.service" &&
+  systemctl --user daemon-reload &&
+  systemctl --user enable --now alchemi-watch.service
+systemctl --user status alchemi-watch.service
+cat /private/service-watch/status.json
+```
+
+Verify a completed poll and the expected commit in each agent's
+`/private/service-projects/ID/current`. During a restart a previous
+status can remain on disk. Check the user manager runs after logout
+and reboot before relying on unattended coverage. See
+[restart, troubleshooting and rollback](docs/decisions/0156-watch-service.md).
+
 ##### Give each agent its own review
 
 Add `--handoffs` to the operator batch. This enables file review and

@@ -10,6 +10,10 @@ MIT OR Apache-2.0. Reviewers, work tracker, supported platform matrix and privac
 ## Repository map and invariants
 
 - `crates/alchemi-core` owns the report types, fingerprinting and configuration.
+- [ADR 0156](docs/decisions/0156-watch-service.md) covers the optional
+  Linux user service. Run the 0155 suites and the watch service tests
+  on Linux with util-linux flock. Verify the unit offline and test both
+  lock conflicts and SIGKILL recovery. Never remove lock markers.
 - [ADR 0155](docs/decisions/0155-project-watch.md) covers the foreground
   test worker. Run the 0064 and 0148 suites. Test multiple polls and
   shutdown. Never refresh an idle receipt's timestamp or expose a sibling's
