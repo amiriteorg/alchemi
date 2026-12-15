@@ -480,17 +480,56 @@ fn evaluate(
     )
 }
 
-// The input comparison supplies two independently validated sets of Git
-// blobs. Both groups must use the same head for Python and inventory.
-fn evaluate_staged(
-    args: &Args,
-    manifest: Option<&Manifest>,
+// Python accepts LF, CRLF and bare CR as physical line endings.
+fn physical_lines(text: &str) -> usize {
+    text.replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .lines()
+        .count()
+}
+
+// The static input review and the runner must derive the same selection.
+// Keep runner construction and any guest access out of preparation.
+struct Prepared<'a> {
+    files: BTreeMap<&'a str, &'a str>,
+    selected: BTreeSet<&'a str>,
+    framework: PythonTests,
+    package_files: Option<&'a BTreeMap<String, String>>,
+    shell_sources: Option<&'a BTreeMap<String, String>>,
+    image_tools: Option<&'a BTreeMap<String, String>>,
+    inventory: Option<inventory::Inventory>,
+    pins: BTreeMap<String, String>,
+    binding: String,
+    snapshot_id: String,
+}
+
+impl Prepared<'_> {
+    fn selection_id(&self, args: &Args, identity: &str) -> String {
+        fingerprint(
+            [
+                "selected-python/v1",
+                &self.snapshot_id,
+                &self.binding,
+                identity,
+                self.framework.label(),
+                args.python_root.as_deref().unwrap_or_default(),
+                &args.min_tests.to_string(),
+            ]
+            .into_iter()
+            .chain(self.selected.iter().copied()),
+        )
+    }
+}
+
+fn prepare<'a>(
+    args: &'a Args,
+    manifest: Option<&'a Manifest>,
     root: &Path,
-    head_commit: Option<String>,
-    input: &super::Files,
+    head_commit: Option<&str>,
+    input: &'a super::Files,
     original: bool,
-    data_files: &super::Files,
-) -> Result<probe::Evaluation> {
+    data_files: &'a super::Files,
+) -> Result<Prepared<'a>> {
     let mut files = python(input, manifest)?;
     let tests: Vec<_> = args.test.iter().map(String::as_str).collect();
     let selected = select_tests(&files, &tests, args.python_root.as_deref())?;
@@ -567,9 +606,7 @@ fn evaluate_staged(
     }
     execute::bounded_inputs(&files)?;
     let inventory = if args.diagnose_inputs {
-        let head = head_commit
-            .as_deref()
-            .context("missing input checks require a commit")?;
+        let head = head_commit.context("missing input checks require a commit")?;
         let index = inventory::Inventory::read(root, head, &files)?;
         binding.push_str("\0missing-inputs/v1\0");
         binding.push_str(head);
@@ -596,25 +633,60 @@ fn evaluate_staged(
         binding.push_str("\0image-comparison/120/v1");
     }
     let snapshot_id = inspect::identity(input);
+    Ok(Prepared {
+        files,
+        selected,
+        framework,
+        package_files,
+        shell_sources,
+        image_tools,
+        inventory,
+        pins,
+        binding,
+        snapshot_id,
+    })
+}
+
+// The input comparison supplies two independently validated sets of Git
+// blobs. Both groups must use the same head for Python and inventory.
+fn evaluate_staged(
+    args: &Args,
+    manifest: Option<&Manifest>,
+    root: &Path,
+    head_commit: Option<String>,
+    input: &super::Files,
+    original: bool,
+    data_files: &super::Files,
+) -> Result<probe::Evaluation> {
+    let prepared = prepare(
+        args,
+        manifest,
+        root,
+        head_commit.as_deref(),
+        input,
+        original,
+        data_files,
+    )?;
     let runner = Runner::new(
         args.sandbox_image.clone(),
         args.docker_socket.clone(),
         args.sandbox_backend,
     )?;
+    let selection_id = prepared.selection_id(args, &runner.identity);
+    let Prepared {
+        files,
+        selected,
+        framework,
+        package_files,
+        shell_sources,
+        image_tools,
+        inventory,
+        pins,
+        mut binding,
+        snapshot_id,
+    } = prepared;
+    let probing = !args.probe_fixture.is_empty();
     let import_root = args.python_root.as_deref().unwrap_or_default();
-    let selection_id = fingerprint(
-        [
-            "selected-python/v1",
-            &snapshot_id,
-            &binding,
-            &runner.identity,
-            framework.label(),
-            import_root,
-            &args.min_tests.to_string(),
-        ]
-        .into_iter()
-        .chain(selected.iter().copied()),
-    );
     // Keep the control selection ID comparable to the ordinary approval.
     // Bind private case observations in the guest and the combined replay ID.
     if args.compare_cases {
@@ -683,14 +755,7 @@ fn evaluate_staged(
             "{}\0{import_root}\0{target}{binding}",
             framework.label()
         ));
-        // Python accepts LF, CRLF and bare CR as physical line endings.
-        let line_count = args.failure_lines.then(|| {
-            files[target]
-                .replace("\r\n", "\n")
-                .replace('\r', "\n")
-                .lines()
-                .count()
-        });
+        let line_count = args.failure_lines.then(|| physical_lines(files[target]));
         let attempt = |event: &mut memory::Event| {
             let framed;
             let bytes = if let Some(limit) = args.memory_limit {

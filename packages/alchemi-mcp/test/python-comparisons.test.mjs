@@ -1,3 +1,4 @@
+import {addedTest} from "./regression-fixture.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import {spawnSync} from "node:child_process";
@@ -193,5 +194,83 @@ test("startup rejects agent-selectable paths and excessive pins",()=>{
     const r=spawnSync(process.execPath,[server,"--root","/project",...pins.flatMap(p=>["--python-comparison",p])],{encoding:"utf8"});
     assert.equal(r.status,2);
     assert.match(r.stderr,/--python-comparison/);
+  }
+});
+
+test("pin new test evidence to both commits and preserve incomplete attempts",async t=>{
+  const f=fixture(t),r=addedTest(f);
+  assert.equal(r.status,"unverified");
+  const pin=f.pin("incomplete",r);
+  const {client,read}=await f.open(...f.flags(pin));
+  const result=(await read()).structuredContent;
+  assert.equal(result.verifiedPatch,false);
+  const report=result.reports[0];
+  assert.equal(report.baseCommit,f.headCommit);
+  assert.equal(report.inputsMatch,true);
+  assert.equal(report.files[0].before.trial,null);
+  assert.equal(report.files[0].advice.reason,"incomparable");
+  assert(!(await client.listTools()).tools.some(t=>t.name==="alchemi_recheck_tests"));
+  for (const change of [
+    {baselineWithTestsId:sha("stale")},{image:"sha256:"+sha("different")},
+    {pythonPaths:null},{minTests:10},{baseCommit:r.headCommit},
+  ]) {
+    const bad=f.pin("bad",{...r,...change});
+    const {read}=await f.open(...f.flags(bad));
+    assert.equal((await read()).isError,true);
+  }
+  writeFileSync(pin.file,"{}");
+  assert.equal((await read()).isError,true);
+});
+
+test("validate regression outcomes and private locations before recommending a fix",async t=>{
+  const f=fixture(t),r=addedTest(f),row=r.files[0];
+  // Synthetic outcomes on real pinned selections. Live checks run in python.mjs.
+  const failed={...f.memory.files[0].before,test:row.test};
+  failed.diagnostics={...failed.diagnostics,lines:[{line:5,count:1,kind:"assertion"}]};
+  const pass={...f.memory.files[0].after,test:row.test};
+  Object.assign(row,{baseline:failed,candidate:pass,outcome:"distinguished",
+    changes:{nowPassing:1,nowFailing:0,stillFailing:0}});
+  r.status="passed";
+  const pin=f.pin("new",r);
+  const s=schedule(f,f.report,r.headCommit);
+  const {read}=await f.open(...f.flags(pin),"--inbox",s.inbox,"--inbox-repo","sample/shop");
+  const inbox=(await read("alchemi_inbox")).structuredContent;
+  assert.equal(inbox.behavior,"unverified");
+  assert.equal(inbox.pythonComparisons.reports[0].before.status,"failed");
+  assert.equal(inbox.pythonComparisons.reports[0].after.status,"passed");
+  const next=async()=> (await read("alchemi_next")).structuredContent.actions.find(a=>a.source==="python-comparison");
+  const task=await next();
+  assert.equal(task.reason,"regression-detected");
+  assert.equal(task.file,row.test);
+  assert.equal(task.line,5);
+  assert.equal(task.lineCases,1);
+  assert.equal(task.side,"head");
+  assert.deepEqual(task.comparisonIds,[r.comparisonId]);
+  s.write(s.inbox,{...s.data,head:r.baseCommit});
+  assert.equal(await next(),undefined);
+  assert((await read("alchemi_inbox")).structuredContent.warnings.includes("python-comparisons-unavailable"));
+
+  for (const mutate of [
+    x=>x.status="failed", x=>x.comparisonId=sha("wrong"),x=>x.verifiedPatch=true,
+    x=>x.files[0].changes.nowPassing=2,x=>x.files[0].changes=null,
+    x=>x.files[0].outcome="noFailure",x=>x.files[0].baseline.diagnostics.lines=[],
+    x=>x.files[0].candidate.second=null,x=>x.files[0].baseline.diagnostics.lines[0].line=999,
+    x=>x.files[0].candidate.first.suiteId=sha("other"),x=>x.files[0].test="test_other.py",
+  ]) {
+    const bad=structuredClone(r);
+    mutate(bad);
+    const {read}=await f.open(...f.flags(f.pin("bad",bad)));
+    assert.equal((await read()).isError,true);
+  }
+  for(const [baseline,candidate,outcome,status,changes,reason] of [
+    [pass,pass,"noFailure","failed",{nowPassing:0,nowFailing:0,stillFailing:0},"missed-regression"],
+    [failed,failed,"candidateFailed","failed",{nowPassing:0,nowFailing:0,stillFailing:1},"candidate-failed"],
+    [{...failed,diagnostics:{...failed.diagnostics,lines:[]}},pass,"unconfirmedFailure","unverified",null,"unconfirmed-failure"],
+  ]) {
+    const data={...r,status,files:[{...row,baseline,candidate,outcome,changes}]};
+    const {read}=await f.open(...f.flags(f.pin("control",data)));
+    const result=(await read()).structuredContent.reports[0];
+    assert.equal(result.status,status);
+    assert.equal(result.files[0].advice.reason,reason);
   }
 });

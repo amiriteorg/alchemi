@@ -29,6 +29,9 @@ pub struct Args {
     /// Include private relative paths for differences. Never used by MCP.
     #[arg(long)]
     show_paths: bool,
+    /// Reconstruct the two selections of a pythonRegression report without running tests.
+    #[arg(long, conflicts_with = "show_paths")]
+    regression: bool,
 }
 
 pub(super) fn commit(root: &Path, id: &str) -> Result<()> {
@@ -188,6 +191,9 @@ pub fn run(args: Args) -> Result<ExitCode> {
     );
     let report = alchemi_adapters::openapi::unique_json(&text)
         .map_err(|_| anyhow::anyhow!("invalid diagnostic report"))?;
+    if args.regression {
+        return super::regression::review_inputs(&root, &args.head, &args.report_sha256, &report);
+    }
     let base_id = report["headCommit"]
         .as_str()
         .context("missing approved commit")?;
