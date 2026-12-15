@@ -10,6 +10,10 @@ MIT OR Apache-2.0. Reviewers, work tracker, supported platform matrix and privac
 ## Repository map and invariants
 
 - `crates/alchemi-core` owns the report types, fingerprinting and configuration.
+- [ADR 0181](docs/decisions/0181-inventory-feedback.md) covers full
+  inventory labels and action paging. Run the 0172 suites plus the
+  inventory and setup MCP tests. Reproduce the committed scan before
+  applying labels. Preserve raw evidence, protected priorities and v1.
 - [ADR 0180](docs/decisions/0180-unchecked-snapshots.md) covers unchecked
   snapshot equality in web tests. Run `cargo test --locked -p alchemi-adapters`
   and `make check-audit check-review check-ci check-github-review check-github-org check-mcp`

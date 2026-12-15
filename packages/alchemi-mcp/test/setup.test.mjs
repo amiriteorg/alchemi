@@ -551,6 +551,7 @@ test("hourly feedback ranks exact inventory sites and expires on rotation withou
   const first=await next();
   assert.equal(first.reviewedFindings,9);
   assert.equal(first.omittedActions,4);
+  assert.equal(first.nextCursor,undefined);
   assert.deepEqual(first.actions.map(a=>a.line),[9,8,4,5,6]);
   label(4,"intentional");
   save();
@@ -643,6 +644,86 @@ test("feedback setup is branch only and cannot overwrite files or enable executi
   writeFileSync(out,"existing");
   failed(run(...flags));
   assert.equal(readFileSync(out,"utf8"),"existing");
+});
+
+test("full feedback promotes a site outside the brief and reverts on drift without altering raw reports",async t=>{
+  const {home,root,run,publish,row,full,commit}=hourly(t);
+  const file=join(home,"decisions.json"),flags=["--inventory","--feedback-template",file];
+  const source="try { PRIVATE_READ() } catch {}\n";
+  writeFileSync(join(root,"app.ts"),source.repeat(610));
+  const head=commit(8);
+  const scan=spawnSync(binary,["inventory",root,"--head",head],{env});
+  assert.equal(scan.status,1);
+  const original=JSON.parse(scan.stdout);
+  full.findings=original.findings;
+  const batch={...row,head,findings:full.findings.length};
+  publish(batch);
+  writeFileSync(join(root,"app.ts"),source);
+  const result=run(...flags);
+  assert.equal(result.status,0,result.stderr);
+  assert.equal(result.stdout,"");
+  assert.equal(statSync(file).mode&0o777,0o600);
+  assert.ok(statSync(file).size>65536);
+  const data=JSON.parse(readFileSync(file));
+  assert.equal(data.version,2);
+  assert.equal(data.snapshotId,original.snapshotId);
+  const catches=data.sites.filter(s=>s.file==="app.ts" && s.rule==="quality.empty-catch");
+  assert.equal(catches.length,610);
+  assert.doesNotMatch(JSON.stringify(data),/PRIVATE_/);
+  failed(run(...flags));
+  failed(run("--feedback",file));
+  failed(run("--working-inventory","--feedback-template",join(home,"working")));
+  const save=(value=data)=>writeFileSync(file,JSON.stringify(value,null,2)+"\n");
+  const end=catches.find(s=>s.line===610);
+  end.decision="confirmed";
+  save();
+  const connected=run("--working-inventory","--feedback",file);
+  assert.equal(connected.status,0,connected.stderr);
+  const call=await connect(t,JSON.parse(connected.stdout).mcpServers.alchemi);
+  const next=async()=> (await call("alchemi_next",{focus:"reviewed"})).structuredContent;
+  const inbox=async()=> (await call("alchemi_inbox")).structuredContent;
+  const page=async()=> (await call("alchemi_inventory")).structuredContent;
+  const before=await inbox(),raw=await page(),priority=await next();
+  assert.equal(before.autopilot.tasks.length,12);
+  assert.ok(!before.autopilot.tasks.some(t=>t.line===610));
+  assert.equal(priority.feedback.status,"applied");
+  assert.equal(priority.actions[0].line,610);
+  assert.equal(priority.actions[0].reviewState,"confirmed");
+  assert.equal(priority.actions.length+priority.omittedActions,full.findings.length);
+  assert.equal(priority.verifiedPatch,false);
+  assert.doesNotMatch(JSON.stringify(priority),/PRIVATE_|inventorySha256/);
+  const more=(cursor,focus="reviewed")=>call("alchemi_next",{focus,cursor});
+  assert.match(priority.nextCursor,/^5:/);
+  const second=(await more(priority.nextCursor)).structuredContent;
+  assert.equal(second.omittedActions,priority.omittedActions-5);
+  assert.equal(new Set([...priority.actions,...second.actions].map(a=>a.line)).size,10);
+  assert.equal((await more(priority.nextCursor,"all")).isError,true);
+  assert.equal((await more("10:"+priority.nextCursor.split(":")[1])).isError,true);
+  end.decision="unreviewed";
+  for (const s of catches.filter(s=>s.line>=607)) s.decision="intentional";
+  save();
+  const adjusted=await next();
+  assert.equal((await more(priority.nextCursor)).isError,true);
+  assert.equal(adjusted.feedback.rules.find(r=>r.rule==="quality.empty-catch").lowered,606);
+  assert.doesNotMatch(JSON.stringify(adjusted),/intentional/);
+  for (const [status,change] of [
+    ["outdated",{snapshotId:sha("other")}],["outdated",{inventorySha256:sha("different tail")}],
+    ["unavailable",{sites:data.sites.slice(1)}],["unavailable",{sites:[...data.sites,end]}],
+    ["unavailable",{sites:[...data.sites.slice(1),{...end,line:611}]}],
+  ]) {
+    save({...data,...change});
+    const restored=await next();
+    assert.deepEqual(restored.feedback,{status});
+    assert.equal(restored.omittedActions,7);
+    assert.equal(restored.nextCursor,undefined);
+    assert.equal(restored.actions.some(a=>a.reviewState),false);
+  }
+  failed(run("--inventory","--feedback",file));
+  assert.deepEqual(await inbox(),before);
+  assert.deepEqual(await page(),raw);
+  save();
+  publish({...batch,head:commit(9)});
+  assert.deepEqual((await next()).feedback,{status:"outdated"});
 });
 
 test("hourly inventory replays every location and binds pages to filters and generation",async t=>{

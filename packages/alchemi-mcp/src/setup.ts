@@ -11,8 +11,8 @@ import {z} from "zod";
 import {autopilotConnection} from "./autopilot.js";
 import {evidencePins,evidenceSummary,optionCount} from "./evidence.js";
 import {pythonComparisons} from "./python-comparisons.js";
-import {feedbackTemplate,feedbackSummary} from "./feedback.js";
-import {inventoryReport} from "./inventory.js";
+import {feedbackTemplate,feedbackSummary,fullFeedback} from "./feedback.js";
+import {committedInventory,defaultBinary,inventoryInvocation,inventoryReport} from "./inventory.js";
 import {commitId} from "./bisect.js";
 import {isolationSummary} from "./isolation.js";
 import {regressionSummary} from "./regression.js";
@@ -34,6 +34,7 @@ Use --working-inventory to also allow rechecks of current files, including untra
 Supply up to 16 pins of each kind at one commit. Reports never grant test execution.
 For a branch use --autopilot --feedback-template FILE to create private
 review labels instead of settings. Edit decisions and use --feedback FILE.
+Add --inventory to both commands to review sites beyond the sampled brief.
 Output defaults to mcpServers JSON on stdout.
 --output creates a new private file. Existing settings are never edited.`;
 
@@ -142,8 +143,9 @@ async function probeReports(read:Read,{tests,comparisons}:Reports,head?:string,i
 
 type Sources={
   reports:Reports,project?:Project,review?:StaticReview,feedback?:string,inventory?:"inventory"|"working-inventory",
+  templateRoot?:string,
 };
-async function probe(options:Options,{reports,project,review,feedback,inventory}:Sources) {
+async function probe(options:Options,{reports,project,review,feedback,inventory,templateRoot}:Sources) {
   const client=new Client({name:"alchemi-setup",version:"1"});
   const transport=new StdioClientTransport({...options,stderr:"ignore"});
   try {
@@ -164,11 +166,24 @@ async function probe(options:Options,{reports,project,review,feedback,inventory}
       const inbox=identity.extend({autopilot:inboxReport.shape.autopilot,working:inboxReport.shape.working}).parse(raw);
       const next=identity.extend({reviewedFindings:count,feedback:feedbackSummary.optional()})
         .parse(await read("alchemi_next",{focus:"reviewed"}));
+      let labels;
       if (inventory) {
         const page=inventoryReport.parse(await read("alchemi_inventory"));
         requireValid(!page.comparison && page.repository===b.repository && page.reviewedCommit===b.head && page.generatedAt===b.generatedAt &&
           isDeepStrictEqual(page.pull,b.pull) && page.total===b.findings && page.blockers===b.blockers &&
           page.verdict===b.verdict && page.matched===page.total && page.findings.length===Math.min(page.total,20));
+        if (templateRoot) {
+          // Read all locations in one bounded CLI call instead of rescanning
+          // the project for each twenty-row page. Never use working files.
+          message="Cannot reproduce the full review. Check the commit and comparison, or omit --inventory for sampled labels.";
+          const {args,timeout}=inventoryInvocation(templateRoot,b.head);
+          const r=spawnSync(defaultBinary,args,{timeout,encoding:"utf8",maxBuffer:2*1024*1024,
+            env:{PATH:process.env.PATH,SystemRoot:process.env.SystemRoot,GIT_TERMINAL_PROMPT:"0"}});
+          requireValid(!r.error && (r.status===0 || r.status===1));
+          const current=committedInventory(b,JSON.parse(r.stdout),r.status);
+          requireValid(current.snapshotId===page.snapshotId);
+          labels=fullFeedback(b,current).template;
+        }
         if (inventory==="working-inventory") {
           const live=inventoryReport.parse(await read("alchemi_inventory",{working:true}));
           requireValid(live.repository===b.repository && live.reviewedCommit===b.head && live.generatedAt===b.generatedAt &&
@@ -185,7 +200,7 @@ async function probe(options:Options,{reports,project,review,feedback,inventory}
         inbox.autopilot.findings===b.findings && next.reviewedFindings===b.findings &&
         inbox.autopilot.comparison===b.comparison && inbox.autopilot.newFindings===b.newFindings);
       await probeReports(read,reports,b.head,raw);
-      return;
+      return labels;
     }
     if (!project) {
       await read("alchemi_check_diff");
@@ -252,7 +267,7 @@ async function setup() {
   const pins=[...reports.tests,...reports.comparisons];
   requireValid(template===undefined || !pins.length);
   const inventory=v["working-inventory"]?"working-inventory":v.inventory?"inventory":undefined;
-  if (inventory) requireValid(v.autopilot && template===undefined && !(v.inventory && v["working-inventory"]));
+  if (inventory) requireValid(v.autopilot && !(v["working-inventory"] && (v.inventory || template!==undefined)));
   if (v.feedback!==undefined || template!==undefined) {
     requireValid(v.autopilot && v.pr===undefined && (template===undefined ||
       (v.feedback===undefined && v.output===undefined && v.format===undefined)));
@@ -298,7 +313,8 @@ async function setup() {
   }
   requireValid([options.command,...args].every(a=>!/[\p{Cc}]/u.test(a)));
   message="The read-only MCP check failed. Verify the trusted build, local commits, report pins and any separate approval digest.";
-  await probe(options,{reports,project,review,feedback:v.feedback,inventory});
+  const labels=await probe(options,{reports,project,review,feedback:v.feedback,inventory,
+    templateRoot:template && inventory ? root : undefined});
   if (review) {
     message="The project or hourly report changed during setup. Retry with a consistent review.";
     requireValid(isDeepStrictEqual(review,inspectStatic()));
@@ -316,9 +332,11 @@ async function setup() {
     message="Choose a new file in an existing directory outside the project. Existing files are preserved.";
     const parent=realpathSync(dirname(output));
     requireValid(external(root,parent));
-    const contents=template && review?JSON.stringify(feedbackTemplate(review.brief),null,2)+"\n":config;
+    if (template && inventory) requireValid(labels);
+    const contents=template && review?JSON.stringify(labels??feedbackTemplate(review.brief),null,2)+"\n":config;
     writeFileSync(join(parent,basename(output)),contents,{flag:"wx",mode:0o600});
-    if (template) return console.error("Private template created. Edit only decision values, then connect with --feedback FILE.");
+    if (template) return console.error("Private template created. Edit only decision values, then connect with "+
+      (inventory?"--inventory ":"")+"--feedback FILE.");
   } else process.stdout.write(config);
   if (project?.warnings.includes("rust-approval-required"))
     console.error("New Rust approval required. Rust results are disabled. Repeat setup with the approved report after the worker reruns.");

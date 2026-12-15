@@ -2,6 +2,11 @@
 
 ## 0.1.0 (unreleased)
 
+- Prioritize eligible findings outside the hourly sample with
+  `alchemi-agent --autopilot --inventory --feedback-template FILE`.
+  Connect with `--inventory --feedback FILE` to page through ranked
+  actions in `alchemi_next`. Existing sampled feedback remains supported.
+
 - Flag JavaScript and TypeScript tests that accept equal snapshots before
   parsing them. Agent briefs suggest invalid inputs and valid controls
   to check whether the test can pass after a failed read.
