@@ -67,6 +67,7 @@ pub fn run(args: Args) -> Result<ExitCode> {
         true,
         None,
         None,
+        None,
     )?;
     ensure!(
         code < 2 && report.base_commit == head && report.head_commit.as_ref() == Some(&head),
@@ -88,8 +89,10 @@ pub fn run(args: Args) -> Result<ExitCode> {
             &after,
             &Budgets::default(),
             &mut rules,
-            selection.build,
-            None,
+            super::StaticOptions {
+                build: selection.build,
+                ..Default::default()
+            },
         )?;
         let status = current.decide();
         ensure!(status < 2, "incomplete working inventory");

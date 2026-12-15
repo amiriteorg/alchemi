@@ -237,15 +237,26 @@ fn removed_exports(before: &Files, after: &Files, changed: &[String], issues: &m
     }
 }
 
+#[derive(Default)]
+struct StaticOptions<'a> {
+    build: bool,
+    workspace: Option<&'a Files>,
+    growth: Option<&'a mut ci::Growth>,
+}
+
 fn compare(
     base_commit: String,
     before: &Files,
     after: &Files,
     budgets: &Budgets,
     rules: &mut alchemi_compiler::Scanner,
-    build: bool,
-    workspace: Option<&Files>,
+    options: StaticOptions<'_>,
 ) -> Result<Report> {
+    let StaticOptions {
+        build,
+        workspace,
+        growth,
+    } = options;
     let changed: BTreeSet<_> = before
         .keys()
         .chain(after.keys())
@@ -267,8 +278,7 @@ fn compare(
         Some(&mut prior),
         &mut old,
     );
-    let known = modules.into_iter().map(|m| m.file).collect();
-    let (_, right) = review(
+    let (candidate, right) = review(
         after,
         &config,
         budgets,
@@ -277,6 +287,11 @@ fn compare(
         Some(&mut imports),
         &mut new,
     );
+    if let Some(growth) = growth {
+        growth.measure_reach(&modules, &candidate);
+    }
+    drop(candidate);
+    let known = modules.into_iter().map(|m| m.file).collect();
     for (files, issues) in [(before, &mut old), (after, &mut new)] {
         for (file, source) in files {
             for finding in rules
@@ -443,7 +458,7 @@ fn print(r: &Report, format: Format) -> Result<()> {
 
 pub fn run(args: Args) -> Result<ExitCode> {
     let format = args.format;
-    let (report, code, _) = evaluate(args, false, None, None)?;
+    let (report, code, _) = evaluate(args, false, None, None, None)?;
     print(&report, format)?;
     Ok(ExitCode::from(code))
 }
@@ -507,6 +522,7 @@ fn evaluate(
     nightly: bool,
     workspace: Option<&std::path::Path>,
     gate: Option<&mut quarantine::Gate>,
+    growth: Option<&mut ci::Growth>,
 ) -> Result<(Report, u8, Files)> {
     let root = args
         .path
@@ -569,10 +585,13 @@ fn evaluate(
             &after,
             budgets,
             &mut rules,
-            selection.build,
-            project
-                .as_ref()
-                .and_then(|p| p.runner.as_ref()?.workspace.as_ref()),
+            StaticOptions {
+                build: selection.build,
+                workspace: project
+                    .as_ref()
+                    .and_then(|p| p.runner.as_ref()?.workspace.as_ref()),
+                ..Default::default()
+            },
         )?;
         inventory.baseline_id = identity(&before);
         inventory
@@ -583,8 +602,11 @@ fn evaluate(
             &after,
             budgets,
             &mut rules,
-            selection.build,
-            None,
+            StaticOptions {
+                build: selection.build,
+                growth,
+                ..Default::default()
+            },
         )?
     };
     report.head_commit = head;

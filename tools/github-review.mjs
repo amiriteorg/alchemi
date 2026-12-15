@@ -69,7 +69,7 @@ function code(value) {
 function segment(part) {
   return encodeURIComponent(part).replace(/[!'()*]/g, c=>"%"+c.charCodeAt(0).toString(16).toUpperCase());
 }
-function summary(v, r) {
+function summary(v, r, growth) {
   const repo = "https://github.com/"+v.repo;
   const commit = id=>"["+id.slice(0,10)+"]("+repo+"/commit/"+id+")";
   const count = (n,label) => "**"+n+"** "+label+(n===1?"":"s");
@@ -80,11 +80,26 @@ function summary(v, r) {
       count(r.impact.tests.length,"affected test")].join(" · "), "",
     "**Behavior** · "+r.behavior+(r.comparison?" (isolated checks)":" (static review only)"),
   ];
+  if (growth) {
+    lines.push("", "**Source growth · "+growth.status+"**", "", growth.detail);
+    if (growth.status!=="within") lines[1]="## Alchemi · Source growth "+growth.status+
+      " · "+verdicts.get(r.verdict)[1];
+  }
   function section(title, items, render=code, limit=8) {
     if (!items.length) return;
     lines.push("", "### "+title, "");
     for (const item of items.slice(0,limit)) lines.push("- "+render(item));
     if (items.length>limit) lines.push("- "+(items.length-limit)+" more in the local report");
+  }
+  if (growth?.status==="exceeded") {
+    section("Growth to review",growth.contributors,item=>{
+      const bytes=growth.reachExceeded?item.unreachedBytes:item.sourceBytes;
+      const action=growth.reachExceeded
+        ? item.lostTestPath?"Check the lost test import path and restore the intended assertions."
+          :"Check indirect coverage and add a behavior test for the changed code."
+        :"Check for generated or duplicated code and split unrelated changes.";
+      return code(item.file)+" · +"+bytes+" bytes · "+action;
+    },3);
   }
   const pair=r.comparison;
   if (pair) {
@@ -202,12 +217,12 @@ export async function actionPublisher(args,token,maxRuns,request=fetch) {
   requireThat(!own || count,"Unrecognized Actions review counter.");
   const runs=Number(count?.[1]??0);
   requireThat(runs<maxRuns,"PR publication budget reached.");
-  return async report=>{
+  return async (report,growth)=>{
     requireThat(report.headCommit===v.head && report.targetCommit===v.base,
       "Cannot publish a different review.");
     const latest=await previous(api,v,me);
     requireThat(latest?.id===own?.id && latest?.body===own?.body,"Concurrent review detected.");
-    const body=summary(v,report);
+    const body=summary(v,report,growth);
     const tracked=n=>body+"\n<!-- alchemi:ci:runs="+n+" -->";
     if(own?.body.replaceAll("\r\n","\n")===tracked(runs)) return;
     await publish(api,v,tracked(runs+1),me,own);

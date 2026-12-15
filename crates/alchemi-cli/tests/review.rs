@@ -559,6 +559,8 @@ fn committed_execution_ignores_local_sources_and_project_policy() {
         ci.args(["ci", "--output"]).arg(&output).args(flags);
         if name == "night" {
             ci.arg("--nightly");
+        } else {
+            ci.args(["--max-source-growth-bytes", "67108864"]);
         }
         let result = ci.output().unwrap();
         assert_eq!(
@@ -578,6 +580,11 @@ fn committed_execution_ignores_local_sources_and_project_policy() {
                 ci["comparison"]["current"]["outcomes"]
             );
         } else {
+            let growth: Value =
+                serde_json::from_slice(&fs::read(output.join("growth.json")).unwrap()).unwrap();
+            assert_eq!(growth["status"], "within");
+            assert_eq!(growth["rawExit"], 1);
+            assert_eq!(growth["gateExit"], 1);
             assert_eq!(
                 ci["comparison"]["regressions"],
                 r["comparison"]["regressions"]
@@ -1917,4 +1924,199 @@ fn inventory_replays_only_the_exact_static_nightly_commit() {
     assert_eq!(run(&["--head", &head], 1), inventory);
     commit(root);
     run(&["--head", &oid(root, "HEAD")], 2);
+}
+
+fn ci_growth(root: &Path, flags: &[&str], exit: i32) -> (Value, Value, String) {
+    let dir = tempfile::tempdir().unwrap();
+    let output = dir.path().join("ci");
+    let result = command(root, env!("CARGO_BIN_EXE_alchemi"))
+        .args(["ci", "--base", "HEAD^", "--merge-base", "--output"])
+        .arg(&output)
+        .args(flags)
+        .output()
+        .unwrap();
+    assert_eq!(
+        result.status.code(),
+        Some(exit),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let read =
+        |file| serde_json::from_slice::<Value>(&fs::read(output.join(file)).unwrap()).unwrap();
+    let decision = if flags.is_empty() {
+        assert!(!output.join("growth.json").exists());
+        Value::Null
+    } else {
+        let d = read("growth.json");
+        assert_eq!(d["version"], 1);
+        assert_eq!(d["gateExit"], exit);
+        assert_eq!(d["baseCommit"], oid(root, "HEAD^"));
+        assert_eq!(d["targetCommit"], oid(root, "HEAD^"));
+        assert_eq!(d["headCommit"], oid(root, "HEAD"));
+        d
+    };
+    let digest = fs::read_to_string(output.join("digest.md")).unwrap();
+    assert!(!digest.contains("PRIVATE_") && !decision.to_string().contains("PRIVATE_"));
+    (read("review.json"), decision, digest)
+}
+
+#[test]
+fn growth_counts_each_committed_path_without_credit_for_shrinking_a_different_file() {
+    let dir = project(&[
+        ("a %.py", "x = 0\n"),
+        ("b.py", "y = 'a long value that will shrink'\n"),
+    ]);
+    let root = dir.path();
+    let added = "# PRIVATE_🦀\n";
+    fs::write(root.join("a %.py"), format!("x = 0\n{added}")).unwrap();
+    fs::write(root.join("b.py"), "y = 0\n").unwrap();
+    commit(root);
+    fs::write(root.join("a %.py"), "INVALID = ;").unwrap();
+    let (raw, _, plain) = ci_growth(root, &[], 0);
+    assert!(!plain.contains("Source growth"));
+    let bytes = added.len();
+    let (report, d, digest) = ci_growth(
+        root,
+        &[
+            "--max-source-growth-bytes",
+            &bytes.to_string(),
+            "--max-unreached-growth-bytes",
+            &(bytes - 1).to_string(),
+        ],
+        1,
+    );
+    assert_eq!(raw, report);
+    assert_eq!(report["behavior"], "unverified");
+    assert_eq!(d["status"], "exceeded");
+    assert_eq!(d["rawExit"], 0);
+    assert_eq!(d["sourceBytes"], bytes);
+    assert_eq!(d["unreachedBytes"], bytes);
+    assert_eq!(d["changes"].as_array().unwrap().len(), 1);
+    assert!(digest.contains("a%20%25.py") && digest.contains("gate exit 1"));
+    let (_, d, _) = ci_growth(
+        root,
+        &["--max-unreached-growth-bytes", &bytes.to_string()],
+        0,
+    );
+    assert_eq!(d["status"], "within");
+}
+
+#[test]
+fn growth_charges_the_entire_disconnected_subtree_even_when_only_a_test_changed() {
+    let first = "import './dep.js';";
+    let second = "export const d=42;";
+    let dir = project(&[
+        ("a.js", first),
+        ("dep.js", second),
+        ("a.test.js", "import './a.js';"),
+    ]);
+    let root = dir.path();
+    fs::write(
+        root.join("a.test.js"),
+        "// replaced previously active imports with a longer comment",
+    )
+    .unwrap();
+    commit(root);
+    let (_, d, digest) = ci_growth(
+        root,
+        &[
+            "--max-source-growth-bytes",
+            "0",
+            "--max-unreached-growth-bytes",
+            "0",
+        ],
+        1,
+    );
+    assert_eq!(d["sourceBytes"], 0);
+    assert_eq!(d["unreachedBytes"], first.len() + second.len());
+    assert_eq!(d["status"], "exceeded");
+    assert!(
+        d["changes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|m| m["lostTestPath"] == true)
+    );
+    assert!(digest.contains("lost test import path"));
+}
+
+#[test]
+fn growth_keeps_budget_and_raw_failures_independent_and_rejects_bad_inputs() {
+    let dir = project(&[
+        ("main.js", "export const x=1;"),
+        ("main.test.js", "import './main.js';"),
+    ]);
+    let root = dir.path();
+    fs::write(root.join("main.js"), "export const x=1; debugger;").unwrap();
+    commit(root);
+    let (_, d, _) = ci_growth(root, &["--max-unreached-growth-bytes", "0"], 1);
+    assert_eq!(d["rawExit"], 1);
+    assert_eq!(d["status"], "within");
+    assert_eq!(d["unreachedBytes"], 0);
+    fs::write(root.join("main.js"), "export const x=;").unwrap();
+    commit(root);
+    let (_, d, _) = ci_growth(root, &["--max-source-growth-bytes", "0"], 2);
+    assert_eq!(d["status"], "incomplete");
+    assert!(d["sourceBytes"].is_null());
+    let dir = tempfile::tempdir().unwrap();
+    let dest = dir.path().join("out");
+    for flags in [
+        vec!["--nightly", "--max-source-growth-bytes", "0"],
+        vec!["--base", "HEAD^", "--max-source-growth-bytes", "67108865"],
+        vec!["--base", "HEAD^", "--max-unreached-growth-bytes", "-1"],
+        vec![
+            "--base",
+            "HEAD^",
+            "--max-source-growth-bytes",
+            "0",
+            "--max-source-growth-bytes",
+            "2",
+        ],
+    ] {
+        let r = command(root, env!("CARGO_BIN_EXE_alchemi"))
+            .args(["ci", "--output"])
+            .arg(&dest)
+            .args(flags)
+            .output()
+            .unwrap();
+        assert_eq!(r.status.code(), Some(2));
+        assert!(!dest.exists());
+    }
+}
+
+#[test]
+fn growth_does_not_infer_test_reach_for_rust_or_exempt_web_test_hints_from_size() {
+    let dir = project(&[
+        ("main.rs", "fn main() {}"),
+        ("e2e/example.js", "const n=0;"),
+    ]);
+    let root = dir.path();
+    fs::write(root.join("e2e/example.js"), "const n=100;").unwrap();
+    commit(root);
+    let (_, d, _) = ci_growth(root, &["--max-unreached-growth-bytes", "0"], 2);
+    assert_eq!(d["status"], "incomplete");
+    assert!(d["unreachedBytes"].is_null());
+    let (_, d, _) = ci_growth(root, &["--max-source-growth-bytes", "0"], 1);
+    assert_eq!(d["status"], "exceeded");
+    assert_eq!(d["sourceBytes"], 2);
+}
+
+#[test]
+fn growth_includes_swift_without_adding_it_to_raw_review_or_treating_it_as_covered() {
+    let dir = project(&[
+        ("a.py", "a=1"),
+        ("App.swift", "let amount=0"),
+        ("AppTests.swift", ""),
+    ]);
+    let root = dir.path();
+    fs::write(root.join("App.swift"), "let amount=100").unwrap();
+    fs::write(root.join("AppTests.swift"), "// unrelated").unwrap();
+    commit(root);
+    let (review, d, _) = ci_growth(root, &["--max-source-growth-bytes", "1"], 1);
+    assert_eq!(review["impact"]["changed"], serde_json::json!([]));
+    assert_eq!(d["rawExit"], 0);
+    assert_eq!(d["sourceBytes"], 2);
+    assert_eq!(d["changes"][0]["file"], "App.swift");
+    assert_eq!(d["changes"][0].get("reachedByTest"), Some(&Value::Null));
+    assert_eq!(d["status"], "exceeded");
 }

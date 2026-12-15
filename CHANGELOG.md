@@ -2,6 +2,10 @@
 
 ## 0.1.0 (unreleased)
 
+- Set per-repository source growth limits in `alchemi ci` and the GitHub
+  Action. Identify modules that lost test imports and keep the original
+  review verdict alongside the growth decision.
+
 - Observe project monitor timings and outcomes with `--otlp-port`.
   Metrics and traces go to a local OpenTelemetry Collector only when
   enabled. Collector failures leave review verdicts intact.
