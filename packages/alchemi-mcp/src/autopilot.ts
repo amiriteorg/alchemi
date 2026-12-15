@@ -36,9 +36,12 @@ function validComparison({base,head,comparison,newFindings,tasks}:Brief) {
     case "incomplete": return false;
   }
   if (!base || base===head || newFindings===undefined) return false;
-  const blockers=tasks.filter(t=>t.scope==="new" && t.priority==="blocker").length;
   if (newFindings===0) return comparison==="no-new-findings";
-  return comparison==="blocked" || comparison==="review" && blockers===0;
+  const delta=tasks.filter(t=>t.scope==="new");
+  const hasBlocker=delta.some(t=>t.priority==="blocker");
+  // A bounded task list can omit a blocker only when there are unseen findings.
+  if (comparison==="blocked") return hasBlocker || delta.length<newFindings;
+  return comparison==="review" && !hasBlocker;
 }
 
 function checked(root:string,file:string,repo:string) {

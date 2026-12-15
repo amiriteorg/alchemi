@@ -1,3 +1,4 @@
+import {autopilotConnection,readAutopilot} from "../dist/autopilot.js";
 import {brief,writeBrief} from "../../../tools/agent-brief.mjs";
 import {pullBrief} from "../../../tools/github-pulls.mjs";
 import test from "node:test";
@@ -275,6 +276,29 @@ function hourly(t) {
   }
   return {root,home,git,commit,run,publish,latest,row,full};
 }
+
+test("hourly reads cannot reuse a good result after a stale or inconsistent replacement",t=>{
+  const {root,publish,latest,row,commit}=hourly(t);
+  const base=row.head,head=commit(8);
+  const path=publish({...row,head,base,changes:{verdict:"review",findings:1}});
+  const valid=JSON.parse(readFileSync(path));
+  valid.tasks[0].scope="new";
+  const replace=change=>writeFileSync(path,JSON.stringify({...valid,...change},null,2)+"\n");
+  replace({});
+  const pin=autopilotConnection(root,latest);
+  const read=()=>readAutopilot(root,pin.file,pin.repository,pin.scope);
+  assert.equal(read().head,head);
+  for (const change of [{generatedAt:new Date(Date.now()-7300000).toISOString()},
+    {generatedAt:new Date(Date.now()+120000).toISOString()},{behavior:"passed"},{comparison:"blocked"},
+    {comparison:"unchanged"},{comparison:"incomplete"},{newFindings:0},{repository:"other/shop"}]) {
+    replace(change);
+    assert.throws(read,JSON.stringify(change));
+  }
+  replace({comparison:"blocked",newFindings:14});
+  assert.equal(read().comparison,"blocked");
+  replace({});
+  assert.equal(read().head,head);
+});
 
 test("hourly setup follows the project's latest scan and rechecks origin and local ancestry",async t=>{
   const {root,git,commit,run,publish,latest,row}=hourly(t);
