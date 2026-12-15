@@ -1,3 +1,5 @@
+import {brief,writeBrief} from "../../../tools/agent-brief.mjs";
+import {pullBrief} from "../../../tools/github-pulls.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import {execFileSync,spawnSync} from "node:child_process";
@@ -249,4 +251,136 @@ test("setup refuses stale generations, missing approvals, damaged receipts and c
   writeFileSync(path,original);
   commit(13);
   check();
+});
+
+function hourly(t) {
+  const {root,headCommit,commit}=setup(t);
+  const home=dirname(root),reports=join(home,".local/share/alchemi/sample");
+  const latest=join(reports,"latest");
+  mkdirSync(reports,{recursive:true});
+  const git=(...args)=>execFileSync("git",args,{cwd:root,env});
+  git("config","remote.origin.url","git@github.com:Sample/Shop.git");
+  const run=(...flags)=>spawnSync(tool,["--autopilot",...flags],{cwd:root,encoding:"utf8",
+    env:{...env,HOME:home},timeout:30000});
+  const row={head:headCommit,name:"Shop",verdict:"review",behavior:"unverified",findings:1,blockers:0};
+  const full={findings:[{rule:"quality.empty-catch",file:"app.ts",line:4,priority:"review"}]};
+  let index=0;
+  function publish(value=row) {
+    const dir=join(reports,"scan-"+(++index));
+    mkdirSync(dir);
+    writeBrief(dir,"sample",value,full);
+    if (index>1) unlinkSync(latest);
+    symlinkSync(dir,latest);
+    return join(dir,"agents/shop.json");
+  }
+  return {root,home,git,commit,run,publish,latest,row,full};
+}
+
+test("hourly setup follows the project's latest scan and rechecks origin and local ancestry",async t=>{
+  const {root,git,commit,run,publish,latest,row}=hourly(t);
+  const original=publish();
+  const report=JSON.parse(readFileSync(original));
+  report.tasks[0].suggestion="PRIVATE_TEXT";
+  writeFileSync(original,JSON.stringify(report,null,2)+"\n");
+  writeFileSync(join(root,"private.ts"),"debugger; // PRIVATE_SOURCE");
+  const configured=run();
+  assert.equal(configured.status,0,configured.stderr);
+  assert.doesNotMatch(configured.stdout+configured.stderr,/PRIVATE_|scan-1|--test-|socket/);
+  const options=JSON.parse(configured.stdout).mcpServers.alchemi;
+  assert.deepEqual(options.args.slice(3),["--inbox-repo","sample/shop","--inbox",join(latest,"agents/shop.json"),
+    "--inbox-scope","branch"]);
+  const call=await connect(t,options);
+  const first=(await call("alchemi_inbox")).structuredContent;
+  assert.equal(first.reviewedCommit,row.head);
+  assert.deepEqual(first.warnings,["working-changes"]);
+  assert.match(first.autopilot.tasks[0].suggestion,/caller/);
+  assert.doesNotMatch(JSON.stringify(first),/PRIVATE_/);
+  const head=commit(4);
+  assert.equal((await call("alchemi_next")).structuredContent.reviewedCommit,row.head);
+  publish({...row,base:row.head,changes:{verdict:"unchanged"}});
+  assert.equal((await call("alchemi_inbox")).structuredContent.autopilot.comparison,"unchanged");
+  const path=publish({...row,head,base:row.head,changes:{verdict:"no-new-findings",findings:0}});
+  assert.equal((await call("alchemi_next")).structuredContent.reviewedCommit,head);
+  git("checkout","-q","--detach",row.head);
+  assert.equal((await call("alchemi_inbox")).isError,true);
+  failed(run());
+  git("checkout","-q","--detach",head);
+  git("config","--add","remote.origin.url","https://github.com/sample/shop.git");
+  assert.equal((await call("alchemi_next")).isError,true);
+  failed(run());
+  git("config","--replace-all","remote.origin.url","https://github.com/sample/other");
+  assert.equal((await call("alchemi_inbox")).isError,true);
+  git("config","remote.origin.url","ssh://git@github.com/Sample/Shop");
+  assert.equal((await call("alchemi_inbox")).structuredContent.reviewedCommit,head);
+  unlinkSync(path);
+  assert.equal((await call("alchemi_next")).isError,true);
+});
+
+test("hourly PR setup binds both numeric identities and checks the requested target on rotation",async t=>{
+  const {root,home,commit,publish,latest,row,full}=hourly(t);
+  const head=commit(4),target="b".repeat(40);
+  const branch=publish({...row,head});
+  const folder=join(latest,"pulls/inbox/shop");
+  mkdirSync(folder,{recursive:true});
+  const file=join(folder,"pr-7.json");
+  const flags=["--autopilot","--directory",latest,"--pr","7"];
+  failed(run(root,...flags));
+  const pr={number:7,id:82,draft:false,base:row.head,target,head,changes:{findings:1,verdict:"review",blockers:0}};
+  const data=pullBrief("sample",{name:"Shop",id:9},pr,brief("sample",{...row,...pr},full,full,new Date().toISOString()));
+  const write=(value,path=file)=>writeFileSync(path,JSON.stringify(value,null,2)+"\n");
+  data.tasks[0].rule="CUSTOM.Rule";
+  write(data);
+  failed(run(root,...flags,"--target",row.head));
+  const generated=run(root,...flags,"--target",target);
+  assert.equal(generated.status,0,generated.stderr);
+  const call=await connect(t,JSON.parse(generated.stdout).mcpServers.alchemi);
+  assert.equal((await call("alchemi_inbox")).structuredContent.autopilot.tasks[0].rule,"CUSTOM.Rule");
+  const next=()=>call("alchemi_next",{focus:"reviewed"});
+  assert.deepEqual((await next()).structuredContent.pull,data.pull);
+  const codex=join(home,"agent.toml");
+  assert.equal(run(root,...flags,"--output",codex,"--format","codex").status,0);
+  assert.match(readFileSync(codex,"utf8"),/"pr:7:82:9"/);
+  const rotating=await connect(t,JSON.parse(run(root,...flags).stdout).mcpServers.alchemi);
+  for (const change of [{repositoryId:10},{id:83},{number:8}]) {
+    write({...data,pull:{...data.pull,...change}});
+    for (const read of [call,rotating]) assert.equal((await read("alchemi_inbox")).isError,true);
+  }
+  write({...data,pull:{...data.pull,target:row.head}});
+  assert.equal((await next()).isError,true);
+  assert.equal((await rotating("alchemi_inbox")).structuredContent.pull.target,row.head);
+  write(JSON.parse(readFileSync(branch)));
+  assert.equal((await next()).isError,true);
+  write(data,branch);
+  failed(run(root,"--autopilot","--directory",latest));
+});
+
+test("hourly setup rejects unsafe paths, stale or mixed evidence and ambiguous setup flags",async t=>{
+  const {root,run,publish,latest,row}=hourly(t);
+  const path=publish(),original=JSON.parse(readFileSync(path));
+  for (const flags of [["--directory",latest],["--pr","7"],["--target",row.head]]) {
+    failed(spawnSync(tool,flags,{cwd:root,env,encoding:"utf8"}));
+  }
+  const opts=JSON.parse(run().stdout).mcpServers.alchemi;
+  for (const flags of [["--inbox-scope","branch"],["--enable-repairs"],["--inbox-tests",path]]) {
+    const proc=spawnSync(opts.command,[...opts.args,...flags],{timeout:5000,env,encoding:"utf8"});
+    assert.equal(proc.status,2);
+    assert.match(proc.stderr,/static inbox scope/);
+  }
+  for (const flags of [["--pr","0"],["--pr","../1"],["--target",row.head],["--directory","relative"],
+    ["--handoff",latest],["--test-report",path,"--test-report-sha256",sha("report")],["--autopilot"]]) failed(run(...flags));
+  for (const change of [{repository:"sample/other"},{head:"a".repeat(40)},{behavior:"passed"},{verifiedPatch:true},
+    {generatedAt:new Date(Date.now()-7300000).toISOString()},{verdict:"incomplete"},{verdict:"blocked"},
+    {comparison:"incomplete"},{comparison:"review",base:row.head,newFindings:1},{findings:0},{regressions:0}]) {
+    writeFileSync(path,JSON.stringify({...original,...change},null,2)+"\n");
+    failed(run());
+  }
+  writeFileSync(path,'{\n  "version": 1,'+JSON.stringify(original,null,2).slice(1)+"\n");
+  failed(run());
+  mkdirSync(join(root,"agents"));
+  const file=join(root,"agents/shop.json");
+  writeFileSync(file,JSON.stringify(original,null,2)+"\n");
+  failed(run("--directory",root));
+  unlinkSync(path);
+  symlinkSync(file,path);
+  failed(run());
 });

@@ -10,6 +10,10 @@ MIT OR Apache-2.0. Reviewers, work tracker, supported platform matrix and privac
 ## Repository map and invariants
 
 - `crates/alchemi-core` owns the report types, fingerprinting and configuration.
+- [ADR 0169](docs/decisions/0169-hourly-agent-setup.md) covers static
+  Autopilot connections. Run the 0067 suites and MCP setup tests.
+  Recheck origin, ancestry and PR identity on rotation. Preserve manual
+  inbox configurations and keep scheduled tests separate.
 - [ADR 0168](docs/decisions/0168-pytest-proposal-suite.md) covers the
   full pytest comparison before releasing a test. Run the 0166 suites
   including worker and agent cases. Require both grants and keep

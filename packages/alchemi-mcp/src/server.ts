@@ -16,6 +16,7 @@ import {integrationSummary,readIntegration,type Integration} from "./integration
 import {evidencePins,evidenceSummary,readEvidence,type TestEvidence} from "./evidence.js";
 import { nextInput, nextReport, prioritize } from "./next.js";
 import {checkRust,followedRustPlan,parseRustApproval,readRustComparison,rustComparisonSummary,rustInvocation,rustSummary,summarizeRust,type RustReport} from "./rust.js";
+import {readAutopilot,validScope} from "./autopilot.js";
 import { checkWorkspace, workspaceReview, inboxReport, projectName, readBrief, readPageApproval, readExternal, summarize, type Brief } from "./inbox.js";
 import { consistentDependencies } from "./dependency.js";
 import { execFile } from "node:child_process";
@@ -34,8 +35,8 @@ import type { Measurements } from "./scaling.js";
 import { consistentRepair, repairReport, consistentSuggestion, suggestionReport, setReport, type Suggestion } from "./repair.js";
 import { apiOutcomes, tableOutcomes, auditReport, consistentChecks, consistentOpenApi, consistentReviews, type Suite } from "./audit.js";
 
-const { values } = parseArgs({
-  options: { root: { type: "string" }, binary: { type: "string" },
+const { values,tokens } = parseArgs({
+  tokens:true,options: { root: { type: "string" }, binary: { type: "string" },
     "compare-against": { type: "string" }, "compare-api": { type: "boolean" }, "compare-performance": { type: "boolean" },
     "triage-run": { type: "string" }, "triage-report": { type: "string" }, "triage-spec": { type: "string" },
     "bisect-good": { type: "string" }, "bisect-bad": { type: "string" }, "bisect-spec": { type: "string" },
@@ -47,6 +48,7 @@ const { values } = parseArgs({
     "inbox-command": {type:"string"}, "command-id": {type:"string"},
     "command-plan": {type:"string"}, "command-plan-sha256": {type:"string"},
     "inbox-rust": {type:"string"},
+    "inbox-scope": {type:"string"},
     "handoff-id": {type:"string"}, "inbox-handoff": {type:"string"}, "inbox-selected": { type:"string" }, "inbox": { type: "string" }, "inbox-repo": { type: "string" }, "inbox-tests": { type:"string" },
     "rust-comparison": {type:"string"}, "rust-comparison-sha256": {type:"string"},
     "rust-report": {type:"string"}, "rust-report-sha256": {type:"string"},
@@ -178,6 +180,12 @@ if ([good, bad, bisectSpec].some(v => v !== undefined) &&
 
 const base = values["review-base"];
 const handoffDir=values["inbox-handoff"];
+const scope=values["inbox-scope"];
+if (scope!==undefined && (!values.inbox || !validScope.test(scope) || tokens.length!==Object.keys(values).length ||
+    Object.keys(values).some(k=>!["root","inbox","inbox-repo","inbox-scope"].includes(k)))) {
+  console.error("Choose one static inbox scope with a repository and no other options.");
+  process.exit(2);
+}
 const handoffId=values["handoff-id"]===undefined?undefined:Number(values["handoff-id"]);
 if (handoffId!==undefined && (!handoffDir || !Number.isSafeInteger(handoffId) || handoffId<=0 ||
     String(handoffId)!==values["handoff-id"])) {
@@ -788,7 +796,7 @@ async function loadInbox(inbox:string,inboxRepo:string,signal:AbortSignal,focus?
   let brief, handoff;
   try {
     handoff=handoffDir?openHandoff(root,handoffDir,inboxRepo,handoffId):undefined;
-    brief=handoff?.brief??readBrief(root,inbox,inboxRepo);
+    brief=scope?readAutopilot(root,inbox,inboxRepo,scope):handoff?.brief??readBrief(root,inbox,inboxRepo);
   }
   catch { return failure("Invalid or unavailable Autopilot brief. Check the operator file and repository."); }
   let selected:z.infer<typeof scheduledSelection>|undefined;

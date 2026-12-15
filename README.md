@@ -219,6 +219,11 @@ before relying on the scan. No PR code is executed.
 
 ### Give agents a brief
 
+For a read-only MCP connection, run `/opt/alchemi/tools/alchemi-agent --autopilot`
+from the project root on the worker host after the first scan. Replace
+`/opt/alchemi` with your trusted build. See [hourly agent setup](#connect-an-agent-to-hourly-scans)
+for a separate machine or a single pull request.
+
 Copy the standalone Python 3 reader from a trusted Alchemi clone to
 the agent machine. Put `~/.local/bin` on its PATH.
 
@@ -5723,7 +5728,60 @@ command from the project's Git root using the absolute path to the
 trusted tool. On systems without a POSIX shell, use
 `node /opt/alchemi/packages/alchemi-mcp/dist/setup.js`.
 
-For Autopilot, add a [private project handoff](#give-a-coding-agent-the-handoff-over-mcp).
+#### Connect an agent to hourly scans
+
+After [installing Autopilot](#install-autopilot), use the same local
+account as the worker or ask its operator for one project's report.
+Build the MCP server in the trusted Alchemi installation.
+
+```sh
+cd /opt/alchemi
+npm ci --prefix packages/alchemi-mcp --ignore-scripts
+make build-mcp
+./tools/alchemi-agent --root /work/shop --autopilot --format codex
+```
+
+Setup reads the checkout's GitHub origin and the corresponding brief in
+`~/.local/share/alchemi/OWNER/latest`. It starts the real read-only
+server and checks both `alchemi_next` and `alchemi_inbox` before printing
+a configuration. Omit `--format codex` for JSON. Add the entry to that
+project's private client settings. Setup never changes them for you.
+
+On a separate machine, copy only `agents/shop.json` into a trusted
+directory outside the checkout. Preserve the lowercase path and file
+bytes. For a PR monitored with `--pull-repo shop`, copy just
+`pulls/inbox/shop/pr-42.json` instead. For example, choose one command
+for a directory at `/private/review`.
+
+```sh
+./tools/alchemi-agent --root /work/shop --autopilot --directory /private/review
+./tools/alchemi-agent --root /work/shop --autopilot --directory /private/review --pr 42
+```
+
+The client follows fresh copies at that path. It checks the origin and
+requires the reviewed commit to be the local HEAD or an ancestor. Commit
+new work normally. If the worker gets ahead, fetch and review the new
+commit locally. For a PR check out the actual proposed branch with the
+base repository as origin. The connection binds the PR number and both
+GitHub IDs. Add `--target "$TARGET_SHA"` with a full lowercase commit
+ID to require a specific target on every read. A new target then needs
+a fresh setup. A closed or missing PR never falls back to branch results.
+
+Use this instruction for the project agent.
+
+> Read alchemi_next before editing. Check the reviewed commit and warnings
+> in alchemi_inbox. Reproduce the first actionable issue, make the smallest
+> fix and run the affected tests in isolation. Report what passed and what
+> you could not verify.
+
+Only a fresh static report is accepted. A report cannot confirm the
+current remote tip or prove that tests passed. Keep worker credentials
+and other repositories' results off the agent machine. See
+[ADR 0169](docs/decisions/0169-hourly-agent-setup.md) for limitations.
+
+#### Connect an agent to scheduled tests
+
+For isolated test results, add a [private project handoff](#give-a-coding-agent-the-handoff-over-mcp).
 Setup also needs Python 3 for this mode. It checks the origin, HEAD,
 review age, results and any separate approval. Use a stable, trusted
 external path if the operator rotates copies. The generated configuration

@@ -8,6 +8,7 @@ import {isDeepStrictEqual,parseArgs} from "node:util";
 import {Client} from "@modelcontextprotocol/sdk/client/index.js";
 import {StdioClientTransport} from "@modelcontextprotocol/sdk/client/stdio.js";
 import {z} from "zod";
+import {autopilotConnection} from "./autopilot.js";
 import {commitId} from "./bisect.js";
 import {isolationSummary} from "./isolation.js";
 import {regressionSummary} from "./regression.js";
@@ -15,11 +16,14 @@ import {inboxReport,projectName} from "./inbox.js";
 import {rustSummary,scheduledRustPair} from "./rust.js";
 
 const usage=`Usage: alchemi-agent [--root DIR] [--format json|codex] [--output FILE]
+                     [--autopilot [--directory DIR] [--pr NUMBER [--target SHA]]]
                      [--handoff DIR [--test-report FILE --test-report-sha256 SHA256]
                                     [--rust-report FILE --rust-report-sha256 SHA256]]
 
 Run in the Git root or specify --root. Use absolute paths for external
-files and the handoff. Output defaults to mcpServers JSON on stdout.
+files and the handoff. Choose either the hourly Autopilot worker or a
+test handoff. --directory overrides the hourly worker's latest directory.
+Output defaults to mcpServers JSON on stdout.
 --output creates a new private file. Existing settings are never edited.`;
 
 const reader=fileURLToPath(new URL("../../../tools/alchemi-inbox",import.meta.url));
@@ -97,7 +101,8 @@ function inspect(root:string,path:string) {
 type Project=ReturnType<typeof inspect>;
 type Options={command:string,args:string[]};
 
-async function probe(options:Options,project?:Project) {
+type StaticReview=ReturnType<typeof autopilotConnection>;
+async function probe(options:Options,project?:Project,review?:StaticReview) {
   const client=new Client({name:"alchemi-setup",version:"1"});
   const transport=new StdioClientTransport({...options,stderr:"ignore"});
   try {
@@ -109,6 +114,19 @@ async function probe(options:Options,project?:Project) {
       requireValid(!r.isError && r.structuredContent);
       return r.structuredContent;
     };
+    if (review) {
+      const b=review.brief;
+      const identity=z.object({repository:z.literal(b.repository),reviewedCommit:z.literal(b.head),
+        previousCommit:z.literal(b.base),generatedAt:z.literal(b.generatedAt),verifiedPatch:z.literal(false),
+        behavior:z.literal("unverified"),pull:inboxReport.shape.pull,warnings:z.array(z.literal("working-changes"))});
+      const inbox=identity.extend({autopilot:inboxReport.shape.autopilot}).parse(await read("alchemi_inbox"));
+      const next=identity.extend({reviewedFindings:count}).parse(await read("alchemi_next",{focus:"reviewed"}));
+      requireValid(isDeepStrictEqual(inbox.pull,b.pull) && isDeepStrictEqual(next.pull,b.pull) &&
+        inbox.autopilot.verdict===b.verdict && inbox.autopilot.blockers===b.blockers &&
+        inbox.autopilot.findings===b.findings && next.reviewedFindings===b.findings &&
+        inbox.autopilot.comparison===b.comparison && inbox.autopilot.newFindings===b.newFindings);
+      return;
+    }
     if (!project) {
       await read("alchemi_check_diff");
       return;
@@ -157,6 +175,7 @@ let message=usage;
 async function setup() {
   const s={type:"string"} as const;
   const {tokens,values:v}=parseArgs({tokens:true,options:{
+    autopilot:{type:"boolean"},directory:s,pr:s,target:s,
     root:s,format:s,output:s,handoff:s,"test-report":s,"test-report-sha256":s,help:{type:"boolean"},
     "rust-report":s,"rust-report-sha256":s,
   }});
@@ -165,7 +184,9 @@ async function setup() {
   const format=v.format??"json",report=v["test-report"],digest=v["test-report-sha256"];
   const rust=v["rust-report"],rustDigest=v["rust-report-sha256"];
   requireValid(!v.help && (format==="json" || format==="codex") &&
-    [v.handoff,v.output,report,rust].every(p=>p===undefined || isAbsolute(p)) &&
+    !(v.autopilot && v.handoff) && (v.autopilot || [v.directory,v.pr,v.target].every(p=>p===undefined)) &&
+    (v.target===undefined || v.pr!==undefined) &&
+    [v.handoff,v.output,v.directory,report,rust].every(p=>p===undefined || isAbsolute(p)) &&
     ((rust===undefined && rustDigest===undefined) || (v.handoff && rust && rustDigest && /^[a-f0-9]{64}$/.test(rustDigest))) &&
     ((report===undefined && digest===undefined) || (v.handoff && report && digest && /^[a-f0-9]{64}$/.test(digest))));
   message="Choose a Git project root with a local commit.";
@@ -178,7 +199,14 @@ async function setup() {
   }
   const args=[server,"--root",root];
   const options={command:process.execPath,args};
-  let project:Project|undefined;
+  let project:Project|undefined,review:StaticReview|undefined;
+  const inspectStatic=()=>autopilotConnection(root,v.directory,v.pr,v.target);
+  if (v.autopilot) {
+    message="Check the GitHub origin, local history, current hourly report and any requested PR or target.";
+    review=inspectStatic();
+    requireValid(external(root,review.file));
+    args.push("--inbox-repo",review.repository,"--inbox",review.file,"--inbox-scope",review.scope);
+  }
   if (v.handoff) {
     message="Check Python 3, the private handoff, its age, the local origin and HEAD. Refresh unavailable receipts.";
     project=inspect(root,v.handoff);
@@ -192,7 +220,11 @@ async function setup() {
   }
   requireValid([options.command,...args].every(a=>!/[\p{Cc}]/u.test(a)));
   message="The read-only MCP check failed. Verify the trusted build, local commits and any separate approval digest.";
-  await probe(options,project);
+  await probe(options,project,review);
+  if (review) {
+    message="The project or hourly report changed during setup. Retry with a consistent review.";
+    requireValid(isDeepStrictEqual(review,inspectStatic()));
+  }
   if (v.handoff) {
     message="The handoff or checkout changed during setup. Retry with a consistent review.";
     requireValid(isDeepStrictEqual(project,inspect(root,v.handoff)));
@@ -207,7 +239,7 @@ async function setup() {
   } else process.stdout.write(config);
   if (project?.warnings.includes("rust-approval-required"))
     console.error("New Rust approval required. Rust results are disabled. Repeat setup with the approved report after the worker reruns.");
-  console.error(project?"MCP connected. Start with alchemi_next and read alchemi_inbox for the reviewed commit.":
+  console.error(project || review?"MCP connected. Start with alchemi_next and read alchemi_inbox for the reviewed commit.":
     "MCP connected. Start with alchemi_check_diff to inspect local changes.");
 }
 
