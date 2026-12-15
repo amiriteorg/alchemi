@@ -92,15 +92,107 @@ pub struct ReturnProbe {
     pub returned_early: Vec<usize>,
 }
 
+/// Only the process holding both private harness signatures can make this comparison.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(
+    tag = "status",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum GuardComparison {
+    NotRun,
+    Inconclusive,
+    DifferentSuite,
+    Matched {
+        newly_reached: Vec<usize>,
+        newly_skipped: Vec<usize>,
+        still_skipped: Vec<usize>,
+    },
+}
+
+impl GuardComparison {
+    /// Both images must receive the same original and instrumented payloads.
+    /// Re-evaluate the traces here instead of trusting reported line sets.
+    pub fn compare(left: &Report, right: &Report) -> Self {
+        if left.image == right.image
+            || left.head_commit != right.head_commit
+            || left.min_tests != right.min_tests
+            || left.package != right.package
+            || left.standalone != right.standalone
+            || left.build_profile != right.build_profile
+            || left.inputs != right.inputs
+            || left.fixtures != right.fixtures
+        {
+            return Self::Inconclusive;
+        }
+        let (Some(a), Some(b)) = (&left.return_probe, &right.return_probe) else {
+            return Self::Inconclusive;
+        };
+        if a.file != b.file || a.lines != b.lines || a.lines.is_empty() {
+            return Self::Inconclusive;
+        }
+        if left.attempts.is_empty() && right.attempts.is_empty() {
+            return Self::NotRun;
+        }
+        let (Ok(before), Ok(after)) = (
+            a.observations(&left.attempts, left.min_tests),
+            b.observations(&right.attempts, right.min_tests),
+        ) else {
+            return Self::Inconclusive;
+        };
+        if left.attempts != right.attempts {
+            return Self::DifferentSuite;
+        }
+        let mut newly_reached = Vec::new();
+        let mut newly_skipped = Vec::new();
+        let mut still_skipped = Vec::new();
+        for ((&line, &was_early), &is_early) in a.lines.iter().zip(before).zip(after) {
+            match (was_early, is_early) {
+                (true, false) => newly_reached.push(line),
+                (false, true) => newly_skipped.push(line),
+                (true, true) => still_skipped.push(line),
+                (false, false) => (),
+            }
+        }
+        Self::Matched {
+            newly_reached,
+            newly_skipped,
+            still_skipped,
+        }
+    }
+}
+
 impl ReturnProbe {
     /// Only compare marker positions after both pairs agree on the entire suite.
     pub fn evaluate(&mut self, original: &[Attempt], minimum: u32) -> (Status, &'static str) {
         self.returned_early.clear();
+        let observed = match self.observations(original, minimum) {
+            Ok(observed) => observed,
+            Err(outcome) => return outcome,
+        };
+        self.returned_early = self
+            .lines
+            .iter()
+            .zip(observed)
+            .filter_map(|(&line, &early)| early.then_some(line))
+            .collect();
+        if self.returned_early.is_empty() {
+            (Status::Passed, "repeatedPass")
+        } else {
+            (Status::Unverified, "earlyReturnObserved")
+        }
+    }
+
+    fn observations(
+        &self,
+        original: &[Attempt],
+        minimum: u32,
+    ) -> Result<&[bool], (Status, &'static str)> {
         let base = verdict(original, minimum);
         if base.0 != Status::Passed {
-            return base;
+            return Err(base);
         }
-        let incomplete = (Status::Unverified, "returnProbeIncomplete");
+        let incomplete = Err((Status::Unverified, "returnProbeIncomplete"));
         if verdict(&self.attempts, minimum).0 != Status::Passed {
             return incomplete;
         }
@@ -131,17 +223,7 @@ impl ReturnProbe {
         {
             return incomplete;
         }
-        self.returned_early = self
-            .lines
-            .iter()
-            .zip(observed)
-            .filter_map(|(&line, &early)| early.then_some(line))
-            .collect();
-        if self.returned_early.is_empty() {
-            base
-        } else {
-            (Status::Unverified, "earlyReturnObserved")
-        }
+        Ok(observed)
     }
 }
 
@@ -275,6 +357,64 @@ mod tests {
             probe.evaluate(&original, 3),
             (Status::Unverified, "insufficientTests")
         );
+    }
+
+    #[test]
+    fn comparing_guards_requires_complete_private_traces_for_the_same_suite() {
+        let report = |image: &str, id: &str, early: bool| {
+            let run = |returns| Attempt::Complete {
+                harnesses: 1,
+                passed: 1,
+                failed: 0,
+                ignored: 0,
+                signature: id.repeat(64),
+                returns,
+            };
+            let marked = || run(Some(vec![early]));
+            Report {
+                version: 1,
+                head_commit: "a".repeat(40),
+                image: format!("sha256:{}", image.repeat(64)),
+                snapshot_id: image.repeat(64),
+                package: None,
+                standalone: Some("tests.rs".into()),
+                min_tests: 1,
+                inputs: vec!["tests.rs".into()],
+                fixtures: Default::default(),
+                build_profile: None,
+                attempts: vec![run(None), run(None)],
+                return_probe: Some(ReturnProbe {
+                    file: "tests.rs".into(),
+                    lines: vec![7],
+                    attempts: vec![marked(), marked()],
+                    returned_early: vec![],
+                }),
+                behavior: Status::Unverified,
+                reason: "notRun",
+            }
+        };
+        let a = report("a", "c", true);
+        let mut b = report("b", "c", false);
+        let compare = |other: &Report| GuardComparison::compare(&a, other);
+        assert_eq!(
+            compare(&b),
+            GuardComparison::Matched {
+                newly_reached: vec![7],
+                newly_skipped: vec![],
+                still_skipped: vec![]
+            }
+        );
+        assert_eq!(compare(&a), GuardComparison::Inconclusive);
+        assert_eq!(
+            compare(&report("b", "d", false)),
+            GuardComparison::DifferentSuite
+        );
+        b.min_tests = 2;
+        assert_eq!(compare(&b), GuardComparison::Inconclusive);
+        b.min_tests = 1;
+        b.return_probe.as_mut().unwrap().attempts.pop();
+        assert_eq!(compare(&b), GuardComparison::Inconclusive);
+        assert!(!serde_json::to_string(&a).unwrap().contains(&"c".repeat(64)));
     }
 
     #[test]

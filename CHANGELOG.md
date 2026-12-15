@@ -2,6 +2,10 @@
 
 ## 0.1.0 (unreleased)
 
+- Compare early returns in the same Rust tests across two pinned images
+  with `rust-test --compare-image`. Agents can read a reviewed result
+  through `alchemi_rust_comparison` without access to Docker.
+
 - Run pinned Rust tests alongside project contracts with `--rust-suites`.
   The private queue and MCP handoffs flag tests that return before
   their assertions and request fresh approval when the commit moves.

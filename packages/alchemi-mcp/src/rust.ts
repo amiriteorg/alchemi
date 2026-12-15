@@ -150,3 +150,48 @@ export function summarizeRust(r:RustReport,approvalSha256:string,canRecheck:bool
     probe:p?{file:p.file,guards:p.lines.length,returnedEarly:p.returnedEarly}:undefined,
     ...(oom && {buildOom:oom}),nextStep:oom?memoryGuidance(r,oom):guidance[reason],verifiedPatch:false});
 }
+
+const guardChanges=z.discriminatedUnion("status",[
+  z.strictObject({status:z.literal("matched"),newlyReached:lines,newlySkipped:lines,stillSkipped:lines}),
+  z.strictObject({status:z.literal("differentSuite")}),
+  z.strictObject({status:z.literal("inconclusive")}),
+]);
+const pair=z.strictObject({
+  version:z.literal(1),kind:z.literal("rustGuardComparison"),original:report,alternative:report,
+  behavior:status,comparison:guardChanges,verifiedPatch:z.literal(false),
+});
+export const rustComparisonSummary=pair.pick({behavior:true,comparison:true,verifiedPatch:true}).extend({
+  approvalSha256:digest,original:rustSummary,alternative:rustSummary,nextStep:z.string(),
+});
+
+// The pinned CLI output attests to private identities. Public counts can
+// disprove a match but cannot establish one. Reconstruct both plans locally.
+export async function readRustComparison(raw:unknown,approvalSha256:string,
+  reconstruct:(r:RustReport)=>Promise<void>) {
+  const {original:a,alternative:b,behavior,comparison:c}=pair.parse(raw);
+  for (const r of [a,b]) {
+    parseRust(r);
+    check(r.attempts.length===2 && !!r.returnProbe);
+  }
+  check(a.image!==b.image && a.snapshotId!==b.snapshotId &&
+    isDeepStrictEqual({...plan(a),image:b.image,snapshotId:b.snapshotId},plan(b)));
+  const comparable=[a,b].every(r=>r.reason==="repeatedPass" || r.reason==="earlyReturnObserved");
+  check(comparable===(c.status!=="inconclusive"));
+  if (c.status==="matched") {
+    const before=a.returnProbe!.returnedEarly, after=b.returnProbe!.returnedEarly;
+    check(isDeepStrictEqual(a.attempts,b.attempts) &&
+      isDeepStrictEqual(c.newlyReached,before.filter(n=>!after.includes(n))) &&
+      isDeepStrictEqual(c.newlySkipped,after.filter(n=>!before.includes(n))) &&
+      isDeepStrictEqual(c.stillSkipped,before.filter(n=>after.includes(n))));
+  }
+  const failed=a.behavior==="failed" || b.behavior==="failed";
+  const passed=c.status==="matched" && a.behavior==="passed" && b.behavior==="passed";
+  check(behavior===(failed?"failed":passed?"passed":"unverified"));
+  await reconstruct(a);
+  await reconstruct(b);
+  const nextStep=c.status==="differentSuite"?"Align test discovery before comparing guard lines.":
+    c.status==="inconclusive"?"Check each image’s outcome and repeat the incomplete or failing checks.":
+    "Review skipped lines and the prerequisites that differ between images. Reaching a guard’s next statement does not prove later assertions ran.";
+  return rustComparisonSummary.parse({approvalSha256,original:summarizeRust(a,approvalSha256,false),
+    alternative:summarizeRust(b,approvalSha256,false),behavior,comparison:c,nextStep,verifiedPatch:false});
+}
