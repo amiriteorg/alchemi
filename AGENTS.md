@@ -10,6 +10,11 @@ MIT OR Apache-2.0. Reviewers, work tracker, supported platform matrix and privac
 ## Repository map and invariants
 
 - `crates/alchemi-core` owns the report types, fingerprinting and configuration.
+- [ADR 0180](docs/decisions/0180-unchecked-snapshots.md) covers unchecked
+  snapshot equality in web tests. Run `cargo test --locked -p alchemi-adapters`
+  and `make check-audit check-review check-ci check-github-review check-github-org check-mcp`
+  with the documented images and socket. Keep the finding advisory and
+  verify invalid pairs independently of the test under review.
 - [ADR 0179](docs/decisions/0179-agent-report-setup.md) covers report
   pins in agent setup. Run the 0144, 0169 and 0178 suites. Probe both
   report tools when configured. Bind hourly reads to the live review

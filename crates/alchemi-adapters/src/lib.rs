@@ -16,6 +16,7 @@ pub mod rust_returns;
 pub mod schema;
 pub mod specialists;
 mod swift_names;
+mod web_snapshots;
 
 use alchemi_core::{Category, Config, Finding, Layer, Location, Severity, fingerprint};
 use anyhow::{Context, Result, ensure};
