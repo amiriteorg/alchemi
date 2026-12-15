@@ -1251,6 +1251,107 @@ def selected_tests(options, row, now, contract):
     return result
 
 
+def rust_outcome(report):
+    # These are observations only. Harness signatures stay in the CLI.
+    # Equal counts can never overrule a reported inconsistency.
+    minimum, reason = report["minTests"], report["reason"]
+    if (set(report) - {"snapshotId", "minTests", "attempts", "reason", "returnProbe", "buildProfile"}
+            or not re.fullmatch(r"[a-f0-9]{64}", report["snapshotId"])
+            or not positive(minimum) or minimum > 10000
+            or ("buildProfile" in report and report["buildProfile"] != "large")):
+        raise ValueError("Invalid Rust observations")
+
+    def attempt(a):
+        stage = a["stage"]
+        if stage == "complete":
+            if (set(a) != {"stage", "harnesses", "passed", "failed", "ignored"}
+                    or not positive(a["harnesses"]) or a["harnesses"] > 64
+                    or any(type(a[k]) is not int or a[k] < 0 for k in ("passed", "failed", "ignored"))
+                    or a["passed"] + a["failed"] + a["ignored"] > 10000):
+                raise ValueError("Invalid Rust counts")
+        elif stage == "buildUnavailable" and "oomLimitMiB" in a:
+            if (set(a) != {"stage", "oomLimitMiB"} or type(a["oomLimitMiB"]) is not int
+                    or a["oomLimitMiB"] != (6144 if "buildProfile" in report else 2048)):
+                raise ValueError("Invalid build limit")
+        elif set(a) != {"stage"} or stage not in (
+                "buildUnavailable", "collectionUnavailable", "executionUnavailable", "runnerUnavailable"):
+            raise ValueError("Invalid Rust attempt")
+
+    a, b = report["attempts"]
+    attempt(a)
+    attempt(b)
+    expected = a["stage"]
+    counts = {}
+    if expected == "complete" and reason == "inconsistentRuns":
+        expected = reason
+    elif a != b and not expected == b["stage"] == "buildUnavailable":
+        expected = "inconsistentRuns"
+    elif expected == "complete":
+        counts = {k: a[k] for k in ("passed", "failed", "ignored")}
+        expected = ("testFailure" if a["failed"] else "ignoredTests" if a["ignored"] else
+                    "insufficientTests" if a["passed"] < minimum else "repeatedPass")
+    if "returnProbe" in report:
+        probe = report["returnProbe"]
+        lines, early, trials = probe["lines"], probe["returnedEarly"], probe["attempts"]
+        if (set(probe) != {"lines", "returnedEarly", "attempts"}
+                or not all(isinstance(v, list) for v in (lines, early, trials))
+                or not 1 <= len(lines) <= 128 or not all(positive(n) for n in lines + early)
+                or len(set(lines)) != len(lines) or [n for n in lines if n in early] != early
+                or len(trials) != (2 if expected == "repeatedPass" else 0)):
+            raise ValueError("Invalid guard attempts")
+        for trial in trials:
+            attempt(trial)
+        if trials and reason == "returnProbeIncomplete" and not early:
+            expected = reason
+        elif trials:
+            if trials != [a, b] or len(lines) > a["passed"]:
+                raise ValueError("Changed Rust guard collection")
+            if early:
+                expected = "earlyReturnObserved"
+        elif early:
+            raise ValueError("Missing guard runs")
+        counts["returnedEarly"] = early
+    if reason != expected:
+        raise ValueError("Inconsistent Rust result")
+    behavior = {"repeatedPass": "passed", "testFailure": "failed"}.get(reason, "unverified")
+    return dict(behavior=behavior, reason=reason, **counts)
+
+
+def rust_tests(options, row, now):
+    info = options.summary
+    entry, = [e for e in info["repositories"] if e["repository"] == row["repository"] or e["id"] == row["id"]]
+    if not positive(entry["id"]) or any(entry[k] != row[k] for k in ("repository", "head", "id")):
+        raise ValueError("Different Rust project")
+    if "rust" not in entry:
+        return
+    pin = entry["rust"]
+    end = timestamp(info["generatedAt"], now)
+    if end < timestamp(row["review"]["generatedAt"], now):
+        raise ValueError("Outdated Rust job")
+    if pin == {"behavior": "unverified", "approvalRequired": True} and pin["approvalRequired"] is True:
+        row["warnings"].append("rust-approval-required")
+        return
+    name = row["repository"].split("/")[1]
+    raw = read_export(options.directory / "rust" / (name + ".json"), 65536)
+    if set(pin) != {"behavior", "approvalSha256", "receiptSha256"} or sha256(raw).hexdigest() != pin["receiptSha256"]:
+        raise ValueError("Unexpected Rust receipt")
+    r = json.loads(raw, object_pairs_hook=unique_fields)
+    times = [timestamp(r[key], now) for key in ("briefAt", "reviewedAt", "generatedAt")]
+    result = rust_outcome(r["report"])
+    if (set(r) != {"version", "kind", "repository", "id", "head", "approvalSha256", "behavior",
+                   "briefAt", "reviewedAt", "generatedAt", "code", "report"}
+            or type(r["version"]) is not int or r["version"] != 1 or r["kind"] != "rust"
+            or not positive(r["id"]) or any(r[k] != row[k] for k in ("repository", "id", "head"))
+            or times != sorted(times) or times[-1] > end or r["briefAt"] != row["review"]["generatedAt"]
+            or not re.fullmatch(r"[a-f0-9]{64}", r["approvalSha256"]) or r["approvalSha256"] != pin["approvalSha256"]
+            or r["behavior"] != result["behavior"] or pin["behavior"] != result["behavior"]
+            or type(r["code"]) is not int or r["code"] != {"passed": 0, "failed": 1, "unverified": 2}[r["behavior"]]):
+        raise ValueError("Unexpected Rust scope")
+    row["rust"] = result
+    if result["behavior"] == "unverified":
+        row["warnings"].append("rust-unverified")
+
+
 def queue_action(row):
     tests, review = row.get("tests", {}), row.get("review", {})
     task = review.get("task")
@@ -1268,11 +1369,20 @@ def queue_action(row):
         return 0, "selected-failure", "Reproduce the failing Python files in isolation and repeat the approved suite twice."
     if row.get("integration", {}).get("behavior") == "failed":
         return 0, "integration-failure", "Reproduce the failed integration cases in the approved image before editing assertions."
+    rust = row.get("rust", {})
+    if rust.get("behavior") == "failed":
+        return 0, "rust-failure", "Reproduce the failing Rust tests twice in isolation with the original assertions."
     if review.get("blockers") or review.get("comparison") == "blocked":
         return 1, "blocker", (task["suggestion"] if task and task["priority"] == "blocker"
                               else "Inspect the full review for blockers before editing.")
     if not review:
         return 2, "refresh-review", "Confirm the current branch tip and run a fresh static review."
+    if rust.get("returnedEarly"):
+        return 2, "rust-guards", "Restore the missing test prerequisites and repeat the Rust guard probe in isolation."
+    if "rust-approval-required" in row["warnings"]:
+        return 2, "rust-approval", "Review a new Rust plan for this exact commit before scheduling tests."
+    if "rust-unavailable" in row["warnings"] or "rust-unverified" in row["warnings"]:
+        return 2, "check-rust", "Check the approved Rust inputs, build and test discovery. Repeat both isolated attempts."
     if row.get("challenge", {}).get("regression"):
         return 2, "test-gap", (
             "Review the private regression test with the operator. For a commit adding only this test, ask the operator to "
@@ -1377,6 +1487,11 @@ def queue_row(project, pin, brief, receipt, hashes, options, now):
                         warnings.append("integration-unverified")
             except READ_ERRORS:
                 warnings.append("integration-unavailable")
+    if options.rust_suites and "review" in row:
+        try:
+            rust_tests(options, row, now)
+        except READ_ERRORS:
+            warnings.append("rust-unavailable")
     rank, reason, suggestion = queue_action(row)
     row["action"] = {"reason": reason, "suggestion": suggestion} if reason else None
     return rank, project, row
@@ -1395,7 +1510,7 @@ def handoff(a):
         root = Path(git("rev-parse", "--show-toplevel")).resolve(strict=True)
         if not a.handoff.is_absolute() or a.directory == root or root in a.directory.parents:
             raise ValueError("Expected external handoff")
-        for folder in ("metadata", "agents", "files", "hints", "selected", "challenges", "integrations", "regressions", "isolation"):
+        for folder in ("metadata", "agents", "files", "hints", "selected", "rust", "challenges", "integrations", "regressions", "isolation"):
             if (a.directory / folder).is_symlink():
                 raise ValueError("Unexpected link")
         a.heads = a.directory / "metadata/heads.json"
@@ -1413,13 +1528,16 @@ def handoff(a):
         integration = entry["integration"]["behavior"] if "integration" in entry else None
         if "integration" in entry and integration not in ("passed", "failed", "unverified"):
             raise ValueError("Unexpected integration")
-        failed = failed or integration == "failed"
+        rust = entry["rust"]["behavior"] if "rust" in entry else None
+        if "rust" in entry and rust not in ("passed", "failed", "unverified"):
+            raise ValueError("Unexpected Rust result")
+        failed = failed or integration == "failed" or rust == "failed"
         incomplete = entry.get("challenge", {}).get("regression") == {"status": "unverified"}
         if "isolation" in entry:
             if "integration" not in entry:
                 raise ValueError("Missing integration")
             incomplete = incomplete or entry["isolation"]["status"] == "unverified"
-        incomplete = incomplete or "reason" in entry or "unverified" in (suite, challenge, integration)
+        incomplete = incomplete or "reason" in entry or "unverified" in (suite, challenge, integration, rust)
         status = 2 if incomplete else int(failed or challenge == "gap")
         if (not pin or set(summary) != fields
                 or type(summary["version"]) is not int or summary["version"] != 1
@@ -1434,6 +1552,7 @@ def handoff(a):
         check_checkout(project, pin["head"])
         a.summary = summary
         a.py_suites = "selection" in entry or "integration" in entry
+        a.rust_suites = "rust" in entry
         a.tests = a.file_review = True
         a.embedded_python = summary["embeddedPython"]
         batch = collect(a, project, pin)
@@ -1451,7 +1570,7 @@ def queue(a):
         pins = queue_targets(a)
     except READ_ERRORS:
         sys.exit("Invalid queue selection. Check repository names and pins.")
-    if a.py_suites:
+    if a.py_suites or a.rust_suites:
         try:
             a.directory = a.directory.resolve(strict=True)
             raw = read_export(a.directory / "metadata/summary.json", 65536)
@@ -1460,7 +1579,8 @@ def queue(a):
             if (type(summary["version"]) is not int or summary["version"] != 1
                     or not isinstance(entries, list) or len(entries) != len(pins)
                     or {e["repository"] for e in entries} != {name for name, _ in pins}
-                    or not any("selection" in e or "integration" in e for e in entries)
+                    or (a.py_suites and not any("selection" in e or "integration" in e for e in entries))
+                    or (a.rust_suites and (not any("rust" in e for e in entries) or (a.directory / "rust").is_symlink()))
                     or (a.directory / "isolation").is_symlink()
                     or (a.directory / "integrations").is_symlink() or (a.directory / "regressions").is_symlink()
                     or (a.directory / "selected").is_symlink() or (a.directory / "challenges").is_symlink()):
@@ -1481,6 +1601,7 @@ def print_queue(a, rows, now):
     incomplete = any(r["warnings"] for r in rows)
     failed = any(r.get("tests", {}).get("failed") or r.get("selected", {}).get("behavior") == "failed" for r in rows)
     failed = failed or any(r.get("challenge", {}).get("gaps") or r.get("integration", {}).get("behavior") == "failed"
+                           or r.get("rust", {}).get("behavior") == "failed"
                            for r in rows)
     code = 2 if incomplete else 3 if failed else 0
     if a.json:
@@ -1516,6 +1637,12 @@ def print_queue(a, rows, now):
                         print(f"    {label} · {counts['observedFiles']}/{suite['files']} files repeated · "
                               f"{counts['passed']} passed · {counts['failed']} failed · {counts['skipped']} skipped")
                 print_triage(suite, row["head"])
+            if "rust" in row:
+                rust = row["rust"]
+                print(f"  Rust · {rust['behavior']} · {rust['reason']}")
+                if "passed" in rust:
+                    print(f"    {rust['passed']} harness passes · {rust['failed']} failed · {rust['ignored']} ignored"
+                          f" · {len(rust.get('returnedEarly', []))} observed early returns")
             if "integration" in row:
                 suite = row["integration"]
                 print(f"  Integration · {suite['behavior']} · {suite['observedFiles']}/{suite['files']} files repeated · "
@@ -1581,6 +1708,7 @@ def main():
     parser.add_argument("--file-review", action="store_true", help="Rank files from the local contract batch")
     parser.add_argument("--embedded-python", action="store_true", help="Include static Python subprocess imports")
     parser.add_argument("--py-suites", action="store_true", help="Read separately approved Python suite receipts")
+    parser.add_argument("--rust-suites", action="store_true", help="Read separately approved Rust suite receipts")
     parser.add_argument("--all-files", action="store_true", help="Show every ranked file instead of the first five")
     source = parser.add_mutually_exclusive_group()
     source.add_argument("--github", action="store_true", help="Look up public GitHub default branches")
@@ -1599,6 +1727,8 @@ def main():
     a = parser.parse_args()
     if a.py_suites and not (a.queue and a.tests and a.heads and a.directory):
         parser.error("--py-suites requires --queue --tests --directory and --heads")
+    if a.rust_suites and not (a.queue and a.tests and a.heads and a.directory):
+        parser.error("--rust-suites requires --queue --tests --directory and --heads")
     if a.handoff:
         if (a.queue or a.repo or a.github or a.heads or a.file_review or a.embedded_python
                 or a.pr or a.tests or a.render or a.target is not None or a.compare_sha256 is not None):

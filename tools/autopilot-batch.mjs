@@ -33,7 +33,7 @@ function configuration(args) {
     "docker-socket":s,"agent-directory":s,"file-review":{type:"boolean"},"embedded-python":{type:"boolean"},
     handoffs:{type:"boolean"},"recheck-moved":{type:"boolean"},"py-suites":{type:"boolean"},"compare-cases":{type:"boolean"},
     "py-integrations":{type:"boolean"},"py-isolation":{type:"boolean"},"py-prior-input":{type:"boolean"},"generated-helpers":{type:"boolean"},
-    "package-files":{type:"boolean"},"py-challenges":{type:"boolean"},"py-regressions":{type:"boolean"}}});
+    "rust-suites":{type:"boolean"},"package-files":{type:"boolean"},"py-challenges":{type:"boolean"},"py-regressions":{type:"boolean"}}});
   const agentDirectory=v["agent-directory"];
   requirePlan(agentDirectory===undefined || v.handoffs && isAbsolute(agentDirectory) &&
     resolve(agentDirectory)===agentDirectory && agentDirectory!=="/");
@@ -41,6 +41,7 @@ function configuration(args) {
   const files=v["file-review"] || v.handoffs;
   requirePlan(!embedded || files);
   const suites=!!v["py-suites"];
+  const rust=!!v["rust-suites"];
   const compareCases=!!v["compare-cases"];
   const challenges=!!v["py-challenges"],regressions=!!v["py-regressions"];
   requirePlan(suites || !(compareCases || challenges));
@@ -48,7 +49,7 @@ function configuration(args) {
   const integrations=!!v["py-integrations"],helpers=!!v["generated-helpers"],packages=!!v["package-files"];
   const recheck=!!v["recheck-moved"];
   const count=4+[recheck,agentDirectory,embedded,v["file-review"],v.handoffs,suites,compareCases,challenges,regressions,
-    isolation,v["py-prior-input"],integrations,helpers,packages].filter(Boolean).length;
+    isolation,v["py-prior-input"],integrations,helpers,packages,rust].filter(Boolean).length;
   requirePlan(tokens.length===count && Object.keys(v).length===count && isAbsolute(v.plan) &&
     isAbsolute(v.directory) && isAbsolute(v["docker-socket"]) && digest(v.sha256));
   const file=privateFile(v.plan);
@@ -92,12 +93,13 @@ function configuration(args) {
           new Set(probe.omitFixtures).size===probe.omitFixtures.length));
       keys.push("isolation");
     }
-    if (p?.selection!==undefined) {
-      const a=p.selection;
-      requirePlan(suites && fields(a,["report","sha256","image"]) &&
+    for (const key of ["selection","rust"]) {
+      const a=p?.[key];
+      if (a===undefined) continue;
+      requirePlan((key==="rust"?rust:suites) && fields(a,["report","sha256","image"]) &&
         typeof a.report==="string" && isAbsolute(a.report) && digest(a.sha256) &&
         typeof a.image==="string" && /^sha256:[a-f0-9]{64}$/.test(a.image));
-      keys.push("selection");
+      keys.push(key);
     }
     if (p?.regression!==undefined) {
       requirePlan(regressions && p.regression===true && p.challenge);
@@ -131,10 +133,11 @@ function configuration(args) {
     helpers===plan.projects.some(p=>p.integration?.generatedHelpers) &&
     packages===plan.projects.some(p=>p.integration?.packageFiles));
   requirePlan(suites===plan.projects.some(p=>p.selection));
+  requirePlan(rust===plan.projects.some(p=>p.rust));
   requirePlan(regressions===plan.projects.some(p=>p.regression));
   requirePlan(challenges===plan.projects.some(p=>p.challenge));
   const scope=settings([...ownerArgs,...plan.projects.flatMap(p=>["--repo",p.name])]);
-  return {owner,ownerArgs,scope,ids,recheck,agentDirectory,embedded,suites,compareCases,challenges,regressions,integrations,isolation,projects:plan.projects,dir:v.directory,socket:v["docker-socket"],planSha256:v.sha256,files,handoffs:v.handoffs};
+  return {owner,ownerArgs,scope,ids,recheck,agentDirectory,embedded,suites,rust,compareCases,challenges,regressions,integrations,isolation,projects:plan.projects,dir:v.directory,socket:v["docker-socket"],planSha256:v.sha256,files,handoffs:v.handoffs};
 }
 
 function job(p,owner,socket) {
@@ -430,6 +433,34 @@ function challengeReceipt(p,{approved,record,summary},tests,r,code) {
     limit,receiptSha256:hash(JSON.stringify(receipt)+"\n")}};
 }
 
+async function rustSuite(p,config,home,analyze,brief) {
+  const {report,sha256,image}=p.rust;
+  const repository=config.owner+"/"+p.name;
+  const {approveRust}=await import("./scheduled-rust.mjs");
+  const approval=()=>{
+    const stat=privateFile(report);
+    requirePlan(stat?.isFile() && stat.size<=1024*1024);
+    return approveRust(readFileSync(report),sha256,image);
+  };
+  const approved=approval();
+  if (approved.headCommit!==brief.head)
+    return {pin:{behavior:"unverified",approvalRequired:true}};
+  const result=await checkProject(["--repo",repository,"--id",String(p.id),"--rust-report",report,
+    "--sha256",sha256,"--sandbox-image",image,"--docker-socket",config.socket],home,analyze);
+  requirePlan(result.repository===repository && result.id===p.id && result.head===brief.head &&
+    result.briefAt===brief.generatedAt && result.approvalSha256===sha256 && isDeepStrictEqual(approval(),approved));
+  const path=join(home,".local/share/alchemi-rust",config.owner,p.name+".json");
+  const stat=privateFile(path);
+  requirePlan(stat?.isFile() && stat.size<=2*1024*1024);
+  const {exportRust}=await import("../packages/alchemi-mcp/dist/scheduled.js");
+  const receipt=exportRust(JSON.parse(readFileSync(path)),brief,approved,sha256);
+  requirePlan(["repository","id","head","behavior","approvalSha256","briefAt","reviewedAt","generatedAt"]
+    .every(key=>receipt[key]===result[key]) && receipt.report.reason===result.reason);
+  const bytes=JSON.stringify(receipt)+"\n";
+  requirePlan(Buffer.byteLength(bytes)<=65536);
+  return {receipt,pin:{behavior:receipt.behavior,approvalSha256:sha256,receiptSha256:hash(bytes)}};
+}
+
 async function scanProjects(config,home,request,analyze,head) {
   const {owner,scope,ids,projects,socket}=config;
   const root=join(home,".local/share/alchemi",owner);
@@ -447,6 +478,10 @@ async function scanProjects(config,home,request,analyze,head) {
       const tests=await checkProject(job(p,owner,socket),home,analyze);
       const result={brief,tests};
       results.set(p.name,result);
+      if (p.rust) {
+        try { result.rust=await rustSuite(p,config,home,analyze,brief); }
+        catch { /* A missing Rust receipt leaves the independent contract intact. */ }
+      }
       if (p.selection) {
         try { result.selected=await selectedSuite(p,config,home,analyze,brief); }
         catch { /* An incomplete suite must not discard the separate contract. */ }
@@ -491,16 +526,17 @@ function prepare(output,config) {
   if (config.isolation) mkdirSync(join(output,"isolation"),{mode:0o700});
   if (config.integrations) mkdirSync(join(output,"integrations"),{mode:0o700});
   if (config.suites) mkdirSync(join(output,"selected"),{mode:0o700});
+  if (config.rust) mkdirSync(join(output,"rust"),{mode:0o700});
   if (config.regressions) mkdirSync(join(output,"regressions"),{mode:0o700});
   if (config.challenges) mkdirSync(join(output,"challenges"),{mode:0o700});
   mkdirSync(join(output,"metadata"),{mode:0o700});
 }
 
 function status(rows) {
-  if (rows.some(r=>r.reason || r.selection?.behavior==="unverified" ||
+  if (rows.some(r=>r.reason || r.selection?.behavior==="unverified" || r.rust?.behavior==="unverified" ||
       r.isolation?.status==="unverified" || r.integration?.behavior==="unverified" || r.challenge?.status==="unverified" ||
       r.challenge?.regression?.status==="unverified")) return 2;
-  return rows.some(r=>r.behavior==="failed" || r.selection?.behavior==="failed" ||
+  return rows.some(r=>r.behavior==="failed" || r.selection?.behavior==="failed" || r.rust?.behavior==="failed" ||
     r.integration?.behavior==="failed" || r.challenge?.status==="gap" || r.verdict==="blocked")?1:0;
 }
 
@@ -537,6 +573,7 @@ function publish(config,{results,tips,rechecks},delivery) {
     if (p.isolation) row.isolation={status:"unverified"};
     if (p.integration) row.integration={behavior:"unverified"};
     if (p.selection) row.selection={behavior:"unverified"};
+    if (p.rust) row.rust={behavior:"unverified"};
     if (p.challenge) row.challenge={status:"unverified"};
     const incomplete=reason=>({...row,reason});
     if (!tip?.head) {
@@ -551,6 +588,10 @@ function publish(config,{results,tips,rechecks},delivery) {
     if (!(age>=-60000 && age<=7200000)) return incomplete("stale");
     row.verdict=brief.verdict;
     deliver("agents",brief);
+    if (result.rust) {
+      if (result.rust.receipt) deliver("rust",result.rust.receipt);
+      row.rust=result.rust.pin;
+    }
     if (result.integration) {
       deliver("integrations",result.integration.receipt);
       row.integration=result.integration.pin;

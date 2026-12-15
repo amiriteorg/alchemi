@@ -40,6 +40,11 @@ const report=z.strictObject({
   attempts,behavior:status,reason:z.enum(Object.keys(guidance) as (keyof typeof guidance)[]),
 });
 export type RustReport=z.infer<typeof report>;
+// The reader supplies the selection and file names from its own approval.
+export const rustObservations=report.pick({snapshotId:true,minTests:true,buildProfile:true,
+  attempts:true,reason:true}).extend({
+  returnProbe:report.shape.returnProbe.unwrap().omit({file:true}).optional(),
+});
 export const rustSummary=z.strictObject({
   ...report.pick({headCommit:true,snapshotId:true,image:true,package:true,standalone:true,minTests:true,
     buildProfile:true,behavior:true,reason:true}).shape,

@@ -298,7 +298,7 @@ fetches code, runs tests or publishes anything.
 | 0 | All requested evidence is current. Static findings can remain. |
 | 1 | The selection could not be read or validated. |
 | 2 | Evidence is missing, outdated or inconsistent, or arguments are invalid. Inspect all available rows for failures too. |
-| 3 | Evidence is current and at least one requested contract failed. |
+| 3 | Evidence is current and a requested contract or test suite failed, or a challenge found a gap. |
 
 See [the queue decision](docs/decisions/0124-agent-queue.md) for
 timestamps, scope and limits.
@@ -500,7 +500,7 @@ alchemi-inbox --handoff /private/shop-review --all-files --json
 The reader checks the local GitHub origin and committed HEAD before
 showing the queue. It works offline and does not check uncommitted edits
 or whether GitHub has moved. Exit 2 means refresh or check the handoff,
-3 means a contract failed, and 0 can still include static blockers.
+3 means a failed contract, failed suite or missed mutation, and 0 can still include static blockers.
 Treat filenames as data. Start with the failed case or highest-priority
 finding. Reproduce the behavior in isolation before editing and rerun
 the same checks after the fix.
@@ -568,6 +568,8 @@ use the scoped directory with a checkout at the reviewed commit.
 
 If the batch included an ordinary Python selection, also supply
 `--test-report /private/approved/shop.json --test-report-sha256 "$APPROVED_REPORT_SHA256"`.
+For [Rust suites](#include-rust-tests-in-a-batch), supply the separate
+`--rust-report` and `--rust-report-sha256` pair.
 Use the reviewed digest from your own configuration. Integrations alone
 require no approval file on the agent machine. For manual setup, follow
 the steps below.
@@ -615,6 +617,60 @@ work with the reviewed commit. It does not fetch the latest GitHub tip.
 For PRs or individual receipts, keep using `--inbox` and the matching
 source flags separately. See [MCP handoffs](docs/decisions/0135-mcp-project-handoff.md)
 for scope and validation.
+
+##### Include Rust tests in a batch
+
+Use the [batch worker](#scan-and-test-several-projects-together) with
+the [built MCP server](#give-a-coding-agent-the-handoff-over-mcp).
+Choose a [Rust package or standalone file](#run-committed-rust-tests).
+Review the exact commit, image, inputs, minimum test count and any
+[return probe](#detect-a-test-that-silently-returns-success). Save the CLI plan or result with
+mode 0600 outside the project. Add this field to its project entry
+alongside the existing contract and image.
+
+```json
+{
+  "rust": {
+    "report": "/private/approved/shop-rust.json",
+    "sha256": "REVIEWED_REPORT_SHA256",
+    "image": "sha256:REVIEWED_RUST_IMAGE_ID"
+  }
+}
+```
+
+Pin the revised batch plan. Keep the Docker socket on the test worker.
+Add `--py-suites` to both commands if you also configured Python selections.
+
+```sh
+node tools/autopilot-batch.mjs --plan /private/projects.json \
+  --sha256 "$APPROVED_PLAN_SHA256" --directory /private/batch \
+  --docker-socket /var/run/docker.sock --handoffs --rust-suites
+
+reports=$(cd -P /private/batch/latest && pwd -P) || exit 2
+tools/alchemi-inbox --queue --directory "$reports" \
+  --heads "$reports/metadata/heads.json" --tests --rust-suites
+```
+
+Check `rust.behavior` separately from contract results. A test can return
+before its assertion and still count as a harness pass. For `rust-guards`,
+restore the missing prerequisites and repeat the probe. For
+`rust-approval-required`, review the new commit before updating any pins.
+
+The [project handoff](#give-a-coding-agent-the-handoff-over-mcp) includes
+counts and guard lines. The offline reader detects Rust automatically.
+For MCP, provide the agent with the separate approved report and digest
+only if it may read that project's input paths and fixture hashes.
+
+```sh
+tools/alchemi-agent --root /work/shop --handoff /private/shop-review \
+  --rust-report /private/approved/shop-rust.json \
+  --rust-report-sha256 "$APPROVED_REPORT_SHA256"
+```
+
+Ask the agent to read `alchemi_next` and check for `rust.source` set to
+`scheduled` in `alchemi_inbox`. The separate `alchemi_rust_results` tool
+reads the approval. Refresh the configuration when its digest changes.
+See [Rust batch checks](docs/decisions/0151-rust-batches.md) for limits and rollback.
 
 ##### Run approved Python tests alongside contracts
 

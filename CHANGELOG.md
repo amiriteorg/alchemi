@@ -2,6 +2,10 @@
 
 ## 0.1.0 (unreleased)
 
+- Run pinned Rust tests alongside project contracts with `--rust-suites`.
+  The private queue and MCP handoffs flag tests that return before
+  their assertions and request fresh approval when the commit moves.
+
 - Operators can verify a committed Python regression test against the
   original missed mutation with `test-strengthen --adopted-head` and
   `--diff-id`. The inbox and MCP guide agents to this check when a

@@ -742,6 +742,68 @@ test("Rust recheck runs only the approved commit, image, snapshot and guard sele
     assert.equal((await rustCall(client)).structuredContent.reason,"notRun");
   });
 
+test("Rust handoffs bind the scheduled result to the local approval and never substitute an older pass",async t=>{
+  const f=rustFixture(t),dir=join(dirname(f.root),"handoff"),repository="sample/shop";
+  for (const child of ["metadata","agents","rust"]) mkdirSync(join(dir,child),{recursive:true});
+  const save=(path,value)=>{
+    const bytes=JSON.stringify(value)+"\n";
+    writeFileSync(join(dir,path),bytes);
+    return createHash("sha256").update(bytes).digest("hex");
+  };
+  const {head,data,plan}=f;
+  const pass={...plan,attempts:[run,run],reason:"repeatedPass",behavior:"passed",
+    returnProbe:{...plan.returnProbe,attempts:[run,run]}};
+  const flags=f.approve(pass),approvalSha256=flags[3],time=data.generatedAt;
+  const receipt={version:1,kind:"rust",repository,id:9,head,briefAt:time,reviewedAt:time,generatedAt:time,
+    approvalSha256,behavior:"unverified",code:2,report:{snapshotId:plan.snapshotId,minTests:plan.minTests,
+      reason:"earlyReturnObserved",attempts:[run,run],returnProbe:{lines:[2],attempts:[run,run],returnedEarly:[2]}}};
+  const entry={repository,id:9,head,behavior:"passed",total:1,failed:0,verdict:data.verdict};
+  const tests=save("shop.json",{version:1,kind:"contract",repository,id:9,head,behavior:"passed",reviewedAt:time,
+    generatedAt:time,image:plan.image,contractSha256:"b".repeat(64),total:1,failed:0,failures:[],passed:["price case 1"]});
+  const metadata={version:1,scope:"handoff",generatedAt:time,embeddedPython:false,
+    digests:{brief:save("agents/shop.json",data),tests},repositories:[entry],exitCode:2};
+  save("metadata/heads.json",{[repository]:{head,id:9}});
+  const publish=record=>{
+    entry.rust={behavior:"unverified",approvalSha256,receiptSha256:save("rust/shop.json",record)};
+    save("metadata/summary.json",metadata);
+  };
+  publish(receipt);
+  const args=["--inbox-handoff",dir,"--inbox-repo",repository,"--handoff-id","9"];
+  const client=await f.start([...args,...flags]);
+  const read=async()=> (await call(client)).structuredContent;
+  assert.equal((await rustCall(client)).structuredContent.behavior,"passed");
+  const result=await read();
+  assert.equal(result.rust.source,"scheduled");
+  assert.equal(result.rust.reason,"earlyReturnObserved");
+  assert.equal(result.rust.canRecheck,false);
+  assert((await rustCall(client,"alchemi_next")).structuredContent.actions.some(a=>a.file==="guards.rs" && a.line===2));
+  assert((await call(await f.start(args))).structuredContent.warnings.includes("rust-unavailable"));
+  const unavailable=async()=>{
+    const current=await read();
+    assert(!current.rust && current.warnings.includes("rust-unavailable"));
+    assert.equal(current.scheduled.behavior,"passed");
+  };
+  for (const edit of [r=>r.id++,r=>r.head="a".repeat(40),r=>r.approvalSha256="b".repeat(64),
+    r=>r.report.snapshotId="d".repeat(64),r=>r.report.minTests++,r=>r.report.buildProfile="large",
+    r=>r.report.returnProbe.lines=[3],r=>r.report.returnProbe.returnedEarly=[],r=>r.report.attempts.pop(),
+    r=>r.report.inputs=["PRIVATE"],r=>r.generatedAt=new Date(Date.parse(time)+1000).toISOString()]){
+    const changed=structuredClone(receipt);
+    edit(changed);
+    publish(changed);
+    await unavailable();
+  }
+  publish(receipt);
+  rmSync(join(dir,"rust/shop.json"));
+  await unavailable();
+  entry.rust={behavior:"unverified",approvalRequired:true};
+  save("metadata/summary.json",metadata);
+  assert((await read()).warnings.includes("rust-approval-required"));
+  delete entry.rust;
+  metadata.exitCode=0;
+  save("metadata/summary.json",metadata);
+  await unavailable();
+});
+
 test("scheduled Rust evidence requires a current scan and never falls back to the approved result",async t=>{
   const f=rustFixture(t),home=dirname(f.root),share=join(home,".local/share");
   const owner=join(share,"alchemi/sample"),scan="scan-"+Date.now()+"-"+"a".repeat(36);

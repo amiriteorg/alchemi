@@ -3,7 +3,7 @@ import type {SelectionBinding} from "./handoff.js";
 import {isDeepStrictEqual} from "node:util";
 import {z} from "zod";
 import {checkedCommand,commandPlan,commandSummary} from "./command.js";
-import {checkRust,rustSummary,summarizeRust,type RustReport} from "./rust.js";
+import {checkRust,rustObservations,rustSummary,summarizeRust,type RustReport} from "./rust.js";
 import {commitId} from "./bisect.js";
 import {projectName,pull,readExternal,type Brief} from "./inbox.js";
 import {checkedReplay,selectedSummary,summarizeSelected,type Selected} from "./selected.js";
@@ -88,11 +88,33 @@ export function readScheduledCommand(root:string,b:Brief,file:string,approval:st
     ...(run.version===2 && {generatedFiles:run.generatedFiles}),verifiedPatch:false});
 }
 
+export function exportRust(raw:unknown,b:Brief,approved:RustReport,digest:string) {
+  const r=rustReceipt.parse(raw);
+  checkScope(r,b,digest);
+  const run=checkRust(r.report,r.code,approved,true);
+  if (b.pull || r.head!==run.headCommit || r.behavior!==run.behavior) throw Error("Unexpected Rust job");
+  const {snapshotId,minTests,buildProfile,attempts,reason,returnProbe}=run;
+  const probe=returnProbe && {lines:returnProbe.lines,attempts:returnProbe.attempts,returnedEarly:returnProbe.returnedEarly};
+  return {...r,report:rustObservations.parse({snapshotId,minTests,buildProfile,attempts,reason,returnProbe:probe})};
+}
+
 // The caller has already reconstructed the approved Rust plan from local Git.
 export function readScheduledRust(root:string,file:string,b:Brief,approved:RustReport,
-  digest:string,canRun:boolean) {
-  const r=rustReceipt.parse(readExternal(root,file,undefined,2*1024*1024,true));
+  digest:string,canRun:boolean,binding?:SelectionBinding) {
+  const pin=binding?.entry.rust;
+  const sha=pin && "receiptSha256" in pin ? pin.receiptSha256 : undefined;
+  if (binding && !sha) throw Error("Missing Rust pin");
+  const r=rustReceipt.parse(readExternal(root,file,sha,binding?65536:2*1024*1024,true));
   checkScope(r,b,digest);
+  if (binding) {
+    if (!pin || !("approvalSha256" in pin) || pin.approvalSha256!==digest || binding.entry.id!==r.id ||
+        r.behavior!==pin.behavior || Date.parse(r.generatedAt)>binding.end) throw Error("Rust job outside handoff");
+    const observed=rustObservations.parse(r.report);
+    if (!!observed.returnProbe!==!!approved.returnProbe || observed.buildProfile!==approved.buildProfile)
+      throw Error("Different Rust probe or build");
+    r.report={...approved,...observed,behavior:r.behavior,
+      ...(observed.returnProbe && {returnProbe:{...observed.returnProbe,file:approved.returnProbe!.file}})};
+  }
   const run=checkRust(r.report,r.code,approved,true);
   if (run.headCommit!==b.head || r.behavior!==run.behavior) throw Error("Mismatched Rust job");
   return rustSummary.parse({...summarizeRust(run,digest,canRun),source:"scheduled",

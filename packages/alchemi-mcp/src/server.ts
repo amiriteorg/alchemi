@@ -658,7 +658,7 @@ if (pins.length) server.registerTool("alchemi_test_evidence",{
 });
 
 class RustApprovalRequired extends Error {}
-async function rustEvidence(signal:AbortSignal,brief?:Brief,runSnapshot?:string) {
+async function rustEvidence(signal:AbortSignal,brief?:Brief,runSnapshot?:string,handoff?:ReturnType<typeof openHandoff>) {
   if (!rustFile || !rustDigest) throw Error("Rust results disabled");
   const approved=parseRust(readExternal(root,rustFile,rustDigest,1024*1024,"pretty"));
   if (brief && brief.head!==approved.headCommit) throw new RustApprovalRequired();
@@ -671,6 +671,9 @@ async function rustEvidence(signal:AbortSignal,brief?:Brief,runSnapshot?:string)
     return rustSummary.parse(result.structuredContent);
   };
   const existing=await check(false);
+  // A new generation can drop Rust entirely. Never substitute the result
+  // in the original approval for a missing scheduled receipt.
+  if (brief && handoff) return readScheduledRust(root,handoff.rust,brief,approved,rustDigest,canRun,handoff);
   if (brief && inboxRust) return readScheduledRust(root,inboxRust,brief,approved,rustDigest,canRun);
   return run?check(true):existing;
 }
@@ -769,9 +772,11 @@ async function loadInbox(inbox:string,inboxRepo:string,signal:AbortSignal,focus?
     catch { /* The other inbox sources remain independent. */ }
   }
   let rust:z.infer<typeof rustSummary>|undefined,needsApproval=false;
-  if (rustFile) {
-    try { rust=await rustEvidence(signal,brief); }
-    catch (error) { needsApproval=!!inboxRust && error instanceof RustApprovalRequired; }
+  const rustPin=handoff?.entry.rust;
+  if (rustPin && "approvalRequired" in rustPin) needsApproval=true;
+  else if (rustFile) {
+    try { rust=await rustEvidence(signal,brief,undefined,handoff); }
+    catch (error) { needsApproval=!!(inboxRust || rustPin) && error instanceof RustApprovalRequired; }
   }
   let workspace:z.infer<typeof workspaceReview>|undefined;
   if (workspaceFile && workspacePin) {
@@ -822,7 +827,7 @@ async function loadInbox(inbox:string,inboxRepo:string,signal:AbortSignal,focus?
       try { challenge=readChallenge(root,handoff,result,approved,selected); }
       catch { result.warnings.push("challenge-unavailable"); }
     }
-    if (rustFile && !rust) result.warnings.push(needsApproval?"rust-approval-required":"rust-unavailable");
+    if ((rustFile || rustPin) && !rust) result.warnings.push(needsApproval?"rust-approval-required":"rust-unavailable");
     if (rust && !result.warnings.includes("stale") && !result.warnings.includes("clock-skew")) result.rust=rust;
     if (pins.length && !operator) result.warnings.push("operator-tests-unavailable");
     if ((integrationFile || handoff?.entry.integration) && !integration) result.warnings.push("integration-unavailable");

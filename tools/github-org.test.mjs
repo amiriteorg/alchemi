@@ -2163,6 +2163,101 @@ test("project handoff carries isolated failures and hints, then refreshes on the
     assert.equal(json(join(dir,"metadata/summary.json")).exitCode,0);
   });
 
+test("Rust batch requires both opt-ins and a private pinned approval",async t=>{
+  const f=batchFixture(t);
+  const never=()=>assert.fail("unexpected discovery");
+  const flags=()=>[...f.flags(),"--rust-suites"];
+  await assert.rejects(f.run(never,never,flags()),/plan/i);
+  const rust={report:join(f.parent,"rust.json"),sha256:"c".repeat(64),image:"sha256:"+"c".repeat(64)};
+  const [p]=f.projects;
+  p.rust=rust;
+  await assert.rejects(f.run(never,never,f.flags()),/plan/i);
+  await assert.rejects(f.run(never,never,[...flags(),"--rust-suites"]),/plan/i);
+  for(const bad of [{report:"relative"},{sha256:"bad"},{image:"latest"},{socket:"extra"}]){
+    p.rust={...rust,...bad};
+    await assert.rejects(f.run(never,never,flags()),/plan/i);
+  }
+  p.rust=rust;
+  p.sha256="0".repeat(64);
+  f.commit(1);
+  const result=await f.run(undefined,input=>{
+    assert(!input.runtime && !input.selected);
+    return f.analyze(input);
+  },flags());
+  assert.equal(result.exitCode,2);
+  assert.deepEqual(result.repositories[0].rust,{behavior:"unverified"});
+  const queue=f.inbox("--rust-suites");
+  assert.equal(queue.status,2,queue.stderr);
+  assert(JSON.parse(queue.stdout).repositories[0].warnings.includes("rust-unavailable"));
+});
+
+test("Rust batch preserves guard evidence, failures and passing contracts without renewing approval",
+  {skip:process.env.ALCHEMI_ORG_RUNTIME!=="1" || process.env.ALCHEMI_RUST_MCP!=="1"},async t=>{
+    const f=batchFixture(t);
+    f.commit(1,"audit-store");
+    const cwd=join(f.parent,"1"),report=join(f.parent,"rust.json"),image=process.env.ALCHEMI_RUST_IMAGE;
+    const read=handoffCheckout(f,1,"store");
+    const source=join(cwd,"src/postage.mjs");
+    f.change(1,"src/postage.mjs",readFileSync(source,"utf8").replace("> 50",">= 50"));
+    const digest=b=>createHash("sha256").update(b).digest("hex");
+    const approve=(body,probe=false)=>{
+      f.change(1,"guard.rs",'#[test] fn hidden_case(){ '+body+' }');
+      const bytes=execFileSync(resolve("target/release/alchemi"),["rust-test",cwd,"--head",f.commits.get(1),
+        "--standalone","guard.rs","--sandbox-image",image,"--plan",...(probe?["--probe-returns","guard.rs"]:[])]);
+      writeFileSync(report,bytes,{mode:0o600});
+      f.projects[0].rust={image,report,sha256:digest(bytes)};
+    };
+    const batch=analyze=>f.run(undefined,analyze,[...f.flags(),"--rust-suites","--handoffs"]);
+    approve('if true {return;} panic!("PRIVATE_FAILURE");',true);
+    const guarded=await batch();
+    assert.equal(guarded.exitCode,2);
+    const dir=join(f.latest,"handoffs/1"),path=join(dir,"rust/store.json"),meta=join(dir,"metadata/summary.json");
+    const get=()=>JSON.parse(read().stdout).repositories[0];
+    const saved=get();
+    assert.equal(saved.tests.behavior,"passed");
+    assert.equal(saved.rust.reason,"earlyReturnObserved");
+    assert.equal(saved.rust.passed,1);
+    assert.deepEqual(saved.rust.returnedEarly,[1]);
+    assert.equal(saved.action.reason,"rust-guards");
+    assert.deepEqual(JSON.parse(f.inbox("--rust-suites","--file-review").stdout).repositories[0],saved);
+    const bytes=readFileSync(path,"utf8"),summary=json(meta);
+    assert.doesNotMatch(bytes,/guard.rs|PRIVATE|hidden_case|fixtures|inputs|\/Users\//);
+    const setup=()=>spawnSync(resolve("tools/alchemi-agent"),["--handoff",dir,"--rust-report",report,
+      "--rust-report-sha256",f.projects[0].rust.sha256],{cwd,encoding:"utf8"});
+    const config=setup();
+    assert.equal(config.status,0,config.stderr);
+    assert.doesNotMatch(config.stdout,/socket|--rust-image/);
+    for (const edit of [r=>r.head="f".repeat(40),r=>r.id=2,r=>r.report.attempts.pop(),
+      r=>r.report.attempts[0].failed=1,r=>r.report.returnProbe.returnedEarly=[],
+      r=>r.report.reason="repeatedPass",r=>r.report.private="PRIVATE",r=>r.generatedAt="2020-01-01T00:00:00Z"]){
+      const r=JSON.parse(bytes);
+      edit(r);
+      const data=JSON.stringify(r)+"\n";
+      writeFileSync(path,data);
+      const altered=structuredClone(summary);
+      altered.repositories[0].rust.receiptSha256=digest(data);
+      writeFileSync(meta,JSON.stringify(altered)+"\n");
+      const row=get();
+      assert(!row.rust && row.warnings.includes("rust-unavailable"));
+      assert.equal(row.tests.behavior,"passed");
+    }
+    writeFileSync(meta,JSON.stringify(summary)+"\n");
+    writeFileSync(path,bytes);
+    f.change(1,"other.txt","new branch tip");
+    const moved=await batch(input=>{assert(!input.selected);return f.analyze(input);});
+    assert.equal(moved.exitCode,2);
+    assert(!existsSync(path));
+    assert(get().warnings.includes("rust-approval-required"));
+    approve('panic!("PRIVATE_FAILURE");');
+    assert.equal((await batch()).exitCode,1);
+    assert.equal(get().action.reason,"rust-failure");
+    assert.equal(read().status,3);
+    approve("assert_eq!(3,3);");
+    assert.equal((await batch()).exitCode,0);
+    assert.equal(get().rust.behavior,"passed");
+    assert.equal(read().status,0);
+  });
+
 test("selected Python batch requires explicit approval and never reads selections from a checkout",async t=>{
   const f=batchFixture(t);
   const {batch}=await import("./autopilot-batch.mjs");
