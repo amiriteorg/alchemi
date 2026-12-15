@@ -34,8 +34,14 @@ function requireValid(value:unknown):asserts value {
 
 // The standalone reader checks the local origin and exact HEAD, including
 // after reading the files. A failed test is a valid review to deliver.
-const rustSide=z.strictObject({behavior:z.string(),reason:z.string(),passed:z.number().optional(),
-  failed:z.number().optional(),ignored:z.number().optional(),returnedEarly:z.array(z.number()).optional()});
+const count=z.number().int().nonnegative();
+const replayCounts=z.union([
+  z.strictObject({status:z.enum(["notRun","inconclusive"])}),
+  z.strictObject({status:z.enum(["passed","failed"]),passed:count,failed:count}),
+]);
+const rustSide=rustSummary.pick({behavior:true,reason:true,buildProfile:true,buildOom:true,buildLowSpace:true})
+  .extend({passed:count.optional(),failed:count.optional(),ignored:count.optional(),
+    returnedEarly:z.array(count).optional(),ignoredReplay:replayCounts.optional()});
 const origin={approvedHead:rustSummary.shape.approvedHead};
 const rustQueue=z.union([rustSide.extend(origin),z.strictObject({
   ...origin,
@@ -43,11 +49,21 @@ const rustQueue=z.union([rustSide.extend(origin),z.strictObject({
 })]);
 
 function queueRust(rust:z.infer<typeof inboxReport>["rust"]) {
-  const side=(r:z.infer<typeof rustSummary>)=>({
-    behavior:r.behavior,reason:r.reason,
-    ...(r.observed && {passed:r.observed.passed,failed:r.observed.failed,ignored:r.observed.ignored}),
-    ...(r.probe && {returnedEarly:r.probe.returnedEarly}),
-  });
+  const side=(r:z.infer<typeof rustSummary>)=>{
+    const {ignoredReplay:replay,buildOom,buildLowSpace,buildProfile}=r;
+    const expanded=replay?.attempts[0];
+    // The standalone reader only publishes counts for a conclusive replay.
+    const counts=(replay?.status==="passed" || replay?.status==="failed") && expanded?.stage==="complete"
+      ? {passed:expanded.passed,failed:expanded.failed}:{};
+    return {
+      behavior:r.behavior,reason:r.reason,
+      ...(r.observed && {passed:r.observed.passed,failed:r.observed.failed,ignored:r.observed.ignored}),
+      ...(r.probe && {returnedEarly:r.probe.returnedEarly}),
+      ...(replay && {ignoredReplay:{status:replay.status,...counts}}),
+      ...(buildOom && {buildOom}),...(buildLowSpace && {buildLowSpace}),
+      ...(buildProfile && (buildOom || buildLowSpace) && {buildProfile}),
+    };
+  };
   if (!rust) return;
   const result="comparison" in rust?{behavior:rust.behavior,original:side(rust.original),
     alternative:side(rust.alternative),comparison:rust.comparison}:side(rust);
@@ -63,7 +79,7 @@ const single=z.object({
     rust:rustQueue.optional(),
     integration:z.object({behavior:z.string(),isolation:isolationSummary.optional()}).optional(),
     challenge:z.object({regression:regressionSummary.optional()}).optional(),
-    warnings:z.array(z.enum(["selection-unverified","rust-unverified","integration-unverified","isolation-unverified","challenge-unverified","regression-unverified"])),
+    warnings:z.array(z.enum(["selection-unverified","rust-unverified","rust-approval-required","integration-unverified","isolation-unverified","challenge-unverified","regression-unverified"])),
   })]),
 });
 function inspect(root:string,path:string) {
@@ -111,8 +127,13 @@ async function probe(options:Options,project?:Project) {
       warnings:z.array(z.string()),
     }).parse(inbox);
     const drift=project.selected?.inputChanges;
-    const action=z.object({rust:z.string().optional(),rustApprovedHead:rustSummary.shape.approvedHead}).parse(next);
-    requireValid((!statuses.rust || statuses.rust.source==="scheduled") &&
+    const action=z.object({rust:z.string().optional(),rustApprovedHead:rustSummary.shape.approvedHead,
+      warnings:z.array(z.string())}).parse(next);
+    const pending=project.warnings.includes("rust-approval-required");
+    requireValid(statuses.warnings.includes("rust-approval-required")===pending &&
+      action.warnings.includes("rust-approval-required")===pending &&
+      (!pending || (!project.rust && !tools.some(t=>t.name==="alchemi_rust_results"))) &&
+      (!statuses.rust || statuses.rust.source==="scheduled") &&
       isDeepStrictEqual(queueRust(statuses.rust),project.rust) && action.rust===project.rust?.behavior &&
       action.rustApprovedHead===project.rust?.approvedHead);
     requireValid(statuses.scheduled.failed===project.tests.failed &&
@@ -124,6 +145,7 @@ async function probe(options:Options,project?:Project) {
       isDeepStrictEqual(statuses.challenge?.regression,project.challenge?.regression) &&
       statuses.warnings.includes("regression-unverified")===project.warnings.includes("regression-unverified") &&
       statuses.warnings.every(w=>w==="working-changes" || w==="regression-unverified" || w==="isolation-unverified" ||
+        (w==="rust-approval-required" && pending) ||
         (w==="selected-unavailable" && !!drift)));
     if (project.selected) await read("alchemi_test_results");
     if (project.rust) await read("alchemi_rust_results");
@@ -182,6 +204,8 @@ async function setup() {
     requireValid(external(root,parent));
     writeFileSync(join(parent,basename(v.output)),config,{flag:"wx",mode:0o600});
   } else process.stdout.write(config);
+  if (project?.warnings.includes("rust-approval-required"))
+    console.error("New Rust approval required. Rust results are disabled. Repeat setup with the approved report after the worker reruns.");
   console.error(project?"MCP connected. Start with alchemi_next and read alchemi_inbox for the reviewed commit.":
     "MCP connected. Start with alchemi_check_diff to inspect local changes.");
 }

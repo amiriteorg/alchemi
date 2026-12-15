@@ -10,6 +10,10 @@ MIT OR Apache-2.0. Reviewers, work tracker, supported platform matrix and privac
 ## Repository map and invariants
 
 - `crates/alchemi-core` owns the report types, fingerprinting and configuration.
+- [ADR 0164](docs/decisions/0164-rust-agent-setup.md) covers Rust agent
+  setup. Run the setup, MCP and organization runtime suites with both
+  Rust images. Require matching approval warnings from both readers.
+  Keep pending connections free of Rust bindings.
 - [ADR 0163](docs/decisions/0163-rust-build-space.md) covers temporary
   Rust build storage. Run the 0161 suites with the Docker fixture images.
   Keep filesystem samples private. Require two observations per phase
