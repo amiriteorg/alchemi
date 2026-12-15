@@ -113,6 +113,8 @@ test("Rust memory evidence requires the pinned limit and two observations in the
   const evidence=summarizeRust(checkRust(retry,2,lean,true),digest,false);
   assert.deepEqual(evidence.buildOom,observed.buildOom);
   assert.doesNotMatch(evidence.nextStep,/--lean-build/);
+  assert.match(evidence.nextStep,/rust-check --plan.*still needs rust-test/);
+  assert.doesNotMatch(observed.nextStep,/rust-check/);
   for(const pair of [[plain,hit],[hit,plain],[plain,plain]]) {
     const single=summary({...failed,attempts:pair});
     assert.equal(single.buildOom,undefined);

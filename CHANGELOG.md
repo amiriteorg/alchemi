@@ -2,6 +2,10 @@
 
 ## 0.1.0 (unreleased)
 
+- Check Cargo test targets in two offline guests with `rust-check`.
+  Locate repeated type errors and unreadable registry sources while
+  keeping test execution unverified.
+
 - Flag silent omissions in Python loops and challenge a selected list append
   with `test-challenge --first-append-only --at FILE:LINE`. Prove a regression
   test for a missed result and share the evidence with a coding agent.

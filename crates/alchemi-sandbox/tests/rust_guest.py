@@ -1,5 +1,6 @@
 """Simulate guest counters without compiling code or consuming guest memory."""
 import io
+import json
 from pathlib import Path
 from types import SimpleNamespace
 import runpy
@@ -27,6 +28,65 @@ class RustBuildTests(unittest.TestCase):
                 guest["build"]({"standalone": None, "package": "shop", "files": {}, "profile": "lean"})
                 suffix = ["test", "--release", *fixed[1:]] if flags == ["release"] else fixed
                 self.assertEqual(calls, [["cargo", *options, *suffix]])
+
+    def test_check_measures_build_pressure_before_interpreting_diagnostics(self):
+        request = '{"files":{},"standalone":null,"package":"shop"}'
+        calls = []
+        def capture(args):
+            calls.append(args)
+            return 101, ["PRIVATE"]
+        limit = b"6442450944"
+        events = sample(limit=limit) + sample(b"oom 2\noom_kill 3", limit)
+        with patch("sys.stdin", io.StringIO(request)), patch("sys.argv", ["-c", "check"]), \
+                patch.dict("sys.modules", tomllib=object()), patch.object(Path, "read_bytes", side_effect=events), \
+                patch.dict(guest["main"].__globals__, capture=capture):
+            self.assertEqual(guest["main"](), dict(plain, oomLimitMiB=6144))
+        self.assertEqual(calls[0][-8:], ["check", "--profile", "test", "--frozen", "--tests",
+                                         "--message-format=json", "--package", "shop"])
+
+    def test_check_refuses_an_empty_or_partial_build_and_untrusted_locations(self):
+        request = {"package": "fixture", "files": {"Cargo.toml": "", "src/lib.rs": "fn f(){}"}}
+        error = dict(reason="compiler-message", manifest_path="/work/Cargo.toml",
+                     message=dict(level="error", code={"code": "E0308"}, message="PRIVATE",
+                                  spans=[dict(file_name="src/lib.rs", is_primary=True, line_start=1)]))
+        end = json.dumps(dict(reason="build-finished", success=False))
+        def check(code, lines):
+            # tomllib is present in the pinned guest, optional on the host.
+            with patch.dict("sys.modules", tomllib=object()):
+                return guest["checked_targets"](request, code, lines)
+        success = json.dumps(dict(reason="build-finished", success=True))
+        self.assertEqual(check(101, [json.dumps(error), end]),
+                         dict(stage="diagnostics", errors=[(1, 1, "E0308")]))
+        for code, lines in [(0, [success]), (0, [json.dumps(error), success]),
+                            (101, [end]), (101, [json.dumps(error)]),
+                            (101, [json.dumps(error), success]), (101, [end, end]),
+                            (1, [json.dumps(error), end])]:
+            with self.assertRaises((ValueError, KeyError)):
+                check(code, lines)
+        for file in ["../src/lib.rs", "src/missing.rs", "/tmp/file.rs", "Cargo.toml"]:
+            error["message"]["spans"][0]["file_name"] = file
+            with self.assertRaises(ValueError):
+                check(101, [json.dumps(error), end])
+
+    def test_check_registry_observation_needs_an_unreadable_locked_source(self):
+        root = "/cargo/registry/src/index/dep-1.0.0/"
+        msg = dict(manifest_path=root+"Cargo.toml", target={"src_path": root+"src/lib.rs"})
+        lock = '[[package]]\nname = "dep"\nversion = "1.0.0"\nsource = "registry+example"\nchecksum = "abc"'
+        parser = SimpleNamespace(loads=lambda text: {"package": [{"name": "dep", "version": "1.0.0"}]})
+        with patch.dict("sys.modules", tomllib=parser), patch.dict("os.environ", CARGO_HOME="/cargo"), \
+                patch.object(Path, "resolve", lambda path, **kwargs: path), \
+                patch.object(Path, "is_file", return_value=True), patch("os.access", return_value=False) as access:
+            self.assertEqual(guest["unreadable_source"](msg, lock), 1)
+            for other in ["", lock+"\n"+lock]:
+                with self.assertRaises(ValueError):
+                    guest["unreadable_source"](msg, other)
+            access.return_value = True
+            with self.assertRaises(ValueError):
+                guest["unreadable_source"](msg, lock)
+            access.return_value = False
+            msg["target"]["src_path"] = "/work/src/lib.rs"
+            with self.assertRaises(ValueError):
+                guest["unreadable_source"](msg, lock)
 
     def test_replay_binds_the_skipped_subset_even_when_counts_match(self):
         def replay(ignored):

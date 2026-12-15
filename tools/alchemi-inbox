@@ -1631,6 +1631,9 @@ def queue_action(row):
                 advice.append("Review peak build memory with the operator.")
                 if any((rust[side] if side else rust).get("buildProfile") == "large" for side in sides):
                     advice.append("Ask the operator to review a separate --lean-build plan with one Cargo job and reduced optimization.")
+            if any((rust[side] if side else rust).get("buildProfile") == "lean"
+                   and (rust[side] if side else rust).get("buildOom", {}).get("phase") == "original" for side in sides):
+                advice.append("Ask the operator to review a separate rust-check --plan for compiler diagnostics. Test execution still needs rust-test.")
             advice.append("Repeat the approved suite in two fresh guests.")
             reason = "rust-memory" if memory else "rust-storage" if storage else "rust-deadline"
             return 2, reason, " ".join(advice)

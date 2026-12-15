@@ -14,6 +14,7 @@ pub mod quarantine;
 pub mod repair;
 pub mod report;
 pub mod review;
+pub mod rust_check;
 pub mod rust_test;
 pub mod scaling;
 pub mod strengthen;

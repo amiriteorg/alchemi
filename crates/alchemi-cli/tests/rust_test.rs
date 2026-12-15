@@ -966,3 +966,124 @@ fn rust_replay_is_conditional_and_repeated() {
         assert!(!r.to_string().contains("signature") && !r.to_string().contains("control"));
     }
 }
+
+fn check(root: &Path, head: &str, image: &str, flags: &[&str], exit: i32) -> Value {
+    let output = clean(env!("CARGO_BIN_EXE_alchemi"))
+        .arg("rust-check")
+        .arg(root)
+        .args([
+            "--head",
+            head,
+            "--sandbox-image",
+            image,
+            "--package",
+            "fixture",
+        ])
+        .args(flags)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(output.status.code(), Some(exit), "{stderr} {stdout}");
+    for forbidden in ["PRIVATE_", "private_case", "signature", "/work/", "/build/"] {
+        assert!(!stdout.contains(forbidden) && !stderr.contains(forbidden));
+    }
+    if stdout.is_empty() {
+        assert_eq!(exit, 2);
+        return Value::Null;
+    }
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["behavior"], "unverified");
+    assert_eq!(report["kind"], "cargoTestCheck");
+    assert_eq!(report["buildProfile"], "test");
+    assert_eq!(report["cargoJobs"], 2);
+    assert!(report.get("passed").is_none());
+    report
+}
+
+#[test]
+fn rust_check_has_separate_authorization_and_no_test_verdict() {
+    let (dir, head) = fixture("#[test] fn private_case(){panic!()}");
+    let root = dir.path();
+    let image = format!("sha256:{}", "b".repeat(64));
+    let test = invoke(
+        root,
+        &head,
+        &["--package", "fixture", "--lean-build"],
+        false,
+        0,
+    );
+    let plan = check(root, &head, &image, &["--plan"], 0);
+    assert_eq!(plan["status"], "notRun");
+    assert_eq!(plan["inputs"], test["inputs"]);
+    assert_ne!(plan["snapshotId"], test["snapshotId"]);
+    assert_eq!(plan["attempts"], serde_json::json!([]));
+    let other = format!("sha256:{}", "c".repeat(64));
+    assert_ne!(
+        plan["snapshotId"],
+        check(root, &head, &other, &["--plan"], 0)["snapshotId"]
+    );
+    for flags in [
+        vec!["--docker-socket", "/missing"],
+        vec![
+            "--docker-socket",
+            "/missing",
+            "--snapshot",
+            test["snapshotId"].as_str().unwrap(),
+        ],
+        vec!["--plan", "--min-tests", "1"],
+        vec!["--plan", "--check-ignored"],
+        vec!["--plan", "--fixture", "private.txt=no"],
+    ] {
+        assert!(check(root, &head, &image, &flags, 2).is_null());
+    }
+}
+
+#[test]
+#[ignore = "uses a trusted local Rust image and Docker socket"]
+fn rust_check_compares_test_targets_and_reports_only_local_compiler_locations() {
+    let image = std::env::var("ALCHEMI_RUST_IMAGE").unwrap();
+    let socket = std::env::var("ALCHEMI_DOCKER_SOCKET").unwrap();
+    let (dir, head) = fixture("#[test] fn private_case(){panic!(\"PRIVATE_PANIC\")}");
+    let root = dir.path();
+    let run = |head: &str, exit| {
+        let plan = check(root, head, &image, &["--plan"], 0);
+        let pin = plan["snapshotId"].as_str().unwrap();
+        let report = check(
+            root,
+            head,
+            &image,
+            &["--snapshot", pin, "--docker-socket", &socket],
+            exit,
+        );
+        assert_eq!(report["snapshotId"], pin);
+        assert_eq!(report["attempts"].as_array().unwrap().len(), 2);
+        report
+    };
+    fs::write(
+        root.join("tests/public.rs"),
+        "#[test] fn private_case(){\n let _:u8 = \"PRIVATE_TEXT\";\n}",
+    )
+    .unwrap();
+    let good = run(&head, 0);
+    assert_eq!(good["status"], "checked");
+    assert_eq!(good["targets"], 2);
+    git(root, &["add", "tests/public.rs"]);
+    git(root, &["commit", "-qm", "type mismatch"]);
+    let bad = run(&git(root, &["rev-parse", "HEAD"]), 1);
+    assert_eq!(bad["status"], "diagnostics");
+    assert_eq!(
+        bad["diagnostics"],
+        serde_json::json!([{"file":"tests/public.rs","line":2,"code":"E0308"}])
+    );
+    fs::write(
+        root.join("build.rs"),
+        "fn main(){panic!(\"PRIVATE_BUILD\")}",
+    )
+    .unwrap();
+    git(root, &["add", "build.rs"]);
+    git(root, &["commit", "-qm", "broken build script"]);
+    let unavailable = run(&git(root, &["rev-parse", "HEAD"]), 2);
+    assert_eq!(unavailable["status"], "unverified");
+    assert_eq!(unavailable["diagnostics"], serde_json::json!([]));
+}
