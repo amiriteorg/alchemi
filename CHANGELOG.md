@@ -2,6 +2,10 @@
 
 ## 0.1.0 (unreleased)
 
+- Distinguish Rust runs that reach the host deadline from unavailable
+  runners. The inbox and agent show the time limit when both attempts
+  reach it in the same phase and image. Upgrade readers before the CLI.
+
 - Connect a read-only agent while a worker requests a new Rust approval.
   Keep independent contract results available. Setup also verifies Rust
   replay counts and build resource warnings on approved handoffs.

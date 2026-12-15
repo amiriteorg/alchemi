@@ -1301,6 +1301,11 @@ def rust_outcome(report):
                     or any(type(a[k]) is not int or a[k] < 0 for k in ("passed", "failed", "ignored"))
                     or a["passed"] + a["failed"] + a["ignored"] > 10000):
                 raise ValueError("Invalid Rust counts")
+        elif stage == "runnerDeadline":
+            seconds = 240 if "buildProfile" in report else 60
+            if (set(a) != {"stage", "limitSeconds"} or type(a["limitSeconds"]) is not int
+                    or a["limitSeconds"] != seconds):
+                raise ValueError("Invalid Rust deadline")
         elif stage == "buildUnavailable":
             memory, space = (6144, 3072) if "buildProfile" in report else (2048, 1024)
             limits = {"oomLimitMiB": memory, "lowSpaceLimitMiB": space}
@@ -1376,6 +1381,10 @@ def rust_outcome(report):
     if report.get("ignoredReplay", {}).get("attempts"):
         phase = "ignoredReplay"
     first, second = (a, b) if phase == "original" else report[phase]["attempts"]
+    if first["stage"] == second["stage"] == "runnerDeadline":
+        counts["runnerDeadline"] = dict(phase=phase, limitSeconds=first["limitSeconds"])
+        if "buildProfile" in report:
+            counts["buildProfile"] = report["buildProfile"]
     for field, summary in (("oomLimitMiB", "buildOom"), ("lowSpaceLimitMiB", "buildLowSpace")):
         if field in first and first[field] == second.get(field):
             counts[summary] = dict(phase=phase, limitMiB=first[field])
@@ -1538,22 +1547,27 @@ def queue_action(row):
         return 2, "image-unlisted", f"Ask the operator to restore the approved Docker images for {roles} and repeat the checks."
     if rust.get("behavior") == "unverified":
         sides = ("original", "alternative") if "comparison" in rust else (None,)
-        memory, storage = [], []
+        memory, storage, deadlines = [], [], []
         for side in sides:
             result = rust[side] if side else rust
+            where = f" in the {side} image" if side else ""
+            if hit := result.get("runnerDeadline"):
+                phase = {"returnProbe": "instrumented", "ignoredReplay": "expanded"}.get(hit["phase"], "original")
+                deadlines.append(f"Both {phase} runs{where} reached the {hit['limitSeconds']}-second host deadline.")
             for key in ("buildOom", "buildLowSpace"):
                 hit = result.get(key)
                 if not hit:
                     continue
                 phase = {"returnProbe": "instrumented builds", "ignoredReplay": "replay builds"}.get(hit["phase"], "builds")
-                where = f" in the {side} image" if side else ""
                 size = hit["limitMiB"] // 1024
                 if key == "buildOom":
                     memory.append(f"Both {phase}{where} recorded an out-of-memory kill at {size} GiB.")
                 else:
                     storage.append(f"Both failed {phase}{where} left at most 1% free on the {size} GiB build volume.")
-        if memory or storage:
-            advice = memory + storage
+        if memory or storage or deadlines:
+            advice = memory + storage + deadlines
+            if deadlines:
+                advice.append("Check runner startup, compilation, discovery and test duration in isolation.")
             if storage:
                 advice.append("Check artifact sizes and dependency features in isolation.")
             if memory:
@@ -1561,7 +1575,8 @@ def queue_action(row):
                 if any((rust[side] if side else rust).get("buildProfile") == "large" for side in sides):
                     advice.append("Ask the operator to review a separate --lean-build plan with one Cargo job and reduced optimization.")
             advice.append("Repeat the approved suite in two fresh guests.")
-            return 2, "rust-memory" if memory else "rust-storage", " ".join(advice)
+            reason = "rust-memory" if memory else "rust-storage" if storage else "rust-deadline"
+            return 2, reason, " ".join(advice)
     if "comparison" in rust and rust["behavior"] == "unverified":
         comparison = rust["comparison"]
         if comparison["status"] == "differentSuite":
@@ -1868,6 +1883,8 @@ def print_queue(a, rows, now):
                         print(f"    Both builds recorded memory kills · {hit['phase']} · {hit['limitMiB']} MiB")
                     if hit := side.get("buildLowSpace"):
                         print(f"    Both builds left at most 1% free · {hit['phase']} · {hit['limitMiB']} MiB volume")
+                    if hit := side.get("runnerDeadline"):
+                        print(f"    Both runs reached the host deadline · {hit['phase']} · {hit['limitSeconds']} s")
                     if "passed" in side:
                         print(f"    {side['passed']} harness passes · {side['failed']} failed · {side['ignored']} ignored"
                               f" · {len(side.get('returnedEarly', []))} observed early returns")

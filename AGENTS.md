@@ -10,6 +10,10 @@ MIT OR Apache-2.0. Reviewers, work tracker, supported platform matrix and privac
 ## Repository map and invariants
 
 - `crates/alchemi-core` owns the report types, fingerprinting and configuration.
+- [ADR 0165](docs/decisions/0165-rust-deadlines.md) covers Rust runner
+  deadlines. Run the 0163 and 0164 suites including the live Docker
+  timeout test. Keep deadline evidence host-only and separate by phase
+  and image. A failed wait or exit code cannot establish a timeout.
 - [ADR 0164](docs/decisions/0164-rust-agent-setup.md) covers Rust agent
   setup. Run the setup, MCP and organization runtime suites with both
   Rust images. Require matching approval warnings from both readers.

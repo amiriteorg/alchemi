@@ -39,7 +39,7 @@ const replayCounts=z.union([
   z.strictObject({status:z.enum(["notRun","inconclusive"])}),
   z.strictObject({status:z.enum(["passed","failed"]),passed:count,failed:count}),
 ]);
-const rustSide=rustSummary.pick({behavior:true,reason:true,buildProfile:true,buildOom:true,buildLowSpace:true})
+const rustSide=rustSummary.pick({behavior:true,reason:true,buildProfile:true,buildOom:true,buildLowSpace:true,runnerDeadline:true})
   .extend({passed:count.optional(),failed:count.optional(),ignored:count.optional(),
     returnedEarly:z.array(count).optional(),ignoredReplay:replayCounts.optional()});
 const origin={approvedHead:rustSummary.shape.approvedHead};
@@ -50,7 +50,7 @@ const rustQueue=z.union([rustSide.extend(origin),z.strictObject({
 
 function queueRust(rust:z.infer<typeof inboxReport>["rust"]) {
   const side=(r:z.infer<typeof rustSummary>)=>{
-    const {ignoredReplay:replay,buildOom,buildLowSpace,buildProfile}=r;
+    const {ignoredReplay:replay,buildOom,buildLowSpace,buildProfile,runnerDeadline}=r;
     const expanded=replay?.attempts[0];
     // The standalone reader only publishes counts for a conclusive replay.
     const counts=(replay?.status==="passed" || replay?.status==="failed") && expanded?.stage==="complete"
@@ -61,7 +61,8 @@ function queueRust(rust:z.infer<typeof inboxReport>["rust"]) {
       ...(r.probe && {returnedEarly:r.probe.returnedEarly}),
       ...(replay && {ignoredReplay:{status:replay.status,...counts}}),
       ...(buildOom && {buildOom}),...(buildLowSpace && {buildLowSpace}),
-      ...(buildProfile && (buildOom || buildLowSpace) && {buildProfile}),
+      ...(runnerDeadline && {runnerDeadline}),
+      ...(buildProfile && (buildOom || buildLowSpace || runnerDeadline) && {buildProfile}),
     };
   };
   if (!rust) return;
