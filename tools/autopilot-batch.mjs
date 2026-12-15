@@ -12,6 +12,7 @@ import {checkProject} from "./autopilot-checks.mjs";
 import {evidence,organization} from "./github-org.mjs";
 import {inspect} from "../crates/alchemi-cli/github-snapshot.mjs";
 import {item} from "./agent-brief.mjs";
+import {startDelivery} from "./agent-delivery.mjs";
 
 const digest=value=>typeof value==="string" && /^[a-f0-9]{64}$/.test(value);
 const privateFile=path=>{
@@ -28,10 +29,13 @@ function fields(value,names) {
 function configuration(args) {
   const s={type:"string"};
   const {tokens,values:v}=parseArgs({args,tokens:true,options:{plan:s,sha256:s,directory:s,
-    "docker-socket":s,"file-review":{type:"boolean"},"embedded-python":{type:"boolean"},
+    "docker-socket":s,"agent-directory":s,"file-review":{type:"boolean"},"embedded-python":{type:"boolean"},
     handoffs:{type:"boolean"},"py-suites":{type:"boolean"},"compare-cases":{type:"boolean"},
     "py-integrations":{type:"boolean"},"py-isolation":{type:"boolean"},"py-prior-input":{type:"boolean"},"generated-helpers":{type:"boolean"},
     "package-files":{type:"boolean"},"py-challenges":{type:"boolean"},"py-regressions":{type:"boolean"}}});
+  const agentDirectory=v["agent-directory"];
+  requirePlan(agentDirectory===undefined || v.handoffs && isAbsolute(agentDirectory) &&
+    resolve(agentDirectory)===agentDirectory && agentDirectory!=="/");
   const embedded=v["embedded-python"];
   const files=v["file-review"] || v.handoffs;
   requirePlan(!embedded || files);
@@ -41,7 +45,7 @@ function configuration(args) {
   requirePlan(suites || !(compareCases || challenges));
   const isolation=!!v["py-isolation"];
   const integrations=!!v["py-integrations"],helpers=!!v["generated-helpers"],packages=!!v["package-files"];
-  const count=4+[embedded,v["file-review"],v.handoffs,suites,compareCases,challenges,regressions,
+  const count=4+[agentDirectory,embedded,v["file-review"],v.handoffs,suites,compareCases,challenges,regressions,
     isolation,v["py-prior-input"],integrations,helpers,packages].filter(Boolean).length;
   requirePlan(tokens.length===count && Object.keys(v).length===count && isAbsolute(v.plan) &&
     isAbsolute(v.directory) && isAbsolute(v["docker-socket"]) && digest(v.sha256));
@@ -128,7 +132,7 @@ function configuration(args) {
   requirePlan(regressions===plan.projects.some(p=>p.regression));
   requirePlan(challenges===plan.projects.some(p=>p.challenge));
   const scope=settings([...ownerArgs,...plan.projects.flatMap(p=>["--repo",p.name])]);
-  return {owner,ownerArgs,scope,ids,embedded,suites,compareCases,challenges,regressions,integrations,isolation,projects:plan.projects,dir:v.directory,socket:v["docker-socket"],planSha256:v.sha256,files,handoffs:v.handoffs};
+  return {owner,ownerArgs,scope,ids,agentDirectory,embedded,suites,compareCases,challenges,regressions,integrations,isolation,projects:plan.projects,dir:v.directory,socket:v["docker-socket"],planSha256:v.sha256,files,handoffs:v.handoffs};
 }
 
 function job(p,owner,socket) {
@@ -489,7 +493,7 @@ function status(rows) {
     r.integration?.behavior==="failed" || r.challenge?.status==="gap" || r.verdict==="blocked")?1:0;
 }
 
-function publish(config,{results,tips}) {
+function publish(config,{results,tips},delivery) {
   const {owner,projects,dir,planSha256}=config;
   const name="batch-"+randomUUID(),output=join(dir,name);
   prepare(output,config);
@@ -505,10 +509,11 @@ function publish(config,{results,tips}) {
     const destinations=[output];
     const receipts={brief:null,tests:null};
     if (config.handoffs) {
-      const scoped=join(output,"handoffs",String(p.id));
-      prepare(scoped,config);
-      destinations.push(scoped);
-      handoffs.set(p.id,receipts);
+      const copies=[join(output,"handoffs",String(p.id))];
+      if (delivery) copies.push(delivery.generation(p.id));
+      for (const copy of copies) prepare(copy,config);
+      destinations.push(...copies);
+      handoffs.set(p.id,{copies,receipts});
     }
     const deliver=(folder,data)=>{
       for (const root of destinations) save(join(root,folder,p.name+".json"),data);
@@ -579,11 +584,15 @@ function publish(config,{results,tips}) {
   const summary={version:1,planSha256,generatedAt:new Date(now).toISOString(),repositories,exitCode};
   save(join(metadata,"summary.json"),summary);
   if (config.handoffs) for (const row of repositories) {
-    const folder=join(output,"handoffs",String(row.id),"metadata");
-    save(join(folder,"heads.json"),{[row.repository]:heads[row.repository]});
-    save(join(folder,"summary.json"),{version:1,scope:"handoff",generatedAt:summary.generatedAt,
-      embeddedPython:Boolean(config.embedded),digests:handoffs.get(row.id),repositories:[row],exitCode:status([row])});
+    const {copies,receipts}=handoffs.get(row.id);
+    for (const copy of copies) {
+      const folder=join(copy,"metadata");
+      save(join(folder,"heads.json"),{[row.repository]:heads[row.repository]});
+      save(join(folder,"summary.json"),{version:1,scope:"handoff",generatedAt:summary.generatedAt,
+        embeddedPython:Boolean(config.embedded),digests:receipts,repositories:[row],exitCode:status([row])});
+    }
   }
+  delivery?.publish();
   symlinkSync(name,join(dir,"latest"));
   return summary;
 }
@@ -597,11 +606,15 @@ export async function batch(args,request=fetch,analyze=inspect,head) {
   const lock=join(dir,".batch-lock");
   mkdirSync(lock,{mode:0o700});
   try {
-    invalidate(join(dir,"latest"));
-    const home=mkdtempSync(join(tmpdir(),"alchemi-batch-"));
+    const delivery=startDelivery(config);
     try {
-      return publish(config,await collect(config,home,request,analyze,head??(repo=>publicHead(repo,home))));
-    } finally { rmSync(home,{recursive:true,force:true}); }
+      invalidate(join(dir,"latest"));
+      const home=mkdtempSync(join(tmpdir(),"alchemi-batch-"));
+      try {
+        const results=await collect(config,home,request,analyze,head??(repo=>publicHead(repo,home)));
+        return publish(config,results,delivery);
+      } finally { rmSync(home,{recursive:true,force:true}); }
+    } finally { delivery?.close(); }
   } finally { rmdirSync(lock); }
 }
 
@@ -612,7 +625,7 @@ if (process.argv[1] && resolve(process.argv[1])===fileURLToPath(import.meta.url)
     console.log(JSON.stringify(result));
     process.exitCode=result.exitCode;
   } catch {
-    console.error("Could not run batch. Check the operator plan, approval, private directory and job lock.");
+    console.error("Could not run batch. Check the operator plan, approval, private directories, delivery scope and job locks.");
     process.exitCode=2;
   }
 }

@@ -3,7 +3,9 @@ import {checkProject,outcomes} from "./autopilot-checks.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import {execFileSync,spawnSync} from "node:child_process";
-import {cpSync,existsSync,mkdirSync,mkdtempSync,readFileSync,rmSync,statSync,symlinkSync,writeFileSync} from "node:fs";
+import {chmodSync,cpSync,existsSync,mkdirSync,mkdtempSync,readFileSync,readlinkSync,
+  realpathSync,renameSync,rmSync,statSync,symlinkSync,writeFileSync} from "node:fs";
+import {createRequire} from "node:module";
 import {join,resolve} from "node:path";
 import {tmpdir} from "node:os";
 import {item} from "./agent-brief.mjs";
@@ -2531,13 +2533,17 @@ test("private challenge receipts distinguish missed answers, detected changes an
       invalid();
     }
     project.regression=true;
-    const generated=await run("--py-regressions");
+    const delivery=join(f.parent,"delivery");
+    const generated=await run("--py-regressions","--agent-directory",delivery);
     assert.equal(generated.exitCode,1,JSON.stringify(generated));
     const regression=generated.repositories[0].challenge.regression;
     assert.equal(regression.status,"proven");
     const patch=join(f.latest,"private-patches/store.patch");
     assert.equal(statSync(patch).mode&0o777,0o600);
     assert(!existsSync(join(scoped,"private-patches")));
+    const published=join(delivery,"1/current");
+    assert(!existsSync(join(published,"private-patches")));
+    assert.deepEqual(json(join(published,"regressions/store.json")),json(join(scoped,"regressions/store.json")));
     execFileSync("git",["apply","--check",patch],{cwd:dir});
     const setup=()=>spawnSync(resolve("tools/alchemi-agent"),["--root",dir,"--handoff",scoped,
       "--test-report",report,"--test-report-sha256",project.selection.sha256],{encoding:"utf8"});
@@ -2857,3 +2863,180 @@ class Test(unittest.TestCase):
     assert.equal(queue().integration.passed,3);
     assert(queue().warnings.includes("isolation-unavailable"));
   });
+
+test("recurring delivery keeps scoped files separate and replaces a result when the tip moves",async t=>{
+  const f=batchFixture(t,["heads","other"]);
+  for (const p of f.projects) {
+    f.commit(p.id);
+    p.sha256="0".repeat(64);
+  }
+  const root=join(f.parent,"delivery"),current=join(root,"1/current");
+  const flags=()=>[...f.flags(),"--handoffs","--agent-directory",root];
+  const first=await f.run(undefined,undefined,flags());
+  const original=realpathSync(current);
+  const old=join(original,"agents/heads.json");
+  assert.equal(first.exitCode,2);
+  assert.equal(statSync(root).mode&0o077,0);
+  assert.equal(statSync(join(root,"1")).mode&0o077,0);
+  assert.equal(statSync(old).mode&0o077,0);
+  assert.equal(statSync(old).nlink,1);
+  assert.equal(join(realpathSync(root),"1",readlinkSync(current)),original);
+  assert(!existsSync(join(current,"agents/other.json")));
+  assert(!existsSync(join(current,"private-patches")));
+  const summary=json(join(current,"metadata/summary.json"));
+  assert.deepEqual(summary.repositories,[first.repositories[0]]);
+  assert.equal(summary.planSha256,undefined);
+  assert.deepEqual(Object.keys(json(join(current,"metadata/heads.json"))),["sample/heads"]);
+  const bytes=readFileSync(old);
+  writeFileSync(join(f.latest,"handoffs/1/agents/heads.json"),"unrelated edit");
+  assert.deepEqual(readFileSync(old),bytes);
+  let discovery=0;
+  const next=await f.run(async(url,opts)=>{
+    assert.equal(realpathSync(current),original);
+    if(url.includes("/orgs/") && ++discovery===2)f.commits.set(1,"e".repeat(40));
+    return f.request(url,opts);
+  },undefined,flags());
+  assert.equal(next.repositories[0].reason,"head-changed");
+  assert.notEqual(realpathSync(current),original);
+  assert.deepEqual(readFileSync(old),bytes);
+  assert(!existsSync(join(current,"agents/heads.json")));
+  assert(!existsSync(join(current,"heads.json")));
+  assert.deepEqual(json(join(current,"metadata/summary.json")).repositories,[next.repositories[0]]);
+  assert(existsSync(join(root,"2/current/agents/other.json")));
+  const missing=await f.run(async()=>new Response(null,{status:403}),undefined,flags());
+  assert.equal(missing.exitCode,2);
+  assert(!existsSync(join(root,"2/current/agents/other.json")));
+  assert.equal(json(join(root,"2/current/metadata/heads.json"))["sample/other"].unavailable,true);
+});
+
+test("recurring delivery rejects conflicting roots, scope changes, symlinks and overlapping writers",async t=>{
+  const f=batchFixture(t);
+  f.commit(1);
+  f.projects[0].sha256="0".repeat(64);
+  const root=join(f.parent,"delivery"),current=join(root,"1/current");
+  const flags=(path=root)=>[...f.flags(),"--handoffs","--agent-directory",path];
+  let calls=0;
+  const never=async()=>{calls++;throw Error("unexpected network");};
+  const reject=async args=>{await assert.rejects(f.run(never,undefined,args));assert.equal(calls,0);};
+  await reject([...f.flags(),"--agent-directory",root]);
+  await reject(flags("relative"));
+  await reject([...flags(),"--agent-directory",root]);
+  await reject(flags(f.dir));
+  await reject(flags(join(f.dir,"nested")));
+  await reject(flags(join(f.parent,"1","private")));
+  const alias=join(f.parent,"alias");
+  symlinkSync(f.dir,alias);
+  await reject(flags(alias));
+  const other=join(f.parent,"private");
+  mkdirSync(other,{mode:0o700});
+  writeFileSync(join(other,"keep"),"existing");
+  await reject(flags(other));
+  assert.equal(readFileSync(join(other,"keep"),"utf8"),"existing");
+  const open=join(f.parent,"shared");
+  mkdirSync(open);
+  chmodSync(open,0o755);
+  await reject(flags(open));
+  await f.run(undefined,undefined,flags());
+  const first=realpathSync(current);
+  f.projects[0].name="replacement";
+  await reject(flags());
+  f.projects[0].name="store";
+  f.projects[0].id=22;
+  await reject(flags());
+  f.projects[0].id=1;
+  const different=flags();
+  different[different.indexOf("--directory")+1]=join(f.parent,"other-batch");
+  await reject(different);
+  mkdirSync(join(root,".delivery-lock"));
+  await reject(flags());
+  rmSync(join(root,".delivery-lock"),{recursive:true});
+  assert.equal(realpathSync(current),first);
+  rmSync(current);
+  writeFileSync(current,"keep");
+  await reject(flags());
+  assert.equal(readFileSync(current,"utf8"),"keep");
+  rmSync(current);
+  symlinkSync(other,current);
+  await reject(flags());
+  assert.equal(realpathSync(current),realpathSync(other));
+  renameSync(join(root,"1"),join(root,"moved"));
+  symlinkSync(other,join(root,"1"));
+  await reject(flags());
+  assert(!existsSync(join(other,"current")));
+});
+
+test("recurring delivery updates a live read-only agent after a failing contract and withdraws a lost tip",
+  {skip:process.env.ALCHEMI_ORG_RUNTIME!=="1"},async t=>{
+    const sdk=createRequire(new URL("../packages/alchemi-mcp/package.json",import.meta.url));
+    const {Client}=sdk("@modelcontextprotocol/sdk/client/index.js");
+    const {StdioClientTransport}=sdk("@modelcontextprotocol/sdk/client/stdio.js");
+    const f=batchFixture(t),root=join(f.parent,"delivery"),current=join(root,"1/current");
+    f.commit(1,"audit-store");
+    handoffCheckout(f,1,"store");
+    const checkout=join(f.parent,"1");
+    const flags=[...f.flags(),"--handoffs","--embedded-python","--agent-directory",root];
+    const run=request=>f.run(request,undefined,flags);
+    const first=await run();
+    assert.equal(first.exitCode,1);
+    const original=realpathSync(current);
+    const config=JSON.parse(execFileSync(resolve("tools/alchemi-agent"),["--handoff",current],{cwd:checkout}));
+    const options=config.mcpServers.alchemi;
+    assert(options.args.includes(current));
+    assert(!JSON.stringify(config).includes(original));
+    const client=new Client({name:"recurring-test",version:"1"});
+    t.after(()=>client.close());
+    await client.connect(new StdioClientTransport({...options,cwd:checkout,env:{PATH:process.env.PATH},stderr:"pipe"}));
+    assert((await client.listTools()).tools.every(tool=>tool.annotations.readOnlyHint));
+    const call=(name="alchemi_inbox")=>client.callTool({name,arguments:name==="alchemi_next"?{focus:"reviewed"}:{}});
+    const failed=(await call()).structuredContent;
+    assert.equal(failed.reviewedCommit,first.repositories[0].head);
+    assert.equal(failed.scheduled.failed,1);
+    const file=join(checkout,"src/postage.mjs");
+    f.change(1,"src/postage.mjs",readFileSync(file,"utf8").replace("> 50",">= 50"));
+    const next=await run();
+    assert.equal(next.exitCode,0);
+    assert.notEqual(realpathSync(current),original);
+    assert.equal(json(join(original,"store.json")).failed,1);
+    const corrected=(await call()).structuredContent;
+    assert.equal(corrected.reviewedCommit,next.repositories[0].head);
+    assert.equal(corrected.scheduled.failed,0);
+    assert.equal(corrected.verifiedPatch,false);
+    assert.equal((await call("alchemi_next")).structuredContent.reviewedCommit,corrected.reviewedCommit);
+    assert.equal((await run(async()=>new Response(null,{status:403}))).exitCode,2);
+    for(const name of ["alchemi_next","alchemi_inbox"]) assert.equal((await call(name)).isError,true);
+    assert.equal((await run()).exitCode,0);
+    assert.equal((await call()).structuredContent.scheduled.failed,0);
+  });
+
+test("recurring delivery detects a changed destination before switching any project",async t=>{
+  const f=batchFixture(t,["store","other"]);
+  for (const p of f.projects) {
+    f.commit(p.id);
+    p.sha256="0".repeat(64);
+  }
+  const root=join(f.parent,"delivery");
+  const flags=()=>[...f.flags(),"--handoffs","--agent-directory",root];
+  await f.run(undefined,undefined,flags());
+  const first=join(root,"1/current"),second=join(root,"2/current");
+  const before=realpathSync(first);
+  let changed=false;
+  await assert.rejects(f.run(async(url,opts)=>{
+    if (!changed) {
+      changed=true;
+      rmSync(second);
+      writeFileSync(second,"operator file");
+    }
+    return f.request(url,opts);
+  },undefined,flags()),/delivery scope/);
+  assert(changed);
+  assert.equal(readFileSync(second,"utf8"),"operator file");
+  assert.equal(realpathSync(first),before);
+  assert(!existsSync(f.latest));
+  assert(!existsSync(join(root,".delivery-lock")));
+  assert(!existsSync(join(f.dir,".batch-lock")));
+  rmSync(second);
+  renameSync(join(root,"2"),join(root,"temp"));
+  renameSync(join(root,"1"),join(root,"2"));
+  renameSync(join(root,"temp"),join(root,"1"));
+  await assert.rejects(f.run(undefined,undefined,flags()),/delivery scope/);
+});
