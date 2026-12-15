@@ -859,6 +859,15 @@ test("scheduled Rust evidence requires a current scan and never falls back to th
   assert.match(actionAfterOom.suggestion,/out-of-memory kill/);
   assert.doesNotMatch(actionAfterOom.suggestion,/--large-build/);
   assert.match(actionAfterOom.verify,/both builds/);
+  const low={stage:"buildUnavailable",lowSpaceLimitMiB:1024};
+  const storage=await retry([low,low]);
+  assert.deepEqual(storage.buildLowSpace,{phase:"original",limitMiB:1024});
+  assert.deepEqual((await inbox()).rust.buildLowSpace,storage.buildLowSpace);
+  const actionAfterStorage=(await next()).actions[0];
+  assert.match(actionAfterStorage.suggestion,/1% free.*1 GiB/);
+  assert.match(actionAfterStorage.verify,/both builds/);
+  assert.equal((await retry([hit,low])).buildLowSpace,undefined);
+  assert.equal((await retry([low,{...low,lowSpaceLimitMiB:3072}])).stage,"evidence");
   assert.equal((await retry([hit,{stage:"buildUnavailable"}])).buildOom,undefined);
   assert.equal((await inbox()).rust.buildOom,undefined);
   assert.equal((await retry([hit,{...hit,oomLimitMiB:6144}])).stage,"evidence");
@@ -1384,13 +1393,16 @@ test("scheduled Rust comparisons bind both images and rank the observed side wit
   }
   const plain={stage:"buildUnavailable"},hit={...plain,oomLimitMiB:2048};
   const stopped=(side,attempts)=>({...side,attempts,reason:"buildUnavailable"});
+  const low={...plain,lowSpaceLimitMiB:1024};
   for (const repeated of [false,true]) {
     await publish({...plan,comparison:{status:"inconclusive"},
-      original:stopped(plan.original,[plain,hit]),
-      alternative:stopped(plan.alternative,[hit,repeated?hit:plain])});
+      original:stopped(plan.original,[low,repeated?low:hit]),
+      alternative:stopped(plan.alternative,[hit,repeated?hit:low])});
     const action=(await next()).actions.find(x=>x.source==="rust");
     assert.equal(action.reason,"inconclusive");
     assert.equal(action.suggestion.includes("out-of-memory"),repeated);
+    assert.equal(action.suggestion.includes("1% free"),repeated);
+    if (repeated) assert.match(action.suggestion,/Original image.*1 GiB/);
     if (repeated) assert.match(action.suggestion,/Alternative image.*2 GiB/);
   }
   const different={...compare(false,false),comparison:{status:"differentSuite"}};

@@ -1,6 +1,7 @@
 """Fixed offline Rust stage. Keep all compiler and libtest prose in the guest."""
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import stat
@@ -47,19 +48,40 @@ def memory_sample():
         return None
 
 
-class BuildOOM(Exception):
+def build_space():
+    try:
+        fs = os.statvfs(BUILD)
+    except OSError:
+        # A missing sample must not mask a memory event or stop compilation.
+        return None
+    capacity = fs.f_frsize * fs.f_blocks
+    if (capacity not in (1 << 30, 3 << 30)
+            or not 0 <= fs.f_bavail == fs.f_bfree <= fs.f_blocks):
+        return None
+    return capacity, fs.f_frsize * fs.f_bavail
+
+
+class BuildFailed(Exception):
     pass
 
 
 def compile_tests(args):
+    initial = build_space()
     before = memory_sample()
     code, lines = capture(args)
     if code != 0:
         after = memory_sample()
+        final = build_space()
+        evidence = {}
         if (before and after and before[0] == after[0]
                 and after[1] > before[1] and after[2] > before[2]):
-            raise BuildOOM(before[0])
-        raise ValueError()
+            evidence["oomLimitMiB"] = before[0]
+        # A failed command can clean up temporary files before we sample.
+        # Report only observed pressure, never an inferred cause.
+        if (initial and final and initial[0] == initial[1] == final[0]
+                and final[1] * 100 <= final[0]):
+            evidence["lowSpaceLimitMiB"] = final[0] >> 20
+        raise BuildFailed(evidence)
     return lines
 
 
@@ -204,8 +226,8 @@ def main():
         if "returnProbe" in request:
             result["returns"] = return_markers(request["returnProbe"])
         return result
-    except BuildOOM as error:
-        return dict(stage="buildUnavailable", oomLimitMiB=error.args[0])
+    except BuildFailed as error:
+        return dict(stage="buildUnavailable", **error.args[0])
     except Exception:
         return dict(stage=stage)
 

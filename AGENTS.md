@@ -10,6 +10,10 @@ MIT OR Apache-2.0. Reviewers, work tracker, supported platform matrix and privac
 ## Repository map and invariants
 
 - `crates/alchemi-core` owns the report types, fingerprinting and configuration.
+- [ADR 0163](docs/decisions/0163-rust-build-space.md) covers temporary
+  Rust build storage. Run the 0161 suites with the Docker fixture images.
+  Keep filesystem samples private. Require two observations per phase
+  and image and validate storage separately from memory.
 - [ADR 0162](docs/decisions/0162-pytest-proposals.md) covers pytest
   discovery before generating a private proposal. Run the 0159 suites.
   Require both worker and project opt-ins. Withhold incomplete proposals

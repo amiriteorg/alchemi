@@ -293,7 +293,7 @@ export function prioritize(r:Inbox, selection:Selection|undefined, focus:z.infer
           ...(line && probe?{file:probe.file,line,side:"head",cases:probe.returnedEarly.length}:
             reason==="ignoredReplayFailure" && expanded?.stage==="complete"?{cases:expanded.failed}:
             reason==="testFailure"?{cases:observed?.failed}:{}),
-          verify:rust.buildOom
+          verify:rust.buildOom || rust.buildLowSpace
             ? "Confirm both builds finish and the approved tests run twice in fresh guests. Review any change to the pinned plan."
             : expanded?"Repeat the default and expanded suites twice each. Keep ignored tests visible in the default result."
             : "Repeat the approved Rust snapshot in fresh guests and check the verdict and any early returns.",

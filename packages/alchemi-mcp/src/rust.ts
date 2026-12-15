@@ -11,10 +11,13 @@ const complete=z.strictObject({
   stage:z.literal("complete"),harnesses:count.min(1).max(64),passed:count,failed:count,ignored:count,
 }).refine(a=>a.passed+a.failed+a.ignored<=10000);
 const limitMiB=z.union([z.literal(2048),z.literal(6144)]);
-const build=z.strictObject({stage:z.literal("buildUnavailable"),oomLimitMiB:limitMiB.optional()});
+const spaceMiB=z.union([z.literal(1024),z.literal(3072)]);
+const build=z.strictObject({stage:z.literal("buildUnavailable"),oomLimitMiB:limitMiB.optional(),
+  lowSpaceLimitMiB:spaceMiB.optional()});
 const unavailable=z.enum(["collectionUnavailable","executionUnavailable","runnerUnavailable"]);
 const attempts=z.array(z.union([complete,build,z.strictObject({stage:unavailable})])).max(2);
 const buildOom=z.strictObject({phase:z.enum(["original","returnProbe","ignoredReplay"]),limitMiB});
+const buildLowSpace=buildOom.extend({limitMiB:spaceMiB});
 const guidance={
   notRun:"This is a plan. Review the inputs and run the pinned snapshot in isolation.",
   repeatedPass:"Only the selected tests passed on this commit. Check coverage before relying on them.",
@@ -54,7 +57,7 @@ export const rustSummary=z.strictObject({
   reviewedAt:z.iso.datetime().optional(),generatedAt:z.iso.datetime().optional(),
   inputs:count,fixtures:count,observed:complete.optional(),
   probe:z.strictObject({file:path,guards:count,returnedEarly:lines}).optional(),
-  buildOom:buildOom.optional(),nextStep:z.string(),verifiedPatch:z.literal(false),
+  buildOom:buildOom.optional(),buildLowSpace:buildLowSpace.optional(),nextStep:z.string(),verifiedPatch:z.literal(false),
 });
 
 function check(ok:boolean) {
@@ -79,6 +82,8 @@ export function parseRust(raw:unknown) {
   for (const a of [...r.attempts,...(p?.attempts??[]),...(replay?.attempts??[])]) {
     if (a.stage==="buildUnavailable" && a.oomLimitMiB!==undefined)
       check(a.oomLimitMiB===(r.buildProfile?6144:2048));
+    if (a.stage==="buildUnavailable" && a.lowSpaceLimitMiB!==undefined)
+      check(a.lowSpaceLimitMiB===(r.buildProfile?3072:1024));
   }
   let reason:RustReport["reason"]=outcome(r.attempts,r.minTests);
   // Matching public counts may conceal divergent names or outcomes.
@@ -145,15 +150,30 @@ export function rustInvocation(root:string,r:RustReport,socket?:string,followHea
 }
 
 // A failed original pair and a failed instrumented pair are separate observations.
-export function repeatedBuildOom(r:RustReport):z.infer<typeof buildOom>|undefined {
+export function buildObservations(r:RustReport):{
+  buildOom?:z.infer<typeof buildOom>,buildLowSpace?:z.infer<typeof buildLowSpace>
+} {
   const phase=r.reason==="returnProbeIncomplete"?"returnProbe":r.ignoredReplay?.attempts.length?"ignoredReplay":"original";
   const [a,b]=phase==="original"?r.attempts:r[phase]?.attempts??[];
-  if (a?.stage==="buildUnavailable" && a.oomLimitMiB && b?.stage===a.stage && a.oomLimitMiB===b.oomLimitMiB)
-    return {phase,limitMiB:a.oomLimitMiB};
+  if (a?.stage!=="buildUnavailable" || b?.stage!==a.stage) return {};
+  return {
+    ...(a.oomLimitMiB && a.oomLimitMiB===b.oomLimitMiB && {buildOom:{phase,limitMiB:a.oomLimitMiB}}),
+    ...(a.lowSpaceLimitMiB && a.lowSpaceLimitMiB===b.lowSpaceLimitMiB &&
+      {buildLowSpace:{phase,limitMiB:a.lowSpaceLimitMiB}}),
+  };
+}
+
+// Existing scheduled workers can continue reading memory evidence during an upgrade.
+export function repeatedBuildOom(r:RustReport) {
+  return buildObservations(r).buildOom;
+}
+
+function buildLabel(phase:z.infer<typeof buildOom>["phase"]) {
+  return phase==="returnProbe"?"instrumented builds":phase==="ignoredReplay"?"replay builds":"builds";
 }
 
 function memoryGuidance(r:RustReport,oom:z.infer<typeof buildOom>) {
-  const phase=oom.phase==="returnProbe"?"instrumented builds":oom.phase==="ignoredReplay"?"replay builds":"builds";
+  const phase=buildLabel(oom.phase);
   const action=r.package && !r.buildProfile
     ? "Review a separate --large-build plan before retrying."
     : r.buildProfile==="large"
@@ -164,8 +184,13 @@ function memoryGuidance(r:RustReport,oom:z.infer<typeof buildOom>) {
 
 export function summarizeRust(r:RustReport,approvalSha256:string,canRecheck:boolean,recheck=false) {
   const {headCommit,snapshotId,image,buildProfile,minTests,standalone,behavior,reason,returnProbe:p}=r;
-  const first=r.attempts[0],oom=repeatedBuildOom(r);
-  const nextStep=oom?memoryGuidance(r,oom):
+  const first=r.attempts[0],observations=buildObservations(r);
+  const {buildOom:oom,buildLowSpace:space}=observations;
+  const advice=[
+    oom && memoryGuidance(r,oom),
+    space && `Both failed ${buildLabel(space.phase)} left at most 1% free on the ${space.limitMiB/1024} GiB build volume. Check artifact sizes and dependency features in isolation before changing the approved plan.`,
+  ].filter(Boolean);
+  const nextStep=advice.length?advice.join(" "):
     r.ignoredReplay?.status==="passed"?"The expanded suite passed twice. Review why the default suite still skips tests.":
     r.ignoredReplay?.status==="inconclusive"?"Check the expanded collection, prerequisites and minimum. Repeat both pairs in fresh guests.":
     guidance[reason];
@@ -175,7 +200,7 @@ export function summarizeRust(r:RustReport,approvalSha256:string,canRecheck:bool
     inputs:r.inputs.length,fixtures:Object.keys(r.fixtures??{}).length,
     probe:p?{file:p.file,guards:p.lines.length,returnedEarly:p.returnedEarly}:undefined,
     ...(r.ignoredReplay && {ignoredReplay:r.ignoredReplay}),
-    ...(oom && {buildOom:oom}),nextStep,verifiedPatch:false});
+    ...observations,nextStep,verifiedPatch:false});
 }
 
 const guardChanges=z.discriminatedUnion("status",[
@@ -275,9 +300,9 @@ export function summarizePair(result:z.infer<typeof pair>,approvalSha256:string,
   const summary=(r:RustReport)=>({...summarizeRust(r,approvalSha256,false),
     ...(times && {source:"scheduled" as const,...times})});
   const original=summary(a),alternative=summary(b);
-  const memory=[original,alternative].flatMap((side,index)=>side.buildOom?
+  const resources=[original,alternative].flatMap((side,index)=>side.buildOom || side.buildLowSpace?
     [(index===0?"Original":"Alternative")+" image. "+side.nextStep]:[]);
-  const nextStep=behavior==="unverified" && memory.length?memory.join(" "):
+  const nextStep=behavior==="unverified" && resources.length?resources.join(" "):
     c.status==="differentSuite"?"Align test discovery before comparing guard lines.":
     c.status==="inconclusive"?"Check each image’s outcome and repeat the incomplete or failing checks.":
     "Review skipped lines and the prerequisites that differ between images. Reaching a guard’s next statement does not prove later assertions ran.";

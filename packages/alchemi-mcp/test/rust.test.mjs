@@ -96,6 +96,25 @@ test("Rust memory evidence requires the pinned limit and two observations in the
   assert.throws(()=>parseRust({...incomplete,returnProbe:{...probe,attempts:[hit]}}));
 });
 
+test("Rust build storage and memory observations repeat independently",()=>{
+  const plain={stage:"buildUnavailable"},space={...plain,lowSpaceLimitMiB:3072};
+  const both={...space,oomLimitMiB:6144};
+  const summary=attempts=>summarizeRust(checkRust({...plan,reason:"buildUnavailable",attempts},2,plan,true),digest,false);
+  for (const pair of [[space,both],[both,space],[both,both]]) {
+    const r=summary(pair);
+    assert.deepEqual(r.buildLowSpace,{phase:"original",limitMiB:3072});
+    assert.equal(!!r.buildOom,pair.every(x=>x===both));
+    assert.equal(r.behavior,"unverified");
+    assert.match(r.nextStep,/1% free.*3 GiB/);
+  }
+  for (const pair of [[plain,space],[space,plain],[space,{...plain,oomLimitMiB:6144}]])
+    assert.equal(summary(pair).buildLowSpace,undefined);
+  for (const lowSpaceLimitMiB of [null,0,1024,3073,"3072",false])
+    assert.throws(()=>summary([space,{...plain,lowSpaceLimitMiB}]));
+  assert.throws(()=>parseRust({...plan,reason:"collectionUnavailable",
+    attempts:Array(2).fill({...space,stage:"collectionUnavailable"})}));
+});
+
 test("ignored replay requires a distinct plan, matching expanded counts and the original gate",()=>{
   const approved={...plan,buildProfile:"release",ignoredReplay:{status:"notRun",attempts:[]}};
   const base={...row,passed:1,ignored:1};
@@ -120,6 +139,9 @@ test("ignored replay requires a distinct plan, matching expanded counts and the 
   const hit={stage:"buildUnavailable",oomLimitMiB:6144};
   const oom=parseRust({...unknown,ignoredReplay:{status:"inconclusive",attempts:[hit,hit]}});
   assert.deepEqual(summarizeRust(oom,digest,true).buildOom,{phase:"ignoredReplay",limitMiB:6144});
+  const low={stage:"buildUnavailable",lowSpaceLimitMiB:3072};
+  const storage=parseRust({...unknown,ignoredReplay:{status:"inconclusive",attempts:[low,low]}});
+  assert.deepEqual(summarizeRust(storage,digest,true).buildLowSpace,{phase:"ignoredReplay",limitMiB:3072});
   for (const change of [{behavior:"passed"},{minTests:3},{reason:"repeatedPass"},
     {returnProbe:{file:"src/lib.rs",lines:[1],attempts:[],returnedEarly:[]}},
     {ignoredReplay:approved.ignoredReplay},{ignoredReplay:failed.ignoredReplay},

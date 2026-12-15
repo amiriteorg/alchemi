@@ -8,6 +8,8 @@ pub enum Attempt {
     BuildUnavailable {
         #[serde(rename = "oomLimitMiB", skip_serializing_if = "Option::is_none")]
         oom_limit_mib: Option<u32>,
+        #[serde(rename = "lowSpaceLimitMiB", skip_serializing_if = "Option::is_none")]
+        low_space_limit_mib: Option<u32>,
     },
     CollectionUnavailable,
     ExecutionUnavailable,
@@ -32,8 +34,13 @@ impl Attempt {
     pub fn matches_budget(&self, large: bool) -> bool {
         match self {
             Self::BuildUnavailable {
-                oom_limit_mib: Some(limit),
-            } => *limit == if large { 6144 } else { 2048 },
+                oom_limit_mib,
+                low_space_limit_mib,
+            } => {
+                let (memory, space) = if large { (6144, 3072) } else { (2048, 1024) };
+                oom_limit_mib.is_none_or(|limit| limit == memory)
+                    && low_space_limit_mib.is_none_or(|limit| limit == space)
+            }
             _ => true,
         }
     }
@@ -393,6 +400,36 @@ mod tests {
             assert_eq!(replay.status, "inconclusive");
         }
         assert!(!run(2, 0, 0, "b", Some("x")).valid());
+    }
+
+    #[test]
+    fn build_space_evidence_cannot_cross_profiles_or_change_the_verdict() {
+        let parse = |s: &str| serde_json::from_str::<Attempt>(s).unwrap();
+        let plain = r#"{"stage":"buildUnavailable"}"#;
+        for (data, large) in [
+            (
+                r#"{"stage":"buildUnavailable","lowSpaceLimitMiB":1024}"#,
+                false,
+            ),
+            (
+                r#"{"stage":"buildUnavailable","oomLimitMiB":6144,"lowSpaceLimitMiB":3072}"#,
+                true,
+            ),
+        ] {
+            let a = parse(data);
+            assert_eq!(serde_json::to_string(&a).unwrap(), data);
+            assert!(a.matches_budget(large));
+            assert!(!a.matches_budget(!large));
+            for other in [plain, data] {
+                assert_eq!(
+                    verdict(&[parse(data), parse(other)], 1),
+                    (Status::Unverified, "buildUnavailable")
+                );
+            }
+        }
+        let wrong =
+            parse(r#"{"stage":"buildUnavailable","oomLimitMiB":6144,"lowSpaceLimitMiB":1024}"#);
+        assert!(!wrong.matches_budget(false) && !wrong.matches_budget(true));
     }
 
     #[test]

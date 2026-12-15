@@ -2261,8 +2261,10 @@ test("Rust batch preserves guard evidence, failures and passing contracts withou
     assert.equal(config.status,0,config.stderr);
     assert.doesNotMatch(config.stdout,/socket|--rust-image/);
     const plain={stage:"buildUnavailable"},hit={...plain,oomLimitMiB:2048};
+    const low={...plain,lowSpaceLimitMiB:1024},both={...hit,...low};
     for (const phase of ["original","returnProbe"]) {
-      for (const attempts of [[hit,hit],[hit,plain],[plain,hit],[plain,plain]]) {
+      for (const attempts of [[hit,hit],[hit,plain],[plain,hit],[plain,plain],
+        [low,low],[hit,low],[both,hit],[low,both],[both,both]]) {
         const r=JSON.parse(bytes);
         const probe=r.report.returnProbe;
         probe.returnedEarly=[];
@@ -2280,15 +2282,20 @@ test("Rust batch preserves guard evidence, failures and passing contracts withou
         writeFileSync(path,data);
         writeFileSync(meta,JSON.stringify(altered)+"\n");
         const row=get();
-        const repeated=attempts.every(a=>a===hit);
+        const repeated=attempts.every(a=>a.oomLimitMiB);
+        const storage=attempts.every(a=>a.lowSpaceLimitMiB);
         assert.equal(row.rust.behavior,"unverified");
         assert.deepEqual(row.rust.buildOom,repeated?{phase,limitMiB:2048}:undefined);
-        assert.equal(row.action.reason,repeated?"rust-memory":"check-rust");
+        assert.deepEqual(row.rust.buildLowSpace,storage?{phase,limitMiB:1024}:undefined);
+        assert.equal(row.action.reason,repeated?"rust-memory":storage?"rust-storage":"check-rust");
         assert.equal(row.action.suggestion.includes("2 GiB"),repeated);
-        assert.equal(row.action.suggestion.includes("instrumented"),repeated && phase==="returnProbe");
+        assert.equal(row.action.suggestion.includes("1% free"),storage);
+        assert.equal(row.action.suggestion.includes("instrumented"),(repeated || storage) && phase==="returnProbe");
       }
     }
     for (const edit of [r=>r.head="f".repeat(40),r=>r.id=2,r=>r.report.attempts.pop(),
+      r=>{r.report.reason="buildUnavailable";r.report.attempts=[low,{...low,lowSpaceLimitMiB:3072}];
+        r.report.returnProbe.attempts=[];r.report.returnProbe.returnedEarly=[];},
       r=>r.report.attempts[0].failed=1,r=>r.report.returnProbe.returnedEarly=[],
       r=>r.report.reason="repeatedPass",r=>r.report.private="PRIVATE",r=>r.generatedAt="2020-01-01T00:00:00Z"]){
       const r=JSON.parse(bytes);
