@@ -1,3 +1,4 @@
+import {evidenceTotals,type TestEvidence} from "./evidence.js";
 import {z} from "zod";
 import {commandAdvice,commandComparison} from "./command.js";
 import {challengeSummary,witnesses} from "./handoff.js";
@@ -11,7 +12,7 @@ type Selection=z.infer<typeof scheduledSelection>;
 const count=z.number().int().nonnegative();
 const status=z.enum(["passed","failed","unverified"]);
 const action=z.strictObject({
-  source:z.enum(["workspace","evidence","working","autopilot","contract","render","selected","original","fixtureProbe","rust","command","challenge"]),
+  source:z.enum(["workspace","evidence","working","autopilot","contract","render","selected","original","fixtureProbe","rust","command","challenge","operator"]),
   priority:z.enum(["blocker","investigate","review"]),
   reason:z.string(),suggestion:z.string(),verify:z.string(),
   file:z.string().optional(),line:count.positive().optional(),side:z.enum(["base","head"]).optional(),
@@ -34,6 +35,7 @@ export const nextReport=inboxReport.pick({
   commandComparison:commandComparison.pick({candidateCommit:true,outcome:true}).optional(),
   command:status.optional(),rust:status.optional(),contract:status.optional(),render:status.optional(),selected:status.optional(),
   challenge:challengeSummary.shape.status.optional(),
+  operatorTests:evidenceTotals.optional(),
   originalCommit:inboxReport.shape.reviewedCommit.optional(),
   actions:z.array(action).max(5),omittedActions:count,
 });
@@ -116,9 +118,47 @@ function testActions(selection:Selection, add:(rank:Rank,a:Action)=>void) {
   }
 }
 
+function operatorTotals({status,observedFiles,collected,passed,failed,skipped,reportFiles}:TestEvidence) {
+  return {status,observedFiles,collected,passed,failed,skipped,reportFiles};
+}
+
+function operatorActions(evidence:TestEvidence,selection:Selection|undefined,add:(rank:Rank,a:Action)=>void) {
+  const verify="Ask the operator to repeat this selection twice with the reviewed inputs and image. Keep the scheduled controls independent.";
+  for (const report of evidence.reports) for (const f of report.files) {
+    const file=f.test;
+    const task=(rank:Rank,reason:string,suggestion:string,cases?:number,at?:{line:number,count:number})=>
+      add(rank,{source:"operator",priority:"investigate",reason,file,suggestion,verify,cases,
+        ...(at && {line:at.line,lineCases:at.count})});
+    const a=f.observation;
+    if (!a) {
+      task(Rank.Evidence,f.state,"Check collection and repeatability before using these observations.");
+      continue;
+    }
+    // Compare current observations only. An original assertion replay or an
+    // overall scheduling decision can legitimately have a different verdict.
+    const scheduled=selection?.results.files.find(s=>s.test===file);
+    const b=scheduled?.observation;
+    if (b && (a.suiteId!==b.suiteId || a.collected!==b.collected)) {
+      task(Rank.Evidence,"different-collection","Compare the collected tests in both environments before interpreting differences.");
+    } else if (b && (a.failureId!==b.failureId || a.failed!==b.failed || a.skipped!==b.skipped)) {
+      const changed=f.differentSettings;
+      task(Rank.Evidence,"different-results",changed?.length
+        ? "The scheduled and operator runs disagree. Review changes to "+changed.join(", ")+". Isolate each difference before changing assertions."
+        : "The scheduled and operator runs disagree. Check repeatability and guest prerequisites before changing assertions.");
+    }
+    if (a.collected<report.minTests)
+      task(Rank.Coverage,"coverage","Check discovery and the minimum expected test count.");
+    if (a.skipped) task(Rank.Coverage,"skipped","Review skip conditions and guest prerequisites.",a.skipped);
+    for (const kind of Object.keys(f.failures) as (keyof typeof failureActions)[]) {
+      const top=f.locations?.lines.filter(x=>x.kind===kind).sort((a,b)=>b.count-a.count)[0];
+      task(Rank.Failure,kind,failureActions[kind],f.failures[kind],top);
+    }
+  }
+}
+
 // Only consume the validated inbox. No additional repository access or test execution.
 export function prioritize(r:Inbox, selection:Selection|undefined, focus:z.infer<typeof nextInput>["focus"]="all",
-  challenge?:z.infer<typeof challengeSummary>) {
+  challenge?:z.infer<typeof challengeSummary>,operator?:TestEvidence) {
   const {repository,reviewedCommit,previousCommit,pull,generatedAt,warnings,behavior,verifiedPatch,
     working,autopilot,scheduled,rendered}=r;
   const queue:{rank:Rank;action:Action}[]=[];
@@ -147,7 +187,9 @@ export function prioritize(r:Inbox, selection:Selection|undefined, focus:z.infer
   if (warnings.some(w=>w!=="working-changes" && w!=="workspace-inputs-changed" &&
       !(inputs && w==="selected-unavailable") && !(drift && w==="tests-unavailable"))) add(Rank.Refresh,{
     source:"evidence",priority:"investigate",reason:"refresh",
-    suggestion:!stale && warnings.includes("command-approval-required")
+    suggestion:!stale && warnings.includes("operator-tests-unavailable")
+      ? "Check every --test-evidence digest and confirm all test files belong to the reviewed commit."
+      : !stale && warnings.includes("command-approval-required")
       ? "Review a new command plan for the scanned revision before scheduling examples."
       : !stale && warnings.includes("rust-approval-required")
       ? "The Rust approval covers another commit. Review a new plan for the scanned revision before scheduling tests."
@@ -210,6 +252,7 @@ export function prioritize(r:Inbox, selection:Selection|undefined, focus:z.infer
           verify:"Regenerate the page and repeat the original journeys at every approved viewport."});
     }
     if (selection) testActions(selection,add);
+    if (operator) operatorActions(operator,selection,add);
     for (const t of challenge?.trials??[]) {
       if (t.status!=="gap" || !t.suggestion || !t.witnesses?.length) continue;
       add(Rank.Coverage,{source:"challenge",priority:"investigate",reason:"test-gap",side:"head",
@@ -227,6 +270,7 @@ export function prioritize(r:Inbox, selection:Selection|undefined, focus:z.infer
     repository,reviewedCommit,previousCommit,pull,generatedAt,warnings,behavior,verifiedPatch,
     focus,snapshotId:working.snapshotId,changedFiles:working.changedFiles,
     reviewedFindings:autopilot.findings,workingFindings:working.findings,
+    ...(!stale && operator && {operatorTests:operatorTotals(operator)}),
     ...(!stale && pair && {commandComparison:{candidateCommit:pair.candidateCommit,outcome:pair.outcome}}),
     ...(!stale && {challenge:challenge?.status,command:r.command?.behavior,rust:r.rust?.behavior,contract:scheduled?.behavior,render:rendered?.status,selected:selection?.behavior,
       originalCommit:selection?.results.testReplay?.baseCommit}),

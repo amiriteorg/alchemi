@@ -2,6 +2,10 @@
 
 ## 0.1.0 (unreleased)
 
+- MCP agents can read several operator test reports for one commit
+  with `--test-evidence`. The inbox keeps scheduled results separate
+  and flags differences in test collection, failures and skips.
+
 - Selected Python tests can read pinned plugin descriptors, JavaScript
   scanner fixtures and a local `skills` link in Docker. Agents can inspect
   the results. Only the operator can repeat this run.
