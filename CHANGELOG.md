@@ -2,6 +2,11 @@
 
 ## 0.1.0 (unreleased)
 
+- Gate private regression proposals on two full pytest runs per snapshot
+  with `--check-proposal-suite`. The worker requires both project and
+  operator opt-ins. Upgrade the inbox and MCP readers before enabling
+  the new aggregate reports. Existing plans retain their behavior.
+
 - Locate new and recurring pytest failures after adopting a regression
   with `--pytest-failure-lines`. This optional private report compares
   test identities and keeps the full suite verdict.

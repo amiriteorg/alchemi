@@ -66,7 +66,8 @@ export function openHandoff(root:string,directory:string,repository:string,expec
       throw Error("Inconsistent image observation");
   }
   const incomplete=rust?.behavior==="unverified" || entry.isolation?.status==="unverified" || entry.reason!==undefined || selection?.behavior==="unverified" ||
-    integration?.behavior==="unverified" || challenge?.status==="unverified" || challenge?.regression?.status==="unverified";
+    integration?.behavior==="unverified" || challenge?.status==="unverified" || challenge?.regression?.status==="unverified" ||
+    (challenge?.regression?.status==="withheld" && challenge.regression.pytestSuite==="unverified");
   const failed=rust?.behavior==="failed" || entry.behavior==="failed" || entry.verdict==="blocked" || selection?.behavior==="failed" ||
     integration?.behavior==="failed" || challenge?.status==="gap";
   const end=Date.parse(summary.generatedAt),age=Date.now()-end;
@@ -169,10 +170,10 @@ export function readChallenge(root:string,h:Handoff,inbox:z.infer<typeof inboxRe
   if (regression?.status==="unverified" && summary.gaps) inbox.warnings.push("regression-unverified");
   else if (regression) {
     try {
-      if (regression.status!=="proven") throw Error("Missing test gap");
+      if (regression.status==="unverified") throw Error("Missing test gap");
       const data=readExternal(root,h.regression,regression.receiptSha256,8192,true);
       if (regression.pytestDiscovery && approved.framework!=="pytest") throw Error("Different test framework");
-      result.regression=checkRegression(data,r,regression.diffId,approved.tests,regression.pytestDiscovery).summary;
+      result.regression=checkRegression(data,r,regression.diffId,approved.tests,regression.pytestDiscovery,regression.pytestSuite).summary;
     } catch { inbox.warnings.push("regression-unavailable"); }
   }
   return result;
