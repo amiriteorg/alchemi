@@ -81,6 +81,8 @@ the limit. The job summary and `growth.json` show both exit codes.
 For [indirect test references](../../docs/decisions/0186-growth-test-hints.md),
 use a matching Action and CLI that include ADR 0186. Set
 `growth-test-hints: 'true'` alongside `max-unreached-growth-bytes`.
+In the example, set the Actions variable `ALCHEMI_GROWTH_TEST_HINTS`
+to `true` after configuring `ALCHEMI_MAX_UNREACHED_GROWTH_BYTES`.
 Read `growth-tests.json` in the output directory for the test paths
 and line numbers. The summary and optional comment show a sample.
 Inspect the assertions and run the tests separately. The search
