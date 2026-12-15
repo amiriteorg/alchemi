@@ -7,7 +7,7 @@ use crate::{
 use alchemi_core::{
     audit::Status,
     fingerprint,
-    rust_test::{Attempt, Report, ReturnProbe, verdict},
+    rust_test::{Attempt, GuardComparison, Report, ReturnProbe, verdict},
     strengthen::digest,
 };
 use anyhow::{Context, Result, ensure};
@@ -53,6 +53,12 @@ pub struct Args {
     /// Full local image ID with Python 3.11+, Rust and any offline dependencies.
     #[arg(long)]
     sandbox_image: String,
+    /// Repeat this return probe in a second pinned image and compare private test identities.
+    #[arg(long, requires = "probe_returns")]
+    compare_image: Option<String>,
+    /// Independently reviewed snapshot for --compare-image. Required to execute a comparison.
+    #[arg(long, requires_all = ["compare_image", "snapshot"])]
+    compare_snapshot: Option<String>,
     /// Absolute path to a trusted local Docker socket. Enables isolated execution.
     #[arg(long, required_unless_present = "plan")]
     docker_socket: Option<PathBuf>,
@@ -164,6 +170,17 @@ fn sources_at(args: &Args, pins: &BTreeMap<String, String>) -> Result<Files> {
 
 pub fn run(args: Args) -> Result<ExitCode> {
     alchemi_sandbox::validate_image(&args.sandbox_image)?;
+    if let Some(image) = &args.compare_image {
+        alchemi_sandbox::validate_image(image)?;
+        ensure!(
+            image != &args.sandbox_image,
+            "comparison requires two different image IDs"
+        );
+        ensure!(
+            args.plan || args.compare_snapshot.is_some(),
+            "execution requires a reviewed --compare-snapshot"
+        );
+    }
     ensure!(
         !args.large_build || args.plan || args.snapshot.is_some(),
         "--large-build execution requires a reviewed --snapshot"
@@ -176,22 +193,9 @@ pub fn run(args: Args) -> Result<ExitCode> {
     let mut files = sources_at(&args, &fixtures)?;
     let data =
         json!({"files":files,"package":args.package,"standalone":args.standalone}).to_string();
-    let mut snapshot_id = fingerprint([
-        if args.large_build {
-            "rust-tests/large/v1"
-        } else {
-            "rust-tests/v1"
-        },
-        &args.head,
-        &args.sandbox_image,
-        &args.min_tests.to_string(),
-        &data,
-    ]);
-    let mut probe_data = None;
-    let mut return_probe = None;
-    if let Some(file) = args.probe_returns {
+    let probe = if let Some(file) = &args.probe_returns {
         let source = files
-            .get(&file)
+            .get(file)
             .filter(|_| file.ends_with(".rs"))
             .context("expected a selected Rust source")?;
         let (instrumented, lines) = alchemi_adapters::rust_returns::instrument(source)?;
@@ -208,22 +212,68 @@ pub fn run(args: Args) -> Result<ExitCode> {
             "returnProbe":lines.len()
         })
         .to_string();
-        snapshot_id = fingerprint(["rust-return-probe/v1", &snapshot_id, &file, &payload]);
-        probe_data = Some(payload);
-        return_probe = Some(ReturnProbe {
-            file,
-            lines,
-            attempts: vec![],
-            returned_early: vec![],
+        Some((file, lines, payload))
+    } else {
+        None
+    };
+    // Both pins cover the same bytes. Validate both before starting the first guest.
+    let plan = |image: &str| {
+        let mut snapshot_id = fingerprint([
+            if args.large_build {
+                "rust-tests/large/v1"
+            } else {
+                "rust-tests/v1"
+            },
+            &args.head,
+            image,
+            &args.min_tests.to_string(),
+            &data,
+        ]);
+        let return_probe = probe.as_ref().map(|(file, lines, payload)| {
+            snapshot_id = fingerprint(["rust-return-probe/v1", &snapshot_id, file, payload]);
+            ReturnProbe {
+                file: (*file).clone(),
+                lines: lines.clone(),
+                attempts: vec![],
+                returned_early: vec![],
+            }
         });
-    }
+        Report {
+            version: 1,
+            head_commit: args.head.clone(),
+            snapshot_id,
+            image: image.to_owned(),
+            package: args.package.clone(),
+            standalone: args.standalone.clone(),
+            min_tests: args.min_tests,
+            build_profile: args.large_build.then_some("large"),
+            inputs: files.keys().cloned().collect(),
+            fixtures: fixtures.clone(),
+            return_probe,
+            attempts: vec![],
+            behavior: Status::Unverified,
+            reason: "notRun",
+        }
+    };
+    let mut original = plan(&args.sandbox_image);
+    let alternative = args.compare_image.as_deref().map(plan);
     ensure!(
-        args.snapshot.as_ref().is_none_or(|pin| pin == &snapshot_id),
+        args.snapshot
+            .as_ref()
+            .is_none_or(|pin| pin == &original.snapshot_id),
         "unexpected Rust snapshot"
     );
-    let mut attempts = Vec::new();
-    if let Some(socket) = args.docker_socket {
-        let runner = Runner::new(args.sandbox_image.clone(), socket, Backend::Docker)?;
+    if let Some(pin) = &args.compare_snapshot {
+        ensure!(
+            alternative.as_ref().is_some_and(|r| r.snapshot_id == *pin),
+            "unexpected comparison snapshot"
+        );
+    }
+    let execute = |report: &mut Report| -> Result<()> {
+        let Some(socket) = &args.docker_socket else {
+            return Ok(());
+        };
+        let runner = Runner::new(report.image.clone(), socket.clone(), Backend::Docker)?;
         let pair = |input: &str, probing: bool| {
             (0..2)
                 .map(|_| {
@@ -247,34 +297,43 @@ pub fn run(args: Args) -> Result<ExitCode> {
                 })
                 .collect::<Vec<_>>()
         };
-        attempts = pair(&data, false);
-        if let (Some(probe), Some(input)) = (&mut return_probe, probe_data)
-            && verdict(&attempts, args.min_tests).0 == Status::Passed
+        report.attempts = pair(&data, false);
+        if let (Some(probe), Some((_, _, input))) = (&mut report.return_probe, &probe)
+            && verdict(&report.attempts, args.min_tests).0 == Status::Passed
         {
-            probe.attempts = pair(&input, true);
+            probe.attempts = pair(input, true);
         }
-    }
-    let (behavior, reason) = match &mut return_probe {
-        Some(probe) => probe.evaluate(&attempts, args.min_tests),
-        None => verdict(&attempts, args.min_tests),
+        (report.behavior, report.reason) = match &mut report.return_probe {
+            Some(probe) => probe.evaluate(&report.attempts, args.min_tests),
+            None => verdict(&report.attempts, args.min_tests),
+        };
+        Ok(())
     };
-    let report = Report {
-        version: 1,
-        head_commit: args.head,
-        snapshot_id,
-        image: args.sandbox_image,
-        package: args.package,
-        standalone: args.standalone,
-        min_tests: args.min_tests,
-        build_profile: args.large_build.then_some("large"),
-        inputs: files.into_keys().collect(),
-        fixtures,
-        return_probe,
-        attempts,
-        behavior,
-        reason,
+    execute(&mut original)?;
+    let behavior = if let Some(mut alternative) = alternative {
+        execute(&mut alternative)?;
+        let comparison = GuardComparison::compare(&original, &alternative);
+        let status = match (original.behavior, alternative.behavior) {
+            (Status::Failed, _) | (_, Status::Failed) => Status::Failed,
+            (Status::Passed, Status::Passed)
+                if matches!(comparison, GuardComparison::Matched { .. }) =>
+            {
+                Status::Passed
+            }
+            _ => Status::Unverified,
+        };
+        serde_json::to_writer_pretty(
+            io::stdout().lock(),
+            &json!({
+                "version":1,"kind":"rustGuardComparison","original":original,"alternative":alternative,
+                "comparison":comparison,"behavior":status,"verifiedPatch":false
+            }),
+        )?;
+        status
+    } else {
+        serde_json::to_writer_pretty(io::stdout().lock(), &original)?;
+        original.behavior
     };
-    serde_json::to_writer_pretty(io::stdout().lock(), &report)?;
     println!();
     Ok(ExitCode::from(match behavior {
         Status::Passed => 0,

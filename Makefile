@@ -37,6 +37,10 @@ check-rust-tests:
 	@test -n "$$ALCHEMI_RUST_IMAGE" && test -n "$$ALCHEMI_DOCKER_SOCKET" || { echo "Set the Rust image ID and local Docker socket"; exit 2; }
 	"$(CARGO)" test --locked -p alchemi-cli --test rust_test -- --include-ignored --test-threads=1
 
+.PHONY: check-rust-comparison
+check-rust-comparison: build
+	node --test tools/rust-compare.test.mjs
+
 .PHONY: check-audit
 check-audit:
 	"$(CARGO)" test --locked -p alchemi-cli --test audit -- --ignored

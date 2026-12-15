@@ -10,6 +10,10 @@ MIT OR Apache-2.0. Reviewers, work tracker, supported platform matrix and privac
 ## Repository map and invariants
 
 - `crates/alchemi-core` owns the report types, fingerprinting and configuration.
+- [ADR 0152](docs/decisions/0152-rust-guard-comparison.md) covers Rust guard
+  comparisons. Run the 0115 suites and `make check-rust-comparison` with
+  both fixture images. Require both pins before execution and matching
+  private identities before comparing lines. Keep MCP reads historical.
 - [ADR 0151](docs/decisions/0151-rust-batches.md) covers Rust batch results.
   Run the 0116 and 0144 suites with `ALCHEMI_RUST_MCP=1` and the Rust image.
   Keep the approval separate, require a matching commit and never substitute

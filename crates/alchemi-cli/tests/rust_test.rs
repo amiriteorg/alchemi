@@ -484,6 +484,85 @@ fn rust_large_build_repeats_passes_and_failures() {
 const PROBE: &[&str] = &["--package", "fixture", "--probe-returns", "src/lib.rs"];
 
 #[test]
+fn rust_guard_comparison_requires_two_independently_reviewed_snapshots() {
+    let (dir, head) = fixture("#[test] fn private_case(){ if true {return;} assert!(true); }");
+    let root = dir.path();
+    let left = format!("sha256:{}", "b".repeat(64));
+    let right = format!("sha256:{}", "c".repeat(64));
+    let mut flags = PROBE.to_vec();
+    flags.extend(["--compare-image", &right]);
+    let before = invoke(root, &head, PROBE, false, 0);
+    let plan = invoke(root, &head, &flags, false, 0);
+    assert_eq!(plan["original"], before);
+    assert_eq!(plan["kind"], "rustGuardComparison");
+    assert_eq!(plan["comparison"], serde_json::json!({"status":"notRun"}));
+    assert_eq!(plan["verifiedPatch"], false);
+    assert_eq!(plan["alternative"]["image"], right);
+    assert_ne!(plan["alternative"]["snapshotId"], before["snapshotId"]);
+    assert_eq!(plan["alternative"]["returnProbe"], before["returnProbe"]);
+    let original = before["snapshotId"].as_str().unwrap();
+    let alternative = plan["alternative"]["snapshotId"].as_str().unwrap();
+    let run = |extra: &[&str]| {
+        let out = clean(env!("CARGO_BIN_EXE_alchemi"))
+            .arg("rust-test")
+            .arg(root)
+            .args(PROBE)
+            .args([
+                "--head",
+                &head,
+                "--sandbox-image",
+                &left,
+                "--docker-socket",
+                "/absent",
+            ])
+            .args(extra)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2));
+        assert!(out.stdout.is_empty());
+        String::from_utf8(out.stderr).unwrap()
+    };
+    assert!(
+        run(&["--snapshot", original, "--compare-image", &right]).contains("--compare-snapshot")
+    );
+    assert!(
+        run(&["--compare-snapshot", alternative, "--compare-image", &right]).contains("--snapshot")
+    );
+    assert!(
+        run(&["--snapshot", original, "--compare-snapshot", alternative])
+            .contains("--compare-image")
+    );
+    assert!(
+        run(&[
+            "--snapshot",
+            original,
+            "--compare-image",
+            &right,
+            "--compare-snapshot",
+            original
+        ])
+        .contains("unexpected comparison snapshot")
+    );
+    for bad in [&left, "latest"] {
+        let mut args = PROBE.to_vec();
+        args.extend(["--compare-image", bad]);
+        invoke(root, &head, &args, false, 2);
+    }
+    invoke(
+        root,
+        &head,
+        &["--package", "fixture", "--compare-image", &right],
+        false,
+        2,
+    );
+    let mut pinned = flags.clone();
+    pinned.extend(["--snapshot", original, "--compare-snapshot", alternative]);
+    assert_eq!(invoke(root, &head, &pinned, false, 0), plan);
+    pinned.push("--large-build");
+    invoke(root, &head, &pinned, false, 2);
+}
+
+#[test]
 fn rust_probe_pins_selection_and_rejects_empty_or_unavailable_sites() {
     let (dir, head) = fixture(
         r#"#[test]

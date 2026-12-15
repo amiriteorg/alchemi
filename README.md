@@ -2281,6 +2281,56 @@ This supports 1–128 direct opening `if` or `let … else` guards in native
 statement. It requires the standard library. The test process can affect
 the markers. Treat this as diagnostic evidence. See [ADR 0113](docs/decisions/0113-rust-returns.md).
 
+#### Compare the same tests in two environments
+
+Use a second local image with the missing prerequisite, such as a
+software renderer. From a private directory outside the checkout,
+plan both runs at one commit. Use full local image IDs.
+
+```sh
+umask 077
+set -- rust-test "$repo" --head "$head" --package shop --min-tests 8 \
+  --probe-returns tests/device.rs --sandbox-image "$ALCHEMI_RUST_IMAGE" \
+  --compare-image "$ALCHEMI_RUST_COMPARE_IMAGE"
+alchemi "$@" --plan > pair-plan.json
+jq '.original, .alternative' pair-plan.json
+```
+
+Review both images, the input list, test minimum and guard lines.
+Then run the two approved snapshots. Allow up to eight guest deadlines.
+
+```sh
+alchemi "$@" --snapshot "$(jq -er .original.snapshotId pair-plan.json)" \
+  --compare-snapshot "$(jq -er .alternative.snapshotId pair-plan.json)" \
+  --docker-socket "$ALCHEMI_DOCKER_SOCKET" > pair.json
+```
+
+Read `comparison.status` first. A plan says `notRun`. For `matched`,
+open the probe file at the reported return lines. `newlyReached` means
+execution continued past a previously skipped guard. `newlySkipped` and
+`stillSkipped` identify coverage lost or still missing in the second image.
+`differentSuite` means the harnesses or tests changed. For `inconclusive`,
+check both reports for failures or missing observations. Neither case
+reports line differences.
+
+A completed comparison exits 0 only for matching suites that pass in
+both images. A repeated test failure in either exits 1. Other outcomes
+exit 2, including a pass in the second image after a skip in the first.
+Plan mode exits 0. Invalid options or pins exit 2 without a report.
+
+To share a completed result with a coding agent, review the private
+file, hash the exact bytes and add these MCP startup arguments.
+
+```json
+["--rust-comparison", "/private/reports/pair.json",
+ "--rust-comparison-sha256", "APPROVED_SHA256"]
+```
+
+Ask for `alchemi_rust_comparison`. It checks both snapshots in local
+Git without running tests. Compare the reported commit to the one you
+are changing. This historical result leaves scheduled checks and Docker
+permissions unchanged. See [ADR 0152](docs/decisions/0152-rust-guard-comparison.md).
+
 #### Give agents Rust results
 
 Save the original stdout of `rust-test` in a private file outside the

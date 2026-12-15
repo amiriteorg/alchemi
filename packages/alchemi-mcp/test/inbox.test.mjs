@@ -1293,3 +1293,46 @@ test("workspace review identifies drift without promoting an incomplete worker o
   commit();
   assert.match((await read("alchemi_next")).actions[0].suggestion,/rebuild the offline image/);
 });
+
+test("a private Rust comparison rechecks both plans without granting access to execution",async t=>{
+  const f=rustFixture(t),file=f.file+".comparison",name="alchemi_rust_comparison";
+  const binary=fileURLToPath(new URL("../../../target/release/alchemi",import.meta.url));
+  const other=JSON.parse(execFileSync(binary,["rust-test",f.root,"--head",f.head,"--standalone","guards.rs",
+    "--probe-returns","guards.rs","--plan","--sandbox-image","sha256:"+"b".repeat(64)]));
+  const original={...f.plan,attempts:[run,run],reason:"earlyReturnObserved",returnProbe:{
+    ...f.plan.returnProbe,attempts:[run,run],returnedEarly:[2]}};
+  const alternative={...other,attempts:[run,run],reason:"repeatedPass",behavior:"passed",
+    returnProbe:{...other.returnProbe,attempts:[run,run]}};
+  const comparison={status:"matched",newlyReached:[2],newlySkipped:[],stillSkipped:[]};
+  const pair={version:1,kind:"rustGuardComparison",original,alternative,behavior:"unverified",comparison,verifiedPatch:false};
+  const flags=data=>{
+    const bytes=JSON.stringify(data,null,2)+"\n";
+    writeFileSync(file,bytes);
+    return ["--rust-comparison",file,"--rust-comparison-sha256",createHash("sha256").update(bytes).digest("hex")];
+  };
+  const args=flags(pair),client=await f.start([...f.flags,...args]);
+  const tools=(await client.listTools()).tools.map(x=>x.name);
+  assert(tools.includes(name) && !tools.includes("alchemi_recheck_rust"));
+  const result=await rustCall(client,name);
+  const r=result.structuredContent;
+  assert.deepEqual(r.comparison,comparison);
+  assert.equal(r.approvalSha256,args[3]);
+  assert.equal(r.original.behavior,"unverified");
+  assert.equal(r.alternative.behavior,"passed");
+  assert.equal(r.alternative.canRecheck,false);
+  assert.equal(r.behavior,"unverified");
+  assert.equal(r.verifiedPatch,false);
+  assert.doesNotMatch(JSON.stringify(result),/PRIVATE|private_case/);
+  assert.equal((await call(client)).structuredContent.rust,undefined);
+  const changed=await f.start(flags({...pair,comparison:{status:"differentSuite"}}));
+  assert.deepEqual((await rustCall(changed,name)).structuredContent.comparison,{status:"differentSuite"});
+  assert((await rustCall(client,name)).isError);
+  for (const change of [{behavior:"passed"},{verifiedPatch:true},{comparison:{...comparison,newlyReached:[]}},
+    {original:{...original,snapshotId:"c".repeat(64)}},{alternative:{...alternative,snapshotId:"d".repeat(64)}},
+    {alternative:original},{alternative:other},{comparison:{status:"inconclusive"}},{extra:"PRIVATE"}]) {
+    const reply=await rustCall(await f.start(flags({...pair,...change})),name);
+    assert(reply.isError && !JSON.stringify(reply).includes("PRIVATE"));
+  }
+  for (const extra of [args.slice(0,2),args.slice(2),[args[0],"relative",...args.slice(2)]])
+    assert.equal(spawnSync(process.execPath,[server,"--root",f.root,...extra]).status,2);
+});
