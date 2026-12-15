@@ -293,6 +293,30 @@ test("Rust measurement warnings reach inventory and change briefs without test s
   assert.doesNotMatch(JSON.stringify({brief,text}),/PRIVATE_|unwrap_or/);
 });
 
+test("web snapshot shortcuts reach both reviews with fixed agent guidance",async t=>{
+  const f=setup(t);
+  f.commit(1);
+  await f.first("--repo","store");
+  f.change(1,"save.test.ts",`function PRIVATE_check(oldText:string, newText:string) {
+    if (newText === oldText) return "unchanged";
+    const oldData=JSON.parse(oldText);
+    const newData=JSON.parse(newText);
+    return newData.version===oldData.version+1;
+  }`);
+  const {code,text}=await f.call("--repo","store",...f.since);
+  const brief=json(join(f.output,"agents/store.json"));
+  assert.equal(code,1,text);
+  assert.equal(brief.verdict,"review");
+  assert.equal(brief.comparison,"review");
+  assert.equal(brief.findings,1);
+  assert.equal(brief.newFindings,1);
+  assert.equal(brief.blockers,0);
+  assert.equal(brief.behavior,"unverified");
+  assert.deepEqual(brief.tasks,[item({rule:"testing.unchecked-snapshot",priority:"review",file:"save.test.ts",line:2},"new")]);
+  assert.match(brief.tasks[0].verify,/identically malformed/);
+  assert.doesNotMatch(JSON.stringify({brief,text}),/PRIVATE_|oldText|newText|JSON\.parse/);
+});
+
 test("compare pinned commits even when the number of findings stays flat",async t=>{
   const f = setup(t);
   f.commit(1);
@@ -1106,6 +1130,7 @@ test("standalone pull advice agrees with the MCP task builder",()=>{
     'import runpy,json; print(json.dumps(runpy.run_path("tools/alchemi-inbox")["PR_GUIDANCE"]))']));
   assert(Object.hasOwn(guidance,"testing.no-import"));
   assert(Object.hasOwn(guidance,"testing.zero-fallback"));
+  assert(Object.hasOwn(guidance,"testing.unchecked-snapshot"));
   for (const [rule,pair] of Object.entries(guidance)) {
     const {suggestion,verify}=item({rule},"new");
     assert.deepEqual(pair,[suggestion,verify]);

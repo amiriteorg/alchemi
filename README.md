@@ -62,6 +62,15 @@ Open `review.html` locally. Omit `--format` for terminal output or use `--format
 - **Local rules** come from the comparison base for both sides. A candidate deleting a rule still faces that check. Nightly inventories use the selected commit. Static review includes Swift files when the base has a Swift rule. Reviews with a runtime contract retain their web and Python source scope.
 - **Test impact** follows [local workspace exports](#workspace-imports) and relative imports through simple TypeScript builds and traces Cargo tests through binary entry points, Rust modules and embedded scripts. A shared binary can bring many tests into scope. These are candidates to run.
 
+**Can a failed read pass the test?** In JavaScript and TypeScript tests,
+[`testing.unchecked-snapshot`](docs/decisions/0180-unchecked-snapshots.md)
+flags shortcuts such as `if (a === b) return true` when the next statements
+parse both values as JSON. Two empty strings compare equal. Validate both
+documents against the expected format first. Test two missing reads, two
+empty strings and two identical malformed documents. Keep a valid unchanged
+document and a valid update as positive controls. This advisory can miss
+validation in a helper, so check the caller before changing the test.
+
 ### Review a pull request
 
 Put a trusted Alchemi binary on the runner. Provide the target and proposed commits with their history in a local repository. For a PR checkout where `HEAD` is the proposed commit, run the following at its root.

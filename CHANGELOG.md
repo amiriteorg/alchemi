@@ -2,6 +2,10 @@
 
 ## 0.1.0 (unreleased)
 
+- Flag JavaScript and TypeScript tests that accept equal snapshots before
+  parsing them. Agent briefs suggest invalid inputs and valid controls
+  to check whether the test can pass after a failed read.
+
 - Attach reviewed test results and Python comparisons to local, hourly
   and scheduled agent configurations with `tools/alchemi-agent`.
   Setup verifies the reports before writing JSON or Codex settings.

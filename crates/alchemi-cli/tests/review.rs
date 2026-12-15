@@ -1674,6 +1674,95 @@ fn nightly_embedded_python_reports_unavailable_for_an_incomplete_inventory() {
 }
 
 #[test]
+#[ignore = "uses the pinned Node image"]
+fn equal_invalid_snapshots_regress_under_an_independent_contract() {
+    let guard = "if (!valid(a) || !valid(b)) return false;";
+    let checked = r#"function valid(text) {
+    try { return Number.isInteger(JSON.parse(text)?.version); } catch { return false; }
+}
+export function accepts(a,b) {
+    if (!valid(a) || !valid(b)) return false;
+    if (a === b) return true;
+    try {
+        const old = JSON.parse(a);
+        const saved = JSON.parse(b);
+        return saved.version === old.version + 1;
+    } catch { return false; }
+}"#;
+    let path = "tests/save.mjs";
+    let dir = project(&[(path, checked)]);
+    let root = dir.path();
+    fs::write(root.join(path), checked.replace(guard, "")).unwrap();
+    let cases = [
+        (Value::Null,Value::Null,false),
+        (Value::from(""),Value::from(""),false),
+        (Value::from("{PRIVATE_"),Value::from("{PRIVATE_"),false),
+        (Value::from(r#"{"version":2}"#),Value::from(r#"{"version":2}"#),true),
+        (Value::from(r#"{"version":2}"#),Value::from(r#"{"version":3}"#),true),
+        (Value::from(r#"{"version":2}"#),Value::from("{"),false),
+    ].map(|(a,b,expect)|serde_json::json!({"module":path,"export":"accepts","args":[a,b],"expect":expect}));
+    let spec = serde_json::json!({"version":1,"requirements":[{"id":"SAVE","title":"PRIVATE_check","cases":cases}]});
+    fs::write(root.join("contract.json"), spec.to_string()).unwrap();
+    let result = live(root, "ALCHEMI_SANDBOX_IMAGE", 1);
+    assert_eq!(result["findings"][0]["rule"], "testing.unchecked-snapshot");
+    assert_eq!(result["behavior"], "failed");
+    assert_eq!(
+        result["comparison"]["regressions"],
+        serde_json::json!(["SAVE case 1", "SAVE case 2", "SAVE case 3"])
+    );
+    for n in 4..=6 {
+        assert_eq!(
+            result["comparison"]["current"]["outcomes"][format!("SAVE case {n}")],
+            "passed"
+        );
+    }
+}
+
+#[test]
+fn snapshot_shortcuts_follow_their_test_across_edits() {
+    let risky = r#"function PRIVATE_check(a,b) {
+    let state = "invalid";
+    if (a === b) state = "old";
+    else {
+        try {
+            const x = JSON.parse(a);
+            const y = JSON.parse(b);
+            if (y.version === x.version + 1) state = "new";
+        } catch { return false; }
+    }
+    return state !== "invalid";
+}"#;
+    let checked = risky.replace(
+        "if (a === b)",
+        "if (!valid(a) || !valid(b)) return false; if (a === b)",
+    );
+    let dir = project(&[("e2e/save.mjs", &checked)]);
+    let root = dir.path();
+    let file = root.join("e2e/save.mjs");
+    fs::write(&file, risky).unwrap();
+    let result = review(root, &[], 1);
+    assert_eq!(result["verdict"], "review");
+    assert_eq!(result["behavior"], "unverified");
+    assert_eq!(result["findings"].as_array().unwrap().len(), 1);
+    let finding = &result["findings"][0];
+    assert_eq!(finding["rule"], "testing.unchecked-snapshot");
+    assert_eq!(finding["priority"], "review");
+    assert_eq!(finding["line"], 3);
+    assert_eq!(finding["file"], "e2e/save.mjs");
+    commit(root);
+    fs::write(
+        &file,
+        format!("// moved\n{}", risky.replace("a === b", "b === a")),
+    )
+    .unwrap();
+    assert_eq!(review(root, &[], 0)["existing"], 1);
+    fs::write(&file, risky.replace("PRIVATE_check", "PRIVATE_other")).unwrap();
+    assert_eq!(review(root, &[], 1)["resolved"], 1);
+    fs::write(&file, checked).unwrap();
+    assert_eq!(review(root, &[], 0)["resolved"], 1);
+}
+
+#[test]
 fn rust_measurement_fallback_follows_the_test_across_snapshots() {
     let checked = r#"#[test]
 fn PRIVATE_probe() {

@@ -126,8 +126,12 @@ impl WebSyntax {
         build: Option<&alchemi_graph::build::Build>,
     ) -> Result<Review> {
         let mut review = Review::default();
+        let test = alchemi_graph::imports::test_candidate(file);
         review.findings = self.inspect(file, source, config, |node| {
             review.observe(node, file, source, max_lines);
+            if test && let Some(issue) = super::web_snapshots::check(node, file, source) {
+                review.issues.push(issue);
+            }
             if let Some(build) = build
                 && let Some(name) = specifier(node, source)
                 && !name.starts_with('.')
