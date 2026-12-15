@@ -10,6 +10,10 @@ MIT OR Apache-2.0. Reviewers, work tracker, supported platform matrix and privac
 ## Repository map and invariants
 
 - `crates/alchemi-core` owns the report types, fingerprinting and configuration.
+- [ADR 0144](docs/decisions/0144-agent-setup.md) covers offline agent
+  setup. Run the 0143 suites and the setup tests with the built CLI.
+  Probe the real server, preserve existing client files and keep the
+  numeric repository ID bound across handoff updates.
 - [ADR 0143](docs/decisions/0143-integration-handoffs.md) covers
   integration checks in private project handoffs. Run the 0135 and 0142
   suites. Keep plans on the worker, require explicit permissions and

@@ -2,6 +2,10 @@
 
 ## 0.1.0 (unreleased)
 
+- `tools/alchemi-agent` verifies an offline MCP connection and generates
+  JSON or Codex TOML for one Git checkout. Optional handoffs are tied
+  to the reviewed GitHub repository ID across updates.
+
 - Multi-project batches can run pinned Python integrations. The queue
   and project agents receive repeated counts and failure locations.
   The integration plan and its input manifest stay on the worker.

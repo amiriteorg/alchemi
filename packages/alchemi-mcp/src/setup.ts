@@ -1,0 +1,145 @@
+// Offline setup only. Probe the actual stdio launch before publishing a
+// configuration. Neither the checkout nor a handoff supplies a command.
+import {spawnSync} from "node:child_process";
+import {lstatSync,realpathSync,writeFileSync} from "node:fs";
+import {basename,dirname,isAbsolute,join,relative,sep} from "node:path";
+import {fileURLToPath} from "node:url";
+import {isDeepStrictEqual,parseArgs} from "node:util";
+import {Client} from "@modelcontextprotocol/sdk/client/index.js";
+import {StdioClientTransport} from "@modelcontextprotocol/sdk/client/stdio.js";
+import {z} from "zod";
+import {commitId} from "./bisect.js";
+import {projectName} from "./inbox.js";
+
+const usage=`Usage: alchemi-agent [--root DIR] [--format json|codex] [--output FILE]
+                     [--handoff DIR [--test-report FILE --test-report-sha256 SHA256]]
+
+Run in the Git root or specify --root. Use absolute paths for external
+files and the handoff. Output defaults to mcpServers JSON on stdout.
+--output creates a new private file. Existing settings are never edited.`;
+
+const reader=fileURLToPath(new URL("../../../tools/alchemi-inbox",import.meta.url));
+const server=fileURLToPath(new URL("./server.js",import.meta.url));
+const external=(root:string,path:string)=>{
+  const rel=relative(root,path);
+  return isAbsolute(rel) || rel===".." || rel.startsWith(".."+sep);
+};
+function requireValid(value:unknown):asserts value {
+  if (!value) throw Error();
+}
+
+// The standalone reader checks the local origin and exact HEAD, including
+// after reading the files. A failed test is a valid review to deliver.
+const single=z.object({
+  source:z.literal("handoff"),checkoutCommit:commitId,exitCode:z.number().int(),
+  repositories:z.tuple([z.object({
+    id:z.number().int().positive(),repository:projectName,head:commitId,
+    review:z.object({generatedAt:z.iso.datetime()}),tests:z.object({failed:z.number().int().nonnegative()}),
+    selected:z.object({behavior:z.string(),inputChanges:z.unknown().optional()}).optional(),
+    integration:z.object({behavior:z.string()}).optional(),challenge:z.unknown().optional(),
+    warnings:z.array(z.enum(["selection-unverified","integration-unverified","challenge-unverified"])),
+  })]),
+});
+function inspect(root:string,path:string) {
+  const result=spawnSync("python3",["-I",reader,"--handoff",path,"--json"],{
+    cwd:root,env:{PATH:process.env.PATH,GIT_CONFIG_GLOBAL:"/dev/null",GIT_CONFIG_NOSYSTEM:"1",
+      GIT_NO_LAZY_FETCH:"1",GIT_TERMINAL_PROMPT:"0"},
+    timeout:60000,maxBuffer:2*1024*1024,stdio:["ignore","pipe","ignore"],encoding:"utf8",
+  });
+  const review=single.parse(JSON.parse(result.stdout));
+  const [project]=review.repositories;
+  requireValid(review.checkoutCommit===project.head && review.exitCode===result.status);
+  return project;
+}
+type Project=ReturnType<typeof inspect>;
+type Options={command:string,args:string[]};
+
+async function probe(options:Options,project?:Project) {
+  const client=new Client({name:"alchemi-setup",version:"1"});
+  const transport=new StdioClientTransport({...options,stderr:"ignore"});
+  try {
+    await client.connect(transport);
+    const {tools}=await client.listTools();
+    requireValid(tools.every(tool=>tool.annotations?.readOnlyHint===true));
+    const read=async(name:string,args={})=>{
+      const r=await client.callTool({name,arguments:args},undefined,{timeout:180000});
+      requireValid(!r.isError && r.structuredContent);
+      return r.structuredContent;
+    };
+    if (!project) {
+      await read("alchemi_check_diff");
+      return;
+    }
+    const inbox=await read("alchemi_inbox");
+    const next=await read("alchemi_next",{focus:"reviewed"});
+    const identity=z.object({repository:z.literal(project.repository),reviewedCommit:z.literal(project.head),
+      generatedAt:z.literal(project.review.generatedAt),verifiedPatch:z.literal(false)});
+    identity.parse(inbox);
+    identity.parse(next);
+    const statuses=z.object({
+      scheduled:z.object({failed:z.number()}),
+      selected:z.object({behavior:z.string()}).optional(),selectionDrift:z.unknown().optional(),
+      integration:z.object({status:z.string()}).optional(),challenge:z.unknown().optional(),
+      warnings:z.array(z.string()),
+    }).parse(inbox);
+    const drift=project.selected?.inputChanges;
+    requireValid(statuses.scheduled.failed===project.tests.failed &&
+      statuses.integration?.status===project.integration?.behavior &&
+      statuses.selected?.behavior===(drift?undefined:project.selected?.behavior) &&
+      isDeepStrictEqual(statuses.selectionDrift,drift) && !!statuses.challenge===!!project.challenge &&
+      statuses.warnings.every(w=>w==="working-changes" || (w==="selected-unavailable" && !!drift)));
+    if (project.selected) await read("alchemi_test_results");
+  } finally { await client.close(); }
+}
+
+let message=usage;
+async function setup() {
+  const s={type:"string"} as const;
+  const {tokens,values:v}=parseArgs({tokens:true,options:{
+    root:s,format:s,output:s,handoff:s,"test-report":s,"test-report-sha256":s,help:{type:"boolean"},
+  }});
+  requireValid(tokens.length===Object.keys(v).length);
+  if (v.help && tokens.length===1) return console.log(usage);
+  const format=v.format??"json",report=v["test-report"],digest=v["test-report-sha256"];
+  requireValid(!v.help && (format==="json" || format==="codex") &&
+    [v.handoff,v.output,report].every(p=>p===undefined || isAbsolute(p)) &&
+    ((report===undefined && digest===undefined) || (v.handoff && report && digest && /^[a-f0-9]{64}$/.test(digest))));
+  message="Choose a Git project root with a local commit.";
+  const root=realpathSync(v.root??process.cwd());
+  const git=lstatSync(join(root,".git"));
+  requireValid(git.isDirectory() || git.isFile());
+  message="Keep handoffs, approvals and client settings outside the project.";
+  for (const path of [v.handoff,report,v.output]) {
+    if (path) requireValid(external(root,path) && external(root,realpathSync(dirname(path))));
+  }
+  const args=[server,"--root",root];
+  const options={command:process.execPath,args};
+  let project:Project|undefined;
+  if (v.handoff) {
+    message="Check Python 3, the private handoff, its age, the local origin and HEAD. Refresh unavailable receipts.";
+    project=inspect(root,v.handoff);
+    args.push("--inbox-repo",project.repository,"--inbox-handoff",v.handoff,"--handoff-id",String(project.id));
+    message="For a selected suite supply its separate --test-report and --test-report-sha256. Omit both otherwise.";
+    requireValid(!!project.selected===!!report);
+    if (report && digest) args.push("--test-report",report,"--test-report-sha256",digest);
+  }
+  requireValid([options.command,...args].every(a=>!/[\p{Cc}]/u.test(a)));
+  message="The read-only MCP check failed. Verify the trusted build, local commits and any separate approval digest.";
+  await probe(options,project);
+  if (v.handoff) {
+    message="The handoff or checkout changed during setup. Retry with a consistent review.";
+    requireValid(isDeepStrictEqual(project,inspect(root,v.handoff)));
+  }
+  const config=format==="json"?JSON.stringify({mcpServers:{alchemi:options}},null,2)+"\n":
+    "[mcp_servers.alchemi]\ncommand = "+JSON.stringify(options.command)+"\nargs = "+JSON.stringify(args)+"\n";
+  if (v.output) {
+    message="Choose a new file in an existing directory outside the project. Existing files are preserved.";
+    const parent=realpathSync(dirname(v.output));
+    requireValid(external(root,parent));
+    writeFileSync(join(parent,basename(v.output)),config,{flag:"wx",mode:0o600});
+  } else process.stdout.write(config);
+  console.error(project?"MCP connected. Start with alchemi_next and read alchemi_inbox for the reviewed commit.":
+    "MCP connected. Start with alchemi_check_diff to inspect local changes.");
+}
+
+setup().catch(()=>{console.error(message);process.exitCode=2;});

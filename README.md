@@ -10,6 +10,7 @@ The built-in reviewer works offline with JavaScript, TypeScript, JSX, TSX and Py
 
 | What you have | Where to start |
 | --- | --- |
+| A coding agent | [Generate a tested MCP configuration](#generate-a-tested-agent-configuration) for one project. |
 | A pull request or local changes | [Review a Git change](#review-a-git-change) to find new problems, affected tests and regressions. |
 | A GitLab merge request or Forgejo pull request | [Review on your own forge](#review-on-gitlab-or-forgejo) with one comment, a commit status and private SARIF. |
 | A GitHub account or organization | [Install Autopilot](#install-autopilot) for hourly scans and [give agents a brief](#give-agents-a-brief) in each checkout. |
@@ -490,6 +491,19 @@ finding. Reproduce the behavior in isolation before editing and rerun
 the same checks after the fix.
 
 ##### Give a coding agent the handoff over MCP
+
+To [generate and test the connection](#generate-a-tested-agent-configuration),
+use the scoped directory with a checkout at the reviewed commit.
+
+```sh
+./tools/alchemi-agent --root /work/shop --handoff /private/shop-review
+```
+
+If the batch included an ordinary Python selection, also supply
+`--test-report /private/approved/shop.json --test-report-sha256 "$APPROVED_REPORT_SHA256"`.
+Use the reviewed digest from your own configuration. Integrations alone
+require no approval file on the agent machine. For manual setup, follow
+the steps below.
 
 Build the [stdio server](packages/alchemi-mcp) with `make build-mcp` in
 a trusted Alchemi checkout after installing its locked npm dependencies.
@@ -4799,6 +4813,56 @@ Build the optional stdio MCP server with Node 22 or later, npm, and the Rust pre
 npm ci --prefix packages/alchemi-mcp --ignore-scripts
 make build-mcp
 ```
+
+### Generate a tested agent configuration
+
+From this trusted Alchemi installation, point the setup command at the
+Git root where your agent works. The project needs at least one commit.
+
+```sh
+./tools/alchemi-agent --root /work/shop
+```
+
+The command starts the local server, checks its read-only tools and
+runs `alchemi_check_diff`. It prints a JSON configuration for clients
+that use `mcpServers`. For Codex, generate a TOML fragment instead.
+
+```sh
+./tools/alchemi-agent --root /work/shop --format codex \
+  --output "$HOME/shop-alchemi.toml"
+```
+
+Add the generated entry to the client settings for **that project**.
+Keep the paths private. Setup leaves active settings alone. The optional
+`--output` creates a new file outside the checkout with owner-only
+permissions. Existing files are preserved. Without `--root`, run the
+command from the project's Git root using the absolute path to the
+trusted tool. On systems without a POSIX shell, use
+`node /opt/alchemi/packages/alchemi-mcp/dist/setup.js`.
+
+For Autopilot, add a [private project handoff](#give-a-coding-agent-the-handoff-over-mcp).
+Setup also needs Python 3 for this mode. It checks the origin, HEAD,
+review age, results and any separate approval. Use a stable, trusted
+external path if the operator rotates copies. The generated configuration
+pins the repository name and numeric ID. Rerun setup when changing
+projects, installation paths or selection approvals.
+
+A successful setup means the client can read results. A failed test or a
+missed assertion still needs attention. Exit 2 means no configuration
+was issued. Check stderr and run `./tools/alchemi-agent --help` for options.
+
+Suggested project instruction for agents with a handoff
+
+> Start with `alchemi_next` using `{"focus":"reviewed"}`. Read
+> `alchemi_inbox` for the commit, warnings and independent test results.
+> Reproduce the highest-priority issue before editing. Check the local
+> diff with `alchemi_check_diff`, then repeat the relevant tests before
+> claiming a fix.
+
+See [setup and trust boundaries](docs/decisions/0144-agent-setup.md)
+for validation and limitations.
+
+### Configure the server manually
 
 For clients that use `mcpServers`, add this entry to the client configuration. Replace both example paths with absolute paths. The first points into this Alchemi installation. For Git-based tools, the second path selects a trusted checkout with at least one commit. For site exploration, point it at a built site directory.
 
