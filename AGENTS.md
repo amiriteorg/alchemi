@@ -10,6 +10,10 @@ MIT OR Apache-2.0. Reviewers, work tracker, supported platform matrix and privac
 ## Repository map and invariants
 
 - `crates/alchemi-core` owns the report types, fingerprinting and configuration.
+- [ADR 0166](docs/decisions/0166-pytest-adoption-suite.md) covers the
+  optional full pytest suite after adoption. Run the 0159 suites and
+  the CLI discovery unit tests. Keep execution opt-in, require matching
+  per-case outcomes within each pair and preserve child failures.
 - [ADR 0165](docs/decisions/0165-rust-deadlines.md) covers Rust runner
   deadlines. Run the 0163 and 0164 suites including the live Docker
   timeout test. Keep deadline evidence host-only and separate by phase

@@ -600,6 +600,7 @@ fn adoption_requires_the_reviewed_diff_and_an_isolated_child_commit() {
         assert!(err.contains(reason), "{err}");
     };
     check(&["--verify-pytest-discovery"], "--adopted-head");
+    check(&["--verify-pytest-suite"], "--verify-pytest-discovery");
     check(
         &["--check-proposal-discovery", "--format", "patch"],
         "JSON or bundle",
@@ -760,7 +761,24 @@ fn pytest_discovery_requires_a_new_default_case_and_retains_all_old_cases() {
     fs::write(root.join("pytest.ini"), "[pytest]\ntestpaths = tests\n").unwrap();
     fs::write(
         root.join("tests/test_private.py"),
-        "def test_NEVER_EXECUTE(): raise RuntimeError('PRIVATE_ERROR')\n",
+        r#"from pathlib import Path
+import pytest
+
+def test_NEVER_EXECUTE(): raise RuntimeError('PRIVATE_ERROR')
+
+@pytest.mark.parametrize("added", [True, False])
+def test_swapped(added):
+    assert added == any(Path(__file__).parent.glob("test_alchemi_*.py"))
+
+@pytest.mark.skip
+def test_skipped(): pass
+
+@pytest.mark.xfail
+def test_expected(): assert False
+
+@pytest.mark.xfail(strict=False)
+def test_unexpected(): pass
+"#,
     )
     .unwrap();
     git(root, &["add", "-A"]);
@@ -904,12 +922,56 @@ fn pytest_discovery_requires_a_new_default_case_and_retains_all_old_cases() {
             let receipt: Value = serde_json::from_slice(&out.stdout).unwrap();
             let proof = &receipt["adoption"]["pytestDiscovery"];
             assert_eq!(*proof, discovered);
-            assert_eq!(proof["beforeCollected"], 2);
-            assert_eq!(proof["afterCollected"], 3);
+            assert_eq!(proof["beforeCollected"], 7);
+            assert_eq!(proof["afterCollected"], 8);
             assert_eq!(proof["mutation"], "detected");
             assert_eq!(proof["otherTestsExecuted"], false);
             assert_eq!(receipt["verifiedPatch"], false);
             assert_eq!(receipt["behavior"], "unverified");
+            assert!(receipt["adoption"].get("pytestSuite").is_none());
+            let full = strengthen()
+                .args([
+                    "--adopted-head",
+                    &child,
+                    "--diff-id",
+                    proposal["proof"]["diffId"].as_str().unwrap(),
+                    "--verify-pytest-discovery",
+                    "--verify-pytest-suite",
+                ])
+                .output()
+                .unwrap();
+            assert_eq!(
+                full.status.code(),
+                Some(1),
+                "{}",
+                String::from_utf8_lossy(&full.stderr)
+            );
+            let mut result: Value = serde_json::from_slice(&full.stdout).unwrap();
+            let suite = result["adoption"]
+                .as_object_mut()
+                .unwrap()
+                .remove("pytestSuite")
+                .unwrap();
+            assert_eq!(result, receipt);
+            // One failure changes identity despite equal failure counts.
+            assert_eq!(
+                suite,
+                json!({
+                    "attemptsPerSnapshot":2, "originalOutcomesPreserved":false,
+                    "verdict":"failed", "addedTest":"passed",
+                    "before":{"passed":2,"failed":2,"skipped":1,"xfailed":1,"xpassed":1},
+                    "after":{"passed":3,"failed":2,"skipped":1,"xfailed":1,"xpassed":1}
+                })
+            );
+            for secret in [
+                "PRIVATE_ERROR",
+                "test_swapped",
+                "test_private.py",
+                "diff --git",
+            ] {
+                assert!(!String::from_utf8_lossy(&full.stdout).contains(secret));
+                assert!(!String::from_utf8_lossy(&full.stderr).contains(secret));
+            }
         } else {
             assert_eq!(out.status.code(), Some(2));
             assert!(out.stdout.is_empty());

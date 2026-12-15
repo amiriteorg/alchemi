@@ -235,12 +235,14 @@ impl Runner {
         Ok(bytes)
     }
 
-    pub fn pytest_discovery(&self, data: &str) -> Result<Vec<u8>> {
-        let (status, bytes) = self.engine.execute(&tempdir()?, data, "pytest-discovery")?;
-        ensure!(
-            status.success(),
-            "pytest discovery unavailable or incomplete"
-        );
+    pub fn pytest_default(&self, data: &str, full: bool) -> Result<Vec<u8>> {
+        let stage = if full {
+            "pytest-suite"
+        } else {
+            "pytest-discovery"
+        };
+        let (status, bytes) = self.engine.execute(&tempdir()?, data, stage)?;
+        ensure!(status.success(), "{stage} unavailable or incomplete");
         Ok(bytes)
     }
 

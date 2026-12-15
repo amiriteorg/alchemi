@@ -3426,6 +3426,41 @@ Other test outcomes remain unknown. Check your actual CI invocation
 separately, especially if it adds plugins, filters or explicit paths.
 See [discovery limits and evidence](docs/decisions/0159-pytest-discovery.md).
 
+##### Compare the full pytest suite after adoption
+
+To find out whether adding the regression changed other tests, review
+the tracked tree for execution and add `--verify-pytest-suite` to the
+discovery command. The final arguments for a test under `tests/` are
+
+```sh
+--test-directory tests --adopted-head "$TEST_COMMIT" --diff-id "$DIFF_ID" \
+  --verify-pytest-discovery --verify-pytest-suite
+```
+
+After the discovery controls pass, Alchemi runs default pytest on the
+parent twice and the test-only child twice. Each run uses a fresh offline
+Docker guest with a 120-second alarm. This can run **every collected
+test**, including integration tests. No network, host mounts or executable
+helper directory are provided. The worker and MCP never enable this option.
+
+Read `adoption.pytestSuite` for the counts before and after, the new
+test's outcome and `originalOutcomesPreserved`. The latter compares
+each original test's setup, call and teardown outcomes. Two failures can
+trade places while the counts stay the same. Conversely, all original
+outcomes can match even when the suite still has failures.
+
+| Exit | Meaning with both flags |
+|---|---|
+| 0 | All cases passed twice and original outcomes were preserved. |
+| 1 | At least one child case failed twice, including any existing failure. |
+| 2 | Evidence is incomplete, original outcomes changed without a child failure, or cases were skipped, expected to fail or unexpectedly passed. |
+
+Incomplete checks such as a timeout, lost case or inconsistent repeat
+withhold the receipt. A complete comparison keeps skipped and expected
+failure counts visible. The top-level behavior remains unverified and
+no patch is exported. Check CI separately if its flags, plugins or
+environment differ. See [ADR 0166](docs/decisions/0166-pytest-adoption-suite.md).
+
 ### Check original assertions
 
 A change can make tests pass by editing what they expect. To check for
