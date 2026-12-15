@@ -438,11 +438,24 @@ exec node tools/autopilot-batch.mjs \
 Run it once, then schedule the same script with your user scheduler.
 For example, `*/15 * * * * /bin/sh /private/check-projects.sh` runs every
 15 minutes. Allow time for the previous job to finish. Each run scans
-and tests every selected project again. The job checks the owner listing
+and tests every selected project again. By default the job checks the owner listing
 twice and uses Git to sample each default branch before and after the
 checks. A moved branch loses its old results. A failed lookup stays
 visible as a warning. Stop the schedule or set `ALCHEMI_PAUSED=true`
 to prevent new runs.
+
+For active branches, add `--recheck-moved` to the batch command. If a
+branch moves during the first pass, the worker discards that review
+and runs one more inventory and the approved checks for the new commit.
+Stable projects keep their results without rerunning tests. A second
+move, changed identity or lost access leaves the project unverified.
+Commit-specific approvals still require the approved commit.
+
+Allow time for up to two passes. A retry adds two owner listings and
+resamples all branches before publication. The private operator file
+`latest/metadata/rechecks.json` lists the previous and requested commit
+for each retry. Check `summary.json` for what actually completed. See
+[ADR 0149](docs/decisions/0149-batch-recheck.md) for the failure cases.
 
 The job exits 0 for passing checks without static blockers, 1 for a
 failed contract or static blocker and 2 for incomplete evidence or

@@ -10,6 +10,9 @@ MIT OR Apache-2.0. Reviewers, work tracker, supported platform matrix and privac
 ## Repository map and invariants
 
 - `crates/alchemi-core` owns the report types, fingerprinting and configuration.
+- [ADR 0149](docs/decisions/0149-batch-recheck.md) covers moved branches.
+  Run the 0148 suites. Retry a confirmed move once with fresh inventory
+  and existing approvals. Revalidate every project before publication.
 - [ADR 0148](docs/decisions/0148-agent-delivery.md) covers recurring
   agent delivery. Run the 0129 and 0144 suites. Publish only per-project
   records, keep previous generations intact for in-flight readers and

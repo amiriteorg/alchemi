@@ -13,6 +13,7 @@ import {evidence,organization} from "./github-org.mjs";
 import {inspect} from "../crates/alchemi-cli/github-snapshot.mjs";
 import {item} from "./agent-brief.mjs";
 import {startDelivery} from "./agent-delivery.mjs";
+import {recheckMoved} from "./batch-recheck.mjs";
 
 const digest=value=>typeof value==="string" && /^[a-f0-9]{64}$/.test(value);
 const privateFile=path=>{
@@ -30,7 +31,7 @@ function configuration(args) {
   const s={type:"string"};
   const {tokens,values:v}=parseArgs({args,tokens:true,options:{plan:s,sha256:s,directory:s,
     "docker-socket":s,"agent-directory":s,"file-review":{type:"boolean"},"embedded-python":{type:"boolean"},
-    handoffs:{type:"boolean"},"py-suites":{type:"boolean"},"compare-cases":{type:"boolean"},
+    handoffs:{type:"boolean"},"recheck-moved":{type:"boolean"},"py-suites":{type:"boolean"},"compare-cases":{type:"boolean"},
     "py-integrations":{type:"boolean"},"py-isolation":{type:"boolean"},"py-prior-input":{type:"boolean"},"generated-helpers":{type:"boolean"},
     "package-files":{type:"boolean"},"py-challenges":{type:"boolean"},"py-regressions":{type:"boolean"}}});
   const agentDirectory=v["agent-directory"];
@@ -45,7 +46,8 @@ function configuration(args) {
   requirePlan(suites || !(compareCases || challenges));
   const isolation=!!v["py-isolation"];
   const integrations=!!v["py-integrations"],helpers=!!v["generated-helpers"],packages=!!v["package-files"];
-  const count=4+[agentDirectory,embedded,v["file-review"],v.handoffs,suites,compareCases,challenges,regressions,
+  const recheck=!!v["recheck-moved"];
+  const count=4+[recheck,agentDirectory,embedded,v["file-review"],v.handoffs,suites,compareCases,challenges,regressions,
     isolation,v["py-prior-input"],integrations,helpers,packages].filter(Boolean).length;
   requirePlan(tokens.length===count && Object.keys(v).length===count && isAbsolute(v.plan) &&
     isAbsolute(v.directory) && isAbsolute(v["docker-socket"]) && digest(v.sha256));
@@ -132,7 +134,7 @@ function configuration(args) {
   requirePlan(regressions===plan.projects.some(p=>p.regression));
   requirePlan(challenges===plan.projects.some(p=>p.challenge));
   const scope=settings([...ownerArgs,...plan.projects.flatMap(p=>["--repo",p.name])]);
-  return {owner,ownerArgs,scope,ids,agentDirectory,embedded,suites,compareCases,challenges,regressions,integrations,isolation,projects:plan.projects,dir:v.directory,socket:v["docker-socket"],planSha256:v.sha256,files,handoffs:v.handoffs};
+  return {owner,ownerArgs,scope,ids,recheck,agentDirectory,embedded,suites,compareCases,challenges,regressions,integrations,isolation,projects:plan.projects,dir:v.directory,socket:v["docker-socket"],planSha256:v.sha256,files,handoffs:v.handoffs};
 }
 
 function job(p,owner,socket) {
@@ -428,14 +430,14 @@ function challengeReceipt(p,{approved,record,summary},tests,r,code) {
     limit,receiptSha256:hash(JSON.stringify(receipt)+"\n")}};
 }
 
-async function collect(config,home,request,analyze,head) {
+async function scanProjects(config,home,request,analyze,head) {
   const {owner,scope,ids,projects,socket}=config;
   const root=join(home,".local/share/alchemi",owner);
   mkdirSync(root,{recursive:true,mode:0o700});
   const inventory=config.embedded ? input=>analyze({...input,embeddedPython:true}) : analyze;
   const scan=await cycle(root,scope,(args,env)=>organization(args,env,request,inventory,{ids,head}),()=>{});
   const results=new Map();
-  if (!scan.report) return {results,tips:new Map()};
+  if (!scan.report) return;
   const report=join(root,scan.report);
   for (const p of projects) {
     try {
@@ -466,10 +468,19 @@ async function collect(config,home,request,analyze,head) {
       if (config.files && tests.behavior!=="unverified") details(report,p,result,config.embedded);
     } catch { /* Leave this project unavailable and continue the other jobs. */ }
   }
-  let tips;
-  try { tips=await publicTips(config,request,head); }
-  catch { tips=new Map(); }
-  return {results,tips};
+  return results;
+}
+
+async function collect(config,home,request,analyze,head) {
+  const initial=await scanProjects(config,home,request,analyze,head);
+  const results=initial??new Map();
+  const sample=()=>publicTips(config,request,head).catch(()=>new Map());
+  const tips=initial ? await sample() : new Map();
+  if (!config.recheck) return {results,tips};
+  return recheckMoved(config,results,tips,head,(projects,pinned)=>{
+    const scope={...config.scope,repo:projects.map(p=>p.name)};
+    return scanProjects({...config,scope,projects},join(home,"retry"),request,analyze,pinned);
+  },sample);
 }
 
 function prepare(output,config) {
@@ -493,7 +504,7 @@ function status(rows) {
     r.integration?.behavior==="failed" || r.challenge?.status==="gap" || r.verdict==="blocked")?1:0;
 }
 
-function publish(config,{results,tips},delivery) {
+function publish(config,{results,tips,rechecks},delivery) {
   const {owner,projects,dir,planSha256}=config;
   const name="batch-"+randomUUID(),output=join(dir,name);
   prepare(output,config);
@@ -583,6 +594,7 @@ function publish(config,{results,tips},delivery) {
   const exitCode=status(repositories);
   const summary={version:1,planSha256,generatedAt:new Date(now).toISOString(),repositories,exitCode};
   save(join(metadata,"summary.json"),summary);
+  if (rechecks) save(join(metadata,"rechecks.json"),{version:1,planSha256,generatedAt:summary.generatedAt,projects:rechecks});
   if (config.handoffs) for (const row of repositories) {
     const {copies,receipts}=handoffs.get(row.id);
     for (const copy of copies) {
