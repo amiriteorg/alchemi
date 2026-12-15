@@ -93,3 +93,33 @@ pub struct EmbeddedInventory<'a> {
     pub behavior: Status,
     pub modules: std::collections::BTreeMap<&'a str, EmbeddedPython<'a>>,
 }
+
+#[derive(Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum ChangeKind {
+    Added,
+    Modified,
+    Removed,
+}
+
+#[derive(Serialize)]
+pub struct Change<'a> {
+    pub file: &'a str,
+    pub kind: ChangeKind,
+    pub traceable: bool,
+}
+
+/// Both plans cover the same diff, using the links available on each side.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Comparison<'a> {
+    pub version: u8,
+    pub kind: &'static str,
+    pub behavior: Status,
+    pub target_commit: &'a str,
+    pub base_commit: &'a str,
+    pub head_commit: &'a str,
+    pub changes: Vec<Change<'a>>,
+    pub before: Plan<'a>,
+    pub after: Plan<'a>,
+}

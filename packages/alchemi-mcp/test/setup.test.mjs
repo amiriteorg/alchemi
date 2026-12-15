@@ -881,6 +881,8 @@ test("PR replay pages the exact diff, shows growth and refuses a rotated compari
     assert ast.parse(p.read_text()).body
 `);
   for (let i=0;i<24;i++) writeFileSync(join(root,"line"+i+".js"),"debugger; // PRIVATE");
+  writeFileSync(join(root,"Scale.swift"),"func scale() -> Int { 2 }");
+  writeFileSync(join(root,"ScaleTests.swift"),"func testScale() { scale() }");
   const head=commit(10);
   publish();
   const folder=join(latest,"pulls/inbox/shop");
@@ -922,6 +924,19 @@ test("PR replay pages the exact diff, shows growth and refuses a rotated compari
   assert.equal(first.behavior,"unverified");
   assert.equal(first.findings.length,20);
   assert.equal(first.totals.findings,delta.findings.length);
+  const plan=async()=>await call("alchemi_pr_test_plan",{});
+  const result=await plan();
+  assert.ok(!result.isError,JSON.stringify(result.content));
+  const paired=result.structuredContent;
+  assert.equal(paired.verifiedPatch,false);
+  assert.equal(paired.behavior,"unverified");
+  assert.deepEqual(paired.pull,data.pull);
+  assert.equal(paired.before.headCommit,row.head);
+  assert.equal(paired.after.headCommit,head);
+  assert.ok(paired.changes.some(c=>c.kind==="added" && c.file==="Scale.swift"));
+  assert.equal(paired.after.tests.find(t=>t.test==="ScaleTests.swift").paths[0].steps[0].kind,"swiftCall");
+  assert.doesNotMatch(JSON.stringify(paired),/PRIVATE/);
+  assert.equal((await call("alchemi_pr_test_plan",{head:target})).isError,true);
   const cursor=first.nextCursor;
   assert.ok(cursor);
   const all=[...first.findings];
@@ -944,6 +959,7 @@ test("PR replay pages the exact diff, shows growth and refuses a rotated compari
     assert.deepEqual((await page({section})).files,delta.impact[section].slice(0,100));
   writeFileSync(join(root,"mathlib.py"),"def PRIVATE_BROKEN(");
   assert.deepEqual(await page(),first);
+  assert.deepEqual((await plan()).structuredContent,paired);
   write({...data,generatedAt:new Date(Date.now()-10000).toISOString()});
   await rejected({cursor});
   assert.equal((await page()).totals.findings,delta.findings.length);
@@ -951,11 +967,13 @@ test("PR replay pages the exact diff, shows growth and refuses a rotated compari
     {tasks:data.tasks.map(t=>({...t,line:t.line+1}))},{newFindings:data.newFindings+1}]) {
     write({...data,...change});
     await rejected();
+    assert.equal((await plan()).isError,true);
   }
   write({...data,pull:{...data.pull,target:"b".repeat(40)}});
   failed(run(...flags));
   unlinkSync(file);
   await rejected();
+  assert.equal((await plan()).isError,true);
 });
 
 function cargoCheck(root,head,changes) {

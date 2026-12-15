@@ -2449,10 +2449,40 @@ Run the relevant checks in isolation. A static plan leaves behavior
 `unverified`.
 
 The CLI accepts `--head REV` to ignore local edits. Select 1–256 distinct
-existing source or test files. Use Git review for deletions and manifest
-changes. Success exits 0 even if every source is unlinked. Invalid input,
-unsupported syntax, changed inputs or exceeded limits exit 2 with no
-partial plan. See [limits and selection rules](docs/decisions/0092-test-plan.md).
+existing source or test files. Success exits 0 even if every source is
+unlinked. Invalid input, unsupported syntax, changed inputs or exceeded
+limits exit 2 with no partial plan. See [limits and selection rules](docs/decisions/0092-test-plan.md).
+
+#### Compare tests before and after a pull request
+
+From a local clone with both commits, use the target branch and the
+proposed head. Alchemi compares the merge base with the proposed head.
+It ignores uncommitted edits and later changes on the target branch.
+
+```sh
+plan=$(mktemp)
+alchemi test-plan . --target origin/main --head HEAD > "$plan" &&
+  jq '{changes, earlier: .before.tests, candidates: .after.tests, gaps: .after.unlinked}' "$plan"
+```
+
+- Start with changed tests in `after.tests` marked `requested`. Follow
+  `paths[].steps` to see which sources led to each test.
+- Compare `before.tests` for removed tests. Check `after.unlinked` for
+  missing paths before relying on the selected suite. A changed import
+  or a new, closer test can change the plan.
+- Inspect `changes` for build metadata and declarations marked
+  `traceable: false`. Review these separately. Only inputs in the
+  [test graph](docs/decisions/0086-test-paths.md) appear here.
+
+For Python, use `after.headCommit` and `after.snapshotId` when you
+[run selected tests](#run-selected-python-tests). Review the files,
+image and fixtures before execution. For Swift, check the selected
+test bundle and run it inside the provisioned Mac guest. Planning
+alone leaves behavior unverified.
+
+Use either `--target` or `--focus`. The comparison accepts up to 256
+changed inputs including additions and deletions. See
+[limits and report fields](docs/decisions/0192-pr-test-plans.md).
 
 ### Test a Node command
 
@@ -6298,7 +6328,9 @@ Give the project agent this instruction.
 > Address new blockers first. Check `{"section":"growth"}` even if the
 > review is clean. Follow any indirect references and inspect the
 > assertions before adding a case. Use `{"section":"tests"}` to find
-> tests to run in isolation. Report what you actually ran.
+> tests to run in isolation. Call `alchemi_pr_test_plan` with `{}` to
+> compare [both test graphs](#compare-tests-before-and-after-a-pull-request),
+> including Swift and Rust. Report what you actually ran.
 
 For more pages, repeat the section with `nextCursor` as `cursor`.
 Findings and growth return up to 20 items. The `tests`, `changed` and
@@ -6485,6 +6517,7 @@ The client starts the process. It communicates over stdin and stdout. There is n
 | `alchemi_triage_ci` (opt-in) | `runId`, `test` | [Reproduce a failed CI outcome](#triage-a-failed-ci-check) with isolated controls |
 | `alchemi_bisect` (opt-in) | `{"test":"PRICE case 1"}` | [First reproducible failure](#find-the-first-failing-commit) in an operator-selected range |
 | `alchemi_review` (opt-in) | None | [Local Git review](#review-a-git-change), affected tests and optional regression evidence |
+| `alchemi_pr_test_plan` (with `--pr-review`) | Empty object | [Compare candidate tests](#compare-tests-before-and-after-a-pull-request) at the reviewed merge base and head |
 | `alchemi_pr_review` (opt-in) | Optional `section`, `cursor` | [Committed PR review](#give-an-agent-the-complete-pr-diff-review) with new findings, growth and affected tests |
 | `alchemi_next` (opt-in) | Optional `focus` of `all` or `reviewed` | Up to five ranked actions with evidence, recommendations and verification steps |
 | `alchemi_repo_health` (opt-in) | Optional `windowDays` | [Default branch trends](#track-recurring-findings) and optional confirmed defect metrics |
