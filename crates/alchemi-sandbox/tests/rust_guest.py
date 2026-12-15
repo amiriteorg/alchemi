@@ -16,6 +16,75 @@ def sample(events=b"oom 1\noom_kill 2\n", limit=b"2147483648", group=b"0::/\n"):
 
 
 class RustBuildTests(unittest.TestCase):
+    def test_check_samples_only_large_compilers_and_resolves_unique_dependencies(self):
+        dep = dict(name="big-lib", version="1", source="git+private")
+        lock = [dict(name="app"), dep]
+        pkg = guest["compiler_package"]
+        self.assertEqual(pkg(lock, {b"big_lib"}), 1)
+        for text, labels in [(lock, set()), (lock, {b"app"}), (lock, {b"missing"}),
+                             (lock, {b"big_lib", b"other"}),
+                             (lock + [dict(name="big_lib")], {b"big_lib"})]:
+            self.assertIsNone(pkg(text, labels))
+        sample = guest["compiler_label"]
+        with patch("os.sysconf", return_value=4096):
+            args = b"/private/rustc\0--crate-name\0big_lib\0/private/a.rs\0"
+            for pages, command, expected in [(786431, args, None), (786432, args, b"big_lib"),
+                                              (786432, b"other\0--crate-name\0big_lib\0", None),
+                                              (786432, b"rustc\0--crate-name\0no-terminator", None)]:
+                self.assertEqual(sample(str(pages).encode(), command), expected)
+
+    def test_sampler_ignores_disappearing_processes_and_keeps_only_the_label(self):
+        data = io.BytesIO(b"/private/bin/rustc\0--crate-name\0example\0private.rs\0")
+        with patch.object(Path, "glob", return_value=[Path("/proc/1"), Path("/proc/2")]), \
+                patch.object(Path, "read_bytes", side_effect=[b"6400000000", FileNotFoundError(), b"rustc\n", b"999999 786432"]), \
+                patch.object(Path, "open", return_value=data), patch("os.sysconf", return_value=4096):
+            labels = guest["large_compilers"]()
+        self.assertEqual(labels, {b"example"})
+
+    def test_sampler_does_not_count_an_earlier_large_dependency_with_headroom(self):
+        with patch.object(Path, "read_bytes", side_effect=[b"5600000000", b"bad", PermissionError()]), \
+                patch.object(Path, "glob", return_value=[]) as pids:
+            for _ in range(3):
+                self.assertEqual(guest["large_compilers"](), set())
+        pids.assert_not_called()
+
+    def test_pressure_samples_expire_and_stop_at_the_first_memory_kill(self):
+        stop = unittest.mock.Mock()
+        stop.wait.return_value = False
+        before = (6144, 0, 0)
+        samples = [before] * 6 + [(6144, 1, 1)]
+        labels = set()
+        with patch.dict(guest["sample_compilers"].__globals__,
+                        memory_sample=unittest.mock.Mock(side_effect=samples),
+                        large_compilers=unittest.mock.Mock(side_effect=[{b"earlier"}, set(), set(),
+                                                                      set(), set(), {b"recent"}])):
+            guest["sample_compilers"](stop, labels, before)
+        self.assertEqual(labels, {b"recent"})
+
+    def test_only_a_memory_kill_can_export_the_locked_index(self):
+        def observe(events, lock, labels):
+            def check_capture(args, collected, before):
+                collected.update(labels)
+                return 101, ["PRIVATE"]
+            parser = SimpleNamespace(loads=lambda text: lock)
+            limit = b"6442450944"
+            readings = sample(limit=limit) + sample(events, limit)
+            with patch.dict("sys.modules", tomllib=parser), patch.object(Path, "read_bytes", side_effect=readings), \
+                    patch.dict(guest["main"].__globals__, check_capture=check_capture,
+                               checked_targets=lambda *_: {"stage": "ordinary"}):
+                try:
+                    return guest["compile_tests"]([], {"files": {"Cargo.lock": "PRIVATE"}})
+                except guest["BuildFailed"] as error:
+                    return dict(plain, **error.args[0])
+        lock = {"package": [dict(name="example", source="registry+private")]}
+        hit = b"oom 2\noom_kill 3"
+        ordinary = b"oom 1\noom_kill 2"
+        self.assertEqual(observe(hit, lock, {b"example"}),
+                         dict(plain, oomLimitMiB=6144, compilerPackage=0))
+        for bad in [{}, {"package": 1}, {"package": [None]}, {"package": [{"name": "example"}]}]:
+            self.assertEqual(observe(hit, bad, {b"example"}), dict(plain, oomLimitMiB=6144))
+        self.assertEqual(observe(ordinary, lock, {b"example"}), {"stage": "ordinary"})
+
     def test_only_fixed_stage_arguments_select_cargo_profile(self):
         fixed = ["test", "--frozen", "--tests", "--no-run", "--message-format=json", "--package", "shop"]
         config = ["--config", "profile.test.opt-level=0", "--config", 'profile.test.package."*".opt-level=0']

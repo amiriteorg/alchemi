@@ -995,6 +995,7 @@ fn check(root: &Path, head: &str, image: &str, flags: &[&str], exit: i32) -> Val
     let report: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(report["behavior"], "unverified");
     assert_eq!(report["kind"], "cargoTestCheck");
+    assert!(report.get("largeCompilerCandidate").is_none());
     assert_eq!(report["buildProfile"], "test");
     assert_eq!(report["cargoJobs"], 2);
     assert!(report.get("passed").is_none());

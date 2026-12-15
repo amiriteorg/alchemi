@@ -10,6 +10,9 @@ MIT OR Apache-2.0. Reviewers, work tracker, supported platform matrix and privac
 ## Repository map and invariants
 
 - `crates/alchemi-core` owns the report types, fingerprinting and configuration.
+- [ADR 0190](docs/decisions/0190-compiler-memory.md) covers Cargo compiler
+  memory observations. Run the 0189 suites. Keep process details inside
+  the guest and require repeated evidence before identifying a candidate.
 - [ADR 0189](docs/decisions/0189-cargo-test-check.md) covers Cargo test
   target checks. Run the 0110 suites, `cargo test --locked -p alchemi-core rust_check`
   and `make check-github-org`. Keep compiler pins separate from test approvals.

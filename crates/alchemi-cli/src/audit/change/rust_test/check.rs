@@ -70,7 +70,7 @@ pub fn run(args: Args) -> Result<ExitCode> {
         }
     }
     let outcome = evaluate(&attempts, &files);
-    let doc = json!({
+    let mut doc = json!({
         "version":1,"kind":"cargoTestCheck","headCommit":args.head,"package":args.package,
         "image":args.sandbox_image,"buildProfile":"test","cargoJobs":2,"snapshotId":snapshot,
         "inputs":files.keys().collect::<Vec<_>>(),"fixtures":fixtures,
@@ -79,6 +79,9 @@ pub fn run(args: Args) -> Result<ExitCode> {
         "oomLimitMiB":outcome.oom,"lowSpaceLimitMiB":outcome.space,
         "unreadableRegistrySource":outcome.unreadable,"behavior":"unverified"
     });
+    if let Some(candidate) = outcome.candidate {
+        doc["largeCompilerCandidate"] = json!(candidate);
+    }
     serde_json::to_writer_pretty(io::stdout().lock(), &doc)?;
     println!();
     Ok(ExitCode::from(match outcome.status {

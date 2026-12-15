@@ -20,6 +20,8 @@ pub enum Attempt {
         oom: Option<u32>,
         #[serde(rename = "lowSpaceLimitMiB")]
         space: Option<u32>,
+        #[serde(rename = "compilerPackage")]
+        compiler: Option<usize>,
     },
     #[serde(skip_deserializing)]
     Deadline,
@@ -65,7 +67,7 @@ impl Attempt {
                     })
             }
             Self::RegistryUnavailable { line } => registry_source(files, *line).is_some(),
-            Self::BuildUnavailable { oom, space } => {
+            Self::BuildUnavailable { oom, space, .. } => {
                 oom.is_none_or(|n| n == 6144) && space.is_none_or(|n| n == 3072)
             }
             _ => true,
@@ -99,15 +101,7 @@ fn registry_source(files: &BTreeMap<String, String>, line: usize) -> Option<Regi
     let version = field("version = \"")?;
     let registry = field("source = \"registry+")?;
     let checksum = field("checksum = \"")?;
-    if !(1..=64).contains(&name.len())
-        || !(1..=64).contains(&version.len())
-        || !name
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
-        || !version
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'+' | b'.'))
-        || !version.starts_with(|c: char| c.is_ascii_digit())
+    if !valid_identity(name, version)
         || registry.is_empty()
         || checksum.len() != 64
         || !checksum.bytes().all(|c| c.is_ascii_hexdigit())
@@ -121,7 +115,60 @@ fn registry_source(files: &BTreeMap<String, String>, line: usize) -> Option<Regi
     })
 }
 
+fn valid_identity(name: &str, version: &str) -> bool {
+    (1..=64).contains(&name.len())
+        && (1..=64).contains(&version.len())
+        && name
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+        && version
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'+' | b'.'))
+        && version.starts_with(|c: char| c.is_ascii_digit())
+}
+
+#[derive(Serialize)]
+pub struct CompilerCandidate {
+    pub name: String,
+    pub version: String,
+}
+
+// Guest process labels are advisory. Resolve just an index against the
+// pinned lockfile and withhold ambiguous Cargo crate names.
+fn compiler_candidate(files: &BTreeMap<String, String>, index: usize) -> Option<CompilerCandidate> {
+    #[derive(Deserialize)]
+    struct Entry {
+        name: String,
+        version: String,
+        source: Option<String>,
+    }
+    #[derive(Deserialize)]
+    struct Lock {
+        package: Vec<Entry>,
+    }
+    let mut lock: Lock = toml::from_str(files.get("Cargo.lock")?).ok()?;
+    let pkg = lock.package.get(index)?;
+    let source = pkg.source.as_deref()?;
+    if !(source.starts_with("git+") || source.starts_with("registry+"))
+        || !valid_identity(&pkg.name, &pkg.version)
+    {
+        return None;
+    }
+    let label = pkg.name.replace('-', "_");
+    if lock
+        .package
+        .iter()
+        .enumerate()
+        .any(|(i, p)| i != index && p.name.replace('-', "_") == label)
+    {
+        return None;
+    }
+    let Entry { name, version, .. } = lock.package.swap_remove(index);
+    Some(CompilerCandidate { name, version })
+}
+
 pub struct Outcome {
+    pub candidate: Option<CompilerCandidate>,
     pub unreadable: Option<RegistrySource>,
     pub oom: Option<u32>,
     pub space: Option<u32>,
@@ -133,6 +180,7 @@ pub struct Outcome {
 pub fn evaluate(attempts: &[Attempt], files: &BTreeMap<String, String>) -> Outcome {
     let mut outcome = Outcome {
         status: "unverified",
+        candidate: None,
         unreadable: None,
         oom: None,
         space: None,
@@ -142,14 +190,22 @@ pub fn evaluate(attempts: &[Attempt], files: &BTreeMap<String, String>) -> Outco
     match attempts {
         [] => outcome.status = "notRun",
         [
-            a @ Attempt::BuildUnavailable { oom, space },
+            a @ Attempt::BuildUnavailable {
+                oom,
+                space,
+                compiler,
+            },
             b @ Attempt::BuildUnavailable {
                 oom: other,
                 space: free,
+                compiler: second,
             },
         ] if a.valid(files) && b.valid(files) => {
             if oom == other {
                 outcome.oom = *oom;
+                if oom.is_some() && compiler == second {
+                    outcome.candidate = compiler.and_then(|i| compiler_candidate(files, i));
+                }
             }
             if space == free {
                 outcome.space = *space;
@@ -185,9 +241,65 @@ pub fn evaluate(attempts: &[Attempt], files: &BTreeMap<String, String>) -> Outco
 mod tests {
     use super::*;
     #[test]
+    fn only_a_repeated_memory_kill_with_one_matching_dependency_gives_a_lead() {
+        let lock = r#"version = 4
+[[package]]
+name = "shop"
+version = "1.0.0"
+[[package]]
+name = "big-lib"
+version = "2.0.0"
+source = "git+https://private.invalid"
+"#;
+        let observe = |index: usize, killed: bool| {
+            let oom = if killed { "6144" } else { "null" };
+            serde_json::from_str::<Attempt>(&format!(
+                r#"{{"stage":"buildUnavailable","oomLimitMiB":{oom},"compilerPackage":{index}}}"#
+            ))
+            .unwrap()
+        };
+        let run = |text: &str, a, b| {
+            evaluate(
+                &[a, b],
+                &BTreeMap::from([("Cargo.lock".into(), text.into())]),
+            )
+        };
+        let hit = || observe(1, true);
+        let pair = run(lock, hit(), hit());
+        assert_eq!(pair.oom, Some(6144));
+        assert_eq!(pair.status, "unverified");
+        let candidate = pair.candidate.unwrap();
+        assert_eq!(candidate.name, "big-lib");
+        assert_eq!(candidate.version, "2.0.0");
+        for bad in [
+            observe(0, true),
+            observe(2, true),
+            observe(usize::MAX, true),
+            observe(1, false),
+        ] {
+            assert!(run(lock, hit(), bad).candidate.is_none());
+        }
+        let duplicate = format!("{lock}[[package]]\nname='big_lib'\nversion='3.0'\n");
+        for text in [
+            duplicate,
+            lock.replace("big-lib", "raw/other"),
+            lock.replace("2.0.0", "2 secret"),
+            "broken".into(),
+        ] {
+            let pair = run(&text, hit(), hit());
+            assert!(pair.candidate.is_none());
+            assert_eq!(pair.oom, Some(6144));
+        }
+    }
+
+    #[test]
     fn memory_and_storage_need_independent_matching_pairs() {
         let files = BTreeMap::new();
-        let failure = |oom, space| Attempt::BuildUnavailable { oom, space };
+        let failure = |oom, space| Attempt::BuildUnavailable {
+            oom,
+            space,
+            compiler: None,
+        };
         let both = || failure(Some(6144), Some(3072));
         let pair = evaluate(&[both(), failure(Some(6144), None)], &files);
         assert_eq!(
@@ -251,10 +363,12 @@ checksum = "{}"
                 Attempt::BuildUnavailable {
                     oom: None,
                     space: None,
+                    compiler: None,
                 },
                 Attempt::BuildUnavailable {
                     oom: None,
                     space: None,
+                    compiler: None,
                 },
             ),
         ] {
