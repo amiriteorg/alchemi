@@ -933,13 +933,37 @@ def challenge_trial(t, cases):
     return {**t, "suggestion": CHALLENGE_GUIDANCE[t["kind"]]} if status == "gap" else t
 
 
+def check_proposal_suite(s, discovery, verdict):
+    keys = {"passed", "failed", "skipped", "xfailed", "xpassed"}
+    before, after, added = s["before"], s["after"], s["addedTest"]
+    same = s["originalOutcomesPreserved"]
+    if (set(s) != {"attemptsPerSnapshot", "before", "after", "addedTest", "originalOutcomesPreserved", "verdict"}
+            or type(s["attemptsPerSnapshot"]) is not int or s["attemptsPerSnapshot"] != 2 or type(same) is not bool
+            or any(set(row) != keys or any(type(n) is not int or n < 0 for n in row.values())
+                   for row in (before, after))
+            or sum(before.values()) != discovery["beforeCollected"] or sum(after.values()) != discovery["afterCollected"]
+            or added not in keys or not after[added]
+            or (same and any(after[k] != before[k] + (k == added) for k in keys))):
+        raise ValueError("Invalid proposal comparison")
+    clean = same and after["passed"] == discovery["afterCollected"]
+    expected = "failed" if after["failed"] else "passed" if clean else "unverified"
+    if verdict != expected or s["verdict"] != expected:
+        raise ValueError("Invalid proposal verdict")
+
+
 def regression_result(directory, name, pin, report, trials, run):
     gap = next((t for t in trials if t["status"] == "gap"), None)
     discovery = pin.get("pytestDiscovery") is True
     keys = {"status", "receiptSha256", "diffId"}
     if discovery:
         keys.add("pytestDiscovery")
-    if not gap or set(pin) != keys or pin["status"] != "proven":
+    release = True
+    if "pytestSuite" in pin:
+        keys.add("pytestSuite")
+        if not discovery or pin["pytestSuite"] not in ("passed", "failed", "unverified"):
+            raise ValueError("Missing discovery or suite verdict")
+        release = pin["pytestSuite"] == "passed"
+    if not gap or set(pin) != keys or pin["status"] != ("proven" if release else "withheld"):
         raise ValueError("Invalid regression scope")
     raw = read_export(directory / "regressions" / (name + ".json"), 8192)
     if sha256(raw).hexdigest() != pin["receiptSha256"]:
@@ -965,10 +989,13 @@ def regression_result(directory, name, pin, report, trials, run):
                 or d["beforeSuiteId"] == d["afterSuiteId"] or d["originalCollectionPreserved"] is not True
                 or d["original"] != "passed" or d["mutation"] != "detected" or d["otherTestsExecuted"] is not False):
             raise ValueError("Invalid proposal discovery")
+        if "pytestSuite" in pin:
+            summary.add("pytestSuite")
+            check_proposal_suite(proof["pytestSuite"], d, pin["pytestSuite"])
     tests = run["tests"]
     if (set(proof) != bindings | summary | other or any(proof[k] != report[k] for k in bindings)
             or any(not positive(proof[k]) or proof[k] != v for k, v in counts.items())
-            or proof["originalCollectionPreserved"] is not True or proof["verifiedPatch"] is not True
+            or proof["originalCollectionPreserved"] is not True or proof["verifiedPatch"] is not release
             or proof["behavior"] != "unverified" or proof["controls"] != controls or proof["mutationId"] != gap["id"]
             or proof["witness"] != gap["witnesses"][0] or not all(map(positive, proof["witness"].values()))
             or not positive(proof["assertionLine"]) or proof["assertionLine"] > 65536
@@ -1038,6 +1065,22 @@ def challenge_result(options, entry, row, contract, run, selected):
 
 
 def discovery_advice(proof):
+    if s := proof.get("pytestSuite"):
+        if s["verdict"] == "passed":
+            return f"All {s['after']['passed']} pytest cases passed twice with the proposal. "
+        before, after = s["before"], s["after"]
+        effect = "Original outcomes were preserved." if s["originalOutcomesPreserved"] else "Original outcomes changed."
+        if not s["originalOutcomesPreserved"]:
+            advice = "Compare the original cases with and without the new file. Check test order and shared fixtures."
+        elif s["addedTest"] != "passed":
+            advice = "Reproduce the new case in isolation and in the full suite. Check for shared state."
+        elif before["failed"]:
+            advice = "Reproduce the original failures in isolated CI. Check prerequisites before changing assertions."
+        else:
+            advice = "Review skips, expected failures and unexpected passes in the original suite."
+        return (f"Patch withheld. Pytest failures went from {before['failed']} to {after['failed']}. "
+                f"The new case was {s['addedTest']}. {effect} "
+                f"{advice} Ask the operator to repeat the full proposal comparison.")
     if d := proof.get("pytestDiscovery"):
         return (f"Default pytest discovery retained {d['beforeCollected']} cases and found the new one. "
                 "Only the new case ran. ")
@@ -1050,7 +1093,8 @@ def print_challenge(challenge):
     if proof := challenge.get("regression"):
         if advice := discovery_advice(proof):
             print("  " + advice.rstrip())
-        print(f"  Private regression test · {proof['testFile']}:{proof['assertionLine']} · diff {proof['diffId']}")
+        if proof.get("pytestSuite", {}).get("verdict", "passed") == "passed":
+            print(f"  Private regression test · {proof['testFile']}:{proof['assertionLine']} · diff {proof['diffId']}")
     for trial in challenge["trials"]:
         if trial["status"] == "gap":
             cases = ", ".join(f"requirement {w['requirement']} case {w['case']}" for w in trial["witnesses"])
@@ -1602,12 +1646,16 @@ def queue_action(row):
     if "rust-unavailable" in row["warnings"] or "rust-unverified" in row["warnings"]:
         return 2, "check-rust", "Check the approved Rust inputs, build and test discovery. Repeat both isolated attempts."
     if proposal := row.get("challenge", {}).get("regression"):
+        if proposal.get("pytestSuite", {}).get("verdict", "passed") != "passed":
+            return 2, "test-gap", discovery_advice(proposal).rstrip()
         directory = proposal["testFile"].rpartition("/")[0]
         flag = " --test-directory " + directory if directory else ""
         return 2, "test-gap", discovery_advice(proposal) + (
             "Review the private regression test with the operator. For a commit adding only this test, ask the operator to "
             f"rerun test-strengthen --adopted-head COMMIT --diff-id ID{flag} with the original pins and mutation. Check CI discovery separately. "
-            "For pytest, the operator can add --verify-pytest-discovery after reviewing the full tracked tree.")
+            + ("Repeat --verify-pytest-discovery --verify-pytest-suite on the actual commit."
+               if "pytestSuite" in proposal else
+               "For pytest, the operator can add --verify-pytest-discovery after reviewing the full tracked tree."))
     if row.get("challenge", {}).get("gaps"):
         return 2, "test-gap", "Add assertions for the missed examples and repeat the same mutations with a fresh test report."
     comparison = row.get("integration", {}).get("isolation", {})
@@ -1757,7 +1805,8 @@ def handoff(a):
         if "rust" in entry and rust not in ("passed", "failed", "unverified"):
             raise ValueError("Unexpected Rust result")
         failed = failed or integration == "failed" or rust == "failed"
-        incomplete = entry.get("challenge", {}).get("regression") == {"status": "unverified"}
+        proposal = entry.get("challenge", {}).get("regression", {})
+        incomplete = proposal == {"status": "unverified"} or proposal.get("pytestSuite") == "unverified"
         if "isolation" in entry:
             if "integration" not in entry:
                 raise ValueError("Missing integration")

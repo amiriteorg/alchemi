@@ -2804,6 +2804,14 @@ test("batch challenges require an explicit operator target and execution flag",a
     project.regression=bad;
     await assert.rejects(batch(discover(),never),/plan/i);
   }
+  for (const bad of [{pytestSuite:true},{pytestDiscovery:true,pytestSuite:false},
+    {pytestDiscovery:true,pytestSuite:1},{pytestDiscovery:true}]) {
+    project.regression=bad;
+    await assert.rejects(batch([...discover(),"--py-proposal-suite"],never),/plan/i);
+  }
+  project.regression={pytestDiscovery:true,pytestSuite:true};
+  await assert.rejects(batch(discover(),never),/plan/i);
+  await assert.rejects(batch([...discover(),"--py-proposal-suite","--py-proposal-suite"],never),/plan/i);
   project.regression={directory:"tests",pytestDiscovery:true};
   await assert.rejects(batch([...args(),"--py-regressions"],never),/plan/i);
   await assert.rejects(batch([...discover(),"--py-proposal-discovery"],never),/plan/i);
@@ -2830,8 +2838,7 @@ test("batch challenges require an explicit operator target and execution flag",a
   assert(!existsSync(join(f.latest,"challenges/store.json")));
 });
 
-test("pytest proposals require discovery before the patch reaches the operator",
-  {skip:process.env.ALCHEMI_ORG_RUNTIME!=="1" || !process.env.ALCHEMI_PYTEST_IMAGE},async t=>{
+function pytestProposal(t,extra) {
     const f=batchFixture(t),image=process.env.ALCHEMI_PYTEST_IMAGE;
     f.commit(1);
     const dir=join(f.parent,"1"),project=f.projects[0],read=handoffCheckout(f,1,"store");
@@ -2842,6 +2849,7 @@ test("pytest proposals require discovery before the patch reaches the operator",
     f.change(1,"price.py","def free(x):\n    return x >= 50\n");
     f.change(1,"tests/test_price.py","from price import free\ndef test_free(): assert free(51)\n");
     f.change(1,"pytest.ini","[pytest]\ntestpaths = tests\n");
+    if (extra) f.change(1,"tests/test_extra.py",extra);
     const spec=JSON.stringify({version:1,runtime:"python",requirements:[{id:"BOUNDARY",title:"Private threshold",
       cases:[{module:"price.py",export:"free",args:[50],expect:true}]}]});
     writeFileSync(contract,spec,{mode:0o600});
@@ -2852,6 +2860,12 @@ test("pytest proposals require discovery before the patch reaches the operator",
     writeFileSync(report,bytes,{mode:0o600});
     Object.assign(project,{contract,sha256:digest(spec),image,challenge:{at:"price.py:2",limit:1},
       selection:{report,image,sha256:digest(bytes)},regression:{pytestDiscovery:true}});
+    return {f,dir,project,read,report,digest};
+}
+
+test("pytest proposals require discovery before the patch reaches the operator",
+  {skip:process.env.ALCHEMI_ORG_RUNTIME!=="1" || !process.env.ALCHEMI_PYTEST_IMAGE},async t=>{
+    const {f,dir,project,read,report,digest}=pytestProposal(t);
     const run=()=>f.run(undefined,undefined,[...f.flags(),"--handoffs","--py-suites","--py-challenges",
       "--py-regressions","--py-proposal-discovery"]);
     const patch=join(f.latest,"private-patches/store.patch"),scope=join(f.latest,"handoffs/1");
@@ -2891,6 +2905,79 @@ test("pytest proposals require discovery before the patch reaches the operator",
       const retained=get();
       assert.equal(retained.challenge.gaps,1);
       assert(!retained.challenge.regression && retained.warnings.includes("regression-unavailable"));
+    }
+  });
+
+for (const [verdict,extra,code] of [
+  ["passed","def test_other(): assert True\n",1],
+  ["failed","from pathlib import Path\ndef test_other(): assert not list(Path(__file__).parent.glob('test_alchemi_*.py')), 'PRIVATE_ERROR'\n",1],
+  ["unverified","import pytest\ndef test_other(): pytest.skip('PRIVATE_SKIP')\n",2],
+]) test("pytest proposal suite reports "+verdict+" to the operator and agent",
+  {skip:process.env.ALCHEMI_ORG_RUNTIME!=="1" || !process.env.ALCHEMI_PYTEST_IMAGE},async t=>{
+    const {f,dir,project,read,report,digest}=pytestProposal(t,extra);
+    Object.assign(project.regression,{directory:"tests",pytestSuite:true});
+    const result=await f.run(undefined,undefined,[...f.flags(),"--handoffs","--py-suites","--py-challenges",
+      "--py-regressions","--py-proposal-discovery","--py-proposal-suite"]);
+    const pass=verdict==="passed",scope=join(f.latest,"handoffs/1");
+    assert.equal(result.exitCode,code,JSON.stringify(result));
+    const pin=result.repositories[0].challenge.regression;
+    assert.equal(pin.status,pass?"proven":"withheld");
+    assert.equal(pin.pytestSuite,verdict);
+    assert.equal(existsSync(join(f.latest,"private-patches/store.patch")),pass);
+    assert(!existsSync(join(scope,"private-patches")));
+    const file=join(scope,"regressions/store.json"),meta=join(scope,"metadata/summary.json");
+    const proof=json(file),summary=json(meta);
+    assert.equal(proof.verifiedPatch,pass);
+    const s=proof.pytestSuite;
+    assert.equal(s.verdict,verdict);
+    assert.equal(s.addedTest,"passed");
+    assert.equal(s.after.failed,Number(verdict==="failed"));
+    assert.equal(s.after.skipped,Number(verdict==="unverified"));
+    assert.equal(s.originalOutcomesPreserved,verdict!=="failed");
+    const get=()=>JSON.parse(read().stdout).repositories[0];
+    const row=get();
+    assert.equal(row.challenge.gaps,1);
+    assert.deepEqual(row.challenge.regression.pytestSuite,s);
+    assert.match(row.action.suggestion,pass?/passed twice/:/Patch withheld/);
+    const config=JSON.parse(execFileSync(resolve("tools/alchemi-agent"),["--root",dir,"--handoff",scope,
+      "--test-report",report,"--test-report-sha256",project.selection.sha256]));
+    const sdk=createRequire(new URL("../packages/alchemi-mcp/package.json",import.meta.url));
+    const {Client}=sdk("@modelcontextprotocol/sdk/client/index.js");
+    const {StdioClientTransport}=sdk("@modelcontextprotocol/sdk/client/stdio.js");
+    const client=new Client({name:"proposal-test",version:"1"});
+    t.after(()=>client.close());
+    await client.connect(new StdioClientTransport({...config.mcpServers.alchemi,cwd:dir,env:{PATH:process.env.PATH},stderr:"pipe"}));
+    const next=async()=>{
+      const reply=await client.callTool({name:"alchemi_next",arguments:{focus:"reviewed"}});
+      assert(!reply.isError && reply.structuredContent,JSON.stringify(reply.content).slice(0,200));
+      return reply.structuredContent;
+    };
+    const actions=await next(),action=actions.actions.find(a=>a.reason==="test-gap");
+    assert.deepEqual(action.regression,row.challenge.regression);
+    assert.match(action.suggestion,pass?/passed twice/:/Patch withheld/);
+    if (!pass) {
+      assert.doesNotMatch(action.verify+row.action.suggestion,/adopted-head|review the private/i);
+      for (const advice of [action.verify,row.action.suggestion])
+        assert.match(advice,verdict==="failed"?/shared fixtures/:/Review skips/);
+    }
+    assert.doesNotMatch(JSON.stringify([proof,row,actions]),/PRIVATE_|Private threshold|test_other|test_extra|diff --git|failureChanges/);
+    for (const edit of [r=>delete r.pytestSuite,r=>r.pytestSuite.after.passed++,r=>r.pytestSuite.after.failed=true,
+      r=>r.pytestSuite.attemptsPerSnapshot=1,r=>r.pytestSuite.addedTest="xfailed",
+      r=>r.pytestSuite.failureChanges={},r=>r.verifiedPatch=!pass,
+      r=>r.pytestSuite.verdict=pass?"failed":"passed",
+      ...(verdict==="unverified"?[]:[r=>r.pytestSuite.originalOutcomesPreserved=verdict==="failed"])]) {
+      const bad=structuredClone(proof);
+      edit(bad);
+      // Preserve the wire format and digest so both readers check the altered fields.
+      const bytes=JSON.stringify(bad)+"\n";
+      writeFileSync(file,bytes);
+      summary.repositories[0].challenge.regression.receiptSha256=digest(bytes);
+      writeFileSync(meta,JSON.stringify(summary)+"\n");
+      const retained=get();
+      assert.equal(retained.challenge.gaps,1);
+      assert(!retained.challenge.regression && retained.warnings.includes("regression-unavailable"));
+      const updated=await next();
+      assert(updated.warnings.includes("regression-unavailable") && !updated.actions.some(a=>a.regression));
     }
   });
 

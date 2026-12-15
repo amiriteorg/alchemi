@@ -1194,6 +1194,24 @@ describe collection. During this check only the generated case runs.
 A missing test or incomplete proof leaves the gap visible without a
 patch. Check the project's search paths and collection prerequisites.
 
+**Require all default pytest cases to pass before offering a patch.**
+After reviewing the entire tracked project for execution, add
+`"pytestSuite": true` alongside `"pytestDiscovery": true` in the
+project's regression options. Review and pin the new plan digest.
+Add `--py-proposal-suite` alongside `--py-proposal-discovery` on the
+worker. Both permissions are required. The worker keeps its existing
+time limit. A timeout leaves the proposal unverified.
+
+Inspect `challenge.regression.pytestSuite` in the inbox or the matching
+`alchemi_next` action. A `withheld` status on the worker's regression
+record means there is no patch to adopt. Compare the before and after
+counts, the new case and `originalOutcomesPreserved`. If original
+outcomes changed, check for order dependencies or shared fixtures.
+If both versions failed the same cases, check the original failures and
+environment first. Repeat CI in isolation before reviewing a new proposal.
+The agent gets counts and guidance. Individual failure locations remain
+private. Upgrade both readers before enabling this option.
+
 If the selected tests miss the shipping boundary, Alchemi tries to
 [prove an extra assertion](#prove-a-regression-test-for-a-missed-example)
 for the first missed mutation. A proven test leaves the gap open until
@@ -3341,6 +3359,25 @@ output cannot carry this evidence. After adoption, use
 [`--verify-pytest-discovery`](#check-pytest-discovery) on the actual
 commit and check your CI command. See [ADR 0162](docs/decisions/0162-pytest-proposals.md).
 
+**Require a full run before releasing a proposal.** Add
+`--check-proposal-suite` to the discovery command after reviewing all
+tracked tests for execution. Alchemi runs default pytest twice on the
+approved snapshot and twice with the new file in memory. All original
+outcomes must stay identical and every case must pass. See
+[ADR 0168](docs/decisions/0168-pytest-proposal-suite.md).
+
+| CLI exit | Comparison | Bundle contents |
+| --- | --- | --- |
+| 0 | All passed and originals preserved | `proof` and private `patch` |
+| 1 | At least one failure with the proposal, including existing failures | `proof` only |
+| 2 | Other changes or nonpasses, including skips | `proof` only |
+| 2 | Missing, unstable or invalid observations | No bundle |
+
+A complete comparison adds `pytestSuite` to the proof. Only exit 0
+allows `verifiedPatch: true`. The project remains unverified. Check
+the actual test-only commit separately with `--verify-pytest-discovery`
+and `--verify-pytest-suite`. A generated test alone cannot close a gap.
+
 Alchemi reproduces that one gap, picks the first missed example in contract
 order and stages a standalone Python test in memory. It checks the original
 tests and contract again with the file present. Each of these four controls
@@ -3356,9 +3393,10 @@ Exit 0 returns JSON with the witness position, controls and `diffId`.
 stays unverified. A missing ID, changed input, detected mutation or failed
 control returns exit 2 without a patch.
 
-**Keep the patch private.** Append `--format patch` to repeat the proof
-and print an add-only diff. Use `--format bundle` to receive both
-`proof` and `patch` in one private JSON document from the same run.
+**Keep the patch private.** Without the optional proposal checks,
+append `--format patch` to repeat the proof and print an add-only diff.
+Use `--format bundle` to receive both `proof` and `patch` together
+when all requested checks pass.
 The patch includes the function name and example
 arguments. The expected output is represented by a digest, which may be
 guessable. Inspect the inputs and assertion before sharing anything with

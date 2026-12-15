@@ -601,6 +601,7 @@ fn adoption_requires_the_reviewed_diff_and_an_isolated_child_commit() {
     };
     check(&["--verify-pytest-discovery"], "--adopted-head");
     check(&["--verify-pytest-suite"], "--verify-pytest-discovery");
+    check(&["--check-proposal-suite"], "--check-proposal-discovery");
     check(&["--pytest-failure-lines"], "--verify-pytest-suite");
     check(
         &["--check-proposal-discovery", "--format", "patch"],
@@ -972,6 +973,25 @@ def test_unexpected(): pass
                 assert!(!String::from_utf8_lossy(&full.stdout).contains(secret));
                 assert!(!String::from_utf8_lossy(&full.stderr).contains(secret));
             }
+            // The same change must be caught before a private patch can be released.
+            let gated = strengthen()
+                .args([
+                    "--check-proposal-discovery",
+                    "--check-proposal-suite",
+                    "--format",
+                    "bundle",
+                ])
+                .output()
+                .unwrap();
+            assert_eq!(gated.status.code(), Some(1));
+            let mut denied = proposal["proof"].clone();
+            denied["verifiedPatch"] = json!(false);
+            denied["pytestDiscovery"] = discovered;
+            denied["pytestSuite"] = suite;
+            assert_eq!(
+                serde_json::from_slice::<Value>(&gated.stdout).unwrap(),
+                json!({"proof":denied})
+            );
             // Stale checkout lines cannot supply the source or its length.
             fs::write(root.join("tests/test_private.py"), "pass\n").unwrap();
             let located = verify.arg("--pytest-failure-lines").output().unwrap();

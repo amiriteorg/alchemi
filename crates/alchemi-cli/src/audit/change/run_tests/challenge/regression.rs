@@ -56,6 +56,9 @@ pub(super) struct Request {
     /// Require default pytest discovery before emitting a proposed test (JSON or bundle).
     #[arg(long, conflicts_with_all = ["adopted_head", "verify_pytest_discovery"])]
     pub(super) check_proposal_discovery: bool,
+    /// Release the proposed test only if all default pytest cases pass twice.
+    #[arg(long, requires = "check_proposal_discovery")]
+    check_proposal_suite: bool,
     /// Exact diffId of the privately reviewed test proposal.
     #[arg(long, requires = "adopted_head")]
     diff_id: Option<String>,
@@ -303,26 +306,26 @@ impl Proof<'_> {
             controls.insert(name.to_string(), json!(observed.status));
         }
         let mut exit = ExitCode::SUCCESS;
-        let proposal_discovery = if request.check_proposal_discovery {
-            Some(self.discover(clean, mutant, file, &candidate.source)?.proof)
-        } else {
-            if request.verify_pytest_discovery {
-                let receipt = adoption.as_mut().context("missing adoption proof")?;
-                let discovered = self.discover(clean, mutant, file, &candidate.source)?;
-                if request.verify_pytest_suite {
-                    let (suite, code) = self.compare_suite(
-                        &discovered,
-                        file,
-                        &candidate.source,
-                        request.pytest_failure_lines,
-                    )?;
-                    receipt["pytestSuite"] = suite;
-                    exit = code;
-                }
-                receipt["pytestDiscovery"] = discovered.proof;
+        let mut discovery = None;
+        let mut comparison = None;
+        if request.check_proposal_discovery || request.verify_pytest_discovery {
+            ensure!(
+                !request.verify_pytest_discovery || adoption.is_some(),
+                "missing adoption proof"
+            );
+            let discovered = self.discover(clean, mutant, file, &candidate.source)?;
+            if request.check_proposal_suite || request.verify_pytest_suite {
+                let (suite, code) = self.compare_suite(
+                    &discovered,
+                    file,
+                    &candidate.source,
+                    request.pytest_failure_lines,
+                )?;
+                comparison = Some(suite);
+                exit = code;
             }
-            None
-        };
+            discovery = Some(discovered.proof);
+        }
         self.args.check(self.root)?;
         if adopted.is_some() {
             request.check_adoption(self.root, &self.args.head)?;
@@ -333,6 +336,7 @@ impl Proof<'_> {
         match request.format {
             Format::Patch => out.write_all(patch.as_bytes())?,
             Format::Json | Format::Bundle => {
+                let release = adopted.is_none() && exit == ExitCode::SUCCESS;
                 let mut report = json!({
                     "version":1,"headCommit":self.args.head,"selectionId":self.baseline.selection_id,
                     "snapshotId":self.baseline.snapshot_id,"image":self.args.sandbox_image,
@@ -341,16 +345,21 @@ impl Proof<'_> {
                     "originalFiles":self.baseline.tests.len(),"originalCollectionPreserved":true,
                     "contractMismatches":wrong.len(),"assertionLine":candidate.source.lines().count(),
                     "suiteId":suite,"attemptsPerControl":2,"controls":controls,
-                    "diffId":diff_id,"verifiedPatch":adopted.is_none(),"behavior":"unverified"
+                    "diffId":diff_id,"verifiedPatch":release,"behavior":"unverified"
                 });
-                if let Some(discovery) = proposal_discovery {
-                    report["pytestDiscovery"] = discovery;
+                if let Some(proof) = discovery {
+                    let receipt = adoption.as_mut().unwrap_or(&mut report);
+                    receipt["pytestDiscovery"] = proof;
+                    if let Some(outcomes) = comparison {
+                        receipt["pytestSuite"] = outcomes;
+                    }
                 }
                 if let Some(evidence) = adoption {
                     report["adoption"] = evidence;
                 }
                 let output = match request.format {
-                    Format::Bundle => json!({"proof":report,"patch":patch}),
+                    Format::Bundle if release => json!({"proof":report,"patch":patch}),
+                    Format::Bundle => json!({"proof":report}),
                     _ => report,
                 };
                 serde_json::to_writer_pretty(&mut out, &output)?;

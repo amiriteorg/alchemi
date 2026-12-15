@@ -359,6 +359,25 @@ test("only a bound regression proof guides the agent and a missing proof retains
     assert.equal(retained.challenge.gaps,1);
     assert(!retained.challenge.regression && retained.warnings.includes("regression-unavailable"));
   }
+  const before={passed:10,failed:0,skipped:0,xfailed:0,xpassed:0};
+  const pytestSuite={attemptsPerSnapshot:2,before,after:{...before,passed:11},
+    addedTest:"passed",originalOutcomesPreserved:true,verdict:"passed"};
+  pin({...proposed,pytestSuite});
+  assert((await read()).warnings.includes("regression-unavailable"));
+  f.entry.challenge.regression.pytestSuite="passed";
+  f.publish();
+  const passed=(await next()).actions[0];
+  assert.match(passed.verify,/--verify-pytest-suite/);
+  assert.match(passed.suggestion,/11 pytest cases passed twice/);
+  const withheld={...proposed,verifiedPatch:false,pytestSuite:{...pytestSuite,
+    before:{...before,passed:9,failed:1},after:{...before,failed:1},verdict:"failed"}};
+  pin(withheld);
+  Object.assign(f.entry.challenge.regression,{status:"withheld",pytestSuite:"failed"});
+  f.publish();
+  const failed=(await next()).actions[0];
+  assert.match(failed.suggestion,/Patch withheld.*Original outcomes were preserved/);
+  assert.doesNotMatch(failed.verify,/--adopted-head/);
+  assert.equal(failed.regression.pytestSuite.after.failed,1);
   f.entry.challenge.regression={status:"unverified"};
   f.metadata.exitCode=2;
   f.publish();

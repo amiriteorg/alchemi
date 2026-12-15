@@ -330,10 +330,29 @@ export function prioritize(r:Inbox, selection:Selection|undefined, focus:z.infer
       const regression=challenge?.regression?.mutationId===t.id?challenge.regression:undefined;
       const discovered=regression?.pytestDiscovery;
       const directory=regression?.testFile.split("/").slice(0,-1).join("/");
+      const suite=regression?.pytestSuite;
+      if (suite && suite.verdict!=="passed") {
+        const advice=!suite.originalOutcomesPreserved
+          ? "Compare the original cases with and without the new file. Check test order and shared fixtures."
+          : suite.addedTest!=="passed"
+          ? "Reproduce the new case in isolation and in the full suite. Check for shared state."
+          : suite.before.failed
+          ? "Reproduce the original failures in isolated CI. Check prerequisites before changing assertions."
+          : "Review skips, expected failures and unexpected passes in the original suite.";
+        add(Rank.Coverage,{source:"challenge",priority:"investigate",reason:"test-gap",side:"head",
+          file:t.file,line:t.line,column:t.column,mutationId:t.id,witnesses:t.witnesses,cases:t.witnesses.length,regression,
+          suggestion:t.suggestion+` Patch withheld. Pytest failures went from ${suite.before.failed} to ${suite.after.failed}. `+
+            `The new case was ${suite.addedTest}. `+
+            (suite.originalOutcomesPreserved?"Original outcomes were preserved.":"Original outcomes changed."),
+          verify:advice+" Ask the operator to repeat the full proposal comparison."});
+        continue;
+      }
       add(Rank.Coverage,{source:"challenge",priority:"investigate",reason:"test-gap",side:"head",
         file:t.file,line:t.line,column:t.column,mutationId:t.id,witnesses:t.witnesses,cases:t.witnesses.length,
         ...(regression && {regression}),
-        suggestion:t.suggestion+(discovered
+        suggestion:t.suggestion+(suite
+          ? ` All ${suite.after.passed} pytest cases passed twice with the proposal. Review the private regression test with the operator.`
+          : discovered
           ? ` Default pytest discovery retained ${discovered.beforeCollected} cases and found the new one. Only the new case ran. Review the private regression test with the operator.`
           : regression
           ? " Review the private regression test with the operator. Match the diff ID and confirm test discovery before adoption."
@@ -341,7 +360,8 @@ export function prioritize(r:Inbox, selection:Selection|undefined, focus:z.infer
         verify:regression
           ? "For a commit adding only this test, ask the operator to rerun test-strengthen --adopted-head COMMIT --diff-id ID"+
             (directory?" --test-directory "+directory:"")+" with the original pins and mutation. Check CI discovery separately. "+
-            "For pytest, the operator can add --verify-pytest-discovery after reviewing the full tracked tree."
+            (suite?"Repeat --verify-pytest-discovery --verify-pytest-suite on the actual commit.":
+              "For pytest, the operator can add --verify-pytest-discovery after reviewing the full tracked tree.")
           : "Repeat the same mutation with a newly approved test report. Require detection and a passing unchanged implementation."});
     }
     if (challenge?.unverified) add(Rank.Coverage,{source:"challenge",priority:"investigate",reason:"challenge-inconclusive",

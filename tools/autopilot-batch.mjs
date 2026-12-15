@@ -35,7 +35,7 @@ export function configuration(args) {
     handoffs:{type:"boolean"},"recheck-moved":{type:"boolean"},"py-suites":{type:"boolean"},"compare-cases":{type:"boolean"},
     "py-integrations":{type:"boolean"},"py-isolation":{type:"boolean"},"py-prior-input":{type:"boolean"},"generated-helpers":{type:"boolean"},
     "rust-suites":{type:"boolean"},"rust-comparisons":{type:"boolean"},"rust-follow-inputs":{type:"boolean"},"package-files":{type:"boolean"},"py-challenges":{type:"boolean"},"py-regressions":{type:"boolean"},
-    "py-proposal-discovery":{type:"boolean"}}});
+    "py-proposal-discovery":{type:"boolean"},"py-proposal-suite":{type:"boolean"}}});
   const agentDirectory=v["agent-directory"];
   requirePlan(agentDirectory===undefined || v.handoffs && isAbsolute(agentDirectory) &&
     resolve(agentDirectory)===agentDirectory && agentDirectory!=="/");
@@ -46,12 +46,12 @@ export function configuration(args) {
   const rust=!!v["rust-suites"],comparisons=!!v["rust-comparisons"],follow=!!v["rust-follow-inputs"];
   const compareCases=!!v["compare-cases"];
   const challenges=!!v["py-challenges"],regressions=!!v["py-regressions"];
-  const discovery=!!v["py-proposal-discovery"];
+  const discovery=!!v["py-proposal-discovery"],proposalSuite=!!v["py-proposal-suite"];
   requirePlan(suites || !(compareCases || challenges));
   const isolation=!!v["py-isolation"];
   const integrations=!!v["py-integrations"],helpers=!!v["generated-helpers"],packages=!!v["package-files"];
   const recheck=!!v["recheck-moved"];
-  const count=4+[recheck,agentDirectory,embedded,v["file-review"],v.handoffs,suites,compareCases,challenges,regressions,discovery,
+  const count=4+[recheck,agentDirectory,embedded,v["file-review"],v.handoffs,suites,compareCases,challenges,regressions,discovery,proposalSuite,
     isolation,v["py-prior-input"],integrations,helpers,packages,rust,comparisons,follow].filter(Boolean).length;
   requirePlan(tokens.length===count && Object.keys(v).length===count && isAbsolute(v.plan) &&
     isAbsolute(v.directory) && isAbsolute(v["docker-socket"]) && digest(v.sha256));
@@ -110,11 +110,11 @@ export function configuration(args) {
     }
     if (p?.regression!==undefined) {
       const dest=p.regression;
-      const discover=dest?.pytestDiscovery===true;
+      const discover=dest?.pytestDiscovery===true,full=dest?.pytestSuite===true;
       const nested=dest?.directory!==undefined;
-      const options=[...(nested?["directory"]:[]),...(discover?["pytestDiscovery"]:[])];
+      const options=[...(nested?["directory"]:[]),...(discover?["pytestDiscovery"]:[]),...(full?["pytestSuite"]:[])];
       requirePlan(regressions && p.challenge && (dest===true ||
-        options.length>0 && fields(dest,options) && (!discover || discovery) &&
+        options.length>0 && fields(dest,options) && (!discover || discovery) && (!full || discover && proposalSuite) &&
         (!nested || typeof dest.directory==="string" &&
         /^[A-Za-z0-9_][A-Za-z0-9_-]{0,31}(?:\/[A-Za-z0-9_][A-Za-z0-9_-]{0,31}){0,7}$/.test(dest.directory))));
       keys.push("regression");
@@ -151,6 +151,7 @@ export function configuration(args) {
   requirePlan(follow===plan.projects.some(p=>p.rust?.followInputs));
   requirePlan(comparisons===plan.projects.some(p=>p.rust?.compareImage));
   requirePlan(regressions===plan.projects.some(p=>p.regression));
+  requirePlan(proposalSuite===plan.projects.some(p=>p.regression?.pytestSuite===true));
   requirePlan(discovery===plan.projects.some(p=>p.regression?.pytestDiscovery===true));
   requirePlan(challenges===plan.projects.some(p=>p.challenge));
   const scope=settings([...ownerArgs,...plan.projects.flatMap(p=>["--repo",p.name])]);
@@ -382,8 +383,9 @@ async function challengeSuite(p,config,analyze,{brief,tests,selected}) {
       try {
         result.regression=await generateRegression({binary,cwd,env},args,result.receipt.report,gap.id,approved,p.regression);
         const {proof}=result.regression;
-        result.pin.regression={status:"proven",diffId:proof.diffId,
-          ...(proof.pytestDiscovery && {pytestDiscovery:true}),receiptSha256:hash(JSON.stringify(proof)+"\n")};
+        result.pin.regression={status:proof.verifiedPatch?"proven":"withheld",diffId:proof.diffId,
+          ...(proof.pytestDiscovery && {pytestDiscovery:true}),
+          ...(proof.pytestSuite && {pytestSuite:proof.pytestSuite.verdict}),receiptSha256:hash(JSON.stringify(proof)+"\n")};
       } catch { /* A missing proposal must not erase the observed gap. */ }
     }
     return result;
@@ -392,23 +394,31 @@ async function challengeSuite(p,config,analyze,{brief,tests,selected}) {
 
 // Only this process receives the private examples embedded in the patch.
 // Check the Rust fingerprint and the entire add-only envelope before saving.
-async function generateRegression({binary,cwd,env},args,challenge,id,approved,{directory,pytestDiscovery=false}) {
+async function generateRegression({binary,cwd,env},args,challenge,id,approved,{directory,pytestDiscovery=false,pytestSuite=false}) {
   const {checkRegression}=await import("../packages/alchemi-mcp/dist/regression.js");
   const destination=directory?["--test-directory",directory]:[];
   if (pytestDiscovery) {
     requirePlan(approved.framework==="pytest");
     destination.push("--check-proposal-discovery");
+    if (pytestSuite) destination.push("--check-proposal-suite");
   }
   const child=spawnSync(binary,["test-strengthen",...args,...destination,"--mutation-id",id,"--format","bundle"],
     {cwd,env,timeout:900000,killSignal:"SIGKILL",maxBuffer:524288,stdio:["ignore","pipe","ignore"]});
-  requirePlan(!child.error && child.status===0);
+  requirePlan(!child.error && (child.status===0 || pytestSuite && [1,2].includes(child.status)));
   const bundle=JSON.parse(child.stdout);
+  const verdict=pytestSuite?["passed","failed","unverified"][child.status]:undefined;
+  if (child.status!==0) {
+    requirePlan(fields(bundle,["proof"]));
+    const {proof}=checkRegression(bundle.proof,challenge,bundle.proof.diffId,approved.tests,pytestDiscovery,verdict);
+    requirePlan(proof.testFile.slice(0,proof.testFile.lastIndexOf("/")+1)===(directory?directory+"/":""));
+    return {proof};
+  }
   const {patch}=bundle;
   requirePlan(fields(bundle,["proof","patch"]) && typeof patch==="string" && Buffer.byteLength(patch)<=65536);
   const size=Buffer.alloc(8);
   size.writeBigUInt64BE(BigInt(Buffer.byteLength(patch)));
   const diffId=createHash("sha256").update(size).update(patch).digest("hex");
-  const {proof}=checkRegression(bundle.proof,challenge,diffId,approved.tests,pytestDiscovery);
+  const {proof}=checkRegression(bundle.proof,challenge,diffId,approved.tests,pytestDiscovery,verdict);
   const file=proof.testFile,lines=patch.split("\n");
   requirePlan(file.slice(0,file.lastIndexOf("/")+1)===(directory?directory+"/":"") &&
     lines.pop()==="" && lines.length===5+proof.assertionLine &&
@@ -564,7 +574,7 @@ function prepare(output,config) {
 export function batchStatus(rows) {
   if (rows.some(r=>r.reason || r.selection?.behavior==="unverified" || r.rust?.behavior==="unverified" ||
       r.isolation?.status==="unverified" || r.integration?.behavior==="unverified" || r.challenge?.status==="unverified" ||
-      r.challenge?.regression?.status==="unverified")) return 2;
+      r.challenge?.regression?.status==="unverified" || r.challenge?.regression?.pytestSuite==="unverified")) return 2;
   return rows.some(r=>r.behavior==="failed" || r.selection?.behavior==="failed" || r.rust?.behavior==="failed" ||
     r.integration?.behavior==="failed" || r.challenge?.status==="gap" || r.verdict==="blocked")?1:0;
 }
@@ -639,10 +649,10 @@ export function publish(config,{results,tips,rechecks,images},delivery) {
     if (result.challenge) {
       deliver("challenges",result.challenge.receipt);
       row.challenge=result.challenge.pin;
-      if (result.challenge.regression && row.challenge.regression.status==="proven") {
+      if (result.challenge.regression && row.challenge.regression.status!=="unverified") {
         const {proof,patch}=result.challenge.regression;
         deliver("regressions",proof);
-        writeFileSync(join(output,"private-patches",p.name+".patch"),patch,{flag:"wx",mode:0o600});
+        if (row.challenge.regression.status==="proven") writeFileSync(join(output,"private-patches",p.name+".patch"),patch,{flag:"wx",mode:0o600});
       }
     }
     const completed={...row,behavior:tests.behavior,total:tests.total,failed:tests.failed};
