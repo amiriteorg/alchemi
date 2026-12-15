@@ -28,6 +28,9 @@ inputs:
   max-unreached-growth-bytes:
     description: Optional PR limit for growth outside recognized test import paths
     default: ''
+  growth-test-hints:
+    description: Include indirect Python test references for max-unreached-growth-bytes on PRs
+    default: 'false'
   spec:
     description: Absolute path to a trusted external acceptance contract
     default: ''
@@ -62,6 +65,7 @@ runs:
         ALCHEMI_MAX_ANNOTATIONS: ${{ inputs.max-annotations }}
         ALCHEMI_MAX_SOURCE_GROWTH_BYTES: ${{ inputs.max-source-growth-bytes }}
         ALCHEMI_MAX_UNREACHED_GROWTH_BYTES: ${{ inputs.max-unreached-growth-bytes }}
+        ALCHEMI_GROWTH_TEST_HINTS: ${{ inputs.growth-test-hints }}
         ALCHEMI_SPEC: ${{ inputs.spec }}
         ALCHEMI_IMAGE: ${{ inputs.sandbox-image }}
         ALCHEMI_ENDPOINT: ${{ inputs.sandbox-endpoint }}

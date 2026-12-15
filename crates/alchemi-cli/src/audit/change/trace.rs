@@ -216,7 +216,7 @@ fn embedded<'a>(
 }
 
 // Resolve each script once, including imports that name several requested files.
-fn embedded_many<'a, 'f>(
+pub(super) fn embedded_many<'a, 'f>(
     input: &'a super::Files,
     build: &build::Build,
     focuses: BTreeSet<&'f str>,

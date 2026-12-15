@@ -1,5 +1,6 @@
 // Trusted action installation. Never run a script from the proposed tree.
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { appendFileSync, mkdtempSync, readFileSync, realpathSync } from "node:fs";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -27,10 +28,46 @@ function byteLimit(value) {
   return Number(value);
 }
 
+// Only fixed labels and validated locations enter the optional PR comment.
+function testLeads(dir, decision, bytes) {
+  const raw = readFileSync(join(dir, "growth-tests.json"));
+  check(raw.length <= 2 * 1024 * 1024, "Oversized growth test hints.");
+  const hints = JSON.parse(raw);
+  check(hints.version === 1 && hints.behavior === "unverified" &&
+    hints.growthSha256 === createHash("sha256").update(bytes).digest("hex") &&
+    hints.headCommit === decision.headCommit, "Stale growth test hints.");
+  if (hints.modules === null) return null;
+  const paths = decision.changes.filter(c => c.unreachedBytes > 0 && c.file.endsWith(".py"));
+  check(decision.status !== "incomplete" && Array.isArray(hints.modules) &&
+    hints.modules.length === paths.length && paths.length <= 10000, "Incomplete growth test hints.");
+  function sites(list, total, keys) {
+    check(Number.isSafeInteger(total) && total >= 0 && total <= 500000 &&
+      Array.isArray(list) && list.length === Math.min(total, 50), "Invalid test reference count.");
+    for (const site of list) {
+      check(typeof site.test === "string" && site.test.endsWith(".py") &&
+        site.test.length <= 4096 && !/[\\:\p{C}]/u.test(site.test) &&
+        site.test.split("/").every(p => p && p !== "." && p !== "..") &&
+        keys.every(k => Number.isSafeInteger(site[k]) && site[k] > 0 && site[k] <= 2097152),
+        "Invalid test reference.");
+    }
+    return list[0];
+  }
+  const matches = [];
+  for (const [i, row] of hints.modules.entries()) {
+    check(row.file === paths[i].file && row.embedded?.truncated === (row.embedded?.total > 50),
+      "Mismatched test reference.");
+    const inspection = sites(row.inspections, row.inspectionCount, ["pathLine", "parseLine"]);
+    const embedded = sites(row.embedded.sites, row.embedded.total, ["callLine", "launchLine", "importLine"]);
+    if (inspection || embedded) matches.push({file: row.file, inspection, embedded});
+  }
+  return matches;
+}
+
 // Keep the raw finding verdict independent. Bind the additional gate to
 // the same commits and operator limits before publishing any result.
-function growthDecision(dir, report, limits, exit) {
-  const d = JSON.parse(readFileSync(join(dir, "growth.json"), "utf8"));
+function growthDecision(dir, report, limits, exit, hints) {
+  const bytes = readFileSync(join(dir, "growth.json"));
+  const d = JSON.parse(bytes);
   const raw = codes.get(report.verdict);
   const size = n => Number.isSafeInteger(n) && n >= 0 && n <= 67108864;
   const valid = size(d.sourceBytes) && size(d.unreachedBytes);
@@ -70,7 +107,8 @@ function growthDecision(dir, report, limits, exit) {
     : "Check syntax and eligible modules in growth.json.";
   const reachExceeded = limits.maxUnreachedGrowthBytes !== null && unreached > limits.maxUnreachedGrowthBytes;
   const contributors = exceeded ? d.changes.filter(c => reachExceeded ? c.unreachedBytes : c.sourceBytes) : [];
-  return { status, detail, contributors, reachExceeded };
+  const leads = hints ? testLeads(dir, d, bytes) : undefined;
+  return { status, detail, contributors, reachExceeded, leads };
 }
 function outside(root, file) {
   const resolved = realpathSync(file);
@@ -155,6 +193,10 @@ export async function run(env, request = fetch, log = console.log) {
     maxUnreachedGrowthBytes: byteLimit(env.ALCHEMI_MAX_UNREACHED_GROWTH_BYTES),
   };
   const budgeted = job.base && Object.values(limits).some(n => n !== null);
+  const hintSetting = env.ALCHEMI_GROWTH_TEST_HINTS ?? "false";
+  check(["true", "false"].includes(hintSetting), "Invalid growth test hints setting.");
+  const hints = job.base && hintSetting === "true";
+  check(!hints || limits.maxUnreachedGrowthBytes !== null, "Growth test hints require an unreached budget.");
   const maxReviews = number(env.ALCHEMI_MAX_REVIEWS, 100);
   const limit = number(env.ALCHEMI_MAX_ANNOTATIONS, 10);
   const deadline = Date.now() + number(env.ALCHEMI_MAX_MINUTES, 30) * 60000;
@@ -198,6 +240,7 @@ export async function run(env, request = fetch, log = console.log) {
       args.push("--max-source-growth-bytes", String(limits.maxSourceGrowthBytes));
     if (limits.maxUnreachedGrowthBytes !== null)
       args.push("--max-unreached-growth-bytes", String(limits.maxUnreachedGrowthBytes));
+    if (hints) args.push("--growth-test-hints");
   }
   const { ALCHEMI_SPEC: spec, ALCHEMI_IMAGE: image, ALCHEMI_ENDPOINT: endpoint } = env;
   if (spec || image || endpoint) {
@@ -251,7 +294,7 @@ export async function run(env, request = fetch, log = console.log) {
         : !report.comparison && report.behavior === "unverified"),
     "Unexpected or stale review output.",
   );
-  const growth = budgeted ? growthDecision(dir, report, limits, result.status) : null;
+  const growth = budgeted ? growthDecision(dir, report, limits, result.status, hints) : null;
   appendFileSync(env.GITHUB_OUTPUT, "directory=" + dir + "\nverdict=" + report.verdict + "\n" +
     (growth ? "growth=" + growth.status + "\n" : ""));
   appendFileSync(env.GITHUB_STEP_SUMMARY, readFileSync(join(dir, "digest.md")));

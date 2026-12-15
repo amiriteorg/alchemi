@@ -96,9 +96,22 @@ function summary(v, r, growth) {
       const bytes=growth.reachExceeded?item.unreachedBytes:item.sourceBytes;
       const action=growth.reachExceeded
         ? item.lostTestPath?"Check the lost test import path and restore the intended assertions."
-          :"Check indirect coverage and add a behavior test for the changed code."
+          :growth.leads?.some(lead=>lead.file===item.file)
+            ?"Check the existing test references below before proposing another case."
+            :"Check indirect coverage and add a behavior test for the changed code."
         :"Check for generated or duplicated code and split unrelated changes.";
       return code(item.file)+" · +"+bytes+" bytes · "+action;
+    },3);
+  }
+  if (growth?.leads===null) lines.push("", "Indirect Python test references unavailable.");
+  if (growth?.leads?.length) {
+    section("Indirect test references · unverified",growth.leads,({file,inspection,embedded})=>{
+      const hints=[];
+      if (inspection) hints.push("Source inspection at "+code(inspection.test+":"+inspection.parseLine)+
+        ". Check behavior separately.");
+      if (embedded) hints.push("Embedded import at "+code(embedded.test+":"+embedded.importLine)+
+        ". Check assertions in the subprocess called on line "+embedded.callLine+".");
+      return code(file)+" · "+hints.join(" ");
     },3);
   }
   const pair=r.comparison;
