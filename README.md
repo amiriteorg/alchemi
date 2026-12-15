@@ -714,6 +714,37 @@ changing assertions. A missing comparison requires a fresh run.
 `alchemi_rust_results` shows the original plan and cannot execute the pair.
 See [ADR 0153](docs/decisions/0153-scheduled-rust-comparisons.md).
 
+##### Rerun Rust tests after unrelated changes
+
+By default, every new commit needs approval. To let Autopilot rerun
+a **plan** after edits outside its Rust inputs, add `"followInputs": true`
+inside each participating project's `rust` object. Recalculate and review
+the batch digest. Add `--rust-follow-inputs` to the worker command alongside
+`--rust-suites`. Keep `--rust-comparisons` for paired jobs. For a single
+[scheduled job](#schedule-rust-tests), just add `--rust-follow-inputs`.
+Use the original `--plan` output. This option excludes PR jobs and completed reports.
+
+The worker compares every selected path and byte across both Git commits
+before starting Docker. A changed input, including a new Cargo source
+or a changed fixture, stops the Rust job for approval. Unchanged inputs
+get fresh snapshot IDs and fresh runs. Contract checks have their own results.
+
+To preview the comparison without running tests, repeat the original plan
+command with its snapshot and the new full commit ID. For example,
+
+```sh
+alchemi rust-test "$repo" --head "$approved" --package shop --min-tests 8 \
+  --sandbox-image "$image" --plan --snapshot "$snapshot" --follow-head "$new"
+```
+
+For a pair, keep the probe and both images and add `--compare-snapshot`
+with the second original snapshot. A mismatch exits 2 without a plan.
+
+Keep both commits in the agent's Git repository. On a followed run the
+queue and `alchemi_inbox` show `rust.approvedHead` alongside the reviewed
+commit. `alchemi_next` calls it `rustApprovedHead`. The agent can check
+the worker's result without access to Docker. See [ADR 0154](docs/decisions/0154-rust-stable-inputs.md).
+
 ##### Run approved Python tests alongside contracts
 
 An example can pass while a project's own tests fail. To run both,
@@ -1149,8 +1180,9 @@ Append `--pr 56` for one [reviewed PR](#test-a-reviewed-pull-request).
 The worker writes a private result to `~/.local/share/alchemi-rust/example/shop.json`
 or `~/.local/share/alchemi-rust/example/pulls/tests/shop/pr-56.json`.
 Exit 0 means the selected tests passed, 1 means they failed and 2 means
-the run is unverified. When the scanned head changes, the job stops at
+the run is unverified. By default a changed head stops the job at
 `approval-required`. Review a new plan before updating the path and digest.
+Default branch jobs can opt in to [following unchanged inputs](#rerun-rust-tests-after-unrelated-changes).
 
 Copy the matching brief, approval and result together if the agent works
 elsewhere. Keep them outside the project. Add these arguments to the
@@ -1164,7 +1196,7 @@ elsewhere. Keep them outside the project. Add these arguments to the
 ```
 
 Read `alchemi_inbox` for `rust.source` set to `scheduled` and ask
-`alchemi_next` what to investigate. A different approved commit gives
+`alchemi_next` what to investigate. By default a different approved commit gives
 `rust-approval-required`. A missing, mismatched or expired result gives
 `rust-unavailable`. Refresh the scan and job within two hours. The inbox
 never substitutes an earlier pass. The separate `alchemi_rust_results`

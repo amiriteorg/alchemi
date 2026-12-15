@@ -1372,13 +1372,20 @@ def rust_tests(options, row, now):
         return
     name = row["repository"].split("/")[1]
     raw = read_export(options.directory / "rust" / (name + ".json"), 65536)
-    if set(pin) != {"behavior", "approvalSha256", "receiptSha256"} or sha256(raw).hexdigest() != pin["receiptSha256"]:
+    origin = {"approvedHead"} if "approvedHead" in pin else set()
+    if set(pin) != {"behavior", "approvalSha256", "receiptSha256"} | origin or sha256(raw).hexdigest() != pin["receiptSha256"]:
         raise ValueError("Unexpected Rust receipt")
     r = json.loads(raw, object_pairs_hook=unique_fields)
     times = [timestamp(r[key], now) for key in ("briefAt", "reviewedAt", "generatedAt")]
     result = rust_result(r["report"])
+    if origin:
+        approved = pin["approvedHead"]
+        if (not re.fullmatch(r"(?!0+$)[a-f0-9]{40}", approved) or approved == row["head"]
+                or r.get("approvedHead") != approved):
+            raise ValueError("Unexpected Rust approval")
+        result["approvedHead"] = approved
     if (set(r) != {"version", "kind", "repository", "id", "head", "approvalSha256", "behavior",
-                   "briefAt", "reviewedAt", "generatedAt", "code", "report"}
+                   "briefAt", "reviewedAt", "generatedAt", "code", "report"} | origin
             or type(r["version"]) is not int or r["version"] != 1 or r["kind"] != "rust"
             or not positive(r["id"]) or any(r[k] != row[k] for k in ("repository", "id", "head"))
             or times != sorted(times) or times[-1] > end or r["briefAt"] != row["review"]["generatedAt"]
@@ -1693,6 +1700,8 @@ def print_queue(a, rows, now):
                 print_triage(suite, row["head"])
             if "rust" in row:
                 rust = row["rust"]
+                if "approvedHead" in rust:
+                    print(f"  Rust · inputs approved at {rust['approvedHead']} · tested at {row['head']}")
                 sides = [("Rust", rust)]
                 if "comparison" in rust:
                     c = rust["comparison"]

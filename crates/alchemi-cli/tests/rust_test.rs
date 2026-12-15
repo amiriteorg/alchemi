@@ -676,3 +676,134 @@ fn rust_probe_distinguishes_early_success_from_running_the_test_body() {
         assert_eq!(fs::read_to_string(root.join("src/lib.rs")).unwrap(), body);
     }
 }
+
+#[test]
+fn rust_follow_rebuilds_both_plan_ids_only_for_identical_staged_inputs() {
+    let (dir, head) = fixture("#[test] fn private_case(){ if true {return;} assert!(true); }");
+    let root = dir.path();
+    let other = format!("sha256:{}", "c".repeat(64));
+    let mut flags = PROBE.to_vec();
+    flags.extend(["--compare-image", &other]);
+    let plan = invoke(root, &head, &flags, false, 0);
+    let primary = plan["original"]["snapshotId"].as_str().unwrap();
+    let second = plan["alternative"]["snapshotId"].as_str().unwrap();
+    let change = |path: &str, text: &str| {
+        fs::write(root.join(path), text).unwrap();
+        git(root, &["add", path]);
+        git(root, &["commit", "-qm", "next"]);
+        git(root, &["rev-parse", "HEAD"])
+    };
+    let next = change("notes.md", "docs");
+    fs::write(root.join("src/lib.rs"), "dirty").unwrap();
+    let follow = |target: &str, left: &str, right: &str, code| {
+        let mut args = flags.clone();
+        args.extend([
+            "--snapshot",
+            left,
+            "--compare-snapshot",
+            right,
+            "--follow-head",
+            target,
+        ]);
+        invoke(root, &head, &args, false, code)
+    };
+    let current = follow(&next, primary, second, 0);
+    assert_eq!(current, invoke(root, &next, &flags, false, 0));
+    for side in ["original", "alternative"] {
+        assert_ne!(current[side]["snapshotId"], plan[side]["snapshotId"]);
+        assert_eq!(current[side]["headCommit"], next);
+        assert!(current[side]["attempts"].as_array().unwrap().is_empty());
+    }
+    follow(&head, primary, second, 2);
+    follow("HEAD", primary, second, 2);
+    follow(&next, primary, primary, 2);
+    follow(&next, second, primary, 2);
+    let mut partial = flags.clone();
+    partial.extend(["--snapshot", primary, "--follow-head", &next]);
+    invoke(root, &head, &partial, false, 2);
+    let single = invoke(root, &head, UNIT, false, 0);
+    let mut args = UNIT.to_vec();
+    args.extend(["--follow-head", &next]);
+    invoke(root, &head, &args, false, 2);
+    args.extend(["--snapshot", single["snapshotId"].as_str().unwrap()]);
+    assert_eq!(
+        invoke(root, &head, &args, false, 0),
+        invoke(root, &next, UNIT, false, 0)
+    );
+    let changed = change("tests/public.rs", "#[test] fn replacement(){}");
+    follow(&changed, primary, second, 2);
+    // Standalone builds never receive other package files.
+    args[3] = &changed;
+    assert_eq!(
+        invoke(root, &head, &args, false, 0),
+        invoke(root, &changed, UNIT, false, 0)
+    );
+    let edited = change(
+        "src/lib.rs",
+        "#[test] fn private_case(){ if false {return;} assert!(true); }",
+    );
+    args[3] = &edited;
+    invoke(root, &head, &args, false, 2);
+    for (path, text) in [
+        ("build.rs", "fn main(){}"),
+        ("shader.wgsl", "shader"),
+        ("Cargo.lock", "other"),
+    ] {
+        git(
+            root,
+            &["restore", "--source", &head, "--staged", "--worktree", "."],
+        );
+        let added = change(path, text);
+        follow(&added, primary, second, 2);
+    }
+    git(
+        root,
+        &["restore", "--source", &head, "--staged", "--worktree", "."],
+    );
+    git(root, &["rm", "tests/public.rs"]);
+    git(root, &["commit", "-qm", "remove"]);
+    follow(&git(root, &["rev-parse", "HEAD"]), primary, second, 2);
+}
+
+#[test]
+fn rust_follow_never_authorizes_a_socket_or_a_changed_fixture() {
+    let (dir, head) = fixture("#[test] fn sample(){}");
+    let root = dir.path();
+    fs::write(root.join("data.txt"), "before").unwrap();
+    git(root, &["add", "data.txt"]);
+    git(root, &["commit", "-qm", "data"]);
+    let approved = git(root, &["rev-parse", "HEAD"]);
+    let pin = format!("data.txt={}", alchemi_core::strengthen::digest("before"));
+    let flags = ["--package", "fixture", "--fixture", &pin];
+    let plan = invoke(root, &approved, &flags, false, 0);
+    let mut args = flags.to_vec();
+    args.extend([
+        "--snapshot",
+        plan["snapshotId"].as_str().unwrap(),
+        "--follow-head",
+        &head,
+    ]);
+    invoke(root, &approved, &args, false, 2);
+    fs::write(root.join("data.txt"), "after").unwrap();
+    git(root, &["commit", "-qam", "changed fixture"]);
+    let changed = git(root, &["rev-parse", "HEAD"]);
+    args[7] = &changed;
+    invoke(root, &approved, &args, false, 2);
+    let out = clean(env!("CARGO_BIN_EXE_alchemi"))
+        .arg("rust-test")
+        .arg(root)
+        .args([
+            "--head",
+            &approved,
+            "--sandbox-image",
+            &format!("sha256:{}", "b".repeat(64)),
+            "--docker-socket",
+            "/absent",
+        ])
+        .args(args)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    assert!(out.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("--follow-head"));
+}

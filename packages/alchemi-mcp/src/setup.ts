@@ -36,7 +36,9 @@ function requireValid(value:unknown):asserts value {
 // after reading the files. A failed test is a valid review to deliver.
 const rustSide=z.strictObject({behavior:z.string(),reason:z.string(),passed:z.number().optional(),
   failed:z.number().optional(),ignored:z.number().optional(),returnedEarly:z.array(z.number()).optional()});
-const rustQueue=z.union([rustSide,z.strictObject({
+const origin={approvedHead:rustSummary.shape.approvedHead};
+const rustQueue=z.union([rustSide.extend(origin),z.strictObject({
+  ...origin,
   behavior:z.string(),original:rustSide,alternative:rustSide,comparison:scheduledRustPair.shape.comparison,
 })]);
 
@@ -47,8 +49,9 @@ function queueRust(rust:z.infer<typeof inboxReport>["rust"]) {
     ...(r.probe && {returnedEarly:r.probe.returnedEarly}),
   });
   if (!rust) return;
-  return "comparison" in rust?{behavior:rust.behavior,original:side(rust.original),
+  const result="comparison" in rust?{behavior:rust.behavior,original:side(rust.original),
     alternative:side(rust.alternative),comparison:rust.comparison}:side(rust);
+  return {...result,...(rust.approvedHead && {approvedHead:rust.approvedHead})};
 }
 
 const single=z.object({
@@ -108,8 +111,10 @@ async function probe(options:Options,project?:Project) {
       warnings:z.array(z.string()),
     }).parse(inbox);
     const drift=project.selected?.inputChanges;
+    const action=z.object({rust:z.string().optional(),rustApprovedHead:rustSummary.shape.approvedHead}).parse(next);
     requireValid((!statuses.rust || statuses.rust.source==="scheduled") &&
-      isDeepStrictEqual(queueRust(statuses.rust),project.rust) && z.object({rust:z.string().optional()}).parse(next).rust===project.rust?.behavior);
+      isDeepStrictEqual(queueRust(statuses.rust),project.rust) && action.rust===project.rust?.behavior &&
+      action.rustApprovedHead===project.rust?.approvedHead);
     requireValid(statuses.scheduled.failed===project.tests.failed &&
       statuses.integration?.status===project.integration?.behavior &&
       isDeepStrictEqual(statuses.integration?.isolation,project.integration?.isolation) &&

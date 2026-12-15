@@ -50,6 +50,9 @@ pub struct Args {
     /// Require the snapshot ID from a reviewed plan.
     #[arg(long)]
     snapshot: Option<String>,
+    /// Plan a different commit only when every staged file matches the pinned selection.
+    #[arg(long, requires_all = ["plan", "snapshot"], conflicts_with = "docker_socket")]
+    follow_head: Option<String>,
     /// Full local image ID with Python 3.11+, Rust and any offline dependencies.
     #[arg(long)]
     sandbox_image: String,
@@ -104,12 +107,12 @@ fn check_size(files: &Files) -> Result<()> {
     Ok(())
 }
 
-fn sources_at(args: &Args, pins: &BTreeMap<String, String>) -> Result<Files> {
+fn sources_at(args: &Args, head: &str, pins: &BTreeMap<String, String>) -> Result<Files> {
     let root = args.path.canonicalize()?;
     ensure!(
-        matches!(args.head.len(), 40 | 64)
-            && args.head.bytes().all(|c| c.is_ascii_hexdigit())
-            && base::resolve(&root, &args.head)? == args.head,
+        matches!(head.len(), 40 | 64)
+            && head.bytes().all(|c| c.is_ascii_hexdigit())
+            && base::resolve(&root, head)? == head,
         "expected a full local commit ID"
     );
     if let Some(name) = &args.package {
@@ -122,7 +125,7 @@ fn sources_at(args: &Args, pins: &BTreeMap<String, String>) -> Result<Files> {
             "expected an exact Cargo package name"
         );
     }
-    let tree = base::listing(&root, &["ls-tree", "-rz", &args.head])?;
+    let tree = base::listing(&root, &["ls-tree", "-rz", head])?;
     let mut blobs = Vec::new();
     for row in tree.split_terminator('\0') {
         let (header, path) = row.split_once('\t').context("invalid Rust tree")?;
@@ -169,6 +172,11 @@ fn sources_at(args: &Args, pins: &BTreeMap<String, String>) -> Result<Files> {
 }
 
 pub fn run(args: Args) -> Result<ExitCode> {
+    ensure!(
+        args.follow_head.is_none()
+            || (args.plan && args.docker_socket.is_none() && args.snapshot.is_some()),
+        "--follow-head requires --plan and --snapshot"
+    );
     alchemi_sandbox::validate_image(&args.sandbox_image)?;
     if let Some(image) = &args.compare_image {
         alchemi_sandbox::validate_image(image)?;
@@ -190,7 +198,20 @@ pub fn run(args: Args) -> Result<ExitCode> {
         "--probe-returns execution requires a reviewed --snapshot"
     );
     let fixtures = fixture_pins(&args.fixture)?;
-    let mut files = sources_at(&args, &fixtures)?;
+    let mut files = sources_at(&args, &args.head, &fixtures)?;
+    if let Some(target) = &args.follow_head {
+        ensure!(target != &args.head, "expected a different Rust commit");
+        ensure!(
+            args.compare_image.is_none() || args.compare_snapshot.is_some(),
+            "following a comparison requires both reviewed snapshots"
+        );
+        // Compare the entire guest file map, including the lockfile and fixtures.
+        // Equal inputs produce the same instrumented payload in this process.
+        ensure!(
+            files == sources_at(&args, target, &fixtures)?,
+            "Rust inputs changed"
+        );
+    }
     let data =
         json!({"files":files,"package":args.package,"standalone":args.standalone}).to_string();
     let probe = if let Some(file) = &args.probe_returns {
@@ -217,14 +238,14 @@ pub fn run(args: Args) -> Result<ExitCode> {
         None
     };
     // Both pins cover the same bytes. Validate both before starting the first guest.
-    let plan = |image: &str| {
+    let plan = |image: &str, head: &str| {
         let mut snapshot_id = fingerprint([
             if args.large_build {
                 "rust-tests/large/v1"
             } else {
                 "rust-tests/v1"
             },
-            &args.head,
+            head,
             image,
             &args.min_tests.to_string(),
             &data,
@@ -240,7 +261,7 @@ pub fn run(args: Args) -> Result<ExitCode> {
         });
         Report {
             version: 1,
-            head_commit: args.head.clone(),
+            head_commit: head.to_owned(),
             snapshot_id,
             image: image.to_owned(),
             package: args.package.clone(),
@@ -255,8 +276,13 @@ pub fn run(args: Args) -> Result<ExitCode> {
             reason: "notRun",
         }
     };
-    let mut original = plan(&args.sandbox_image);
-    let alternative = args.compare_image.as_deref().map(plan);
+    let plans = |head: &str| {
+        (
+            plan(&args.sandbox_image, head),
+            args.compare_image.as_deref().map(|image| plan(image, head)),
+        )
+    };
+    let (mut original, mut alternative) = plans(&args.head);
     ensure!(
         args.snapshot
             .as_ref()
@@ -268,6 +294,9 @@ pub fn run(args: Args) -> Result<ExitCode> {
             alternative.as_ref().is_some_and(|r| r.snapshot_id == *pin),
             "unexpected comparison snapshot"
         );
+    }
+    if let Some(target) = &args.follow_head {
+        (original, alternative) = plans(target);
     }
     let execute = |report: &mut Report| -> Result<()> {
         let Some(socket) = &args.docker_socket else {
