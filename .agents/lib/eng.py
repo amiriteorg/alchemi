@@ -1359,6 +1359,107 @@ def make_tracked_tree(root, dest):
     return None
 
 
+def _report_object(pairs):
+    record = dict(pairs)
+    if len(record) != len(pairs):
+        raise ValueError("duplicate key")
+    return record
+
+
+def _invalid_constant(_):
+    raise ValueError("invalid number")
+
+
+def _records(items):
+    if not isinstance(items, list) or not all(isinstance(item, dict) for item in items):
+        raise ValueError("expected records")
+    return items
+
+
+def _text(value):
+    return isinstance(value, str) and bool(value.strip())
+
+
+def _complete(record):
+    return record.get("error") is None and record.get("errors", []) == []
+
+
+def _semgrep_complete(data, result):
+    hits = _records(data["results"])
+    result["findings"] = len(hits)
+    scanned = data["paths"]["scanned"]
+    if not isinstance(scanned, list) or not scanned or not all(map(_text, scanned)):
+        return False
+    targets = set(scanned)
+    return (len(targets) == len(scanned) and data["errors"] == [] and _complete(data)
+            and data.get("skipped_rules", []) == []
+            and all(_text(hit["check_id"]) and hit["path"] in targets for hit in hits))
+
+
+def _osv_complete(data, result):
+    complete = _complete(data)
+    sources = _records(data["results"])
+    result["findings"] = 0
+    for source in sources:
+        complete &= _complete(source) and _text(source["source"]["path"])
+        for pkg in _records(source["packages"]):
+            complete &= _complete(pkg) and _text(pkg["package"]["name"])
+            advisories = _records(pkg.get("vulnerabilities", []))
+            result["findings"] += len(advisories)
+            complete &= all(_text(a["id"]) for a in advisories)
+    return complete
+
+
+def _osv_no_sources(res, outfile):
+    # Never discard a report in response to a diagnostic in the log.
+    return (not res.timed_out and res.code == 128 and not os.path.lexists(outfile)
+            and "No package sources found" in (res.out + res.err))
+
+
+def _scanner_verdict(result, res, outfile=None, tree=None):
+    """Only consistent, complete JSON can confirm a clean run. Keep counts on partial runs."""
+    name = result["tool"]
+    result["status"] = "error"
+    if res.timed_out:
+        result["reason"] = "timeout"
+        return result
+    try:
+        if outfile is not None:
+            if outfile.is_symlink() or not outfile.is_file():
+                raise ValueError("missing report")
+            raw = outfile.read_text(encoding="utf-8")
+        else:
+            raw = res.out
+        data = json.loads(raw, object_pairs_hook=_report_object, parse_constant=_invalid_constant)
+        if name == "semgrep":
+            complete = _semgrep_complete(data, result)
+        elif name == "osv-scanner":
+            complete = _osv_complete(data, result) and "No package sources found" not in (res.out + res.err)
+        else:
+            result["findings"] = len(_records(data))
+            complete = True
+            if name == "gitleaks":
+                complete = all(_text(hit["RuleID"]) and _text(hit["File"]) for hit in data)
+                if tree is not None and complete:
+                    # Report repository paths instead of temporary scan paths.
+                    prefix = str(tree) + os.sep
+                    for hit in data:
+                        hit["File"] = hit["File"].removeprefix(prefix)
+                    outfile.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    except (OSError, ValueError, RecursionError, KeyError, TypeError, AttributeError):
+        result["reason"] = "missing or invalid scanner report"
+        return result
+    if not complete:
+        result["reason"] = "incomplete scanner report"
+    elif not result["findings"] and res.code == 0:
+        result["status"] = "pass"
+    elif result["findings"] and (res.code > 0 if name == "zizmor" else res.code == 1):
+        result["status"] = "findings"
+    else:
+        result["reason"] = f"scanner exit {res.code} and report do not confirm a complete run"
+    return result
+
+
 def run_scanner(root, cfg, name, outdir):
     result = {"tool": name, "status": "skipped", "exit_code": None, "findings": None,
               "duration_s": 0.0, "version": None, "log": None, "reason": None}
@@ -1370,6 +1471,9 @@ def run_scanner(root, cfg, name, outdir):
     outfile = Path(outdir) / f"{name}.json"
     logfile = Path(outdir) / f"{name}.log"
     env = {"SEMGREP_SEND_METRICS": "off"}
+    if name in ("semgrep", "gitleaks", "osv-scanner") and os.path.lexists(outfile):
+        result.update(status="error", reason="scanner report already exists, use a fresh output directory")
+        return result
     if name == "gitleaks":
         c = cfg.get("security", {})
         cfg_path = root / c.get("gitleaks_config", ".agents/config/gitleaks.toml")
@@ -1405,27 +1509,7 @@ def run_scanner(root, cfg, name, outdir):
         result["duration_s"] = round(res.dur, 2)
         logfile.write_text(redact_secrets(res.out + res.err), encoding="utf-8")
         result["log"] = str(logfile.relative_to(outdir.parent))
-        if outfile.exists():
-            try:
-                data = json.loads(outfile.read_text(encoding="utf-8") or "[]")
-                result["findings"] = len(data) if isinstance(data, list) else None
-                if not history and isinstance(data, list):  # report repository paths, not the deleted copy
-                    prefix = str(tree) + os.sep
-                    for item in data:
-                        if isinstance(item, dict) and str(item.get("File", "")).startswith(prefix):
-                            item["File"] = item["File"][len(prefix):]
-                    outfile.write_text(json.dumps(data, indent=2), encoding="utf-8")
-            except json.JSONDecodeError:
-                result["findings"] = None
-        if res.timed_out:
-            result["status"] = "error"; result["reason"] = "timeout"
-        elif res.code == 0:
-            result["status"] = "pass"; result["findings"] = result["findings"] or 0
-        elif res.code == 1:
-            result["status"] = "findings"; result["findings"] = result["findings"] or 1
-        else:
-            result["status"] = "error"; result["reason"] = tail(res.err, 4, 300) or f"exit {res.code}"
-        return result
+        return _scanner_verdict(result, res, outfile, None if history else tree)
     if name == "semgrep":
         c = cfg.get("security", {})
         cfg_path = root / c.get("semgrep_config", ".agents/config/semgrep.yml")
@@ -1441,66 +1525,33 @@ def run_scanner(root, cfg, name, outdir):
         result["duration_s"] = round(res.dur, 2)
         logfile.write_text(redact_secrets(res.out + res.err), encoding="utf-8")
         result["log"] = str(logfile.relative_to(outdir.parent))
-        if outfile.exists():
-            try:
-                data = json.loads(outfile.read_text(encoding="utf-8"))
-                result["findings"] = len(data.get("results", []))
-                if data.get("errors") and not data.get("results"):
-                    result["status"] = "error"
-                    result["reason"] = f"{len(data['errors'])} semgrep error(s)"
-                    return result
-            except json.JSONDecodeError:
-                pass
-        if res.timed_out:
-            result["status"] = "error"; result["reason"] = "timeout"
-        elif res.code == 0:
-            result["status"] = "pass"; result["findings"] = result["findings"] or 0
-        elif res.code == 1:
-            result["status"] = "findings"; result["findings"] = result["findings"] or 1
-        else:
-            result["status"] = "error"; result["reason"] = tail(res.err, 4, 300) or f"exit {res.code}"
-        return result
+        return _scanner_verdict(result, res, outfile)
     if name == "osv-scanner":
         c = cfg.get("security", {})
         args = osv_scan_args(exe, root, outfile, c.get("osv_lockfile"))
         res = sh(args, cwd=root, timeout=c.get("timeout", 900), env=env)
         elapsed = res.dur
-        if "No package sources found" in (res.out + res.err):
+        if not c.get("osv_lockfile") and _osv_no_sources(res, outfile):
             # A worktree checkout is invisible to the walk. Name the lockfiles and
             # retry once; keep the walk's result when it did find sources, so the
             # set of scanned inputs never narrows.
-            fallback = osv_lockfile_args(exe, root, outfile)
+            retry = outdir / "osv-scanner-retry.json"
+            fallback = osv_lockfile_args(exe, root, retry)
             if fallback is not None:
+                if os.path.lexists(retry):
+                    result.update(status="error", reason="scanner retry report already exists")
+                    return result
+                outfile = retry
                 res = sh(fallback, cwd=root, timeout=c.get("timeout", 900), env=env)
                 elapsed += res.dur
         result["exit_code"] = res.code
         result["duration_s"] = round(elapsed, 2)
         logfile.write_text(redact_secrets(res.out + res.err), encoding="utf-8")
         result["log"] = str(logfile.relative_to(outdir.parent))
-        count = 0
-        if outfile.exists():
-            try:
-                data = json.loads(outfile.read_text(encoding="utf-8"))
-                for item in data.get("results", []):
-                    for pkg in item.get("packages", []):
-                        count += len(pkg.get("vulnerabilities") or [])
-                result["findings"] = count
-            except json.JSONDecodeError:
-                pass
-        if res.timed_out:
-            result["status"] = "error"; result["reason"] = "timeout"
-        elif "No package sources found" in (res.out + res.err):
-            result["status"] = "skipped"
-            result["reason"] = "no package sources (no supported lockfile)"
-            result["exit_code"] = 0
-        elif res.code == 0:
-            result["status"] = "pass"; result["findings"] = result["findings"] or 0
-        elif res.code == 1:
-            result["status"] = "findings" if count else "error"
-            result["reason"] = None if count else tail(res.err, 4, 300)
-        else:
-            result["status"] = "error"; result["reason"] = tail(res.err, 4, 300) or f"exit {res.code}"
-        return result
+        if _osv_no_sources(res, outfile):
+            result.update(status="skipped", reason="no package sources (no supported lockfile)")
+            return result
+        return _scanner_verdict(result, res, outfile)
     if name == "actionlint":
         c = cfg.get("security", {})
         if not (Path(root) / ".github" / "workflows").is_dir():
@@ -1530,18 +1581,7 @@ def run_scanner(root, cfg, name, outdir):
         result["duration_s"] = round(res.dur, 2)
         logfile.write_text(redact_secrets(res.out + res.err), encoding="utf-8")
         result["log"] = str(logfile.relative_to(outdir.parent))
-        try:
-            data = json.loads(res.out or "[]")
-            result["findings"] = len(data) if isinstance(data, list) else None
-        except json.JSONDecodeError:
-            pass
-        if res.code == 0:
-            result["status"] = "pass"; result["findings"] = result["findings"] or 0
-        elif result["findings"]:
-            result["status"] = "findings"
-        else:
-            result["status"] = "error"; result["reason"] = tail(res.err, 4, 300) or f"exit {res.code}"
-        return result
+        return _scanner_verdict(result, res)
     result["reason"] = "unsupported scanner"
     return result
 
@@ -1569,7 +1609,7 @@ def cmd_security(args):
             if r["tool"] in required and r["status"] == "skipped":
                 r["status"] = "blocked"
     blocked = any(r["status"] in ("blocked", "error") for r in results if r["tool"] in required)
-    findings = any(r["status"] == "findings" for r in results)
+    findings = any(r["status"] == "findings" or r["findings"] for r in results)
     code = 2 if blocked else (1 if findings else 0)
     if args.json:
         print(json.dumps({"schema": "eng-security/v1", "results": results, "exit_code": code}, indent=2, sort_keys=True))
@@ -2088,9 +2128,9 @@ def cmd_verify(args):
             mark = {"pass": "ok", "findings": "FINDINGS", "skipped": "skip", "blocked": "BLOCKED", "error": "ERROR"}[res["status"]]
             count = f" ({res['findings']})" if res["findings"] is not None else ""
             print(f"  {mark:<8} {res['tool']:<20} {res['duration_s']:>7.2f}s{count}" + (f"  {res['reason']}" if res["reason"] else ""))
-            if res["status"] == "findings":
+            if res["status"] == "findings" or res["findings"]:
                 required_failures.append(f"security:{res['tool']}:findings")
-            elif res["status"] in ("blocked", "error"):
+            if res["status"] in ("blocked", "error"):
                 if res["tool"] in required:
                     blocked = True
                     unverified.append(f"security:{res['tool']} {res['status']}: {res['reason']}")

@@ -121,10 +121,11 @@ pub fn files(
     let selected = diff.map(|r| changed(root, r)).transpose()?;
     let mut paths = Vec::new();
     for path in inventory(root)? {
-        if !adapter.supports(&path) && !reports.contains(&path) {
+        // Confirm clean analyzer targets too, without adding them to the scan.
+        let imported = reports.take(&path);
+        if !adapter.supports(&path) && imported.is_empty() {
             continue;
         }
-        let imported = reports.take(&path);
         if selected.as_ref().is_none_or(|set| set.contains(&path)) {
             paths.push((path, imported));
         }

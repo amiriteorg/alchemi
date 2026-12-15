@@ -6555,11 +6555,17 @@ These flags import existing JSON files offline. They do not launch the scanners.
 
 | Input | Accepted report | Result |
 | --- | --- | --- |
-| `--semgrep-report` | JSON with `results` and empty `errors` | Rule ID, line range and mapped severity |
+| `--semgrep-report` | JSON with `results`, empty `errors` and no skipped rules | Rule ID, line range and mapped severity |
 | `--swiftlint-report` | SwiftLint JSON array with local Swift files and one-based lines | Error maps to high and warning to medium. Free text is omitted. |
 | `--gitleaks-report` | JSON array of current-file matches | High priority, no matched text, secret value or author |
 | `--osv-report` | OSV-Scanner JSON with package vulnerabilities | One result per package advisory at line 1 of the manifest. Medium is the default triage priority for every advisory. Exports with explicit errors at report, result or package level exit 2. |
 | `--snyk-report` | [Snyk Open Source npm JSON](#check-snyk-dependency-paths) | One finding per lockfile, advisory, package and version. Includes the introducing packages and reported fixes. |
+
+If a Semgrep export includes `paths`, its `scanned` list must be nonempty,
+contain unique local files and cover every finding. Alchemi checks even
+files with zero findings before applying a diff filter. Inconsistent
+exports exit 2. Older exports can omit `paths`, which leaves their
+target list unverified. See [scanner evidence](docs/decisions/0171-scanner-evidence.md).
 
 Report arguments are relative to the calling directory. Paths **inside** reports must be relative to the scan root or absolute paths under it. Regenerate reports for the current checkout. Report freshness depends on the producer. Missing, ignored, or symlinked targets cause exit 2. Diff mode keeps only selected files. The `disabled_rules` setting applies only to built-in checks.
 
@@ -6905,7 +6911,7 @@ describes what runs on the host and in isolated containers. See the [release pla
 for the candidate platform matrix, verification steps and pending approvals.
 
 ```sh
-make check   # formatting, Clippy, unit and end-to-end tests
+make check   # formatting, Clippy, Rust tests and scanner controls (Python 3.9+)
 make build   # optimized binary
 make check-package  # build, unpack and smoke-test the CLI with Python 3.9+
 make check-typescript   # optional, requires Node and TYPESCRIPT as above
