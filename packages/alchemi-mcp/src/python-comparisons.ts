@@ -1,0 +1,180 @@
+// Historical observations only. Never convert these receipts into test approvals.
+import {z} from "zod";
+import {commitId} from "./bisect.js";
+import type {evidencePins} from "./evidence.js";
+import {fingerprint} from "./fingerprint.js";
+import {readExternal} from "./inbox.js";
+import {checkComparisonGroup,selectedFile,testImage} from "./selected.js";
+import {path,planInput} from "./trace.js";
+
+const digest=z.string().regex(/^[0-9a-f]{64}$/);
+const count=z.int().min(0).max(1_000_000);
+const status=z.enum(["passed","failed","unverified"]);
+const group=z.strictObject({image:testImage,selectionId:digest,status});
+const event=z.enum(["quiet","partial","oomKill","unavailable"]);
+const events=z.array(event).length(2);
+const memory=z.strictObject({
+  deadlineSeconds:z.literal(120),
+  before:z.strictObject({limitMiB:z.literal(512),events}),
+  after:z.strictObject({limitMiB:z.union([z.literal(1024),z.literal(2048)]),events}),
+  assessment:z.enum(["passedWithMoreMemory","passedAtBothLimits","inconclusive"]),
+});
+const row=z.strictObject({passed:count,failed:count,skipped:count});
+const transitions=z.strictObject({fromPassed:row,fromFailed:row,fromSkipped:row}).nullable();
+const file=z.strictObject({test:path,before:selectedFile,after:selectedFile,transitions});
+const pins=z.record(path,digest);
+const common={
+  version:z.literal(1),headCommit:commitId,snapshotId:digest,comparisonId:digest,
+  backend:z.literal("docker"),framework:z.enum(["pytest","unittest"]),minTests:count.positive(),
+  diagnoseInputs:z.boolean(),failureLines:z.boolean(),pytestAsyncio:z.boolean(),
+  pythonRoot:path.nullable(),pythonPaths:z.array(path).min(1).max(512).nullable(),
+  fixtures:pins,imageTools:pins,shellSources:pins,packageFiles:pins,
+  before:group,after:group,files:z.array(file).min(1).max(64),status,verifiedPatch:z.literal(false),
+};
+const receipt=z.discriminatedUnion("kind",[
+  z.strictObject({...common,kind:z.literal("pythonImageComparison"),extendedImageCheck:z.boolean()}),
+  z.strictObject({...common,kind:z.literal("pythonMemoryComparison"),memory}),
+]);
+type Receipt=z.infer<typeof receipt>;
+type File=z.infer<typeof file>;
+
+function checkSide(r:Receipt,side:"before"|"after") {
+  const present=(v:Record<string,string>)=>Object.keys(v).length?v:undefined;
+  checkComparisonGroup({
+    version:1,headCommit:r.headCommit,snapshotId:r.snapshotId,backend:r.backend,...r[side],
+    framework:r.framework,minTests:r.minTests,diagnose:true,pytestAsyncio:r.pytestAsyncio||undefined,
+    diagnoseInputs:r.diagnoseInputs||undefined,failureLines:r.failureLines||undefined,
+    pythonRoot:r.pythonRoot??undefined,pythonPaths:r.pythonPaths??undefined,fixtures:r.fixtures,
+    shellSources:present(r.shellSources),packageFiles:present(r.packageFiles),imageTools:present(r.imageTools),
+    tests:r.files.map(f=>f[side]),
+  });
+}
+
+// Row totals describe the original suite. Column totals must reproduce the
+// second suite even when equal aggregate counts conceal exchanged failures.
+function checkFile({test,before,after,transitions:t}:File,minimum:number) {
+  if (test!==before.test || test!==after.test) throw Error("Different test files");
+  if (!t) return;
+  const a=before.first,b=after.first;
+  if (!a || !b || before.diagnostics.state!=="repeated" || after.diagnostics.state!=="repeated" ||
+      a.suiteId!==b.suiteId || a.collected!==b.collected || a.collected<minimum)
+    throw Error("Unmatched test collections");
+  const {fromPassed:p,fromFailed:f,fromSkipped:s}=t;
+  const sum=(v:z.infer<typeof row>)=>v.passed+v.failed+v.skipped;
+  if (sum(p)!==a.collected-a.failed-a.skipped || sum(f)!==a.failed || sum(s)!==a.skipped ||
+      p.failed+f.failed+s.failed!==b.failed || p.skipped+f.skipped+s.skipped!==b.skipped ||
+      (a.failureId===b.failureId)!==(f.failed===a.failed && f.failed===b.failed))
+    throw Error("Inconsistent transition counts");
+}
+
+function validate(r:Receipt) {
+  const {before:a,after:b,files}=r;
+  const budget=r.kind==="pythonMemoryComparison";
+  const domain=budget?"python-memory-comparison/v1":"python-image-comparison/v1";
+  if ((budget || r.extendedImageCheck) && (!r.pythonPaths || files.length!==1) ||
+      (a.image===b.image)!==budget || a.selectionId===b.selectionId ||
+      fingerprint(domain,r.headCommit,a.selectionId,b.selectionId)!==r.comparisonId)
+    throw Error("Invalid comparison scope");
+  checkSide(r,"before");
+  checkSide(r,"after");
+  for (const f of files) {
+    if (r.pythonPaths && !r.pythonPaths.some(p=>f.test===p || f.test.startsWith(p+"/")))
+      throw Error("Test outside selection");
+    checkFile(f,r.minTests);
+  }
+  let incomplete=files.some(f=>!f.transitions) || a.status==="unverified" || b.status==="unverified";
+  if (budget) {
+    const m=r.memory;
+    const valid=(e:string[],s:string)=>e.every(x=>x==="quiet") || (s==="failed" && e.every(x=>x==="oomKill"));
+    incomplete ||= !valid(m.before.events,a.status) || !valid(m.after.events,b.status);
+    const assessment=incomplete?"inconclusive":
+      a.status==="passed" && b.status==="passed"?"passedAtBothLimits":
+      a.status==="failed" && b.status==="passed" && m.before.events.every(e=>e==="oomKill")
+        ?"passedWithMoreMemory":"inconclusive";
+    if (assessment!==m.assessment) throw Error("Inconsistent memory assessment");
+  }
+  const expected=incomplete?"unverified":a.status==="failed" || b.status==="failed"?"failed":"passed";
+  if (r.status!==expected) throw Error("Inconsistent comparison status");
+}
+
+const observation=z.strictObject({
+  status,state:selectedFile.shape.diagnostics.shape.state,trial:selectedFile.shape.first,
+  failures:selectedFile.shape.diagnostics.shape.failures,lines:selectedFile.shape.diagnostics.shape.lines,
+});
+function observe(f:File["before"]) {
+  const {state,failures,lines}=f.diagnostics;
+  return {status:f.status,state,trial:state==="repeated"?f.first:null,failures,lines};
+}
+const advice=z.strictObject({
+  reason:z.enum(["memory-recovery","memory-pressure","incomparable","new-failures","persistent-failures",
+    "changed-outcome","lost-coverage","skipped","new-coverage"]),
+  suggestion:z.string(),verify:z.string(),cases:count.positive().optional(),
+}).optional();
+
+function guidance(r:Receipt,f:File):z.infer<typeof advice> {
+  const t=f.transitions;
+  const verify="Repeat both controls twice at the same commit and compare test identities before changing assertions.";
+  if (r.kind==="pythonMemoryComparison") {
+    const m=r.memory;
+    if (m.assessment==="passedWithMoreMemory") return {
+      reason:"memory-recovery",cases:t!.fromFailed.passed,
+      suggestion:"Profile peak memory and subprocess lifetimes. The same suite passed at "+m.after.limitMiB+
+        " MiB after repeated kills at 512 MiB. Keep the original failure visible.",verify};
+    if ([m.before,m.after].some(g=>g.events.every(e=>e==="oomKill"))) return {
+      reason:"memory-pressure",suggestion:"Inspect the limit and process memory in each guest. Repeated kills cannot identify the affected process or establish a cause.",verify};
+    if (r.status==="unverified" && [m.before,m.after].some(g=>g.events.some(e=>e!=="quiet")))
+      return {reason:"incomparable",suggestion:"Check local cgroup v2 support, memory limits and repeatability before interpreting the comparison.",verify};
+  }
+  if (!t) return {reason:"incomparable",suggestion:"Check collection, skipped cases and the minimum test count before comparing outcomes.",verify};
+  if (t.fromPassed.failed+t.fromSkipped.failed) return {
+    reason:"new-failures",cases:t.fromPassed.failed+t.fromSkipped.failed,
+    suggestion:"Reproduce newly failing cases. Check changed runtime prerequisites and distinguish previous skips from previous passes.",verify};
+  if (t.fromFailed.failed) return {reason:"persistent-failures",cases:t.fromFailed.failed,
+    suggestion:"Check shared prerequisites and reproduce the failures at the reported test locations under both settings.",verify};
+  if (t.fromFailed.skipped+t.fromPassed.skipped) return {
+    reason:"lost-coverage",cases:t.fromFailed.skipped+t.fromPassed.skipped,
+    suggestion:"Restore the missing coverage and check skip conditions before drawing conclusions.",verify};
+  if (t.fromFailed.passed) return {reason:"changed-outcome",cases:t.fromFailed.passed,
+    suggestion:"Investigate why the same tests pass under the second setting. Preserve the baseline failure.",verify};
+  if (t.fromSkipped.skipped) return {reason:"skipped",cases:t.fromSkipped.skipped,
+    suggestion:"Review shared skip conditions and check required tools in both environments.",verify};
+  if (t.fromSkipped.passed) return {reason:"new-coverage",cases:t.fromSkipped.passed,
+    suggestion:"Verify which prerequisite enabled skipped cases. Review the image before adopting it.",verify};
+}
+
+const summary=z.strictObject({
+  reportSha256:digest,comparisonId:digest,kind:z.enum(["pythonImageComparison","pythonMemoryComparison"]),
+  before:group,after:group,framework:common.framework,minTests:common.minTests,status,
+  memory:memory.optional(),extendedImageCheck:z.boolean().optional(),
+  files:z.array(z.strictObject({test:path,before:observation,after:observation,transitions,advice})).min(1).max(64),
+});
+export const pythonComparisons=z.strictObject({
+  headCommit:commitId,snapshotId:digest,verifiedPatch:z.literal(false),
+  reports:z.array(summary).min(1).max(16),
+});
+export type PythonComparisons=z.infer<typeof pythonComparisons>;
+
+export async function readPythonComparisons(root:string,entries:ReturnType<typeof evidencePins>,
+  plan:(paths:string[],head:string)=>Promise<string>,expectedHead?:string):Promise<PythonComparisons> {
+  const paths=new Set<string>(), ids=new Set<string>();
+  let head=expectedHead,snapshot:string|undefined,total=0;
+  const reports=entries.map(({file,digest})=>{
+    const r=receipt.parse(readExternal(root,file,digest,1024*1024,true));
+    head??=r.headCommit;
+    snapshot??=r.snapshotId;
+    total+=r.files.length;
+    if (r.headCommit!==head || r.snapshotId!==snapshot || ids.has(r.comparisonId) || total>64)
+      throw Error("Incompatible comparisons");
+    validate(r);
+    ids.add(r.comparisonId);
+    for (const f of r.files) paths.add(f.test);
+    const {comparisonId,kind,before,after,framework,minTests,status}=r;
+    return {reportSha256:digest,comparisonId,kind,before,after,framework,minTests,status,
+      ...(r.kind==="pythonMemoryComparison"?{memory:r.memory}:{extendedImageCheck:r.extendedImageCheck}),
+      files:r.files.map(f=>({test:f.test,before:observe(f.before),after:observe(f.after),transitions:f.transitions,advice:guidance(r,f)}))};
+  });
+  // The same file can appear at several limits. Replan it once and never sum cases across controls.
+  const tests=planInput.parse({paths:[...paths]}).paths;
+  if (!head || await plan(tests,head)!==snapshot) throw Error("Snapshot mismatch");
+  return pythonComparisons.parse({headCommit:head,snapshotId:snapshot,verifiedPatch:false,reports});
+}

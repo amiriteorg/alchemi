@@ -49,6 +49,7 @@ const file = z.strictObject({
   test:path.refine(p=>p.endsWith(".py")), status, diagnostics,
   first:trial.nullable(), second:trial.nullable(),
 });
+export const selectedFile=file;
 const tests=z.array(file).min(1).max(64);
 const groupSchema=z.strictObject({selectionId:hash,tests});
 const replayScope=z.strictObject({
@@ -238,6 +239,16 @@ function replayVerdict(r:Selected,approved?:Selected) {
 }
 
 export function parseSelected(data:unknown,approved?:Selected) {
+  return checkedSelection(data,approved,false);
+}
+
+// Comparisons carry private case positions, even for skipped tests. Validate
+// the group without turning either side into a replay approval.
+export function checkComparisonGroup(data:unknown) {
+  checkedSelection(data,undefined,true);
+}
+
+function checkedSelection(data:unknown,approved:Selected|undefined,comparison:boolean) {
   const r = selected.parse(data);
   planInput.parse({paths:r.tests.map(f=>f.test)});
   const scripts=Object.keys(r.shellSources??{});
@@ -253,7 +264,7 @@ export function parseSelected(data:unknown,approved?:Selected) {
     throw Error("Invalid package inputs");
   if (approved && r.fixtureProbe) throw Error("Cannot combine fixture and original test comparisons");
   const overall=r.fixtureProbe ? probeVerdict(r) : replayVerdict(r,approved);
-  if (overall!==r.status || !consistentInputs(r) || !r.tests.every(f=>validFile(f,r.minTests,!!r.fixtureProbe || !!r.testReplay?.caseChanges)) ||
+  if (overall!==r.status || !consistentInputs(r) || !r.tests.every(f=>validFile(f,r.minTests,comparison || !!r.fixtureProbe || !!r.testReplay?.caseChanges)) ||
       (r.generatedHelpers && (r.backend!=="docker" || !r.pythonPaths || r.tests.length!==1 || r.testReplay)) ||
       (r.pytestAsyncio && r.framework!=="pytest") ||
       (r.imageTools && (r.tests.length>4 || r.backend!=="docker" || !r.pythonPaths || !tools.length || tools.length>8 ||

@@ -2,6 +2,10 @@
 
 ## 0.1.0 (unreleased)
 
+- Give agents pinned Python image and memory comparisons with
+  `--python-comparison`. Inspect repeated outcomes in MCP and get one
+  investigation per file without granting execution access.
+
 - Use `run-tests --compare-memory 1024` or `2048` to investigate Python
   failures under a second Docker memory limit. Keep the original result
   alongside repeated test outcomes and guest memory observations.

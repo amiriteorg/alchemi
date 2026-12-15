@@ -1,3 +1,4 @@
+import type {PythonComparisons} from "./python-comparisons.js";
 import {commitId} from "./bisect.js";
 import {isolationAdvice} from "./isolation.js";
 import type {Integration} from "./integration.js";
@@ -16,7 +17,7 @@ type Selection=z.infer<typeof scheduledSelection>;
 const count=z.number().int().nonnegative();
 const status=z.enum(["passed","failed","unverified"]);
 const action=z.strictObject({
-  source:z.enum(["workspace","evidence","working","autopilot","contract","render","selected","original","fixtureProbe","rust","command","challenge","operator","integration"]),
+  source:z.enum(["workspace","evidence","working","autopilot","contract","render","selected","original","fixtureProbe","rust","command","challenge","operator","integration","python-comparison"]),
   priority:z.enum(["blocker","investigate","review"]),
   reviewState:z.enum(["confirmed","lowered","dismissed"]).optional(),
   reason:z.string(),suggestion:z.string(),verify:z.string(),
@@ -27,6 +28,7 @@ const action=z.strictObject({
   column:count.positive().optional(),mutationId:z.string().regex(/^[a-f0-9]{64}$/).optional(),witnesses:witnesses.optional(),
   regression:challengeSummary.shape.regression,
   journey:count.positive().optional(),caseId:z.string().optional(),
+  comparisonIds:z.array(z.string().regex(/^[0-9a-f]{64}$/)).min(1).max(16).optional(),
   candidateCommit:commandComparison.shape.candidateCommit.optional(),
 });
 type Action=z.infer<typeof action>;
@@ -172,9 +174,38 @@ function evidenceActions(evidence:TestEvidence,selection:Selection|undefined,add
   }
 }
 
+// A file may have several controls. Lead with the most specific investigation
+// and retain every comparison ID without summing overlapping observations.
+function comparisonActions(controls:PythonComparisons, add:(rank:Rank,a:Action)=>void) {
+  type File=PythonComparisons["reports"][number]["files"][number];
+  const grouped=new Map<string,{id:string,advice:File["advice"]}[]>();
+  for (const report of controls.reports) {
+    for (const {test,advice} of report.files) {
+      const entries=grouped.get(test)??[];
+      entries.push({id:report.comparisonId,advice});
+      grouped.set(test,entries);
+    }
+  }
+  const ranks={
+    "memory-recovery":Rank.Evidence,"memory-pressure":Rank.Evidence,incomparable:Rank.Evidence,
+    "new-failures":Rank.Failure,"persistent-failures":Rank.Failure,"changed-outcome":Rank.Recovery,
+    "lost-coverage":Rank.Coverage,skipped:Rank.Coverage,"new-coverage":Rank.Coverage,
+  };
+  for (const [file,entries] of grouped) {
+    const rank=(entry:typeof entries[number])=>entry.advice?ranks[entry.advice.reason]:Infinity;
+    entries.sort((a,b)=>rank(a)-rank(b) || (b.advice?.cases??0)-(a.advice?.cases??0));
+    const advice=entries[0]?.advice;
+    if (!advice) continue;
+    const comparisonIds=entries.map(e=>e.id);
+    const extra=entries.length>1?" Review all "+entries.length+" comparisons for this file in alchemi_inbox.":"";
+    add(ranks[advice.reason],{source:"python-comparison",priority:"investigate",file,comparisonIds,
+      ...advice,suggestion:advice.suggestion+extra});
+  }
+}
+
 // Only consume the validated inbox. No additional repository access or test execution.
 export function prioritize(r:Inbox, selection:Selection|undefined, focus:z.infer<typeof nextInput>["focus"]="all",
-  challenge?:z.infer<typeof challengeSummary>,operator?:TestEvidence,integration?:Integration,feedback?:Feedback) {
+  challenge?:z.infer<typeof challengeSummary>,operator?:TestEvidence,integration?:Integration,feedback?:Feedback,controls?:PythonComparisons) {
   const {repository,reviewedCommit,previousCommit,pull,generatedAt,warnings,behavior,verifiedPatch,
     working,autopilot,scheduled,rendered}=r;
   const queue:{rank:Rank;action:Action}[]=[];
@@ -219,6 +250,8 @@ export function prioritize(r:Inbox, selection:Selection|undefined, focus:z.infer
     source:"evidence",priority:"investigate",reason:"refresh",
     suggestion:!stale && warnings.includes("integration-unavailable")
       ? "Confirm the integration plan covers this commit, check its digest and repeat the job after a fresh scan."
+      : !stale && warnings.includes("python-comparisons-unavailable")
+      ? "Confirm the comparison digests, test files and exact inbox commit before using the reports."
       : !stale && warnings.includes("operator-tests-unavailable")
       ? "Check every --test-evidence digest and confirm all test files belong to the reviewed commit."
       : !stale && warnings.includes("command-approval-required")
@@ -323,6 +356,7 @@ export function prioritize(r:Inbox, selection:Selection|undefined, focus:z.infer
           verify:"Regenerate the page and repeat the original journeys at every approved viewport."});
     }
     if (selection) testActions(selection,add);
+    if (controls) comparisonActions(controls,add);
     if (operator) evidenceActions(operator,selection,add,"operator");
     if (integration) {
       const comparison=integration.isolation;
