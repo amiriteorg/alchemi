@@ -3665,3 +3665,85 @@ test("watch rejects a plan edited during discovery before publishing any results
   assert(!existsSync(join(f.dir,"updates")));
   assert.equal(json(join(f.dir,"status.json")).state,"failed");
 });
+
+test("watch service unit pins the approved invocation without starting the worker",t=>{
+  const f=watchFixture(t),args=[...f.args(),"--recheck-moved"];
+  const script=resolve("tools/autopilot-watch.mjs");
+  const render=flags=>spawnSync(process.execPath,[script,"--systemd-unit",...flags],{encoding:"utf8",timeout:5000});
+  const result=render(["--interval-minutes","7",...args]);
+  assert.equal(result.status,0,result.stderr);
+  const command=result.stdout.match(/^ExecStart=(.+)$/m)[1].split(" ");
+  assert.deepEqual(command,[process.execPath,script,"--service","--interval-minutes","7",...args]);
+  for (const setting of ["Restart=on-failure","UMask=0077","KillMode=mixed","StandardOutput=null",
+    "PrivateTmp=yes","WantedBy=default.target"]) assert(result.stdout.split("\n").includes(setting));
+  for (const bad of [["--cycles","1",...args],["--service",...args],["--systemd-unit",...args],
+    ["--",...f.flags()],args.map(a=>a===args[4]?"0".repeat(64):a),
+    ...["%h","$HOME","two words","\nExecStart=/bin/false",";","'"].map(x=>args.map(a=>a===f.dir?f.dir+x:a))]) {
+    const failure=render(bad);
+    assert.equal(failure.status,2);
+    assert.equal(failure.stdout,"");
+  }
+  assert(!existsSync(f.dir));
+  assert(!existsSync(f.agents));
+});
+
+test("watch service recovers both locks after SIGKILL and republishes fresh evidence",
+  {skip:process.platform!=="linux",timeout:20000},async t=>{
+    const {watch}=await import("./autopilot-watch.mjs");
+    const {spawn}=await import("node:child_process");
+    const {once}=await import("node:events");
+    const f=watchFixture(t),args=["--service",...f.args()];
+    const child=spawn(process.execPath,["--input-type=module","-e",`
+      import {watch} from "./tools/autopilot-watch.mjs";
+      await watch(process.argv.slice(1),{request:async()=>{
+        console.log("checking");
+        await new Promise(resolve=>setTimeout(resolve,30000));
+      }});
+    `,"--",...args],{stdio:["ignore","pipe","inherit"]});
+    t.after(()=>child.kill("SIGKILL"));
+    const exit=once(child,"exit");
+    const ready=await Promise.race([once(child.stdout,"data"),exit]);
+    assert.equal(String(ready[0]).trim(),"checking");
+    const locks=[join(f.dir,".batch-lock"),join(f.agents,".delivery-lock")];
+    const inodes=locks.map(path=>statSync(path).ino);
+    await assert.rejects(watch(args,{request:assert.fail}),{code:"EEXIST"});
+    const competing=args.map(a=>a===f.dir?join(f.parent,"second"):a);
+    await assert.rejects(watch(competing,{request:assert.fail}),{code:"EEXIST"});
+    await assert.rejects(f.watch(1,{request:assert.fail}),{code:"EEXIST"});
+    child.kill("SIGKILL");
+    assert.equal((await exit)[1],"SIGKILL");
+    const restart=async()=>{
+      const stop=new AbortController();
+      const last=await watch(args,{signal:stop.signal,request:async()=>{throw Error("offline");},
+        emit:()=>stop.abort()});
+      assert.equal(last.exitCode,2);
+      assert.equal(last.refreshed,1);
+      return readlinkSync(f.review(1));
+    };
+    assert.notEqual(await restart(),await restart());
+    assert.deepEqual(locks.map(path=>statSync(path).ino),inodes);
+    await assert.rejects(f.watch(1,{request:assert.fail}),{code:"EEXIST"});
+  });
+
+test("watch service refuses foreign locks and unmarked data before discovery",
+  {skip:process.platform!=="linux"},async t=>{
+    const {watch}=await import("./autopilot-watch.mjs");
+    const {linkSync}=await import("node:fs");
+    for (const [name,prepare] of [
+      ["directory",p=>mkdirSync(p)],["file",p=>writeFileSync(p,"alchemi-service-lock/v2\n",{mode:0o600})],
+      ["exposed",p=>{writeFileSync(p,"alchemi-service-lock/v1\n");chmodSync(p,0o644);}],
+      ["symlink",(p,f)=>symlinkSync(f.plan,p)],["hardlink",(p,f)=>linkSync(f.plan,p)],
+      ["foreign",p=>writeFileSync(p+"-unrelated","preserve")],
+    ]) {
+      const f=watchFixture(t);
+      mkdirSync(f.dir,{mode:0o700});
+      const lock=join(f.dir,".batch-lock");
+      const args=["--service",...f.args()];
+      prepare(lock,f);
+      let requests=0;
+      await assert.rejects(watch(args,{request:async()=>{requests++;throw Error("offline");},sleep:assert.fail}));
+      assert.equal(requests,0,name);
+      assert.equal(existsSync(lock),name!=="foreign");
+      assert(!existsSync(f.agents));
+    }
+  });

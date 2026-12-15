@@ -2,13 +2,14 @@
 // metadata survives between polls. Never replay a test receipt or a patch.
 import {createHash,randomUUID} from "node:crypto";
 import {lstatSync,mkdirSync,mkdtempSync,readdirSync,readFileSync,readlinkSync,realpathSync,
-  renameSync,rmdirSync,rmSync,writeFileSync} from "node:fs";
+  renameSync,rmSync,writeFileSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {dirname,join,resolve} from "node:path";
 import {setTimeout as delay} from "node:timers/promises";
 import {fileURLToPath} from "node:url";
 import {parseArgs} from "node:util";
 import {inspect} from "../crates/alchemi-cli/github-snapshot.mjs";
+import {workerLock} from "./worker-lock.mjs";
 import {startDelivery} from "./agent-delivery.mjs";
 import {batchStatus,collect,configuration,invalidate,publicHead,publicTips,publish} from "./autopilot-batch.mjs";
 
@@ -23,6 +24,7 @@ function options(argv) {
   const split=argv.indexOf("--");
   requireWatch(split>=0);
   const {tokens,values}=parseArgs({args:argv.slice(0,split),tokens:true,options:{
+    "systemd-unit":{type:"boolean"},service:{type:"boolean"},
     "interval-minutes":{type:"string"},cycles:{type:"string"},
   }});
   const interval=values["interval-minutes"]??"10";
@@ -30,7 +32,9 @@ function options(argv) {
   requireWatch(tokens.length===Object.keys(values).length &&
     /^[1-9]\d?$/.test(interval) && +interval>=5 && +interval<=60 &&
     (cycles===undefined || /^[1-9]\d{0,3}$/.test(cycles)));
-  return {args:argv.slice(split+1),ms:+interval*60000,limit:cycles===undefined?Infinity:+cycles};
+  const unit=values["systemd-unit"],service=values.service;
+  requireWatch(!(unit && service) && (!(unit || service) || cycles===undefined));
+  return {args:argv.slice(split+1),unit,service,ms:+interval*60000,limit:cycles===undefined?Infinity:+cycles};
 }
 
 function directory(dir) {
@@ -155,23 +159,58 @@ async function sleep(ms,signal) {
   catch (error) { if (error.name!=="AbortError") throw error; }
 }
 
+function approved(args) {
+  requireWatch((process.env.ALCHEMI_PAUSED??"false")==="false");
+  const config=configuration(args);
+  requireWatch(config.agentDirectory && config.handoffs && resolve(config.dir)===config.dir && config.dir!=="/");
+  return config;
+}
+
+// Emit only a unit. No systemctl, network, directory creation or polling.
+// Restrict every argument to literal characters in systemd command lines.
+function renderUnit(argv) {
+  const {args,unit,ms}=options(argv);
+  requireWatch(unit);
+  approved(args);
+  const script=fileURLToPath(import.meta.url);
+  const command=[process.execPath,script,"--service","--interval-minutes",String(ms/60000),"--",...args];
+  requireWatch(command.every(arg=>/^[-a-zA-Z0-9_./=]+$/.test(arg)));
+  return `[Unit]
+Description=Alchemi project monitor
+StartLimitIntervalSec=10min
+StartLimitBurst=4
+
+[Service]
+Type=exec
+WorkingDirectory=${dirname(dirname(script))}
+Environment=PATH=${dirname(process.execPath)}:/usr/local/bin:/usr/bin:/bin
+ExecStart=${command.join(" ")}
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+KillMode=mixed
+TimeoutStopSec=30min
+Restart=on-failure
+RestartSec=1min
+StandardOutput=null
+StandardError=journal
+
+[Install]
+WantedBy=default.target`;
+}
+
 export async function watch(argv,{request=fetch,analyze=inspect,head,now=Date.now,
   signal,emit=()=>{},sleep:wait=sleep}={}) {
-  const {args,ms,limit}=options(argv);
-  const read=()=>{
-    requireWatch((process.env.ALCHEMI_PAUSED??"false")==="false");
-    const config=configuration(args);
-    requireWatch(config.agentDirectory && config.handoffs && resolve(config.dir)===config.dir && config.dir!=="/");
-    return config;
-  };
+  const {args,ms,limit,service,unit}=options(argv);
+  requireWatch(!unit && (!service || process.platform==="linux"));
+  const read=()=>approved(args);
   const config=read();
   const dir=directory(config.dir);
   for (let path=dir; ;path=dirname(path)) {
     requireWatch(!stat(join(path,".git")));
     if (path===dirname(path)) break;
   }
-  const lock=join(dir,".batch-lock");
-  mkdirSync(lock,{mode:0o700});
+  const release=workerLock(join(dir,".batch-lock"),service);
   const previous=new Map();
   const common={version:1,kind:"watch",planSha256:config.planSha256};
   let latest;
@@ -182,7 +221,7 @@ export async function watch(argv,{request=fetch,analyze=inspect,head,now=Date.no
         const current=read();
         requireWatch(owned(stat(dir)) && realpathSync(current.dir)===dir);
         bind(dir,current);
-        const delivery=startDelivery(current);
+        const delivery=startDelivery(current,service);
         try {
           const checking={...common,cycle,startedAt:new Date().toISOString()};
           save(dir,{...checking,state:"checking"});
@@ -200,7 +239,7 @@ export async function watch(argv,{request=fetch,analyze=inspect,head,now=Date.no
       save(dir,{...common,state:"failed",finishedAt:new Date().toISOString(),exitCode:2});
       throw error;
     }
-  } finally { rmdirSync(lock); }
+  } finally { release(); }
   return latest;
 }
 
@@ -209,8 +248,12 @@ if (process.argv[1] && resolve(process.argv[1])===fileURLToPath(import.meta.url)
   const stop=new AbortController();
   for (const name of ["SIGINT","SIGTERM"]) process.on(name,()=>stop.abort());
   try {
-    const last=await watch(process.argv.slice(2),{signal:stop.signal,emit:result=>console.log(JSON.stringify(result))});
-    process.exitCode=last?.exitCode??2;
+    const args=process.argv.slice(2);
+    if (args.includes("--systemd-unit")) console.log(renderUnit(args));
+    else {
+      const last=await watch(args,{signal:stop.signal,emit:result=>console.log(JSON.stringify(result))});
+      process.exitCode=last?.exitCode??2;
+    }
   } catch {
     console.error("Could not monitor projects. Check the pinned plan, watch and agent directories, permissions and locks.");
     process.exitCode=2;
