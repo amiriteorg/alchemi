@@ -7,6 +7,7 @@ const advice = new Map([
   ["alchemi.quality.debugger",["Remove the debugger statement from shipped code.","Repeat the scenario and scan the edited file."]],
   ["alchemi.accessibility.img-alt",["Describe the image's purpose or add empty alt text for decoration.","Check the accessible name in a browser."]],
   ["testing.no-import",["Trace indirect imports before deciding coverage is missing. Add a public behavior test for an uncovered case.","Show the test fails on a deliberately incorrect result and passes after the fix."]],
+  ["testing.zero-fallback",["Require both readings to succeed before computing the decrease. Propagate missing values instead of using zero.","Make the second read fail and check that the test rejects it. Keep a passing example and an insufficient decrease."]],
   ["testing.skipped",["Find why this test is skipped and restore its prerequisites.","Run the test twice and check the executed test count."]],
   ["quality.empty-catch",["Check what a caller sees on failure. Handle expected errors explicitly and propagate unexpected ones.","Test a failing operation and confirm the caller receives the expected outcome."]],
   ["quality.stub",["Check for an intentional abstract method. Implement missing behavior in the concrete class.","Exercise a concrete implementation through its public interface."]],

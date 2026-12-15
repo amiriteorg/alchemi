@@ -12,7 +12,7 @@ fn expression(node: Node<'_>) -> Option<Node<'_>> {
     }
 }
 
-fn site(function: Node<'_>, source: &str) -> Option<(usize, usize, usize)> {
+pub(super) fn test_body<'a>(function: Node<'a>, source: &str) -> Option<Node<'a>> {
     let mut sibling = function.prev_named_sibling();
     let mut test = false;
     while let Some(node) = sibling {
@@ -33,7 +33,11 @@ fn site(function: Node<'_>, source: &str) -> Option<(usize, usize, usize)> {
     if !test {
         return None;
     }
-    let body = function.child_by_field_name("body")?;
+    function.child_by_field_name("body")
+}
+
+fn site(function: Node<'_>, source: &str) -> Option<(usize, usize, usize)> {
+    let body = test_body(function, source)?;
     let mut cursor = body.walk();
     let mut statements = body.named_children(&mut cursor).filter(|n| !n.is_extra());
     let first = statements.next()?;

@@ -113,11 +113,18 @@ fn dependency(node: Node, src: &str) -> Option<String> {
 }
 
 pub fn extract(parser: &mut Parser, source: &str) -> Result<Facts> {
+    observe(parser, source, |_| {})
+}
+
+pub fn observe(parser: &mut Parser, source: &str, mut function: impl FnMut(Node)) -> Result<Facts> {
     parser.set_language(&tree_sitter_rust::LANGUAGE.into())?;
     let tree = parser.parse(source, None).context("Rust parse cancelled")?;
     ensure!(!tree.root_node().has_error(), "unsupported Rust syntax");
     let mut facts = Facts::default();
     visit(tree.root_node(), |node| {
+        if node.kind() == "function_item" {
+            function(node);
+        }
         if facts.imports.len() <= 50_000
             && let Some(name) = dependency(node, source)
         {

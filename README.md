@@ -1840,6 +1840,27 @@ For your own project, pass a trusted `--spec` from outside the checkout with bot
 
 Review covers the [supported web extensions](#scan-boundaries), Python source, root `package.json` and `tsconfig.json`, plus supported site assets for browser contracts. Static review also reads Rust dependency sites, Cargo manifests, nested package manifests and TypeScript configs for [test impact](docs/decisions/0055-build-links.md). Generated directories and ignored untracked files are excluded. Both snapshots must fit the [review limits](docs/decisions/0038-local-git-review.md). Reports include paths, check identifiers and hashes. Inspect them before sharing. The Rust CLI writes to stdout and leaves the checkout and PR conversation untouched.
 
+Static Git review also checks for [missing Rust test measurements](docs/decisions/0170-rust-measurement-fallbacks.md).
+For example, this check can pass if the first reading is 100 and
+the second fails.
+
+```rust
+#[test]
+fn reduces_work() {
+    let before = measure().expect("initial reading");
+    optimize();
+    let after = measure().unwrap_or(0);
+    assert!(before - after >= 10);
+}
+```
+
+A new `testing.zero-fallback` advisory points to the second read and
+can produce exit 1. Require both readings to succeed, then simulate
+a failed second read and confirm the test rejects it. Keep a passing
+case and one with too little improvement. The rule follows simple
+paired readings in a single test block. It cannot tell whether an
+actual read failed. Static behavior remains unverified.
+
 Both `review` and `ci` read [Hatch package roots](docs/decisions/0087-python-roots.md)
 from each revision's `pyproject.toml`, including when you supply `--spec`.
 Removing a package declaration can break a static test link even when

@@ -268,6 +268,31 @@ test("nightly contract reproduces the $50 failure in two independent guests",
     assert.deepEqual(pair.current.outcomes,pair.baseline.outcomes);
   });
 
+test("Rust measurement warnings reach inventory and change briefs without test source",async t=>{
+  const f=setup(t);
+  f.commit(1);
+  await f.first("--repo","store");
+  f.change(1,"metric.rs",`#[test] fn PRIVATE_metric() {
+    let a = read().expect("PRIVATE_error");
+    change();
+    let b = read().unwrap_or(0);
+    assert!(a - b >= 2);
+  }`);
+  const {code,text}=await f.call("--repo","store",...f.since);
+  const brief=json(join(f.output,"agents/store.json"));
+  assert.equal(code,1,text);
+  assert.equal(brief.verdict,"review");
+  assert.equal(brief.comparison,"review");
+  assert.equal(brief.findings,1);
+  assert.equal(brief.newFindings,1);
+  assert.equal(brief.blockers,0);
+  assert.equal(brief.behavior,"unverified");
+  assert.equal(brief.verifiedPatch,false);
+  assert.deepEqual(brief.tasks,[item({rule:"testing.zero-fallback",priority:"review",file:"metric.rs",line:4},"new")]);
+  assert.match(brief.tasks[0].verify,/second read/);
+  assert.doesNotMatch(JSON.stringify({brief,text}),/PRIVATE_|unwrap_or/);
+});
+
 test("compare pinned commits even when the number of findings stays flat",async t=>{
   const f = setup(t);
   f.commit(1);
@@ -1080,6 +1105,7 @@ test("standalone pull advice agrees with the MCP task builder",()=>{
   const guidance=JSON.parse(execFileSync("python3",["-c",
     'import runpy,json; print(json.dumps(runpy.run_path("tools/alchemi-inbox")["PR_GUIDANCE"]))']));
   assert(Object.hasOwn(guidance,"testing.no-import"));
+  assert(Object.hasOwn(guidance,"testing.zero-fallback"));
   for (const [rule,pair] of Object.entries(guidance)) {
     const {suggestion,verify}=item({rule},"new");
     assert.deepEqual(pair,[suggestion,verify]);
