@@ -4276,3 +4276,169 @@ test("watch image inventory identifies an absent Docker image without disclosing
     assert.equal(queue.status,2,queue.stderr);
     assert.equal(JSON.parse(queue.stdout).repositories[0].action.reason,"image-unlisted");
   });
+
+async function localCollector(t,respond=(_req,res)=>res.end("{}")) {
+  const {createServer}=await import("node:http");
+  const {once}=await import("node:events");
+  const requests=[];
+  const server=createServer(async(req,res)=>{
+    const parts=[];
+    for await (const data of req) parts.push(data);
+    requests.push({url:req.url,headers:req.headers,method:req.method,
+      body:JSON.parse(Buffer.concat(parts).toString())});
+    res.setHeader("content-type","application/json");
+    respond(req,res);
+  });
+  server.listen(0,"127.0.0.1");
+  await once(server,"listening");
+  t.after(()=>{server.closeAllConnections();server.close();});
+  const bodies=path=>requests.filter(r=>r.url==="/v1/"+path).map(r=>r.body);
+  return {requests,stop:()=>new Promise(resolve=>server.close(resolve)),port:String(server.address().port),
+    spans:()=>bodies("traces").map(b=>b.resourceSpans[0].scopeSpans[0].spans),
+    metrics:()=>bodies("metrics").map(b=>Object.fromEntries(
+      b.resourceMetrics[0].scopeMetrics[0].metrics.map(m=>[m.name,m.gauge.dataPoints.map(p=>p.asDouble)])))};
+}
+
+test("watch telemetry requires a local port, keeps service generation offline and defaults off",async t=>{
+  const c=await localCollector(t),f=watchFixture(t);
+  const flags=["--otlp-port",c.port];
+  for (const bad of [["--otlp-port","0"],["--otlp-port","1023"],["--otlp-port","08080"],
+      ["--otlp-port","65536"],["--otlp-port","localhost:4318"],[...flags,...flags]]) {
+    await assert.rejects(f.watch(1,{request:assert.fail},[...bad,...f.args()]));
+  }
+  const render=mode=>spawnSync(process.execPath,["tools/autopilot-watch.mjs",mode,...flags,...f.args()],{encoding:"utf8"});
+  assert.equal(render("--check-images").status,2);
+  const unit=render("--systemd-unit");
+  assert.equal(unit.status,0);
+  assert(unit.stdout.includes(" --otlp-port "+c.port+" -- "));
+  assert(!existsSync(f.dir));
+  const result=await f.watch(1,{request:async()=>{throw Error("offline");}});
+  assert(!Object.hasOwn(result,"otlp"));
+  assert.equal(c.requests.length,0);
+});
+
+test("watch telemetry separates idle polls from withdrawals and contains no project identifiers",async t=>{
+  const c=await localCollector(t),f=watchFixture(t,["private-one","private-two"]);
+  const result=await f.watch(2,{request:async()=>{throw Error("private-error");}},
+    ["--otlp-port",c.port,...f.args()]);
+  assert.equal(result.exitCode,2);
+  assert.deepEqual(result.otlp,{metrics:"accepted",traces:"accepted"});
+  assert.deepEqual(json(join(f.dir,"status.json")),result);
+  assert.equal(c.requests.length,4);
+  for(const {headers,method,body} of c.requests) {
+    assert.equal(method,"POST");
+    assert.equal(headers.authorization,undefined);
+    assert.equal(headers.host,"127.0.0.1:"+c.port);
+    assert.equal(headers["content-type"],"application/json");
+    const text=JSON.stringify(body);
+    for(const secret of ["private-","sample",f.parent,result.planSha256,result.projects[0].batch,"head-unavailable"])
+      assert(!text.includes(secret));
+  }
+  const [first,second]=c.metrics();
+  assert.deepEqual(first["alchemi.watch.projects"],[0,0,2]);
+  assert.deepEqual(first["alchemi.watch.project.exit_code"],[2,2]);
+  assert.deepEqual(first["alchemi.watch.refreshed"],[2]);
+  assert.deepEqual(second["alchemi.watch.refreshed"],[0]);
+  assert.deepEqual(second["alchemi.watch.poll.failed"],[0]);
+  assert.equal(result.projects[0].generatedAt,f.events[0].projects[0].generatedAt);
+  const [a,b]=c.spans();
+  assert.notEqual(a[0].traceId,b[0].traceId);
+  for (const [root,...children] of [a,b]) {
+    assert.match(root.traceId,/^[0-9a-f]{32}$/);
+    assert.equal(root.attributes[0].value.stringValue,"incomplete");
+    assert.equal(root.status.code,0);
+    assert.deepEqual(children.map(s=>s.name),["prepare","discovery","delivery"].map(n=>"alchemi.watch."+n));
+    for (const child of children) {
+      assert.match(child.spanId,/^[0-9a-f]{16}$/);
+      assert.equal(child.parentSpanId,root.spanId);
+      assert.equal(child.traceId,root.traceId);
+      assert(BigInt(child.startTimeUnixNano)>=BigInt(root.startTimeUnixNano));
+      assert(BigInt(child.endTimeUnixNano)<=BigInt(root.endTimeUnixNano));
+    }
+  }
+});
+
+test("watch telemetry records poll failure without leaking errors or replaying old counts",async t=>{
+  const c=await localCollector(t),f=watchFixture(t);
+  await assert.rejects(f.watch(2,{request:async()=>{throw Error("offline");},
+    sleep:()=>writeFileSync(f.plan,"PRIVATE_bad_plan")},["--otlp-port",c.port,...f.args()]),/plan/);
+  const failed=json(join(f.dir,"status.json"));
+  assert.equal(failed.state,"failed");
+  assert.equal(failed.otlp.traces,"accepted");
+  assert.deepEqual(c.metrics()[1]["alchemi.watch.poll.failed"],[1]);
+  assert.equal(c.metrics()[1]["alchemi.watch.projects"],undefined);
+  assert.equal(c.spans()[1][0].status.code,2);
+  assert.equal(c.spans()[1][1].status.code,2);
+  assert(!JSON.stringify(c.requests).includes("PRIVATE_"));
+  assert(!existsSync(join(f.dir,".batch-lock")));
+});
+
+test("watch telemetry cannot redirect, delay indefinitely or change a review",async t=>{
+  const c=await localCollector(t,(req,res)=>{
+    if(req.url==="/v1/metrics") {
+      res.writeHead(307,{Location:"http://127.0.0.1:"+c.port+"/unexpected"});
+      res.end();
+    } else res.end(JSON.stringify({partialSuccess:{rejectedSpans:"1",errorMessage:"PRIVATE_text"}}));
+  });
+  const f=watchFixture(t),offline=async()=>{throw Error("offline");};
+  const result=await f.watch(1,{request:offline},["--otlp-port",c.port,...f.args()]);
+  assert.deepEqual(result.otlp,{metrics:"unavailable",traces:"partial"});
+  assert.equal(c.requests.length,2);
+  assert.equal(result.exitCode,2);
+  assert(!JSON.stringify(result).includes("PRIVATE_"));
+  const stalled=await localCollector(t,(req,res)=>{if(req.url==="/v1/metrics")res.end("x".repeat(8193));});
+  const retry=await f.watch(1,{request:offline},["--otlp-port",stalled.port,...f.args()]);
+  assert.deepEqual(retry.otlp,{metrics:"unavailable",traces:"unavailable"});
+  assert.equal(retry.exitCode,2);
+  assert.equal(retry.state,"complete");
+  assert(!existsSync(join(f.dir,".batch-lock")));
+});
+
+test("watch telemetry measures active review and retains a failed project's verdict when idle",
+  {skip:process.env.ALCHEMI_ORG_RUNTIME!=="1"},async t=>{
+    const f=watchFixture(t),c=await localCollector(t);
+    f.commit(1,"audit-store");
+    const result=await f.watch(2,{},["--otlp-port",c.port,...f.args()]);
+    assert.equal(result.exitCode,1);
+    assert.deepEqual(c.metrics().map(m=>m["alchemi.watch.projects"]),[[0,1,0],[0,1,0]]);
+    assert.deepEqual(c.metrics().map(m=>m["alchemi.watch.refreshed"]),[[1],[0]]);
+    assert.deepEqual(c.spans().map(spans=>spans.some(s=>s.name==="alchemi.watch.review")),[true,false]);
+    assert(!JSON.stringify(c.requests).includes(result.projects[0].head));
+  });
+
+test("watch telemetry counts mixed results and ages retained deliveries by plan position",async t=>{
+  const {startPoll}=await import("./watch-otel.mjs");
+  const c=await localCollector(t);
+  const poll=startPoll(Number(c.port));
+  const finishedAt="2026-01-02T03:04:05.000Z";
+  const result={finishedAt,exitCode:2,refreshed:1,projects:[
+    {exitCode:0,generatedAt:"2026-01-02T03:00:00.000Z"},
+    {exitCode:1,generatedAt:finishedAt},
+    {exitCode:2,generatedAt:"2026-01-02T03:04:06.000Z",imageIssue:{reason:"PRIVATE_image"}},
+  ]};
+  assert.deepEqual(await poll.finish(result),{metrics:"accepted",traces:"accepted"});
+  assert(!JSON.stringify(c.requests).includes("PRIVATE_"));
+  const [values]=c.metrics();
+  assert.deepEqual(values["alchemi.watch.projects"],[1,1,1]);
+  assert.deepEqual(values["alchemi.watch.project.exit_code"],[0,1,2]);
+  assert.deepEqual(values["alchemi.watch.project.image_issue"],[0,0,1]);
+  assert.deepEqual(values["alchemi.watch.project.delivery.age"],[245,0,0]);
+  const resource=c.requests.find(r=>r.url==="/v1/traces").body.resourceSpans[0].resource;
+  const [batch]=c.requests.find(r=>r.url==="/v1/metrics").body.resourceMetrics;
+  assert.deepEqual(resource,batch.resource);
+  assert.match(resource.attributes.find(a=>a.key==="service.instance.id").value.stringValue,/^[0-9a-f-]{36}$/);
+  const series=batch.scopeMetrics[0].metrics.find(m=>m.name==="alchemi.watch.project.exit_code");
+  assert.deepEqual(series.gauge.dataPoints.map(p=>p.attributes[0].value.stringValue),["1","2","3"]);
+});
+
+test("watch telemetry rejects malformed acknowledgments and tolerates a stopped collector",async t=>{
+  const {startPoll}=await import("./watch-otel.mjs");
+  const c=await localCollector(t,(req,res)=>{
+    if (req.url==="/v1/metrics") res.removeHeader("content-type");
+    res.end(JSON.stringify({partialSuccess:{rejectedSpans:null}}));
+  });
+  const expected={metrics:"unavailable",traces:"unavailable"};
+  assert.deepEqual(await startPoll(Number(c.port)).finish(),expected);
+  await c.stop();
+  assert.deepEqual(await startPoll(Number(c.port)).finish(),expected);
+});

@@ -2,6 +2,10 @@
 
 ## 0.1.0 (unreleased)
 
+- Observe project monitor timings and outcomes with `--otlp-port`.
+  Metrics and traces go to a local OpenTelemetry Collector only when
+  enabled. Collector failures leave review verdicts intact.
+
 - Deliver pinned Python regression results through `alchemi-agent`
   and MCP. Inspect both revisions, failing lines and suggested next
   steps without granting the agent a test runner.
