@@ -2,6 +2,9 @@
 
 ## 0.1.0 (unreleased)
 
+- Autopilot batches can use `--recheck-moved` to review a moving branch
+  once more before publication. Stable projects keep their test results.
+
 - Autopilot batches can refresh one private path per GitHub repository
   with `--handoffs --agent-directory`. Connected agents pick up the next
   review without a restart or access to other projects' results.

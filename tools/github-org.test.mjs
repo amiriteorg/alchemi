@@ -2736,6 +2736,20 @@ test("integration batch isolates projects and preserves independent results in t
     assert.equal(queue().integration.changedCollections,1);
     assert.equal(queue().integration.failed,1);
     assert.equal(read().status,2);
+    // An integration authorized for the first tip must disappear on a recheck.
+    writeFileSync(plan,bytes);
+    f.projects[0].integration.sha256=hash(bytes);
+    let pass=0;
+    const rechecked=await f.run(async(url,opts)=>{
+      if(++pass===2)f.change(1,"README.md","new revision");
+      return f.request(url,opts);
+    },undefined,[...f.flags(),"--py-integrations","--generated-helpers","--handoffs","--recheck-moved"]);
+    assert.equal(rechecked.exitCode,2);
+    assert.equal(rechecked.repositories[0].head,f.commits.get(1));
+    assert.equal(rechecked.repositories[0].behavior,"passed");
+    assert.equal(rechecked.repositories[0].integration.behavior,"unverified");
+    assert(!existsSync(join(f.latest,"handoffs/1/integrations/store.json")));
+    assert(queue().warnings.includes("integration-unavailable"));
     f.change(1,test,"# moved");
     const moved=await run();
     assert.equal(moved.repositories[0].integration.behavior,"unverified");
@@ -3040,3 +3054,142 @@ test("recurring delivery detects a changed destination before switching any proj
   renameSync(join(root,"temp"),join(root,"1"));
   await assert.rejects(f.run(undefined,undefined,flags()),/delivery scope/);
 });
+
+test("recheck moved heads requires explicit opt-in and does no extra work on stable branches",async t=>{
+  const f=batchFixture(t),flag="--recheck-moved";
+  f.commit(1);
+  f.projects[0].sha256="0".repeat(64);
+  await assert.rejects(f.run(undefined,undefined,[...f.flags(),flag,flag]),/plan/);
+  assert.equal(f.requests.length,0);
+  const old=await f.run();
+  assert(!existsSync(join(f.latest,"metadata/rechecks.json")));
+  const next=await f.run(undefined,undefined,[...f.flags(),flag]);
+  assert.deepEqual(next.repositories,old.repositories);
+  assert.equal(next.exitCode,2);
+  assert.equal(f.requests.length,4);
+  assert.equal(f.snapshots.length,2);
+  assert.deepEqual(json(join(f.latest,"metadata/rechecks.json")).projects,[]);
+  const rolledBack=await f.run();
+  assert.deepEqual(rolledBack.repositories,old.repositories);
+  assert(!existsSync(join(f.latest,"metadata/rechecks.json")));
+});
+
+test("recheck moved heads requires a complete initial inventory even if a newer commit is available",async t=>{
+  const f=batchFixture(t,["missing","broken"]);
+  f.commit(1);
+  f.commit(2);
+  let pass=0,calls=0;
+  const result=await f.run(async(url,opts)=>{
+    if (++pass===1) return Response.json([metadata(2,"broken")]);
+    if (pass===2) f.change(2,"index.js","export const x=1;");
+    return f.request(url,opts);
+  },()=>{calls++;return {error:"download"};},[...f.flags(),"--recheck-moved"]);
+  assert.equal(pass,2);
+  assert.equal(calls,1);
+  assert.deepEqual(result.repositories.map(r=>r.reason),["inventory","inventory"]);
+  assert.deepEqual(json(join(f.latest,"metadata/rechecks.json")).projects,[]);
+});
+
+test("recheck moved heads replaces only changed inventories and revalidates the whole batch",async t=>{
+  const f=batchFixture(t,["one","stable","late","again","lost"]);
+  for (const p of f.projects) {
+    f.commit(p.id);
+    p.sha256="0".repeat(64);
+  }
+  const old=new Map(f.commits),sampled=new Map(),seen=[];
+  let pass=0;
+  const result=await f.run(async(url,opts)=>{
+    pass++;
+    if(pass===2) {
+      for (const id of [1,4]) {
+        f.change(id,"index.js","export const x=1;");
+        sampled.set(id,f.commits.get(id));
+      }
+      return Response.json(f.projects.map(p=>metadata(p.id,p.name,{private:p.id===5})));
+    }
+    if(pass===4) {
+      f.change(3,"index.js","export const y=2;");
+      f.commits.set(4,old.get(4)); // Never revive the first result on a rewind.
+    }
+    return f.request(url,opts);
+  },input=>{seen.push([input.repository,input.head]);return f.analyze(input);},
+  [...f.flags(),"--recheck-moved","--handoffs"]);
+  assert.equal(pass,4);
+  assert.equal(result.exitCode,2);
+  assert.deepEqual(seen,[...f.projects.map(p=>["sample/"+p.name,old.get(p.id)]),
+    ["sample/one",sampled.get(1)],["sample/again",sampled.get(4)]]);
+  assert.deepEqual(result.repositories.map(r=>r.reason),["contract","contract","head-changed","head-changed","identity"]);
+  const log=json(join(f.latest,"metadata/rechecks.json"));
+  assert.deepEqual(log,{version:1,planSha256:result.planSha256,generatedAt:result.generatedAt,
+    projects:[1,4].map(id=>({repository:"sample/"+f.projects[id-1].name,id,previous:old.get(id),requested:sampled.get(id)}))});
+  assert.equal(json(join(f.latest,"agents/one.json")).head,sampled.get(1));
+  assert.equal(json(join(f.latest,"agents/stable.json")).head,old.get(2));
+  assert(!existsSync(join(f.latest,"handoffs/1/metadata/rechecks.json")));
+  for (const name of ["late","again","lost"]) {
+    assert(!existsSync(join(f.latest,"agents",name+".json")));
+    assert(!existsSync(join(f.latest,name+".json")));
+  }
+});
+
+test("recheck moved heads cannot follow a replacement, a second move or a failed lookup",async t=>{
+  const f=batchFixture(t);
+  f.commit(1);
+  f.projects[0].sha256="0".repeat(64);
+  for (const mode of ["replacement","moved","lost","snapshot","discovery","final"]) {
+    let calls=0,pass=0;
+    if(!f.commits.has(1))f.change(1,"index.js","export const x=0;");
+    const result=await f.run(async(url,opts)=>{
+      pass++;
+      if(pass===2) f.change(1,"index.js","export const x='"+mode+"';");
+      if(pass===3) {
+        if(mode==="replacement")return Response.json([metadata(2,"store")]);
+        if(mode==="moved")f.change(1,"index.js","export const other=1;");
+        if(mode==="lost")f.commits.delete(1);
+        if(mode==="discovery")return new Response(null,{status:403});
+      }
+      if(pass===4 && mode==="final")return new Response(null,{status:403});
+      return f.request(url,opts);
+    },input=>{
+      calls++;
+      if(calls===2 && mode==="snapshot")return {error:"download"};
+      return f.analyze(input);
+    },[...f.flags(),"--recheck-moved","--handoffs"]);
+    assert.equal(pass,4,mode);
+    assert.equal(calls,["snapshot","final"].includes(mode)?2:1,mode);
+    assert.equal(result.exitCode,2);
+    assert(!existsSync(join(f.latest,"handoffs/1/agents/store.json")),mode);
+    assert(!existsSync(join(f.latest,"store.json")),mode);
+  }
+});
+
+test("recheck moved heads delivers only the corrected contract to the queue and recurring agent",
+  {skip:process.env.ALCHEMI_ORG_RUNTIME!=="1"},async t=>{
+    const f=batchFixture(t),root=join(f.parent,"delivery");
+    f.commit(1,"audit-store");
+    const old=f.commits.get(1),runs=[],read=handoffCheckout(f,1,"store");
+    let pass=0;
+    const result=await f.run(async(url,opts)=>{
+      if(++pass===2){
+        const path="src/postage.mjs";
+        f.change(1,path,readFileSync(join(f.parent,"1",path),"utf8").replace("> 50",">= 50"));
+      }
+      return f.request(url,opts);
+    },async input=>{
+      const output=await f.analyze(input);
+      if(input.runtime)runs.push([input.head,output.code]);
+      return output;
+    },[...f.flags(),"--handoffs","--agent-directory",root,"--embedded-python","--recheck-moved"]);
+    const head=f.commits.get(1),current=join(root,"1/current");
+    assert.deepEqual(runs,[[old,1],[head,0]]);
+    assert.equal(result.exitCode,0);
+    assert.equal(result.repositories[0].head,head);
+    const queue=f.inbox("--file-review","--embedded-python");
+    assert.equal(queue.status,0,queue.stderr);
+    const row=JSON.parse(queue.stdout).repositories[0];
+    assert.equal(row.tests.behavior,"passed");
+    assert.deepEqual(JSON.parse(read().stdout).repositories[0],row);
+    assert.equal(json(join(current,"agents/store.json")).head,head);
+    assert.equal(json(join(current,"store.json")).head,head);
+    assert(!existsSync(join(current,"metadata/rechecks.json")));
+    assert(!JSON.stringify(row).includes(old));
+  });
