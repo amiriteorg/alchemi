@@ -491,6 +491,17 @@ fn load_project(
     Ok(project)
 }
 
+fn review_selection(project: Option<&Project>, rules: &alchemi_compiler::Scanner) -> Selection {
+    // Build metadata and Rust sources inform static review only. Never stage
+    // these extra inputs in runtime, challenge or repair snapshots.
+    Selection {
+        browser: project.is_some_and(Project::has_journeys),
+        swift: project.is_none() && rules.supports("file.swift"),
+        build: project.is_none(),
+        python_roots: project.is_some(),
+    }
+}
+
 fn evaluate(
     args: Args,
     nightly: bool,
@@ -538,14 +549,7 @@ fn evaluate(
             .capture_failure_ids = true;
     }
     let mut rules = base::policy(&root, &id)?;
-    // Build metadata and Rust sources inform static review only. Never stage
-    // these extra inputs in runtime, challenge or repair snapshots.
-    let selection = Selection {
-        browser: project.as_ref().is_some_and(Project::has_journeys),
-        swift: project.is_none() && rules.supports("file.swift"),
-        build: project.is_none(),
-        python_roots: project.is_some(),
-    };
+    let selection = review_selection(project.as_ref(), &rules);
     let mut before = base::load(&root, &id, selection)?;
     let mut after = match &head {
         Some(sha) => base::load(&root, sha, selection)?,

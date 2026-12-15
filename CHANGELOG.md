@@ -2,6 +2,10 @@
 
 ## 0.1.0 (unreleased)
 
+- Recheck current files under the reviewed commit's rules with
+  `alchemi inventory --working`. Hourly agents can opt in with
+  `--working-inventory` and compare counts after each edit.
+
 - Replay every static finding at a local commit with `alchemi inventory`.
   Add `--inventory` to hourly agent setup for filtered, read-only MCP
   pages beyond the twelve sampled tasks.
