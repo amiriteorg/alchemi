@@ -69,20 +69,60 @@ def rehearse(data, files, version):
         command(cli, "scan", project, cwd=root, expected=2)
 
 
+def check_sbom(packages, bom, version):
+    """Match the pinned converter's component IDs and graph to the embedded data."""
+    root = bom["metadata"]["component"]
+    items = [root, *bom["components"]]
+    require(bom["bomFormat"] == "CycloneDX" and bom["specVersion"] == "1.3"
+            and len(items) == len(packages) == len(bom["dependencies"]),
+            "incomplete CycloneDX inventory")
+    roots = [str(n) for n, pkg in enumerate(packages) if pkg.get("root")]
+    require(roots == [root["bom-ref"]] and root["type"] == "application"
+            and (root["name"], root["version"]) == ("alchemi-cli", version),
+            "unexpected SBOM root")
+    expected = {str(n): (pkg["name"], pkg["version"]) for n, pkg in enumerate(packages)}
+    actual = {item["bom-ref"]: (item["name"], item["version"]) for item in items}
+    require(expected == actual, "SBOM component mismatch")
+    edges = {str(n): sorted(map(str, pkg.get("dependencies", []))) for n, pkg in enumerate(packages)}
+    require(all(ref in expected for refs in edges.values() for ref in refs)
+            and edges == {item["ref"]: sorted(item.get("dependsOn", [])) for item in bom["dependencies"]},
+            "SBOM dependency mismatch")
+
+
+def archive_sbom(data, version):
+    with tempfile.TemporaryDirectory(prefix="alchemi-sbom-") as directory:
+        cli = Path(directory) / "alchemi"
+        with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as tar:
+            cli.write_bytes(tar.extractfile("alchemi").read())
+        packages = json.loads(command("rust-audit-info", cli))["packages"]
+        encoded = command("auditable2cdx", cli)
+        check_sbom(packages, json.loads(encoded), version)
+        print(f"Matched {len(packages)} embedded Rust packages including the CLI.")
+        return encoded.encode("utf-8")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, help="retain the unsigned candidate in a new directory")
+    parser.add_argument("--auditable", action="store_true", help="build separately with embedded Rust dependencies and require a matching CycloneDX SBOM")
     args = parser.parse_args()
+    if args.auditable and not args.output:
+        parser.error("--auditable requires --output")
     if args.output:
         require(not command("git", "status", "--porcelain"), "retain packages only from a clean checkout")
         revision = command("git", "rev-parse", "HEAD")
     metadata = json.loads(command("cargo", "metadata", "--locked", "--no-deps", "--format-version", "1"))
     version = next(p["version"] for p in metadata["packages"] if p["name"] == "alchemi-cli")
     host = next(line[6:] for line in command("rustc", "-Vv").splitlines() if line.startswith("host: "))
-    binary = Path(metadata["target_directory"]) / "release" / "alchemi"
+    target = Path(metadata["target_directory"])
+    build = ["cargo", "build"]
+    if args.auditable:
+        target = target / "auditable-build"
+        build = ["cargo", "auditable", "build", "--target-dir", str(target)]
+    binary = target / "release" / "alchemi"
     # A previous build may be for a different revision with the same version.
     artifacts = subprocess.run(
-        ["cargo", "build", "--locked", "--release", "--workspace", "--message-format=json-render-diagnostics"],
+        [*build, "--locked", "--release", "--workspace", "--message-format=json-render-diagnostics"],
         cwd=ROOT, stdout=subprocess.PIPE, text=True, check=True,
     ).stdout
     require(any(item.get("executable") == str(binary) for item in map(json.loads, artifacts.splitlines())),
@@ -93,11 +133,17 @@ def main():
     rehearse(data, files, version)
     name = f"alchemi-{version}-{host}.tar.gz"
     record = f"{hashlib.sha256(data).hexdigest()}  {name}\n"
+    if args.auditable:
+        sbom_name = f"alchemi-{version}-{host}.cdx.json"
+        sbom = archive_sbom(data, version)
+        record += f"{hashlib.sha256(sbom).hexdigest()}  {sbom_name}\n"
     if args.output:
         require(not command("git", "status", "--porcelain") and revision == command("git", "rev-parse", "HEAD"),
                 "checkout changed during packaging")
         args.output.mkdir()
         (args.output / name).write_bytes(data)
+        if args.auditable:
+            (args.output / sbom_name).write_bytes(sbom)
         (args.output / "SHA256SUMS").write_text(record, encoding="utf-8")
         print(f"Candidate revision {revision}")
     print("Unsigned CLI package passed version, contents and scan exit checks.")

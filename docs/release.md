@@ -104,3 +104,38 @@ A PR run checks GitHub's proposed merge commit and cannot substitute for
 a run on the chosen main revision. No job in this workflow signs, uploads
 or promotes an archive. An SBOM and independently verified signatures
 are still required on the final trusted builds.
+
+## Rehearse a Rust dependency SBOM
+
+Use a fresh trusted checkout on the native target. Run the full profile
+above first. The optional build uses three external tools under MIT OR
+Apache-2.0. Cargo Auditable embeds the resolved Rust packages in the CLI.
+Rust Audit Info reads them back and auditable2cdx converts them to CycloneDX.
+Install the pinned tools in a separate tool directory on your PATH.
+
+```sh
+cargo install --locked --version '=0.7.8' cargo-auditable
+cargo install --locked --version '=0.5.4' rust-audit-info
+cargo install --locked --version '=0.1.2' auditable2cdx
+python3 -IB tools/test_package_cli.py
+python3 -IB tools/package_cli.py --auditable --output target/auditable
+(cd target/auditable && shasum -a 256 -c SHA256SUMS)
+./.agents/bin/eng release-check --version 0.1.0 \
+  --artifact target/auditable/*.tar.gz --artifact target/auditable/*.cdx.json \
+  --require-sbom --sbom target/auditable/*.cdx.json \
+  --notes CHANGELOG.md --rollback docs/release.md \
+  --attest target/auditable/unsigned.intoto.json
+./.agents/bin/eng evidence verify
+```
+
+This build uses a separate Cargo target directory. The packager reads the
+CLI back from the archive and checks the application, package versions
+and dependency edges before writing either output. Keep this archive
+together with its own SBOM, checksums and unsigned statement. The ordinary
+archive has different bytes. Do not attach this SBOM to it.
+
+The inventory covers the Rust packages recorded in the executable. Review
+native libraries, toolchain inputs, notices and licensing separately.
+Both the local and hosted rehearsals leave signing and publication to the
+trusted release process. Repeat verification on the final bytes after any
+platform signing step.

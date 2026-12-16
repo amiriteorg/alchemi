@@ -5,6 +5,8 @@ on:
   pull_request:
     paths:
       - .github/workflows/rehearsal.yml
+      - tools/package_cli.py
+      - tools/test_package_cli.py
 
 permissions:
   contents: read
@@ -65,5 +67,23 @@ jobs:
           ./.agents/bin/eng release-check --version 0.1.0 \
             --artifact target/candidate/alchemi-0.1.0-x86_64-unknown-linux-gnu.tar.gz \
             --notes CHANGELOG.md --rollback docs/release.md
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test -z "$(git status --porcelain)"
+
+      - name: Check the embedded Rust dependency graph and unsigned provenance
+        run: |
+          set -euo pipefail
+          python3 -IB tools/test_package_cli.py
+          cargo install --locked --version '=0.7.8' cargo-auditable
+          cargo install --locked --version '=0.5.4' rust-audit-info
+          cargo install --locked --version '=0.1.2' auditable2cdx
+          python3 -IB tools/package_cli.py --auditable --output target/auditable
+          (cd target/auditable && sha256sum --check SHA256SUMS)
+          base=target/auditable/alchemi-0.1.0-x86_64-unknown-linux-gnu
+          ./.agents/bin/eng release-check --version 0.1.0 \
+            --artifact "$base.tar.gz" --artifact "$base.cdx.json" \
+            --require-sbom --sbom "$base.cdx.json" --notes CHANGELOG.md \
+            --rollback docs/release.md --attest target/auditable/unsigned.intoto.json
+          ./.agents/bin/eng evidence verify
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test -z "$(git status --porcelain)"
