@@ -2,6 +2,10 @@
 
 ## 0.1.0 (unreleased)
 
+- Isolate slow pytest cases with `--compare-memory` and `--pytest-range`.
+  The read-only agent reports both limits and distinguishes incomplete
+  evidence from a repeated recovery.
+
 - Compare selected pytest lines across two local images with
   `--pytest-range` and `--pytest-suite-id`. Each guest checks the full
   collection first. Agents see the exact scope of the comparison.

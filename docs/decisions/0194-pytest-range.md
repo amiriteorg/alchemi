@@ -9,6 +9,9 @@ different cases if the two environments collect different suites.
 
 ## Decision
 
+[ADR 0195](0195-pytest-memory-range.md) also permits this selection
+in a supervised memory comparison.
+
 Accept an inclusive `--pytest-range FIRST-LAST` with a lowercase SHA-256
 `--pytest-suite-id` only for an [extended image comparison](0176-python-image-comparison.md).
 Require one committed pytest file, a full commit, a matching snapshot,

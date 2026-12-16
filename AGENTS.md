@@ -10,6 +10,9 @@ MIT OR Apache-2.0. Reviewers, work tracker, supported platform matrix and privac
 ## Repository map and invariants
 
 - `crates/alchemi-core` owns the report types, fingerprinting and configuration.
+- [ADR 0195](docs/decisions/0195-pytest-memory-range.md) extends scoped
+  pytest comparisons to memory controls. Run the 0177 and 0194 suites
+  with Docker and cgroup v2. Keep the full collection check at both limits.
 - [ADR 0194](docs/decisions/0194-pytest-range.md) covers scoped pytest
   image comparisons. Run the 0176 and 0178 suites and `make check-pytest-asyncio`.
   Check the full collection before narrowing and preserve scope in agent reports.

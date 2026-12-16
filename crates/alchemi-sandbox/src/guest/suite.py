@@ -272,7 +272,7 @@ if extended or helper_pair:
     del sys.argv[1:]
 request = json.load(sys.stdin)
 scope = request.get("pytestRange")
-if scope is not None and (not extended or memory_mode or request["framework"] != "pytest"
+if scope is not None and (not extended or request["framework"] != "pytest"
                           or set(scope) != {"firstLine", "lastLine", "fullSuiteId"}
                           or type(scope["firstLine"]) is not int or type(scope["lastLine"]) is not int
                           or not 1 <= scope["firstLine"] <= scope["lastLine"]):
@@ -453,8 +453,8 @@ if "target" in request:
         material.append("helper-comparison/60/v1")
     elif extended:
         material.append("image-comparison/120/v1")
-        if scope:
-            material.append(f"pytest-range/v1/{scope['fullSuiteId']}/{scope['firstLine']}-{scope['lastLine']}")
+    if scope:
+        material.append(f"pytest-range/v1/{scope['fullSuiteId']}/{scope['firstLine']}-{scope['lastLine']}")
     if request.get("compareCases"):
         if not diagnose or request.get("probe"):
             sys.exit(125)
