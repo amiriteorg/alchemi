@@ -10,6 +10,10 @@ MIT OR Apache-2.0. Reviewers, work tracker, supported platform matrix and privac
 ## Repository map and invariants
 
 - `crates/alchemi-core` owns the report types, fingerprinting and configuration.
+- [ADR 0198](docs/decisions/0198-offline-image-backup.md) covers private
+  Docker image recovery. Run the 0157 suites and `make check-image-backup`.
+  Preserve native platform checks and require independent manifest pins.
+  Keep loads explicit and outside the worker and agent.
 - [ADR 0197](docs/decisions/0197-json-lines-fixtures.md) covers pinned
   JSON Lines data for selected Python tests. Run the 0098 suites. Keep
   the manifest requirement and test the original bytes in a fresh guest.

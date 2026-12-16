@@ -2,6 +2,9 @@
 
 ## 0.1.0 (unreleased)
 
+- Back up pinned Docker images for a monitor plan and verify the archives
+  offline. Operators can restore missing IDs on a matching Linux platform.
+
 - Stage explicitly pinned `.jsonl` event streams for selected Python
   tests. The manifest, guest and MCP reader preserve the original digest.
 
