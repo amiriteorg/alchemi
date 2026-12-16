@@ -3701,6 +3701,49 @@ fails and a second run passes in a larger image, repeat with only one
 prerequisite changed. Preserve the failing assertion and the scheduled
 verdict. See [evidence limits and interpretation](docs/decisions/0141-operator-evidence.md).
 
+#### Review a larger test selection
+
+Use one `--test-bundle` in place of individual `--test-evidence` flags.
+It accepts up to 256 reports covering up to 256 distinct files at one
+commit. Keep the 1 MiB per report, 16 MiB total and 64 KiB test path
+limits. Use separate bundles for alternative runs of the same test.
+
+Verify the original reports against trusted digests. Concatenate their
+compact JSON lines in a private directory outside the project. Preserve
+each final newline. The following example uses two reviewed files.
+
+```sh
+(
+  set -euC
+  umask 077
+  bundle=/private/reports/shop.jsonl
+  cat /private/reports/installer.json /private/reports/scanner.json > "$bundle"
+  digest=$(shasum -a 256 "$bundle" | cut -d ' ' -f1)
+  ./tools/alchemi-agent --root /work/shop --test-bundle "$digest=$bundle"
+)
+```
+
+Record the bundle digest separately. Setup checks the whole selection
+through the running server. A single changed byte invalidates the bundle.
+Keep the bundle private. It contains original input names and settings.
+
+Call `alchemi_test_prerequisites` with `{}` to find missing inputs shared
+by several tests. It also works with individual reports. For example, if
+four files account for ten failures in one group, ask the operator to
+check that input before changing assertions. Use `reportSha256` to find
+the original line including its newline, then locate the named test and
+read `diagnostics.missingInputs[inputIndex]` in that private report.
+The index starts at zero. To limit the response to one report, pass
+its `reportSha256` to `alchemi_test_evidence`. The top-level counts and
+status still cover the whole selection. Check `omittedReports` before
+interpreting the returned file list. Compare with a [fixture probe](#check-whether-missing-data-explains-a-failure)
+when appropriate.
+
+Follow `nextCursor` as `cursor` for more groups. Check `diagnosedFiles`
+and compare `matchedFailures` with `missingFileFailures`. An empty list
+can reflect missing diagnostics. Shared inputs alone cannot explain a
+failure. See [test bundles](docs/decisions/0204-test-bundles.md).
+
 #### Find Python test files missing from a report
 
 First list conventional test files at the commit under review.
@@ -6482,7 +6525,8 @@ Use SHA-256 digests recorded independently when you reviewed the reports.
 ```
 
 Use up to 64 `--test-evidence` and 16 `--python-comparison` arguments
-for the same candidate snapshot.
+for the same candidate snapshot. For a larger test selection, replace
+the individual test pins with [one bundle](#review-a-larger-test-selection).
 You can also attach one [Cargo check](#share-a-cargo-check-without-giving-the-agent-docker-access)
 with its own snapshot. Setup checks all reports through the running MCP
 server and requires one commit. With `--autopilot` or `--handoff`, they

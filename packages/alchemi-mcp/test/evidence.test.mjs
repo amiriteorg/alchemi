@@ -334,3 +334,97 @@ test("test inventory separates custom filenames and excluded directories from mi
   assert.deepEqual([inv.total,inv.outsideInventory,inv.missing,inv.passed],[2,1,2,0]);
   assert.ok(inv.files.every(f=>f.test.startsWith("tests/")));
 });
+
+function bundle(f,bytes,name="runs.jsonl") {
+  const file=join(f.home,name);
+  writeFileSync(file,bytes);
+  return ["--test-bundle",sha(bytes)+"="+file];
+}
+
+test("one bundle binds 256 original digests, the complete inventory and late missing inputs",async t=>{
+  const f=project(t),files=Array.from({length:256},(_,i)=>"tests/test_bundle_"+i+".py");
+  for (const test of files) writeFileSync(join(f.root,test),"def test_one(): pass\n");
+  const headCommit=f.commit(4);
+  const {snapshotId}=JSON.parse(execFileSync(binary,["test-plan",f.root,"--head",headCommit,"--focus",files[0]]));
+  const lines=files.map((test,i)=>{
+    const base=i<245?f.pass:f.report;
+    const diagnostics=i<245?base.tests[0].diagnostics:{
+      state:"repeated",failures:{missingFile:1},next:["PRIVATE_"],
+      missingInputs:i===245?[]:[{path:"PRIVATE_"+(i>251?"shared":i)+".json",kind:"fixture",count:1}],
+    };
+    return encode({...base,headCommit,snapshotId,selectionId:sha(test),...(i>=245 && {diagnoseInputs:true}),
+      tests:[{...base.tests[0],test,diagnostics}]});
+  });
+  const args=bundle(f,lines.join(""));
+  const setup=spawnSync(process.execPath,[join(dirname(server),"setup.js"),"--root",f.root,...args],
+    {encoding:"utf8",timeout:30000});
+  assert.equal(setup.status,0,setup.stderr);
+  assert.deepEqual(JSON.parse(setup.stdout).mcpServers.alchemi.args.slice(3),args);
+  const {client,read}=await f.open(...args);
+  assert.ok(!(await client.listTools()).tools.some(t=>t.name==="alchemi_recheck_tests"));
+  const summary=(await read()).structuredContent;
+  assert.deepEqual(summary.reports.map(r=>r.reportSha256),lines.map(sha));
+  assert.equal(summary.reportFiles,256);
+  const inventory=(await read("alchemi_test_inventory")).structuredContent;
+  assert.deepEqual([inventory.passed,inventory.failed,inventory.missing],[245,11,2]);
+  const actions=(await read("alchemi_test_actions")).structuredContent;
+  assert.equal(actions.failed,11);
+  const tool="alchemi_test_prerequisites";
+  const first=(await read(tool)).structuredContent;
+  assert.deepEqual([first.totalGroups,first.diagnosedFiles,first.missingFileFailures,first.matchedFailures],[7,11,11,10]);
+  assert.equal(first.status,"failed");
+  assert.equal(first.verifiedPatch,false);
+  const shared=first.groups[0];
+  assert.deepEqual([shared.affectedFiles,shared.cases,shared.kind],[4,4,"fixture"]);
+  assert.deepEqual(shared.examples.map(e=>e.test),files.slice(252,255));
+  assert.ok(shared.examples.every(e=>e.inputIndex===0 && e.cases===1));
+  assert.equal(shared.examples[0].reportSha256,sha(lines[252]));
+  const query={reportSha256:sha(lines[0])};
+  const focused=(await read(key,query)).structuredContent;
+  assert.equal(focused.status,"failed");
+  assert.equal(focused.reportFiles,256);
+  assert.equal(focused.omittedReports,255);
+  assert.deepEqual(focused.reports,[summary.reports[0]]);
+  assert.equal(focused.reports[0].status,"passed");
+  assert.equal((await read(key,{reportSha256:sha("unknown")})).isError,true);
+  const cursor=first.nextCursor;
+  const last=(await read(tool,{cursor})).structuredContent;
+  assert.equal(last.groups.length,2);
+  assert.equal(last.nextCursor,undefined);
+  assert.equal(last.reportFiles,256);
+  assert.equal((await read(tool,{cursor:actions.nextCursor})).isError,true);
+  const other=await f.open(...bundle(f,lines.slice(1).join(""),"changed.jsonl"));
+  assert.equal((await other.read(tool,{cursor})).isError,true);
+  writeFileSync(join(f.home,"runs.jsonl"),lines.slice(0,-1).join(""));
+  assert.equal((await read(key,query)).isError,true);
+  for (const name of [key,tool,"alchemi_test_inventory","alchemi_test_actions"])
+    assert.equal((await read(name,name===tool?{cursor}:{})).isError,true);
+});
+
+test("reject malformed or excessive bundles, mismatched snapshots and overlapping selections",async t=>{
+  const f=project(t);
+  const line=encode(f.report);
+  const {readTestSet,evidencePins}=await import("../dist/evidence.js");
+  for (const bytes of ["",line.trim(),line+"\n",line+" "+encode(f.pass),line+line,
+      line.replace('{"version":','{"version":1,"version":'),
+      line+encode({...f.pass,headCommit:"a".repeat(40)}),line+encode({...f.pass,snapshotId:"b".repeat(64)}),
+      line+encode({...f.pass,selectionId:f.report.selectionId}),
+      line+encode({...f.pass,tests:[{...f.pass.tests[0],test:f.report.tests[0].test}]}),
+      line.repeat(257)," ".repeat(1024*1024)+line," ".repeat(16*1024*1024)+line]) {
+    const [pin]=evidencePins([bundle(f,bytes)[1]]);
+    let planned=false;
+    await assert.rejects(readTestSet(f.root,[],async()=>{planned=true;return f.snapshotId;},undefined,undefined,pin));
+    assert.equal(planned,false);
+  }
+  const args=bundle(f,line);
+  const config=[join(dirname(server),"setup.js"),"--root",f.root];
+  for (const invalid of [[...args,...args],[...args,...f.pin("duplicate",f.report)],
+      ["--test-bundle",sha(line)+"=relative"],["--test-bundle",sha(line)+"="+join(f.root,"report.json")]]) {
+    writeFileSync(join(f.root,"report.json"),line);
+    const result=spawnSync(process.execPath,[...config,...invalid],{encoding:"utf8",timeout:30000});
+    assert.equal(result.status,2);
+    assert.equal(result.stdout,"");
+  }
+  const {read}=await f.open(...bundle(f,encode({...f.report,snapshotId:"b".repeat(64)})));
+  assert.equal((await read()).isError,true);
+});

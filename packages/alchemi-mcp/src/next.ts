@@ -326,7 +326,7 @@ export function prioritize(r:Inbox, selection:Selection|undefined, focus:z.infer
       : !stale && warnings.includes("rust-check-unavailable")
       ? "Ask the operator to attach the original Cargo check result and digest for this commit."
       : !stale && warnings.includes("operator-tests-unavailable")
-      ? "Check every --test-evidence digest and confirm all test files belong to the reviewed commit."
+      ? "Check the --test-evidence or --test-bundle digests and confirm all test files belong to the reviewed commit."
       : !stale && warnings.includes("command-approval-required")
       ? "Review a new command plan for the scanned revision before scheduling examples."
       : !stale && warnings.includes("rust-approval-required")

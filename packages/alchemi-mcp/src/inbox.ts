@@ -43,6 +43,16 @@ export type Brief = z.infer<typeof source>;
 // if the scheduler rotates its latest symlink during the request.
 export function readExternal(root:string, file:string, expectedDigest?:string, limit=65536, compact:boolean|"pretty"=false,
   budget?:{remaining:number}):unknown {
+  const bytes=readExternalBytes(root,file,expectedDigest,limit,budget);
+  const data:unknown = JSON.parse(bytes.toString("utf8"));
+  // Require the original CLI encoding, without duplicate keys or ambiguous UTF-8.
+  if (compact && !bytes.equals(Buffer.from(JSON.stringify(data,null,compact==="pretty"?2:0)+"\n"))) throw Error("Invalid report encoding");
+  return data;
+}
+
+// Keep the same descriptor, digest and containment checks for JSON Lines.
+export function readExternalBytes(root:string,file:string,expectedDigest:string|undefined,limit:number,
+  budget?:{remaining:number}) {
   if (!lstatSync(file).isFile()) throw Error("Expected a regular file");
   const path = realpathSync(file);
   const rel = relative(realpathSync(root), path);
@@ -60,10 +70,7 @@ export function readExternal(root:string, file:string, expectedDigest?:string, l
       throw Error("Incomplete brief");
     if (expectedDigest !== undefined && createHash("sha256").update(bytes).digest("hex") !== expectedDigest)
       throw Error("Unexpected report digest");
-    const data:unknown = JSON.parse(bytes.toString("utf8"));
-    // Require the original CLI encoding, without duplicate keys or ambiguous UTF-8.
-    if (compact && !bytes.equals(Buffer.from(JSON.stringify(data,null,compact==="pretty"?2:0)+"\n"))) throw Error("Invalid report encoding");
-    return data;
+    return bytes;
   } finally { closeSync(fd); }
 }
 
