@@ -676,6 +676,55 @@ a suggested operator action. A recovered dependency triggers a new run
 on the next eligible poll, even at the same commit. See
 [image inventory and recovery](docs/decisions/0157-image-inventory.md).
 
+##### Back up and restore approved images offline
+
+Before cleaning a worker, save its images to private storage outside the
+Docker data directory and project trees. Use a trusted operator account
+and a new absolute backup path. Supply the same plan and flags as the
+monitor after `--`, including all enabled suites. This example uses a
+contract-only plan.
+
+```sh
+umask 077
+backup=/private/offline/images-01
+set -- --plan /private/projects.json --sha256 "$APPROVED_PLAN_SHA256" \
+  --directory /private/watch --agent-directory /private/projects \
+  --docker-socket /var/run/docker.sock --handoffs --recheck-moved
+
+node tools/image-backup.mjs save "$backup" -- "$@"
+```
+
+Record the printed `sha256` separately in trusted operator storage. Keep
+the directory private. Anyone with the images can read their contents.
+If only one approved image is available, add `--image "$FULL_IMAGE_ID"`
+before `--` to save it separately. Compare `count` with `required` for
+coverage. A missing image cannot be reconstructed from its ID alone.
+
+On the receiving host, use the same plan bytes and flags with local
+paths. Set `BACKUP_SHA256` from the trusted record. Check the target
+platform offline before transfer or restore.
+
+```sh
+node tools/image-backup.mjs verify "$backup" --sha256 "$BACKUP_SHA256" \
+  --platform linux/amd64 -- "$@"
+```
+
+For an ARM worker use `linux/arm64`. Only restore backups you made on a
+trusted host. Loading an image changes the Docker daemon and needs operator
+approval. Allow temporary disk space for all missing archives.
+
+```sh
+node tools/image-backup.mjs restore "$backup" --sha256 "$BACKUP_SHA256" -- "$@"
+node tools/autopilot-watch.mjs --check-images -- "$@"
+```
+
+Restore checks the native platform and every archive before loading any
+missing ID. `loaded` counts newly loaded images. `remaining` counts plan IDs
+still absent, including those outside a partial backup. Exit 2 indicates
+a failed operation. A later load failure can leave earlier images in place.
+Check inventory and retry with the same digest. Wait for fresh test results
+after recovery. See [offline backups](docs/decisions/0198-offline-image-backup.md).
+
 ##### Run continuously on a Linux server
 
 Use the trusted test host and the same approved command as above.
