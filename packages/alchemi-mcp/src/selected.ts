@@ -277,8 +277,8 @@ function checkedSelection(data:unknown,approved:Selected|undefined,comparison:bo
   return r;
 }
 
-export function readSelected(root:string, report:string, digest:string) {
-  return parseSelected(readExternal(root,report,digest,1024*1024,true));
+export function readSelected(root:string, report:string, digest:string, budget?:{remaining:number}) {
+  return parseSelected(readExternal(root,report,digest,1024*1024,true,budget));
 }
 
 const pinCounts = z.strictObject({matched:count,changed:count,missing:count,invalid:count});

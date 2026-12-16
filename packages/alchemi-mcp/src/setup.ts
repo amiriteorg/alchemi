@@ -36,7 +36,8 @@ test handoff. --directory overrides the hourly worker's latest directory.
 Use --inventory for read-only access to all static findings at the reviewed commit.
 Use --pr-review with --pr to replay the PR diff, growth and affected tests from local commits.
 Use --working-inventory to also allow rechecks of current files, including untracked inputs.
-Use one Cargo check and up to 16 of each Python report at one commit. Reports never grant test execution.
+Use one Cargo check, up to 64 test reports (16 MiB total) and 16 Python comparisons at one commit.
+Reports never grant test execution.
 For a branch use --autopilot --feedback-template FILE to create private
 review labels instead of settings. Edit decisions and use --feedback FILE.
 Add --inventory to both commands to review sites beyond the sampled brief.
@@ -354,7 +355,7 @@ async function setup() {
   const tests=v["test-evidence"]??[],comparisons=v["python-comparison"]??[];
   const cargo=v["rust-check-evidence"];
   const compiler=cargo===undefined?undefined:evidencePins([cargo])[0];
-  const reports={tests:evidencePins(tests),comparisons:evidencePins(comparisons),compiler};
+  const reports={tests:evidencePins(tests),comparisons:evidencePins(comparisons,"python-comparison"),compiler};
   const pins=[...reports.tests,...reports.comparisons];
   requireValid(template===undefined || (!pins.length && !compiler));
   const inventory=v["working-inventory"]?"working-inventory":v.inventory?"inventory":undefined;
@@ -438,7 +439,7 @@ async function setup() {
   if (project?.warnings.includes("rust-approval-required"))
     console.error("New Rust approval required. Rust results are disabled. Repeat setup with the approved report after the worker reruns.");
   if (compiler) console.error("Read alchemi_rust_check for compiler evidence. Test behavior remains unverified.");
-  if (tests.length) console.error("Read alchemi_test_evidence and check headCommit before using the results.");
+  if (tests.length) console.error("Start with alchemi_test_actions. Check headCommit and inspect the reports in alchemi_test_evidence.");
   if (comparisons.length) console.error("Start with alchemi_python_actions and check headCommit. Read alchemi_python_comparisons for the evidence.");
   if (v["pr-review"]) console.error("Use alchemi_pr_review for new findings, growth and affected tests at the reviewed commits.");
   console.error(project || review?"MCP connected. Start with alchemi_next and read alchemi_inbox for the reviewed commit.":

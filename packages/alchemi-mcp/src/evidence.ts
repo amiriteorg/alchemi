@@ -5,16 +5,16 @@ import {z} from "zod";
 import {readSelected,selectedSummary,summarizeSelected,testImage,type Selected} from "./selected.js";
 import {planInput} from "./trace.js";
 
-const maxReports=16;
 const maxFiles=64;
+export const reportLimits={"test-evidence":maxFiles,"python-comparison":16} as const;
 // Only report pins may repeat in a generated configuration or a scoped launch.
 export function optionCount(values:{"test-evidence"?:string[],"python-comparison"?:string[]}) {
   const extra=(args?:string[])=>Math.max(0,(args?.length??0)-1);
   return Object.keys(values).length+extra(values["test-evidence"])+extra(values["python-comparison"]);
 }
 
-export function evidencePins(args:string[]) {
-  if (args.length>maxReports) throw Error("Too many reports");
+export function evidencePins(args:string[],kind:keyof typeof reportLimits="test-evidence") {
+  if (args.length>reportLimits[kind]) throw Error("Too many reports");
   return args.map(arg=>{
     const digest=arg.slice(0,64),file=arg.slice(65);
     if (!/^[0-9a-f]{64}$/.test(digest) || arg[64]!=="=" || !isAbsolute(file))
@@ -42,13 +42,16 @@ export const evidenceTotals=selectedSummary.pick({
 });
 export const evidenceSummary=evidenceTotals.extend({
   ...selectedSummary.pick({headCommit:true,snapshotId:true,verifiedPatch:true,scope:true}).shape,
-  reports:z.array(report).min(1).max(maxReports),
+  reports:z.array(report).min(1).max(reportLimits["test-evidence"]),
 });
 export type TestEvidence=z.infer<typeof evidenceSummary>;
 
 export async function readEvidence(root:string,pins:ReturnType<typeof evidencePins>,
   plan:(paths:string[],head:string)=>Promise<string>,expectedHead?:string,scheduled?:Selected):Promise<TestEvidence> {
-  const entries=pins.map(({file,digest})=>({r:readSelected(root,file,digest),digest}));
+  // Keep the original total ceiling of sixteen 1 MiB inputs. Charge the
+  // open descriptor before allocating, even when the path is rotated.
+  const budget={remaining:16*1024*1024};
+  const entries=pins.map(({file,digest})=>({r:readSelected(root,file,digest,budget),digest}));
   const result=summarizeEvidence(entries,expectedHead,scheduled);
   const paths=entries.flatMap(({r})=>r.tests.map(f=>f.test));
   if (await plan(paths,result.headCommit)!==result.snapshotId) throw Error("Snapshot mismatch");

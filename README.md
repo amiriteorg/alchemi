@@ -3647,12 +3647,22 @@ node packages/alchemi-mcp/dist/server.js --root "$project" \
   --test-evidence "$scanner_sha=/private/reports/scanner.json"
 ```
 
-Ask the agent to call `alchemi_test_evidence` with `{}`. Check the commit
-and compare `observedFiles` with `reportFiles`. Only repeated observations
-contribute to counts. A skipped case keeps the set unverified. Use up to
-16 reports for one commit with at most 64 distinct test files. Each test
-file can occur only once. Use `--test-report` separately for a scheduled
-approval, original-test replay or fixture probe.
+Start with `alchemi_test_actions` and `{}`. Check `headCommit` and compare
+`observedFiles` with `reportFiles`. If 38 of 39 files produced matching
+observations, the remaining file needs investigation even when every
+counted case passed. Skips also keep the selection unverified.
+
+Each page shows totals for the **whole selection** and up to five actions.
+Follow `nextCursor` by passing it as `cursor` until it disappears. Match
+an action's `reportSha256` in `alchemi_test_evidence` with `{}` to inspect
+the image, collection minimum and observations. Compare prerequisites
+before changing code or assertions. These tools work without an inbox.
+
+Supply up to 64 pinned reports at one commit with at most 64 distinct
+test files, 1 MiB per report and 16 MiB total. Each test file can occur
+only once. Use `--test-report` separately for a scheduled approval,
+original-test replay or fixture probe. See the [action and cursor
+contract](docs/decisions/0201-test-actions.md).
 
 With an [agent handoff](#give-a-coding-agent-the-handoff-over-mcp),
 `alchemi_next` and `alchemi_inbox` also show `operatorTests` for the
@@ -6406,7 +6416,8 @@ Use SHA-256 digests recorded independently when you reviewed the reports.
   --format codex --output "$HOME/shop-review.toml"
 ```
 
-Use either Python flag up to 16 times for the same candidate snapshot.
+Use up to 64 `--test-evidence` and 16 `--python-comparison` arguments
+for the same candidate snapshot.
 You can also attach one [Cargo check](#share-a-cargo-check-without-giving-the-agent-docker-access)
 with its own snapshot. Setup checks all reports through the running MCP
 server and requires one commit. With `--autopilot` or `--handoff`, they
@@ -6694,6 +6705,7 @@ The client starts the process. It communicates over stdin and stdout. There is n
 | `alchemi_repo_health` (opt-in) | Optional `windowDays` | [Default branch trends](#track-recurring-findings) and optional confirmed defect metrics |
 | `alchemi_inbox` (opt-in) | None | Autopilot suggestions and a fresh static comparison of the working tree against the reviewed commit |
 | `alchemi_test_inputs` (opt-in) | None | [Compare approved inputs](#review-pinned-test-inputs) at the inbox commit without running tests |
+| `alchemi_test_actions` (opt-in) | Optional `cursor` | [Find incomplete runs, failures and gaps](#give-an-agent-several-test-reports-without-execution-access) with totals for all pinned tests |
 | `alchemi_test_evidence` (opt-in) | None | [Read independent test reports](#give-an-agent-several-test-reports-without-execution-access) at one commit |
 | `alchemi_python_actions` (opt-in) | Optional `cursor` | [Prioritize Python investigations](#give-an-agent-python-image-and-memory-comparisons) from pinned reports, five at a time |
 | `alchemi_python_comparisons` (opt-in) | None | [Compare Python outcomes](#give-an-agent-python-image-and-memory-comparisons) across images or memory limits at one commit |

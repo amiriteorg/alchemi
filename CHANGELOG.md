@@ -2,6 +2,10 @@
 
 ## 0.1.0 (unreleased)
 
+- Review up to 64 pinned test reports together. `alchemi_test_actions`
+  ranks incomplete runs, failures and coverage gaps and shows the
+  complete selection totals on every page.
+
 - Retry interrupted integrations and Rust jobs when their approved images
   return, even if the worker already wrote an inconclusive report.
 

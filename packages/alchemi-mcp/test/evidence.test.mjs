@@ -1,12 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {spawnSync} from "node:child_process";
+import {spawnSync,execFileSync} from "node:child_process";
 import {writeFileSync,symlinkSync} from "node:fs";
 import {join,dirname} from "node:path";
 import {fileURLToPath} from "node:url";
 import {Client} from "@modelcontextprotocol/sdk/client/index.js";
 import {StdioClientTransport} from "@modelcontextprotocol/sdk/client/stdio.js";
-import {setup,sha} from "./selected-fixture.mjs";
+import {binary,setup,sha} from "./selected-fixture.mjs";
 import {schedule} from "./scheduled-fixture.mjs";
 
 const server=fileURLToPath(new URL("../dist/server.js",import.meta.url));
@@ -29,8 +29,8 @@ function project(t) {
     t.after(()=>client.close());
     await client.connect(new StdioClientTransport({command:process.execPath,stderr:"pipe",
       args:[server,"--root",f.root,...args]}));
-    const read=async(name=key)=>{
-      const result=await client.callTool({name,arguments:{}});
+    const read=async(name=key,inputs={})=>{
+      const result=await client.callTool({name,arguments:inputs});
       assert.ok(!JSON.stringify(result).includes("PRIVATE_"));
       assert.ok(!JSON.stringify(result).includes(home));
       return result;
@@ -121,6 +121,9 @@ test("agent sees failure locations and skips only for the fresh matching brief",
   const next=async()=> (await read("alchemi_next")).structuredContent;
   const initial=await next();
   assert.equal(initial.operatorTests.status,"unverified");
+  const ranked=(await read("alchemi_test_actions")).structuredContent;
+  assert.deepEqual([ranked.status,ranked.passed,ranked.failed,ranked.skipped],["unverified",1,1,1]);
+  assert.deepEqual(ranked.actions.map(a=>[a.reason,a.line,a.cases]),[["assertion",7,1],["skipped",undefined,1]]);
   assert.ok(initial.actions.some(a=>a.source==="operator" && a.line===7 && a.reason==="assertion"));
   assert.ok(initial.actions.some(a=>a.source==="operator" && a.reason==="skipped"));
   for (const patch of [{generatedAt:"2020-01-01T00:00:00.000Z"},{head:f.commit(4)}]) {
@@ -133,7 +136,11 @@ test("agent sees failure locations and skips only for the fresh matching brief",
 });
 
 test("startup rejects missing pins, relative paths and unbounded report lists",()=>{
-  for(const pins of [["/report"],[sha("bad")+"=relative"],Array.from({length:17},(_,i)=>sha(String(i))+"=/r"+i)]){
+  const comparisons=Array.from({length:17},(_,i)=>["--python-comparison",sha(String(i))+"=/r"+i]);
+  const invalid=spawnSync(process.execPath,[server,"--root","/project",...comparisons.flat()],{encoding:"utf8"});
+  assert.equal(invalid.status,2);
+  assert.match(invalid.stderr,/16 --python-comparison/);
+  for(const pins of [["/report"],[sha("bad")+"=relative"],Array.from({length:65},(_,i)=>sha(String(i))+"=/r"+i)]){
     const r=spawnSync(process.execPath,[server,"--root","/project",...pins.flatMap(p=>["--test-evidence",p])],{encoding:"utf8"});
     assert.equal(r.status,2);
     assert.match(r.stderr,/--test-evidence/);
@@ -175,5 +182,82 @@ test("reject a combined selection larger than the per-request budget before plan
     planned=true;
     return f.snapshotId;
   }),/Incompatible/);
+  assert.equal(planned,false);
+});
+
+test("one read-only setup ranks all 64 reports and rechecks pins on each page",async t=>{
+  const f=project(t);
+  const files=Array.from({length:64},(_,i)=>"tests/test_file_"+i+".py");
+  for(const name of files) writeFileSync(join(f.root,name),"def test_one(): pass\n");
+  const headCommit=f.commit(4);
+  const {snapshotId}=JSON.parse(execFileSync(binary,["test-plan",f.root,"--head",headCommit,"--focus",files[0]]));
+  const reports=files.map((test,i)=>{
+    const r=i<6?f.report:f.pass;
+    const file=i===63?{status:"unverified",first:null,second:null,
+      diagnostics:{state:"incomplete",failures:{},next:["PRIVATE_"]}}:r.tests[0];
+    return f.pin("run-"+i,{...r,headCommit,snapshotId,selectionId:sha(test),status:file.status,tests:[{...file,test}]});
+  });
+  const result=spawnSync(process.execPath,[join(dirname(server),"setup.js"),"--root",f.root,...reports.flat()],
+    {encoding:"utf8",timeout:30000});
+  assert.equal(result.status,0,result.stderr);
+  const args=JSON.parse(result.stdout).mcpServers.alchemi.args.slice(3);
+  assert.deepEqual(args,reports.flat());
+  const {client,read}=await f.open(...args);
+  const names=(await client.listTools()).tools.map(t=>t.name);
+  assert.ok(names.includes("alchemi_test_actions") && !names.includes("alchemi_recheck_tests"));
+  const summary=(await read()).structuredContent;
+  assert.equal(summary.reports.length,64);
+  const tool="alchemi_test_actions";
+  const first=(await read(tool)).structuredContent;
+  assert.deepEqual([first.status,first.reportFiles,first.observedFiles,first.collected,first.passed,first.failed,first.skipped],
+    ["unverified",64,63,120,114,6,0]);
+  assert.equal(first.actions[0].reason,"incomplete");
+  assert.equal(first.actions[0].file,files[63]);
+  assert.equal(first.actions[0].reportSha256,summary.reports[63].reportSha256);
+  assert.equal(first.actions[1].reason,"assertion");
+  assert.equal(first.verifiedPatch,false);
+  assert.equal(first.omittedActions,2);
+  const cursor=first.nextCursor;
+  const last=(await read(tool,{cursor})).structuredContent;
+  assert.deepEqual(last.actions.map(a=>a.file),files.slice(4,6));
+  assert.equal(last.reportFiles,64);
+  assert.equal(last.failed,6);
+  assert.equal(last.nextCursor,undefined);
+  assert.equal((await read(tool,{cursor:"10"+cursor.slice(1)})).isError,true);
+  // Changing only the image of a passing file preserves the summary and actions.
+  const changed=reports.slice();
+  changed[22]=f.pin("alternate",{...f.pass,headCommit,snapshotId,selectionId:sha(files[22]),
+    image:"sha256:"+sha("another image"),tests:[{...f.pass.tests[0],test:files[22]}]});
+  const other=await f.open(...changed.flat());
+  const replacement=(await other.read(tool)).structuredContent;
+  assert.deepEqual(replacement.actions,first.actions);
+  assert.notEqual(replacement.nextCursor,cursor);
+  assert.equal((await other.read(tool,{cursor})).isError,true);
+  writeFileSync(join(f.home,"run-22"),"changed");
+  assert.equal((await read(tool,{cursor})).isError,true);
+  assert.equal((await read()).isError,true);
+});
+
+test("a passing selection needs no follow-up and discloses no report content",async t=>{
+  const f=project(t);
+  const {read}=await f.open(...f.pin("pass",f.pass));
+  const result=(await read("alchemi_test_actions")).structuredContent;
+  assert.equal(result.status,"passed");
+  assert.equal(result.passed,2);
+  assert.deepEqual(result.actions,[]);
+  assert.equal(result.nextCursor,undefined);
+});
+
+test("keep the original aggregate input budget even with more reports",async t=>{
+  const {evidencePins,readEvidence}=await import("../dist/evidence.js");
+  const f=project(t);
+  const pythonPaths=Array.from({length:256},(_,i)=>"x".repeat(3900)+i);
+  const pins=Array.from({length:17},(_,i)=>f.pin("big-"+i,{...f.pass,pythonPaths,
+    selectionId:sha(String(i)),tests:[{...f.pass.tests[0],test:"tests/test_"+i+".py"}]})[1]);
+  let planned=false;
+  await assert.rejects(readEvidence(f.root,evidencePins(pins),async()=>{
+    planned=true;
+    return f.snapshotId;
+  }),/budget/);
   assert.equal(planned,false);
 });
