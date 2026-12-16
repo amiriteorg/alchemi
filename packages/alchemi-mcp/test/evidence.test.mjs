@@ -428,3 +428,84 @@ test("reject malformed or excessive bundles, mismatched snapshots and overlappin
   const {read}=await f.open(...bundle(f,encode({...f.report,snapshotId:"b".repeat(64)})));
   assert.equal((await read()).isError,true);
 });
+
+const changes="alchemi_test_changes";
+function paired(f,before,after) {
+  return ["--test-baseline",bundle(f,before,"before.jsonl")[1],...bundle(f,after)];
+}
+
+test("bundle comparison joins by test, exposes settings names and retains independent verdicts",async t=>{
+  const f=project(t),failed=f.report.tests[0],pass=f.pass.tests[0];
+  const clean={...failed.first,failed:0};
+  delete clean.failureId;
+  const fixed={...f.report,fixtures:{"PRIVATE_data.json":sha("fixture")},status:"passed",
+    tests:[{...pass,test:failed.test,first:clean,second:clean}]};
+  const broken={...pass.first,failed:1,failureId:sha("new")};
+  const worse={...f.pass,status:"failed",tests:[{...failed,test:pass.test,first:broken,second:broken}]};
+  const args=paired(f,encode(f.report)+encode(f.pass),encode(worse)+encode(fixed));
+  const {read}=await f.open(...args);
+  const r=(await read(changes)).structuredContent;
+  assert.equal(r.verifiedPatch,false);
+  assert.deepEqual([r.baseline.status,r.current.status,r.matched.files,r.matched.collected],["failed","failed",2,3]);
+  assert.deepEqual(r.files.map(x=>[x.test,x.change,x.differentSettings]),
+    [[pass.test,"nowFailing",[]],[failed.test,"nowPassing",["fixtures"]]]);
+  assert.equal(r.files[1].baseline.reportSha256,sha(encode(f.report)));
+  assert.equal(r.files[1].current.reportSha256,sha(encode(fixed)));
+  assert.equal(r.files[0].current.failed,1);
+  writeFileSync(join(f.home,"before.jsonl"),encode(f.report));
+  assert.equal((await read(changes)).isError,true);
+  assert.equal((await read()).structuredContent.reportFiles,2);
+  assert.equal((await (await f.open(...args.slice(2))).client.listTools()).tools.some(x=>x.name===changes),false);
+});
+
+test("incomplete, changed and absent suites never cancel a failure or inflate matched counts",async t=>{
+  const f=project(t),test=f.report.tests[0].test;
+  const skip={suiteId:f.report.tests[0].first.suiteId,collected:1,failed:0,skipped:1};
+  const skipped={...f.report,status:"unverified",tests:[{...f.pass.tests[0],test,status:"unverified",first:skip,second:skip}]};
+  const missing={...skipped,tests:[{...skipped.tests[0],first:null,diagnostics:{state:"incomplete",failures:{},next:[]}}]};
+  for (const [report,change] of [[missing,"incomplete"],[skipped,"unverified"],
+    [{...f.pass,tests:[{...f.pass.tests[0],test}]},"collectionChanged"],[f.pass,"baselineOnly"]]) {
+    const {read}=await f.open(...paired(f,encode(f.report),encode(report)));
+    const r=(await read(changes)).structuredContent;
+    assert.equal(r.files.find(x=>x.test===test).change,change);
+    assert.equal(r.baseline.failed,1);
+    assert.equal(r.matched.files,Number(report===skipped));
+    if (report===skipped) assert.deepEqual([r.matched.baseline.failed,r.matched.current.skipped],[1,1]);
+    if (report===f.pass) assert.equal(r.counts.currentOnly,1);
+  }
+  const other=f.commit(5);
+  const {read}=await f.open(...paired(f,encode({...f.report,headCommit:other}),encode(f.report)));
+  assert.equal((await read(changes)).isError,true);
+});
+
+test("every page binds both ordered pins, retains failure set changes and rejects contradictory counts",async t=>{
+  const f=project(t),files=Array.from({length:22},(_,i)=>"tests/test_pair_"+i+".py");
+  for (const test of files) writeFileSync(join(f.root,test),"def test_one(): pass\n");
+  const headCommit=f.commit(4);
+  const {snapshotId}=JSON.parse(execFileSync(binary,["test-plan",f.root,"--head",headCommit,"--focus",files[0]]));
+  function line(test,n=1,id="old") {
+    const first={suiteId:sha(test),collected:3,failed:n,skipped:0,failureId:sha(id+test)};
+    return encode({...f.report,headCommit,snapshotId,selectionId:sha(test),tests:[
+      {test,status:"failed",first,second:first,diagnostics:{state:"repeated",failures:{assertion:n},next:[]}}]});
+  }
+  const lines=files.map(test=>line(test));
+  const other=lines.slice();
+  other[21]=line(files[21],1,"changed");
+  other[20]=line(files[20],2,"changed");
+  const left=lines.join(""),right=other.join("");
+  const {read}=await f.open(...paired(f,left,right));
+  const page=(await read(changes)).structuredContent;
+  assert.deepEqual(page.files.slice(0,2).map(x=>x.change),["moreFailures","differentFailures"]);
+  assert.deepEqual([page.matched.baseline.failed,page.matched.current.failed],[22,23]);
+  const cursor=page.nextCursor;
+  assert.equal((await read(changes,{cursor})).structuredContent.files.length,2);
+  assert.equal((await read(changes,{cursor:"40"+cursor.slice(2)})).isError,true);
+  for (const [a,b] of [[left,left],[right,right],[right,left]]) {
+    const next=await f.open(...paired(f,a,b));
+    assert.equal((await next.read(changes,{cursor})).isError,true);
+    if (a===right && b===left) assert.equal((await next.read(changes)).structuredContent.counts.fewerFailures,1);
+  }
+  other[21]=line(files[21],2);
+  const invalid=await f.open(...paired(f,left,other.join("")));
+  assert.equal((await invalid.read(changes)).isError,true);
+});
