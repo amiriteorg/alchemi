@@ -3126,7 +3126,11 @@ checks in place. The read-only MCP planner never starts these runs.
 
 Repeat `--test` for up to 64 files. For pytest, select `--framework pytest`
 and an image containing the required dependencies. If imports start under
-`src`, add `--python-root src`. Specify the same `--head REV` for both
+`src`, add `--python-root src`. This sets the test process's import path.
+For tests that start a separate Python interpreter, check its import path
+independently. Compare a second pinned image with `ENV PYTHONPATH=/work/src`
+if the child should import the staged package. Check for module shadowing
+before adopting that image. Specify the same `--head REV` for both
 commands to work on a commit. For tests that read a committed data file,
 inspect its contents and supply `--fixture PATH=SHA256` with a trusted
 digest. Never include secrets. See [limits, examples and exit codes](docs/decisions/0093-selected-python-tests.md).
@@ -3238,7 +3242,7 @@ must be included. Compare collection IDs and outcomes with a control
 before drawing conclusions about a smaller source selection.
 
 The manifest supports up to 512 pinned UTF-8 files of up to 2 MiB each.
-Data fixtures can include SVG, YAML, Markdown (`.md`), TOML, `.conf` text
+Data fixtures can include JSON Lines (`.jsonl`), SVG, YAML, Markdown, TOML, `.conf` text
 and files named exactly `VERSION` (for example `kit/VERSION`). These
 additional names also work with `--probe-fixture` on a manifest. Alchemi
 excludes recognized build files such as `pyproject.toml` and `Cargo.toml`.
@@ -3246,6 +3250,12 @@ The combined 1,000-file and 8 MiB limits still apply.
 Use either this option or `--fixture`. Both require `--head`.
 Never accept a candidate's own manifest as approval or supply secrets.
 See [manifest validation and evidence](docs/decisions/0095-test-input-manifests.md).
+
+For a recorded event stream, add the path and SHA-256 of the entire
+committed `.jsonl` file to `fixtures`. Alchemi stages the original UTF-8
+bytes, including line endings. Your tests decide how to handle malformed
+records. Use synthetic data and keep real messages and credentials out of
+fixtures. See [JSON Lines inputs](docs/decisions/0197-json-lines-fixtures.md).
 
 If setup needs a committed `versions.env`, review the entire file,
 including comments. Pin its SHA-256 in `fixtures` or try it first with

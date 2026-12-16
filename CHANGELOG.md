@@ -2,6 +2,9 @@
 
 ## 0.1.0 (unreleased)
 
+- Stage explicitly pinned `.jsonl` event streams for selected Python
+  tests. The manifest, guest and MCP reader preserve the original digest.
+
 - Read ranked investigations with `alchemi_python_actions` from pinned
   reports without a scheduled inbox. Agents can distinguish selected
   pytest ranges and see when one failing case changes location.

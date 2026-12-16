@@ -10,6 +10,9 @@ MIT OR Apache-2.0. Reviewers, work tracker, supported platform matrix and privac
 ## Repository map and invariants
 
 - `crates/alchemi-core` owns the report types, fingerprinting and configuration.
+- [ADR 0197](docs/decisions/0197-json-lines-fixtures.md) covers pinned
+  JSON Lines data for selected Python tests. Run the 0098 suites. Keep
+  the manifest requirement and test the original bytes in a fresh guest.
 - [ADR 0196](docs/decisions/0196-python-actions.md) covers ranked Python
   comparison actions. Run the 0178 suites. Bind pages to all pins and
   keep each pytest range and full collection separate.

@@ -424,3 +424,19 @@ test("package reports bind every role and grant no replay or scheduling",async t
       "kit/skills","skills/skills","fixtures/"+"é".repeat(251)+".js"].map(p=>({packageFiles:{[p]:pin}}))])
     assert.throws(()=>parseSelected({...raw,...patch}));
 });
+
+test("JSON Lines require a manifest and remain eligible for missing fixture diagnostics",t=>{
+  const {report}=setup(t);
+  const path="data/events.jsonl",fixtures={[path]:sha("PRIVATE_stream")};
+  const pythonPaths=["tests"];
+  const pinned=parseSelected({...report,pythonPaths,fixtures});
+  assert.deepEqual(pinned.fixtures,fixtures);
+  assert.throws(()=>parseSelected({...pinned,pythonPaths:undefined}));
+  assert.throws(()=>parseSelected({...pinned,fixtures:{"data/.hidden/events.jsonl":sha("bad")}}));
+  const a=report.tests[0];
+  const match={path,kind:"fixture",count:1};
+  const data={...report,pythonPaths,diagnoseInputs:true,tests:[{...a,
+    diagnostics:{...a.diagnostics,failures:{missingFile:1},missingInputs:[match]}}]};
+  assert.deepEqual(parseSelected(data).tests[0].diagnostics.missingInputs,[match]);
+  assert.throws(()=>parseSelected({...data,fixtures}));
+});

@@ -59,7 +59,7 @@ const replayScope=z.strictObject({
 const hook=(p:string)=>/(?:^|\/)hooks\/(?:pre-commit|pre-push)$/.test(p);
 const shellSource=(p:string)=>p.endsWith(".sh") || hook(p);
 const versionFile=(p:string)=>/(?:^|\/)(?:VERSION|versions\.env)$/.test(p);
-const dataFile=(p:string)=>/\.(txt|json|csv|order|svg|yaml|yml|md|toml|conf)$/.test(p) || versionFile(p);
+const dataFile=(p:string)=>/\.(txt|json|jsonl|csv|order|svg|yaml|yml|md|toml|conf)$/.test(p) || versionFile(p);
 const probePins=z.record(visiblePath.refine(p=>Buffer.byteLength(p)<=512 && dataFile(p)),hash);
 export const transition=z.strictObject({nowPassing:count,nowFailing:count,stillFailing:count}).nullable();
 const imageTools=z.record(visiblePath.refine(p=>Buffer.byteLength(p)<=512 &&
@@ -271,7 +271,7 @@ function checkedSelection(data:unknown,approved:Selected|undefined,comparison:bo
         tools.some(p=>scripts.includes(p) || Object.hasOwn(r.fixtures,p)))) ||
       (r.shellSources && (!r.pythonPaths || !scripts.length || scripts.length>32)) ||
       Object.keys(r.fixtures).some(p=>!visiblePath.safeParse(p).success || !dataFile(p) ||
-        (versionFile(p) && !r.pythonPaths)) ||
+        ((versionFile(p) || p.endsWith(".jsonl")) && !r.pythonPaths)) ||
       Object.keys(r.fixtures).length+scripts.length+tools.length+packages.length>(r.pythonPaths ? 512 : 32) ||
       (r.pythonPaths && new Set(r.pythonPaths).size!==r.pythonPaths.length)) throw Error("Invalid test evidence");
   return r;
