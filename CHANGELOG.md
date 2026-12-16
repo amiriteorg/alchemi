@@ -2,6 +2,10 @@
 
 ## 0.1.0 (unreleased)
 
+- Review up to 256 Python test files in one pinned `--test-bundle`.
+  Use `alchemi_test_prerequisites` to find missing inputs shared by
+  several tests while keeping input names private.
+
 - Find Python test files omitted from a selection with `test-inventory`
   and `alchemi_test_inventory`. Agents can compare operator, scheduled
   and integration reports independently.

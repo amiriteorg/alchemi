@@ -1,11 +1,17 @@
 // Operator observations are read-only and separate from any replay approval.
+import {createHash} from "node:crypto";
+import {readExternalBytes} from "./inbox.js";
 import {isDeepStrictEqual} from "node:util";
 import {isAbsolute} from "node:path";
 import {z} from "zod";
-import {readSelected,selectedSummary,summarizeSelected,testImage,type Selected} from "./selected.js";
+import {parseSelected,readSelected,selectedSummary,summarizeSelected,testImage,type Selected} from "./selected.js";
 import {planInput} from "./trace.js";
 
 const maxFiles=64;
+const bundleFiles=256;
+const maxBytes=16*1024*1024;
+type Pin={file:string,digest:string};
+type Entry={r:Selected,digest:string};
 export const reportLimits={"test-evidence":maxFiles,"python-comparison":16} as const;
 // Only report pins may repeat in a generated configuration or a scoped launch.
 export function optionCount(values:{"test-evidence"?:string[],"python-comparison"?:string[]}) {
@@ -42,23 +48,55 @@ export const evidenceTotals=selectedSummary.pick({
 });
 export const evidenceSummary=evidenceTotals.extend({
   ...selectedSummary.pick({headCommit:true,snapshotId:true,verifiedPatch:true,scope:true}).shape,
-  reports:z.array(report).min(1).max(reportLimits["test-evidence"]),
+  reports:z.array(report).min(1).max(bundleFiles),
 });
 export type TestEvidence=z.infer<typeof evidenceSummary>;
 
-export async function readEvidence(root:string,pins:ReturnType<typeof evidencePins>,
-  plan:(paths:string[],head:string)=>Promise<string>,expectedHead?:string,scheduled?:Selected):Promise<TestEvidence> {
-  // Keep the original total ceiling of sixteen 1 MiB inputs. Charge the
-  // open descriptor before allocating, even when the path is rotated.
-  const budget={remaining:16*1024*1024};
-  const entries=pins.map(({file,digest})=>({r:readSelected(root,file,digest,budget),digest}));
-  const result=summarizeEvidence(entries,expectedHead,scheduled);
-  const paths=entries.flatMap(({r})=>r.tests.map(f=>f.test));
-  if (await plan(paths,result.headCommit)!==result.snapshotId) throw Error("Snapshot mismatch");
-  return result;
+// A bundle is a concatenation of original compact CLI reports. No paths
+// inside the file are resolved, and each line keeps its own digest.
+export function readBundle(root:string,pin:Pin):Entry[] {
+  const bytes=readExternalBytes(root,pin.file,pin.digest,maxBytes);
+  const entries:Entry[]=[];
+  let files=0;
+  for (let start=0;start<bytes.length;) {
+    const end=bytes.indexOf(10,start);
+    if (end<=start || end-start+1>1024*1024 || entries.length>=bundleFiles)
+      throw Error("Invalid test bundle");
+    const line=bytes.subarray(start,end+1);
+    const raw:unknown=JSON.parse(line.toString("utf8"));
+    if (!line.equals(Buffer.from(JSON.stringify(raw)+"\n"))) throw Error("Invalid report encoding");
+    const r=parseSelected(raw);
+    files+=r.tests.length;
+    if (files>bundleFiles) throw Error("Too many test files");
+    entries.push({r,digest:createHash("sha256").update(line).digest("hex")});
+    start=end+1;
+  }
+  return entries;
 }
 
-export function summarizeEvidence(entries:{r:Selected;digest:string}[],expectedHead?:string,scheduled?:Selected):TestEvidence {
+type Plan=(paths:string[],head:string)=>Promise<string>;
+export async function readTestSet(root:string,pins:Pin[],plan:Plan,
+  expectedHead?:string,scheduled?:Selected,bundle?:Pin) {
+  if (bundle && pins.length) throw Error("Choose one test source");
+  const budget={remaining:maxBytes};
+  const entries=bundle?readBundle(root,bundle):
+    pins.map(({file,digest})=>({r:readSelected(root,file,digest,budget),digest}));
+  const result=summarize(entries,expectedHead,scheduled,bundle?bundleFiles:maxFiles);
+  const paths=entries.flatMap(({r})=>r.tests.map(f=>f.test));
+  if (await plan(paths,result.headCommit)!==result.snapshotId) throw Error("Snapshot mismatch");
+  return {result,entries};
+}
+
+export async function readEvidence(root:string,pins:Pin[],plan:Plan,
+  expectedHead?:string,scheduled?:Selected,bundle?:Pin):Promise<TestEvidence> {
+  return (await readTestSet(root,pins,plan,expectedHead,scheduled,bundle)).result;
+}
+
+export function summarizeEvidence(entries:Entry[],expectedHead?:string,scheduled?:Selected):TestEvidence {
+  return summarize(entries,expectedHead,scheduled,maxFiles);
+}
+
+function summarize(entries:Entry[],expectedHead:string|undefined,scheduled:Selected|undefined,limit:number):TestEvidence {
   const paths:string[]=[];
   const selections=new Set<string>();
   let headCommit=expectedHead,snapshotId:string|undefined;
@@ -67,7 +105,7 @@ export function summarizeEvidence(entries:{r:Selected;digest:string}[],expectedH
     headCommit??=r.headCommit;
     snapshotId??=r.snapshotId;
     if (r.headCommit!==headCommit || r.snapshotId!==snapshotId || selections.has(r.selectionId) ||
-        r.testReplay || r.fixtureProbe || paths.length+r.tests.length>maxFiles)
+        r.testReplay || r.fixtureProbe || paths.length+r.tests.length>limit)
       throw Error("Incompatible test evidence");
     selections.add(r.selectionId);
     paths.push(...r.tests.map(f=>f.test));

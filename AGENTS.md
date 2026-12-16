@@ -10,6 +10,9 @@ MIT OR Apache-2.0. Reviewers, work tracker, supported platform matrix and privac
 ## Repository map and invariants
 
 - `crates/alchemi-core` owns the report types, fingerprinting and configuration.
+- [ADR 0204](docs/decisions/0204-test-bundles.md) covers bundled Python
+  test evidence and shared prerequisites. Run the 0179 and 0203 suites.
+  Preserve line digests, joint planning and input path privacy.
 - [ADR 0203](docs/decisions/0203-python-test-inventory.md) covers
   committed Python test filenames. Run the CLI test_plan and trace
   tests and the 0201 suites. Check missing files separately from

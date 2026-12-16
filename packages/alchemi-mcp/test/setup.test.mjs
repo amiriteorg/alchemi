@@ -353,6 +353,32 @@ test("local JSON and Codex setup verify each report and reject mixed revisions o
   assert.throws(()=>statSync(out),/ENOENT/);
 });
 
+test("hourly bundle pins are checked on setup, inbox reads and ranked tools",async t=>{
+  const {root,run,report,publish,commit,row,home}=hourly(t);
+  const bytes=encode(report),file=join(home,"operator.jsonl");
+  const flags=["--test-bundle",sha(bytes)+"="+file];
+  writeFileSync(file,bytes);
+  publish();
+  failed(run(...flags,"--feedback-template",join(home,"template")));
+  const codex=run("--format","codex",...flags);
+  assert.equal(codex.status,0,codex.stderr);
+  assert.ok(codex.stdout.includes(JSON.stringify(flags[1])));
+  const result=run(...flags);
+  assert.equal(result.status,0,result.stderr);
+  const call=await connect(t,JSON.parse(result.stdout).mcpServers.alchemi);
+  const inbox=async()=> (await call("alchemi_inbox")).structuredContent;
+  assert.equal((await inbox()).operatorTests.reports[0].reportSha256,sha(bytes));
+  const tools=["alchemi_test_actions","alchemi_test_inventory","alchemi_test_prerequisites","alchemi_test_evidence"];
+  for (const name of tools) assert.equal((await call(name)).structuredContent.headCommit,row.head);
+  writeFileSync(file,bytes+" ");
+  assert.ok((await inbox()).warnings.includes("operator-tests-unavailable"));
+  failed(run(...flags));
+  writeFileSync(file,bytes);
+  publish({...row,head:commit(7)});
+  for (const name of tools) assert.equal((await call(name)).isError,true);
+  assert.equal((await inbox()).operatorTests,undefined);
+});
+
 test("hourly connections validate report tools across origin and commit changes",async t=>{
   const {root,git,run,report,publish,commit,row,home}=hourly(t);
   const {all}=reportPins(root,report);
@@ -362,7 +388,7 @@ test("hourly connections validate report tools across origin and commit changes"
   assert.equal(result.status,0,result.stderr);
   const opts=JSON.parse(result.stdout).mcpServers.alchemi;
   const call=await connect(t,opts);
-  const tools=["alchemi_test_evidence","alchemi_test_actions","alchemi_test_inventory","alchemi_python_comparisons","alchemi_python_actions"];
+  const tools=["alchemi_test_evidence","alchemi_test_actions","alchemi_test_prerequisites","alchemi_test_inventory","alchemi_python_comparisons","alchemi_python_actions"];
   for (const name of tools) assert.equal((await call(name)).structuredContent.headCommit,row.head);
   const next=(await call("alchemi_next")).structuredContent;
   assert.ok(next.actions.some(a=>a.comparisonIds?.length===2));
