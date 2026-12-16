@@ -359,7 +359,7 @@ test("hourly connections validate report tools across origin and commit changes"
   assert.equal(result.status,0,result.stderr);
   const opts=JSON.parse(result.stdout).mcpServers.alchemi;
   const call=await connect(t,opts);
-  const tools=["alchemi_test_evidence","alchemi_python_comparisons","alchemi_python_actions"];
+  const tools=["alchemi_test_evidence","alchemi_test_actions","alchemi_python_comparisons","alchemi_python_actions"];
   for (const name of tools) assert.equal((await call(name)).structuredContent.headCommit,row.head);
   const next=(await call("alchemi_next")).structuredContent;
   assert.ok(next.actions.some(a=>a.comparisonIds?.length===2));

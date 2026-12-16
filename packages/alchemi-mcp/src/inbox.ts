@@ -41,7 +41,8 @@ export type Brief = z.infer<typeof source>;
 
 // Only operator files outside the checkout. Read one bounded descriptor even
 // if the scheduler rotates its latest symlink during the request.
-export function readExternal(root:string, file:string, expectedDigest?:string, limit=65536, compact:boolean|"pretty"=false):unknown {
+export function readExternal(root:string, file:string, expectedDigest?:string, limit=65536, compact:boolean|"pretty"=false,
+  budget?:{remaining:number}):unknown {
   if (!lstatSync(file).isFile()) throw Error("Expected a regular file");
   const path = realpathSync(file);
   const rel = relative(realpathSync(root), path);
@@ -50,6 +51,10 @@ export function readExternal(root:string, file:string, expectedDigest?:string, l
   try {
     const info = fstatSync(fd);
     if (!info.isFile() || !info.size || info.size > limit) throw Error("Invalid brief file");
+    if (budget) {
+      if (info.size>budget.remaining) throw Error("Report byte budget exceeded");
+      budget.remaining-=info.size;
+    }
     const bytes = Buffer.alloc(info.size);
     if (readSync(fd,bytes,0,bytes.length,0)!==bytes.length || fstatSync(fd).size!==info.size)
       throw Error("Incomplete brief");

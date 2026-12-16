@@ -3,7 +3,7 @@ import {pytestRange,pythonComparisons,type PythonComparisons} from "./python-com
 import {commitId} from "./bisect.js";
 import {isolationAdvice} from "./isolation.js";
 import type {Integration} from "./integration.js";
-import {evidenceTotals,type TestEvidence} from "./evidence.js";
+import {evidenceSummary,evidenceTotals,type TestEvidence} from "./evidence.js";
 import {z} from "zod";
 import {commandAdvice,commandComparison} from "./command.js";
 import {challengeSummary,witnesses} from "./handoff.js";
@@ -235,7 +235,29 @@ function page(queue:Queue,cursor:string|undefined,binding?:unknown[]) {
     omittedActions:Math.max(0,queue.length-end),...(nextCursor && {nextCursor})};
 }
 
-export const pythonActionsInput=nextInput.pick({cursor:true});
+export const actionsInput=nextInput.pick({cursor:true});
+export const testActionsReport=evidenceSummary.omit({reports:true}).extend({
+  actions:z.array(action.pick({source:true,priority:true,file:true,reason:true,suggestion:true,verify:true,
+    line:true,lineCases:true,cases:true}).required({file:true}).extend({
+      source:z.literal("operator"),priority:z.literal("investigate"),
+      reportSha256:evidenceSummary.shape.reports.element.shape.reportSha256,
+    })).max(5),
+  omittedActions:count,nextCursor:cursorToken.optional(),
+});
+
+export function operatorActions(evidence:TestEvidence,cursor?:string) {
+  const {reports,...summary}=evidence;
+  const queue:Queue=[];
+  evidenceActions(evidence,undefined,(rank,action)=>queue.push({rank,action}),"operator");
+  // Every file has one owner after the disjoint selection check. Bind
+  // passing reports too, even though they have no actions on any page.
+  const pins=new Map(reports.flatMap(r=>r.files.map(f=>[f.test,r.reportSha256] as const)));
+  const binding=["test-actions/v1",summary,reports.map(r=>r.reportSha256)];
+  const result=page(queue,cursor,binding);
+  return testActionsReport.parse({...summary,...result,
+    actions:result.actions.map(a=>({...a,reportSha256:pins.get(a.file!)}))});
+}
+
 export const pythonActionsReport=pythonComparisons.omit({reports:true}).extend({
   actions:z.array(action.pick({source:true,priority:true,file:true,reason:true,suggestion:true,verify:true,
     comparisonIds:true,pytestRange:true,previousLine:true,line:true,lineCases:true,side:true,cases:true})
