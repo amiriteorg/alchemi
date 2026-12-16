@@ -207,6 +207,26 @@ test("one read-only setup ranks all 64 reports and rechecks pins on each page",a
   assert.ok(names.includes("alchemi_test_actions") && !names.includes("alchemi_recheck_tests"));
   const summary=(await read()).structuredContent;
   assert.equal(summary.reports.length,64);
+  const inv="alchemi_test_inventory";
+  const firstFiles=(await read(inv)).structuredContent;
+  assert.deepEqual([firstFiles.total,firstFiles.missing,firstFiles.incomplete,firstFiles.failed,
+    firstFiles.passed,firstFiles.outsideInventory],[66,2,1,6,57,0]);
+  assert.deepEqual(firstFiles.files.slice(5,9).map(f=>f.state),["failed","incomplete","missing","missing"]);
+  assert.match(firstFiles.next,/failures first/);
+  const {inventoryPage}=await import("../dist/test-inventory.js");
+  const raw=JSON.parse(execFileSync(binary,["test-inventory",f.root,"--head",headCommit]));
+  const firstScan=inventoryPage(raw,{},summary,"scan-one");
+  assert.throws(()=>inventoryPage(raw,{cursor:firstScan.nextCursor},summary,"scan-two"));
+  const paths=firstFiles.files.map(f=>f.test);
+  let page=firstFiles;
+  while (page.nextCursor) {
+    page=(await read(inv,{cursor:page.nextCursor})).structuredContent;
+    assert.equal(page.total,66);
+    paths.push(...page.files.map(f=>f.test));
+  }
+  assert.equal(paths.length,66);
+  assert.deepEqual(new Set(paths),new Set([...files,"tests/test_math.py","tests/test_other.py"]));
+  assert.equal((await read(inv,{directory:"tests",cursor:firstFiles.nextCursor})).isError,true);
   const tool="alchemi_test_actions";
   const first=(await read(tool)).structuredContent;
   assert.deepEqual([first.status,first.reportFiles,first.observedFiles,first.collected,first.passed,first.failed,first.skipped],
@@ -229,11 +249,13 @@ test("one read-only setup ranks all 64 reports and rechecks pins on each page",a
   changed[22]=f.pin("alternate",{...f.pass,headCommit,snapshotId,selectionId:sha(files[22]),
     image:"sha256:"+sha("another image"),tests:[{...f.pass.tests[0],test:files[22]}]});
   const other=await f.open(...changed.flat());
+  assert.equal((await other.read(inv,{cursor:firstFiles.nextCursor})).isError,true);
   const replacement=(await other.read(tool)).structuredContent;
   assert.deepEqual(replacement.actions,first.actions);
   assert.notEqual(replacement.nextCursor,cursor);
   assert.equal((await other.read(tool,{cursor})).isError,true);
   writeFileSync(join(f.home,"run-22"),"changed");
+  assert.equal((await read(inv,{cursor:firstFiles.nextCursor})).isError,true);
   assert.equal((await read(tool,{cursor})).isError,true);
   assert.equal((await read()).isError,true);
 });
@@ -260,4 +282,55 @@ test("keep the original aggregate input budget even with more reports",async t=>
     return f.snapshotId;
   }),/budget/);
   assert.equal(planned,false);
+});
+
+
+test("inventory exposes omitted files even when every supplied run passed",async t=>{
+  const f=project(t),tool="alchemi_test_inventory";
+  const blank=await f.open();
+  assert.ok(!(await blank.client.listTools()).tools.some(x=>x.name===tool));
+  const {client,read}=await f.open(...f.pin("pass",f.pass));
+  assert.equal((await client.listTools()).tools.find(x=>x.name===tool).annotations.readOnlyHint,true);
+  writeFileSync(join(f.root,"tests/test_dirty.py"),"raise Exception('PRIVATE_dirty')");
+  f.commit(8);
+  const page=(await read(tool,{directory:"tests"})).structuredContent;
+  assert.equal(page.headCommit,f.headCommit);
+  assert.equal(page.selectionStatus,"passed");
+  assert.equal(page.behavior,"unverified");
+  assert.equal(page.verifiedPatch,false);
+  assert.equal(page.source,"operator");
+  assert.equal(page.missing,1);
+  assert.equal(page.passed,1);
+  assert.deepEqual(page.files,[{test:"tests/test_math.py",state:"missing"},{test:"tests/test_other.py",state:"passed"}]);
+  for (const bad of [{directory:"tests2"},{directory:"../tests"},{directory:".env"},{head:f.headCommit},
+    {source:"integration"},{source:"scheduled"},{cursor:"20:"+sha("forged")}])
+    assert.equal((await read(tool,bad)).isError,true);
+});
+
+test("reject truncated, reordered, hidden or inconsistent inventory data",async t=>{
+  const {inventoryPage}=await import("../dist/test-inventory.js");
+  const f=project(t);
+  const {read}=await f.open(...f.pin("pass",f.pass));
+  const evidence=(await read()).structuredContent;
+  const raw=JSON.parse(execFileSync(binary,["test-inventory",f.root,"--head",f.headCommit]));
+  const check=edit=>inventoryPage({...raw,...edit},{},evidence);
+  assert.equal(check({}).total,2);
+  for(const edit of [{total:1},{directory:"tests"},{snapshotId:sha("other")},{headCommit:"1".repeat(40)},
+    {behavior:"passed"},{total:1,tests:[raw.tests[0]]},{tests:raw.tests.toReversed()},
+    {tests:[raw.tests[1],raw.tests[1]]},{tests:[".hidden/test_one.py",raw.tests[1]]},
+    {tests:["tests/helpers.py",raw.tests[1]]},{source:"untrusted"}])
+    assert.throws(()=>check(edit));
+});
+
+test("test inventory separates custom filenames and excluded directories from missing files",async t=>{
+  const f=project(t);
+  writeFileSync(join(f.root,"tests/custom.py"),"pass");
+  writeFileSync(join(f.root,"test_top.py"),"pass");
+  const headCommit=f.commit(5);
+  const {snapshotId}=JSON.parse(execFileSync(binary,["test-plan",f.root,"--head",headCommit,"--focus","tests/custom.py"]));
+  const pin=f.pin("custom",{...f.pass,headCommit,snapshotId,tests:[{...f.pass.tests[0],test:"tests/custom.py"}]});
+  const {read}=await f.open(...pin);
+  const inv=(await read("alchemi_test_inventory",{directory:"tests"})).structuredContent;
+  assert.deepEqual([inv.total,inv.outsideInventory,inv.missing,inv.passed],[2,1,2,0]);
+  assert.ok(inv.files.every(f=>f.test.startsWith("tests/")));
 });

@@ -44,12 +44,17 @@ test("scheduled selections are bound to a single scan and never turn stale evide
   assert.equal(accepted.selected.behavior,"failed");
   assert.equal(accepted.selected.results.failed,1);
   assert.deepEqual(accepted.selected.results.files[0].failures,{assertion:1});
+  const inventory=()=>call("alchemi_test_inventory",{source:"scheduled",directory:"tests"});
+  const inv=(await inventory()).structuredContent;
+  assert.deepEqual([inv.selectionStatus,inv.total,inv.failed,inv.missing],["failed",2,1,1]);
+  assert.equal((await call("alchemi_test_inventory",{})).isError,true);
   const saved=JSON.parse(readFileSync(f.file));
   for (const change of [{head:"a".repeat(40)},{approvalSha256:"1".repeat(64)},
       {briefAt:"2001-01-01T00:00:00.000Z"},{behavior:"passed"},{repository:"sample/other"},
       {generatedAt:"2100-01-01T00:00:00.000Z"},{pull:{}},{report:{...report,fixtures:{"a.txt":sha("x")}}}]) {
     f.write(f.file,{...saved,...change});
     const rejected=await read();
+    assert.equal((await inventory()).isError,true);
     const compact=(await call("alchemi_next")).structuredContent;
     assert.equal(compact.selected,undefined);
     assert.equal(compact.actions[0].reason,"refresh");

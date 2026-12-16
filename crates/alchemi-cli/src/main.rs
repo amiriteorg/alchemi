@@ -50,6 +50,8 @@ enum Command {
     TraceTests(audit::change::trace::Args),
     /// Group requested files by nearest candidate test without running code.
     TestPlan(audit::change::trace::PlanArgs),
+    /// List conventional Python test files at a local commit without importing them.
+    TestInventory(audit::change::trace::inventory::Args),
     /// Check a committed Node command or Python generator twice per case in fresh offline guests.
     #[command(name = "command-test")]
     CliExamples(audit::change::command_test::Args),
@@ -172,6 +174,7 @@ fn run() -> Result<ExitCode> {
         Command::Index(args) => index::run(args),
         Command::TraceTests(args) => audit::change::trace::run(args),
         Command::TestPlan(args) => audit::change::trace::plan(args),
+        Command::TestInventory(args) => audit::change::trace::inventory::run(args),
         Command::CliExamples(args) => audit::change::command_test::run(args),
         Command::RustCheckRead(args) => audit::change::rust_test::check::read::run(args),
         Command::RustCheck(args) => audit::change::rust_test::check::run(args),

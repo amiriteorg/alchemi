@@ -3701,6 +3701,36 @@ fails and a second run passes in a larger image, repeat with only one
 prerequisite changed. Preserve the failing assertion and the scheduled
 verdict. See [evidence limits and interpretation](docs/decisions/0141-operator-evidence.md).
 
+#### Find Python test files missing from a report
+
+First list conventional test files at the commit under review.
+
+```sh
+alchemi test-inventory . --head HEAD --directory tests
+```
+
+Omit `--directory` to include the entire snapshot. The CLI lists
+visible `test*.py` and `*_test.py` files without importing them.
+Check the project's discovery settings, especially for custom names
+and evaluation fixtures.
+
+With [pinned reports](#give-an-agent-several-test-reports-without-execution-access),
+call `alchemi_test_inventory` with `{"directory":"tests"}`. For an
+Autopilot inbox, use `{"source":"scheduled","directory":"tests"}`
+or `{"source":"integration","directory":"tests"}` to inspect one job.
+The tool keeps these sources separate. For the next 20 files repeat the
+same query with `nextCursor` supplied as `cursor`.
+
+A selection with 162 passing cases in one file can still show two
+`missing` files. Review each path before asking the operator for an
+isolated run. An `incomplete` file already has a report but lacks
+repeatable observations. Inspect the guest and prerequisites first.
+`outsideInventory` counts reported files outside the directory or naming
+convention. Counts on every page refer to files. `selectionStatus`
+covers the entire source, even when you narrow the directory.
+The [inventory](docs/decisions/0203-python-test-inventory.md) cannot
+establish full test coverage or verify a patch.
+
 #### Give an agent Python image and memory comparisons
 
 Save the original compact JSON from [image comparisons](docs/decisions/0176-python-image-comparison.md),

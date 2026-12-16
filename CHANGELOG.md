@@ -2,6 +2,10 @@
 
 ## 0.1.0 (unreleased)
 
+- Find Python test files omitted from a selection with `test-inventory`
+  and `alchemi_test_inventory`. Agents can compare operator, scheduled
+  and integration reports independently.
+
 - Profile one committed unittest file with `run-tests --profile-unittest`.
   Agent reports highlight repeatedly slow lines and preserve incomplete
   results at the original deadline.

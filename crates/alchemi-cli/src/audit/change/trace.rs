@@ -1,5 +1,6 @@
 //! Read a stable source tree or local commit. Never open a cache or run project code.
 mod comparison;
+pub mod inventory;
 use super::{Selection, base};
 use crate::{index, inspect, sources};
 use alchemi_adapters::index::Indexer;
