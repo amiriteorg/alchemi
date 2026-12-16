@@ -3,4 +3,11 @@
 # `git push --no-verify`, and say so in the report; CI runs the full gate.
 set -eu
 root=$(git rev-parse --show-toplevel)
+cd "$root"
+# Fixture tests run Git in other repositories. A linked worktree's absolute
+# Git directory would redirect their init, index and commits into this checkout.
+local_vars=$(git rev-parse --local-env-vars)
+# Git prints a whitespace-separated list of variable names.
+# shellcheck disable=SC2086
+unset $local_vars GIT_PREFIX GIT_QUARANTINE_PATH
 exec "$root/.agents/bin/eng" verify --profile fast
