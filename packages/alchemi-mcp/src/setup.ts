@@ -367,7 +367,7 @@ async function setup() {
     console.error("New Rust approval required. Rust results are disabled. Repeat setup with the approved report after the worker reruns.");
   if (compiler) console.error("Read alchemi_rust_check for compiler evidence. Test behavior remains unverified.");
   if (tests.length) console.error("Read alchemi_test_evidence and check headCommit before using the results.");
-  if (comparisons.length) console.error("Read alchemi_python_comparisons and check headCommit before using the results.");
+  if (comparisons.length) console.error("Start with alchemi_python_actions and check headCommit. Read alchemi_python_comparisons for the evidence.");
   if (v["pr-review"]) console.error("Use alchemi_pr_review for new findings, growth and affected tests at the reviewed commits.");
   console.error(project || review?"MCP connected. Start with alchemi_next and read alchemi_inbox for the reviewed commit.":
     "MCP connected. Start with alchemi_check_diff to inspect local changes.");

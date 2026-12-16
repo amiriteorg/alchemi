@@ -350,7 +350,7 @@ test("local JSON and Codex setup verify each report and reject mixed revisions o
   assert.throws(()=>statSync(out),/ENOENT/);
 });
 
-test("hourly connections validate both report tools across origin and commit changes",async t=>{
+test("hourly connections validate report tools across origin and commit changes",async t=>{
   const {root,git,run,report,publish,commit,row,home}=hourly(t);
   const {all}=reportPins(root,report);
   publish();
@@ -359,7 +359,7 @@ test("hourly connections validate both report tools across origin and commit cha
   assert.equal(result.status,0,result.stderr);
   const opts=JSON.parse(result.stdout).mcpServers.alchemi;
   const call=await connect(t,opts);
-  const tools=["alchemi_test_evidence","alchemi_python_comparisons"];
+  const tools=["alchemi_test_evidence","alchemi_python_comparisons","alchemi_python_actions"];
   for (const name of tools) assert.equal((await call(name)).structuredContent.headCommit,row.head);
   const next=(await call("alchemi_next")).structuredContent;
   assert.ok(next.actions.some(a=>a.comparisonIds?.length===2));
