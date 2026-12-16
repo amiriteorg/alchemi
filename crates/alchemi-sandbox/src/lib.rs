@@ -82,6 +82,10 @@ fn helper_comparison(stage: &str) -> bool {
     matches!(stage, "python-helper-noexec" | "python-helper-exec")
 }
 
+fn timing_stage(stage: &str) -> bool {
+    matches!(stage, "python-timing" | "python-timing-helpers")
+}
+
 fn memory_stage(stage: &str) -> bool {
     matches!(
         stage,
@@ -251,7 +255,10 @@ impl Docker {
                 "--cpus=1",
             ]);
         }
-        if workspace(stage) || stage == "python-helper-tests" || helper_comparison(stage) {
+        if workspace(stage)
+            || matches!(stage, "python-helper-tests" | "python-timing-helpers")
+            || helper_comparison(stage)
+        {
             command.args([
                 "--env=TMPDIR=/fixtures",
                 if stage == "python-helper-noexec" {
@@ -282,6 +289,7 @@ impl Docker {
                 if analyzer(stage)
                     || memory_stage(stage)
                     || helper_comparison(stage)
+                    || timing_stage(stage)
                     || rust_stage(stage)
                     || matches!(
                         stage,
@@ -366,7 +374,7 @@ impl Docker {
                 &name["python-memory-".len()..],
                 &python_guest(include_str!("guest/suite.py")),
             ]),
-            name if helper_comparison(name) => command.args([
+            name if helper_comparison(name) || timing_stage(name) => command.args([
                 "-I",
                 "-B",
                 "-c",
@@ -447,7 +455,7 @@ fn input(data: &str, stage: &str) -> Result<(std::fs::File, u64)> {
         "node-command" => 512,
         "pytest-discovery" | "pytest-suite" => 4096,
         "python-generator" => 160 * 1024,
-        name if rust_stage(name) || helper_comparison(name) => 65536,
+        name if rust_stage(name) || helper_comparison(name) || timing_stage(name) => 65536,
         name if memory_stage(name) => 65536 + 32,
         "node"
         | "node-tests"
@@ -477,7 +485,7 @@ fn docker_deadline(stage: &str) -> Duration {
         name if analyzer(name) || workspace(name) => 60,
         "python-tool-tests" | "pytest-discovery" => 36,
         "pytest-suite" | "python-image-tests" => 126,
-        name if memory_stage(name) => 126,
+        name if memory_stage(name) || timing_stage(name) => 126,
         "python-helper-tests" | "python-helper-noexec" | "python-helper-exec" => 66,
         _ => 10,
     })
@@ -497,6 +505,7 @@ impl Runner for Docker {
         );
         ensure!(
             !(helper_comparison(stage)
+                || timing_stage(stage)
                 || matches!(
                     stage,
                     "python-helper-tests"
@@ -547,6 +556,7 @@ impl Runner for MacVm {
                 && !workspace(stage)
                 && !memory_stage(stage)
                 && !helper_comparison(stage)
+                && !timing_stage(stage)
                 && !matches!(
                     stage,
                     "python-helper-tests"
@@ -606,6 +616,8 @@ mod tests {
                 "python-helper-tests",
                 "python-helper-noexec",
                 "python-helper-exec",
+                "python-timing",
+                "python-timing-helpers",
                 "python-image-tests",
                 "python-memory-512",
                 "python-memory-1024",
@@ -625,6 +637,8 @@ mod tests {
             "python-helper-tests",
             "python-helper-noexec",
             "python-helper-exec",
+            "python-timing",
+            "python-timing-helpers",
             "python-image-tests",
             "python-memory-512",
             "python-memory-1024",
@@ -724,6 +738,8 @@ mod tests {
             "python-helper-tests",
             "python-helper-noexec",
             "python-helper-exec",
+            "python-timing",
+            "python-timing-helpers",
             "pytest-discovery",
             "pytest-suite",
             "python-api",
@@ -790,13 +806,30 @@ mod tests {
             }
             assert_eq!(
                 args.iter().any(|a| a.starts_with("--tmpfs=/fixtures:")),
-                workspace(stage) || stage == "python-helper-tests" || helper_comparison(stage)
+                workspace(stage)
+                    || matches!(stage, "python-helper-tests" | "python-timing-helpers")
+                    || helper_comparison(stage)
             );
             assert_eq!(
                 args.contains(&"--env=TMPDIR=/fixtures"),
-                workspace(stage) || stage == "python-helper-tests" || helper_comparison(stage)
+                workspace(stage)
+                    || matches!(stage, "python-helper-tests" | "python-timing-helpers")
+                    || helper_comparison(stage)
             );
             assert!(args.contains(&"--tmpfs=/tmp:rw,noexec,nosuid,nodev,size=32m,mode=1777"));
+            if timing_stage(stage) {
+                assert_eq!(docker_deadline(stage), Duration::from_secs(126));
+                assert_eq!(input("{}", stage).unwrap().1, 65536);
+                assert!(args.contains(&"--entrypoint=python3"));
+                assert_eq!(args.contains(&"--tmpfs=/fixtures:rw,exec,nosuid,nodev,size=16m,mode=0700,uid=1000,gid=1000"),stage=="python-timing-helpers");
+                assert!(args.ends_with(&[
+                    "-I",
+                    "-B",
+                    "-c",
+                    &python_guest(include_str!("guest/suite.py")),
+                    stage
+                ]));
+            }
             if helper_comparison(stage) {
                 let mode = if stage == "python-helper-noexec" {
                     "noexec"

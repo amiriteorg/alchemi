@@ -2,6 +2,10 @@
 
 ## 0.1.0 (unreleased)
 
+- Profile one committed unittest file with `run-tests --profile-unittest`.
+  Agent reports highlight repeatedly slow lines and preserve incomplete
+  results at the original deadline.
+
 - Review up to 64 pinned test reports together. `alchemi_test_actions`
   ranks incomplete runs, failures and coverage gaps and shows the
   complete selection totals on every page.

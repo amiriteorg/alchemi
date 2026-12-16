@@ -2,7 +2,7 @@
 use super::{
     Args, Backend, Manifest, Status, evaluate_staged, fingerprint, fixtures, memory,
     probe::{Cases, Evaluation},
-    review,
+    review, timing,
 };
 use alchemi_core::review::Trial;
 use anyhow::{Context, Result, ensure};
@@ -126,12 +126,18 @@ pub(super) fn compare(
 
     // Read the pins and stage the same committed bytes for both groups.
     let data = fixtures(root, Some(head), &args.fixture, manifest)?;
-    let run = |image: &str, limit, helpers| {
+    let run = |image: &str, limit, helpers, profile| {
         let mut selection = args.clone();
         selection.sandbox_image = image.to_owned();
         selection.compare_cases = true;
         selection.memory_limit = limit;
         selection.generated_helpers = helpers;
+        selection.profile_unittest = profile;
+        // The helper comparison entry point already collects private case
+        // positions at the ordinary helper deadline and mount mode.
+        if args.profile_unittest && !profile && helpers {
+            selection.compare_generated_helpers = true;
+        }
         evaluate_staged(
             &selection,
             manifest,
@@ -142,24 +148,31 @@ pub(super) fn compare(
             &data,
         )
     };
-    let (before, after, kind, domain) = if let Some(other) = &args.compare_image {
+    let (before, after, kind, domain) = if args.profile_unittest {
         (
-            run(&args.sandbox_image, None, false)?,
-            run(other, None, false)?,
+            run(&args.sandbox_image, None, args.generated_helpers, false)?,
+            run(&args.sandbox_image, None, args.generated_helpers, true)?,
+            "pythonTimingComparison",
+            "python-timing-comparison/v1",
+        )
+    } else if let Some(other) = &args.compare_image {
+        (
+            run(&args.sandbox_image, None, false, false)?,
+            run(other, None, false, false)?,
             "pythonImageComparison",
             "python-image-comparison/v1",
         )
     } else if args.compare_generated_helpers {
         (
-            run(&args.sandbox_image, None, false)?,
-            run(&args.sandbox_image, None, true)?,
+            run(&args.sandbox_image, None, false, false)?,
+            run(&args.sandbox_image, None, true, false)?,
             "pythonHelperComparison",
             "python-helper-comparison/v1",
         )
     } else {
         (
-            run(&args.sandbox_image, Some(512), false)?,
-            run(&args.sandbox_image, args.compare_memory, false)?,
+            run(&args.sandbox_image, Some(512), false, false)?,
+            run(&args.sandbox_image, args.compare_memory, false, false)?,
             "pythonMemoryComparison",
             "python-memory-comparison/v1",
         )
@@ -185,6 +198,13 @@ pub(super) fn compare(
         complete &= memory::consistent(before.events, a.status)
             && memory::consistent(after.events, b.status);
     }
+    let timings = if args.profile_unittest {
+        let lines = timing::lines(a, &after);
+        complete &= b.status != Status::Passed || lines.is_some();
+        Some(timing::report(a, lines))
+    } else {
+        None
+    };
     let status = if !complete || [a.status, b.status].contains(&Status::Unverified) {
         Status::Unverified
     } else {
@@ -193,7 +213,10 @@ pub(super) fn compare(
     // A comparison is not a SelectedRuns approval, even when both groups pass.
     // Bind the range explicitly so readers can detect a stripped scope.
     let scope = args.pytest_scope();
-    let binding = scope.as_ref().map(Scope::binding);
+    let binding = scope
+        .as_ref()
+        .map(Scope::binding)
+        .or_else(|| args.profile_unittest.then(|| timing::binding(a)));
     let parts = [domain, head, &a.selection_id, &b.selection_id];
     let mut result = json!({
         "version":1,"kind":kind,"headCommit":head,"snapshotId":a.snapshot_id,
@@ -206,7 +229,9 @@ pub(super) fn compare(
         "after":{"image":b.image,"selectionId":b.selection_id,"status":b.status},
         "files":files,"status":status,"verifiedPatch":false
     });
-    if let Some(limit) = args.compare_memory {
+    if let Some(profile) = timings {
+        result["timing"] = profile;
+    } else if let Some(limit) = args.compare_memory {
         result["memory"] = memory::report(&before, &after, status, limit);
     } else if args.compare_generated_helpers {
         result["helpers"] = json!({"deadlineSeconds":60,"before":"noexec","after":"exec"});

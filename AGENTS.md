@@ -10,6 +10,10 @@ MIT OR Apache-2.0. Reviewers, work tracker, supported platform matrix and privac
 ## Repository map and invariants
 
 - `crates/alchemi-core` owns the report types, fingerprinting and configuration.
+- [ADR 0202](docs/decisions/0202-unittest-profiling.md) covers unittest
+  timing comparisons. Run the 0193 suites and the CLI test_inputs tests
+  with Docker. Keep ordinary verdicts and validate both timing samples
+  before publishing grouped line counts.
 - [ADR 0201](docs/decisions/0201-test-actions.md) covers independent
   test actions. Run the 0179 suites and the evidence and setup MCP tests.
   Bind every page to the complete selection and retain the aggregate

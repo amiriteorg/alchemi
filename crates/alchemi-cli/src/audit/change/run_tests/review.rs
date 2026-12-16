@@ -146,6 +146,7 @@ pub(super) fn selection(
             input_manifest: manifest.is_some(),
             generated_helpers: false,
             compare_generated_helpers: false,
+            profile_unittest: false,
             probe_fixture: vec![],
             prior_input: None,
             input_from: None,

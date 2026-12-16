@@ -278,6 +278,17 @@ impl Runner {
         Ok(bytes)
     }
 
+    pub fn python_timing_suite(&self, data: &str, helpers: bool) -> Result<Vec<u8>> {
+        let stage = if helpers {
+            "python-timing-helpers"
+        } else {
+            "python-timing"
+        };
+        let (status, bytes) = self.engine.execute(&tempdir()?, data, stage)?;
+        ensure!(status.success(), "Python timing unavailable");
+        Ok(bytes)
+    }
+
     pub fn python_helper_suite(&self, data: &str) -> Result<Vec<u8>> {
         let (status, bytes) = self
             .engine

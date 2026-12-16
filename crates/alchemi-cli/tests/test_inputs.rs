@@ -1579,3 +1579,114 @@ class Stream(unittest.TestCase):
     m["fixtures"]["stream.jsonl"] = json!(digest("PRIVATE_dirty"));
     assert!(check(&m, 2).is_null());
 }
+
+#[test]
+fn profile_unittest_requires_a_single_pinned_docker_file() {
+    let dir = project();
+    let root = dir.path();
+    let details = plan_details(root);
+    let id = details["snapshotId"].as_str().unwrap();
+    let head = details["headCommit"].as_str().unwrap();
+    let m = json!({"version":1,"pythonPaths":["src","test_price.py"],"fixtures":{}}).to_string();
+    for (revision, extra, reason) in [
+        ("HEAD", vec!["--diagnose"], "full local commit"),
+        (head, vec![], "--diagnose"),
+        (
+            head,
+            vec!["--diagnose", "--sandbox-backend", "rootless"],
+            "require Docker",
+        ),
+        (
+            head,
+            vec!["--diagnose", "--test", "another.py"],
+            "one unittest file",
+        ),
+        (
+            head,
+            vec!["--diagnose", "--compare-memory", "1024"],
+            "--compare-memory",
+        ),
+        (
+            head,
+            vec!["--diagnose", "--compare-generated-helpers"],
+            "--compare-generated-helpers",
+        ),
+        (
+            head,
+            vec!["--diagnose", "--compare-image", "other"],
+            "--compare-image",
+        ),
+    ] {
+        let mut flags = vec!["--profile-unittest"];
+        flags.extend(extra);
+        let (r, err) = run_at(root, id, &m, false, 2, &flags, revision);
+        assert!(
+            r.is_null() && err.contains(reason) && !err.contains("unexpected argument"),
+            "{err}"
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires the local Python image and Docker socket"]
+fn profile_unittest_preserves_missing_results_and_failure_evidence() {
+    let dir = project();
+    let root = dir.path();
+    let m = json!({"version":1,"pythonPaths":["src","test_price.py"],"fixtures":{}}).to_string();
+    let run_profile = |body: &str, helpers: bool, code: i32| {
+        let source = format!(
+            "import time, unittest\nclass Test(unittest.TestCase):\n    def test_PRIVATE_a(self): {body}\n    def test_PRIVATE_b(self): {body}\n"
+        );
+        fs::write(root.join("test_price.py"), source).unwrap();
+        commit(root);
+        let details = plan_details(root);
+        let mut flags = vec!["--profile-unittest", "--diagnose", "--min-tests", "2"];
+        if helpers {
+            flags.push("--generated-helpers");
+        }
+        let (r, _) = run_at(
+            root,
+            details["snapshotId"].as_str().unwrap(),
+            &m,
+            true,
+            code,
+            &flags,
+            details["headCommit"].as_str().unwrap(),
+        );
+        assert_eq!(r["kind"], "pythonTimingComparison");
+        assert_eq!(r["timing"]["generatedHelpers"], helpers);
+        assert_eq!(r["timing"]["profileSeconds"], 120);
+        assert_eq!(r["verifiedPatch"], false);
+        assert!(!r.to_string().contains("durations"));
+        r
+    };
+    let fast = run_profile("pass", true, 0);
+    assert_eq!(fast["timing"]["baselineSeconds"], 60);
+    assert_eq!(fast["files"][0]["transitions"]["fromPassed"]["passed"], 2);
+    let fail = run_profile("self.fail('PRIVATE_output')", false, 1);
+    assert_eq!(fail["status"], "failed");
+    assert!(fail["timing"]["lines"].is_null());
+    let skip = run_profile("self.skipTest('PRIVATE_reason')", false, 2);
+    assert!(skip["timing"]["lines"].is_null());
+    let slow = run_profile("time.sleep(3.2)", false, 2);
+    assert_eq!(slow["timing"]["baselineSeconds"], 6);
+    assert_eq!(slow["status"], "unverified");
+    assert_eq!(slow["after"]["status"], "passed");
+    let file = &slow["files"][0];
+    assert!(file["before"]["first"].is_null() && file["before"]["second"].is_null());
+    assert!(file["transitions"].is_null());
+    let lines = slow["timing"]["lines"].as_array().unwrap();
+    assert_eq!(lines.len(), 2);
+    for (i, row) in lines.iter().enumerate() {
+        assert_eq!(row["line"], i + 3);
+        assert_eq!(row["cases"], 1);
+        assert_eq!(row["ms"].as_array().unwrap().len(), 2);
+        assert!(
+            row["ms"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|n| n.as_u64().unwrap() >= 3100)
+        );
+    }
+}

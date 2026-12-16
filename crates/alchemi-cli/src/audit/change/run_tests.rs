@@ -12,6 +12,7 @@ mod prior;
 mod probe;
 mod regression;
 pub mod review;
+mod timing;
 use super::super::{execute, suite};
 use super::{base, trace};
 use crate::{
@@ -70,6 +71,11 @@ pub struct Args {
         conflicts_with_all = ["generated_helpers", "compare_image", "compare_memory", "probe_fixture",
                               "prior_input", "replay_from", "regression_against"])]
     compare_generated_helpers: bool,
+    /// Repeat one unittest file at its normal deadline and profile twice at 120 seconds.
+    #[arg(long, requires_all = ["head", "input_manifest", "diagnose"],
+        conflicts_with_all = ["compare_generated_helpers", "compare_image", "compare_memory",
+            "probe_fixture", "prior_input", "replay_from", "regression_against", "pytest_range"])]
+    profile_unittest: bool,
     /// Compare the manifest against an additional pinned data file (PATH=SHA256). Repeat up to 32 times.
     #[arg(long, requires_all = ["input_manifest","head","diagnose"], conflicts_with = "replay_from")]
     probe_fixture: Vec<String>,
@@ -307,6 +313,10 @@ fn verdict(first: Option<&Observation>, second: Option<&Observation>, min: u32) 
 
 pub fn run(args: Args) -> Result<ExitCode> {
     ensure!(
+        !args.profile_unittest || (args.framework == "unittest" && args.test.len() == 1),
+        "profiling requires one unittest file"
+    );
+    ensure!(
         !args.pytest_asyncio || args.framework == "pytest",
         "--pytest-asyncio requires --framework pytest"
     );
@@ -379,6 +389,7 @@ pub fn run(args: Args) -> Result<ExitCode> {
     if args.compare_image.is_some()
         || args.compare_memory.is_some()
         || args.compare_generated_helpers
+        || args.profile_unittest
     {
         return images::compare(&args, &root, &input, manifest.as_ref());
     }
@@ -659,7 +670,9 @@ fn prepare<'a>(
         binding.push_str("\0original-python/v1\0");
         binding.push_str(&originals::binding(&files));
     }
-    if let Some(limit) = args.memory_limit {
+    if args.profile_unittest {
+        binding.push_str("\0unittest-timing/120/v1");
+    } else if let Some(limit) = args.memory_limit {
         binding.push_str(&format!("\0memory-comparison/{limit}/120/v1"));
     } else if args.compare_generated_helpers {
         binding.push_str("\0helper-comparison/60/v1");
@@ -740,6 +753,7 @@ fn evaluate_staged(
     let mut tests = Vec::new();
     let mut cases = Vec::new();
     let mut events = [memory::Event::Unavailable; 2];
+    let mut samples = [None, None];
     #[derive(serde::Serialize)]
     #[serde(rename_all = "camelCase")]
     struct Request<'a> {
@@ -804,9 +818,19 @@ fn evaluate_staged(
             framework.label()
         ));
         let line_count = args.failure_lines.then(|| physical_lines(files[target]));
-        let attempt = |event: &mut memory::Event| {
+        let attempt = |event: &mut memory::Event, sample: &mut Option<timing::Sample>| {
             let framed;
-            let bytes = if let Some(limit) = args.memory_limit {
+            let bytes = if args.profile_unittest {
+                let start = std::time::Instant::now();
+                let reply = runner
+                    .python_timing_suite(&data, args.generated_helpers)
+                    .ok()?;
+                let (payload, measured) =
+                    timing::decode(&reply, physical_lines(files[target]), start.elapsed())?;
+                *sample = Some(measured);
+                framed = payload;
+                &framed[..]
+            } else if let Some(limit) = args.memory_limit {
                 framed = runner.python_memory_suite(&data, limit).ok()?;
                 memory::decode(&framed, limit, event)?
             } else {
@@ -824,7 +848,7 @@ fn evaluate_staged(
                 .ok()?;
                 &framed
             };
-            observed(
+            let result = observed(
                 bytes,
                 &selection,
                 framework,
@@ -832,10 +856,17 @@ fn evaluate_staged(
                 inventory.as_ref().map(|i| i.hashes.len()),
                 line_count,
                 probing || args.compare_cases,
-            )
+            )?;
+            if sample
+                .as_ref()
+                .is_some_and(|s| s.len() != result.trial.collected as usize)
+            {
+                return None;
+            }
+            Some(result)
         };
-        let mut first = attempt(&mut events[0]);
-        let second = attempt(&mut events[1]);
+        let mut first = attempt(&mut events[0], &mut samples[0]);
+        let second = attempt(&mut events[1], &mut samples[1]);
         let diagnostics = args.diagnose.then(|| {
             diagnostics::explain(
                 first.as_ref(),
@@ -870,6 +901,7 @@ fn evaluate_staged(
     };
     Ok(probe::Evaluation {
         events,
+        samples,
         cases,
         report: SelectedRuns {
             fixture_probe: None,

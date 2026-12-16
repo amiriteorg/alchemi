@@ -129,6 +129,26 @@ def unittest_results(paths, target):
             self.passed.add(test.id())
             super().addSuccess(test)
 
+    class TimedOutcomes(Outcomes):
+        active = None
+
+        def startTest(self, test):
+            super().startTest(test)
+            code = getattr(type(test), test._testMethodName).__code__
+            if self.active is not None or Path(code.co_filename).resolve() != target:
+                raise ValueError("ambiguous test method")
+            self.active = (test, code.co_firstlineno, monotonic_ns())
+
+        def stopTest(self, test):
+            end = monotonic_ns()
+            item, line, start = self.active
+            name = test.id()
+            if item is not test or name in durations:
+                raise ValueError("ambiguous test duration")
+            durations[name] = (line, (end - start) // 1_000_000)
+            self.active = None
+            super().stopTest(test)
+
     def test_id(item):
         # Multiple subtest failures count once against the collected parent.
         # A normal unittest may itself define a method named test_case.
@@ -136,7 +156,9 @@ def unittest_results(paths, target):
         return (parent if isinstance(parent, unittest.TestCase) else item).id()
 
     names = list(ids(tests))
-    result = Outcomes()
+    if timing and len(names) > 1024:
+        raise ValueError("too many timed tests")
+    result = TimedOutcomes() if timing else Outcomes()
     tests.run(result)
     failed = {test_id(t) for t, _ in result.failures + result.errors}
     failed.update(test_id(t) for t in result.unexpectedSuccesses)
@@ -268,7 +290,9 @@ memory_limit = sys.argv[1][7:] if memory_mode else None
 extended = memory_mode or sys.argv[1:] == ["image-comparison"]
 helper_pair = sys.argv[1:] in (["python-helper-noexec"], ["python-helper-exec"])
 executable = sys.argv[1:] == ["python-helper-exec"]
-if extended or helper_pair:
+timing = sys.argv[1:] in (["python-timing"], ["python-timing-helpers"])
+timing_helpers = sys.argv[1:] == ["python-timing-helpers"]
+if extended or helper_pair or timing:
     del sys.argv[1:]
 request = json.load(sys.stdin)
 scope = request.get("pytestRange")
@@ -288,6 +312,14 @@ if package_files and (not request.get("target") or not request.get("pythonPaths"
     sys.exit(125)
 staged_package = {}
 helpers = request.get("generatedHelpers", False)
+if timing:
+    if (helpers is not timing_helpers or request["framework"] != "unittest"
+            or not request.get("target") or not request.get("pythonPaths")
+            or not request.get("compareCases") or not request.get("diagnose")
+            or request.get("original") or request.get("probe")):
+        sys.exit(125)
+    from time import monotonic_ns
+    durations = {}
 if helper_pair and (helpers is not executable or request.get("compareCases") is not True
                     or request.get("probe")):
     sys.exit(125)
@@ -295,7 +327,7 @@ if helpers or helper_pair:
     import tempfile
     if (type(helpers) is not bool or not request.get("target") or not request.get("pythonPaths")
             or not request.get("diagnose") or request.get("original")
-            or (request.get("compareCases") and not helper_pair)
+            or (request.get("compareCases") and not (helper_pair or timing))
             or os.environ.get("TMPDIR") != "/fixtures" or tempfile.gettempdir() != "/fixtures"
             or not os.path.ismount("/fixtures")
             or bool(os.statvfs("/fixtures").f_flag & os.ST_NOEXEC) == helpers):
@@ -372,7 +404,7 @@ channel = os.dup(1)
 with open(os.devnull, "w") as sink:
     for fd in (1, 2):
         os.dup2(sink.fileno(), fd)
-signal.alarm(120 if extended else 60 if helpers or helper_pair else 30 if staged_tools else 6)
+signal.alarm(120 if extended or timing else 60 if helpers or helper_pair else 30 if staged_tools else 6)
 os.environ["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] = "1"
 if request["framework"] == "pytest":
     import pytest
@@ -447,7 +479,9 @@ if "target" in request:
         entries = [item for path in original_paths for item in
                    (path, hashlib.sha256(request["files"][path].encode()).hexdigest())]
         material.extend(["original-python/v1", hashlib.sha256("\0".join(entries).encode()).hexdigest()])
-    if memory_mode:
+    if timing:
+        material.append("unittest-timing/120/v1")
+    elif memory_mode:
         material.append(f"memory-comparison/{memory_limit}/120/v1")
     elif helper_pair:
         material.append("helper-comparison/60/v1")
@@ -471,6 +505,11 @@ if len(set(names)) != len(names):
 
 
 reply = dict(id=digest(names), collected=len(names), failed=len(failed), skipped=len(skipped))
+if timing:
+    if set(names) != durations.keys():
+        sys.exit(125)
+    # Private positions in suite ID order. Only grouped lines leave the CLI.
+    reply["durations"] = [durations[name] for name in sorted(names)]
 if target:
     reply["selection"] = selection
 if diagnose:

@@ -17,6 +17,13 @@ const events=z.array(event).length(2);
 const helpers=z.strictObject({
   deadlineSeconds:z.literal(60),before:z.literal("noexec"),after:z.literal("exec"),
 });
+const milliseconds=z.int().min(0).max(120000);
+const timing=z.strictObject({
+  baselineSeconds:z.union([z.literal(6),z.literal(30),z.literal(60)]),
+  profileSeconds:z.literal(120),generatedHelpers:z.boolean(),
+  lines:z.array(z.strictObject({line:z.int().min(1).max(2097152),cases:z.int().min(1).max(1024),
+    ms:z.tuple([milliseconds,milliseconds])})).min(1).max(1024).nullable(),
+});
 const memory=z.strictObject({
   deadlineSeconds:z.literal(120),
   before:z.strictObject({limitMiB:z.literal(512),events}),
@@ -42,6 +49,7 @@ const receipt=z.discriminatedUnion("kind",[
   z.strictObject({...common,kind:z.literal("pythonImageComparison"),extendedImageCheck:z.boolean(),pytestRange:pytestRange.optional()}),
   z.strictObject({...common,kind:z.literal("pythonMemoryComparison"),memory,pytestRange:pytestRange.optional()}),
   z.strictObject({...common,kind:z.literal("pythonHelperComparison"),helpers}),
+  z.strictObject({...common,kind:z.literal("pythonTimingComparison"),timing}),
 ]);
 type Receipt=z.infer<typeof receipt>;
 type File=z.infer<typeof file>;
@@ -51,7 +59,8 @@ function checkSide(r:Receipt,side:"before"|"after") {
   checkComparisonGroup({
     version:1,headCommit:r.headCommit,snapshotId:r.snapshotId,backend:r.backend,...r[side],
     framework:r.framework,minTests:r.minTests,diagnose:true,pytestAsyncio:r.pytestAsyncio||undefined,
-    generatedHelpers:r.kind==="pythonHelperComparison" && side==="after"?true:undefined,
+    generatedHelpers:(r.kind==="pythonHelperComparison" && side==="after") ||
+      (r.kind==="pythonTimingComparison" && r.timing.generatedHelpers) || undefined,
     diagnoseInputs:r.diagnoseInputs||undefined,failureLines:r.failureLines||undefined,
     pythonRoot:r.pythonRoot??undefined,pythonPaths:r.pythonPaths??undefined,fixtures:r.fixtures,
     shellSources:present(r.shellSources),packageFiles:present(r.packageFiles),imageTools:present(r.imageTools),
@@ -76,12 +85,36 @@ function checkFile({test,before,after,transitions:t}:File,minimum:number) {
     throw Error("Inconsistent transition counts");
 }
 
+function checkTiming(f:File,lines:z.infer<typeof timing>["lines"]) {
+  const trial=f.after.first;
+  if (!lines) return;
+  if (f.after.status!=="passed" || !trial || [f.before.first,f.before.second].some(t=>
+      t && (t.suiteId!==trial.suiteId || t.collected!==trial.collected)))
+    throw Error("Inconsistent timing collection");
+  let previous=0,cases=0,first=0,second=0;
+  for (const row of lines) {
+    if (row.line<=previous) throw Error("Unordered timing lines");
+    previous=row.line;
+    cases+=row.cases;
+    first+=row.ms[0];
+    second+=row.ms[1];
+  }
+  if (cases!==trial.collected || cases>1024 || first>120000 || second>120000)
+    throw Error("Inconsistent timing totals");
+}
+
 function validate(r:Receipt) {
   const {before:a,after:b,files}=r;
   const budget=r.kind==="pythonMemoryComparison";
   const sameImage=r.kind!=="pythonImageComparison";
-  const domain=budget?"python-memory-comparison/v1":sameImage?"python-helper-comparison/v1":"python-image-comparison/v1";
+  const profile=r.kind==="pythonTimingComparison";
+  const domain=profile?"python-timing-comparison/v1":budget?"python-memory-comparison/v1":sameImage?"python-helper-comparison/v1":"python-image-comparison/v1";
   const parts=[domain,r.headCommit,a.selectionId,b.selectionId];
+  if (profile) {
+    const baseline=r.timing.generatedHelpers?60:Object.keys(r.imageTools).length?30:6;
+    if (r.framework!=="unittest" || r.timing.baselineSeconds!==baseline) throw Error("Invalid timing scope");
+    parts.push("unittest-timing/v1/"+baseline+"/120");
+  }
   if ("pytestRange" in r && r.pytestRange) {
     if (r.framework!=="pytest" || (r.kind==="pythonImageComparison" && !r.extendedImageCheck))
       throw Error("Invalid pytest range");
@@ -98,8 +131,10 @@ function validate(r:Receipt) {
     if (r.pythonPaths && !r.pythonPaths.some(p=>f.test===p || f.test.startsWith(p+"/")))
       throw Error("Test outside selection");
     checkFile(f,r.minTests);
+    if (profile) checkTiming(f,r.timing.lines);
   }
   let incomplete=files.some(f=>!f.transitions) || a.status==="unverified" || b.status==="unverified";
+  if (profile && b.status==="passed" && !r.timing.lines) incomplete=true;
   if (budget) {
     const m=r.memory;
     const valid=(e:string[],s:string)=>e.every(x=>x==="quiet") || (s==="failed" && e.every(x=>x==="oomKill"));
@@ -123,7 +158,7 @@ function observe(f:File["before"]) {
   return {status:f.status,state,trial:state==="repeated"?f.first:null,failures,lines};
 }
 const advice=z.strictObject({
-  reason:z.enum(["helper-recovery","memory-recovery","memory-pressure","incomparable","new-failures","failure-location-changed","persistent-failures",
+  reason:z.enum(["slow-tests","helper-recovery","memory-recovery","memory-pressure","incomparable","new-failures","failure-location-changed","persistent-failures",
     "changed-outcome","lost-coverage","skipped","new-coverage","candidate-failed","missed-regression","regression-detected","unconfirmed-failure"]),
   previousLine:line.optional(),line:count.positive().optional(),lineCases:count.positive().optional(),side:z.literal("head").optional(),
   suggestion:z.string(),verify:z.string(),cases:count.positive().optional(),
@@ -142,6 +177,15 @@ function guidance(r:Receipt,f:File):z.infer<typeof advice> {
 function baseGuidance(r:Receipt,f:File):z.infer<typeof advice> {
   const t=f.transitions;
   const verify="Repeat both controls twice at the same commit and compare test identities before changing assertions.";
+  if (r.kind==="pythonTimingComparison" && r.timing.lines && r.before.status!=="failed") {
+    const slowest=r.timing.lines.reduce((a,b)=>Math.min(...a.ms)>=Math.min(...b.ms)?a:b);
+    if (Math.min(...slowest.ms)>=1000) return {
+      reason:"slow-tests",line:slowest.line,lineCases:slowest.cases,cases:slowest.cases,side:"head",
+      suggestion:"Cases at this line took "+slowest.ms[0]+" and "+slowest.ms[1]+
+        " ms in the two longer runs. Check setup, waits and subprocess cleanup. Timing alone cannot explain a missing result.",
+      verify:"Repeat the same selection twice at the original "+r.timing.baselineSeconds+
+        " second limit. Preserve test identities and assertions."};
+  }
   if (r.kind==="pythonMemoryComparison") {
     const m=r.memory;
     if (m.assessment==="passedWithMoreMemory") return {
@@ -201,12 +245,12 @@ function baseGuidance(r:Receipt,f:File):z.infer<typeof advice> {
 }
 
 const summary=z.strictObject({
-  reportSha256:digest,comparisonId:digest,kind:z.enum(["pythonImageComparison","pythonMemoryComparison","pythonHelperComparison"]),
+  reportSha256:digest,comparisonId:digest,kind:z.enum(["pythonImageComparison","pythonMemoryComparison","pythonHelperComparison","pythonTimingComparison"]),
   before:group,after:group,framework:common.framework,minTests:common.minTests,status,
-  helpers:helpers.optional(),memory:memory.optional(),extendedImageCheck:z.boolean().optional(),pytestRange:pytestRange.optional(),
+  timing:timing.optional(),helpers:helpers.optional(),memory:memory.optional(),extendedImageCheck:z.boolean().optional(),pytestRange:pytestRange.optional(),
   files:z.array(z.strictObject({test:path,before:observation,after:observation,transitions,advice})).min(1).max(64),
 });
-const regressionSummary=summary.omit({helpers:true,memory:true,extendedImageCheck:true,pytestRange:true}).extend({
+const regressionSummary=summary.omit({timing:true,helpers:true,memory:true,extendedImageCheck:true,pytestRange:true}).extend({
   kind:z.literal("pythonRegression"),baseCommit:commitId,baseSnapshotId:digest,baselineWithTestsId:digest,
   behavior:z.literal("unverified"),inputsMatch:z.literal(true),
   files:z.array(z.strictObject({test:path,before:observation,after:observation,outcome,changes:transition,advice})).min(1).max(64),
@@ -252,6 +296,7 @@ export async function readPythonComparisons(root:string,entries:ReturnType<typeo
     const {before,after}=r;
     return {reportSha256:digest,comparisonId,kind,before,after,framework,minTests,status,
       ...(r.kind==="pythonMemoryComparison"?{memory:r.memory,pytestRange:r.pytestRange}:
+          r.kind==="pythonTimingComparison"?{timing:r.timing}:
           r.kind==="pythonHelperComparison"?{helpers:r.helpers}:
           {extendedImageCheck:r.extendedImageCheck,pytestRange:r.pytestRange}),
       files:r.files.map(f=>({test:f.test,before:observe(f.before),after:observe(f.after),transitions:f.transitions,advice:guidance(r,f)}))};
