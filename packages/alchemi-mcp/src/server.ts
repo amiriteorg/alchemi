@@ -10,7 +10,7 @@ import { consistentReview, reviewReport } from "./review.js";
 import { pageFixSummary, summarizePageFix } from "./render.js";
 import {healthInput,healthReport,repoHealth} from "./health.js";
 import {prInput,prPage,prReport,prPlan,prPlanReport} from "./pr-review.js";
-import {challengeSummary,openHandoff,readChallenge,selectionDrift} from "./handoff.js";
+import {challengeSummary,observedImages,openHandoff,readChallenge,selectionDrift} from "./handoff.js";
 import {readIsolation} from "./isolation.js";
 import {readIntegrationHandoff} from "./integration-handoff.js";
 import {integrationSummary,readIntegration,type Integration} from "./integration.js";
@@ -1005,9 +1005,10 @@ async function loadInbox(inbox:string,inboxRepo:string,signal:AbortSignal,focus?
     } catch { /* Preserve the independent static comparison and warn below. */ }
   }
   let integration:Integration|undefined;
+  let emptyIntegration=false;
   if (handoff?.entry.integration) {
     try {
-      integration=await readIntegrationHandoff(root,handoff,(paths,head)=>planSnapshot(paths,head,signal));
+      ({integration,emptyIntegration}=await readIntegrationHandoff(root,handoff,(paths,head)=>planSnapshot(paths,head,signal)));
     } catch { /* Preserve independent scheduled checks. */ }
   } else if (integrationFile && integrationPin) {
     try {
@@ -1107,8 +1108,9 @@ async function loadInbox(inbox:string,inboxRepo:string,signal:AbortSignal,focus?
         if (integration.isolation.status==="unverified") result.warnings.push("isolation-unverified");
       } catch { result.warnings.push("isolation-unavailable"); }
     }
-    if (handoff?.entry.imageIssue && !result.warnings.includes("stale") && !result.warnings.includes("clock-skew"))
-      result.imageIssue=handoff.entry.imageIssue;
+    const issue=handoff && observedImages(handoff,emptyIntegration,rust);
+    if (issue && !result.warnings.includes("stale") && !result.warnings.includes("clock-skew"))
+      result.imageIssue=issue;
     if (focus) {
       try {
         return success(prioritize(result,selected,focus,challenge,operator,integration,

@@ -30,13 +30,24 @@ export function imageReport(config,ids) {
 
 // Report an observation alongside incomplete evidence, never a diagnosis
 // of why a project failed. Leave independent results and approvals intact.
-export function imageIssue(p,row,ids) {
+export function imageIssue(p,row,ids,result) {
   if (!row.verdict) return;
   const missing=job=>job?.behavior==="unverified" && !job.receiptSha256 && !job.approvalRequired && !job.inputChanges;
+  // Only inspect validated records that made it into this publication.
+  // One observed attempt, a changed collection or a build error is different
+  // evidence. Never infer a missing runner from the verdict alone.
+  const inconclusive=job=>job?.behavior==="unverified" && !!job.receiptSha256;
+  const files=inconclusive(row.integration) && result?.integration?.receipt?.files;
+  const integration=files?.length && files.every(f=>f.status==="unverified" &&
+    f.diagnostics.state==="incomplete" && f.first===null && f.second===null);
+  const report=inconclusive(row.rust) && result?.rust?.receipt?.report;
+  const unavailable=r=>r?.reason==="runnerUnavailable" && r.attempts.length===2 &&
+    r.attempts.every(a=>a.stage==="runnerUnavailable");
   const pending={contract:row.behavior==="unverified" && row.reason==="review",
-    selection:missing(row.selection),integration:missing(row.integration),
+    selection:missing(row.selection),integration:missing(row.integration) || integration,
     isolation:row.integration?.behavior==="passed" && row.isolation?.status==="unverified" && !row.isolation.receiptSha256,
-    rust:missing(row.rust),comparison:missing(row.rust)};
+    rust:missing(row.rust) || unavailable(report?.original??report),
+    comparison:missing(row.rust) || unavailable(report?.alternative)};
   const roles=Object.entries(pins(p)).filter(([role,image])=>image && pending[role] && !ids?.has(image))
     .map(([role])=>role);
   if (roles.length) return {status:ids===null?"unavailable":"unlisted",roles};

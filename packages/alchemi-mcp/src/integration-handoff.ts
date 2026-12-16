@@ -57,6 +57,7 @@ export async function readIntegrationHandoff(root:string,h:ReturnType<typeof ope
   });
   const status=collectionChanges.length || files.some(f=>f.status==="unverified")?"unverified":failed?"failed":"passed";
   if (status!==r.behavior || await snapshot(paths,head)!==snapshotId) throw Error("Mismatched integration result");
-  return integrationSummary.parse({headCommit:head,snapshotId,planSha256,scope:"selected-python",verifiedPatch:false,
+  const integration=integrationSummary.parse({headCommit:head,snapshotId,planSha256,scope:"selected-python",verifiedPatch:false,
     status,observedFiles,collected,passed:collected-failed-skipped,failed,skipped,reportFiles:files.length,reports,collectionChanges});
+  return {integration,emptyIntegration:files.every(f=>f.first===null && f.second===null)};
 }

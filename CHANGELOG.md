@@ -2,6 +2,9 @@
 
 ## 0.1.0 (unreleased)
 
+- Retry interrupted integrations and Rust jobs when their approved images
+  return, even if the worker already wrote an inconclusive report.
+
 - Connect agents to fresh monitor handoffs during Docker image outages.
   Agents can see independent results and which checks remain unverified.
 
