@@ -676,6 +676,16 @@ a suggested operator action. A recovered dependency triggers a new run
 on the next eligible poll, even at the same commit. See
 [image inventory and recovery](docs/decisions/0157-image-inventory.md).
 
+An integration can produce a report even when neither attempt ran.
+The monitor checks the image if both attempts are empty for every file.
+It also checks the relevant Rust image when both attempts report
+`runnerUnavailable`. Each side of a Rust comparison is checked separately.
+The agent keeps the original results alongside the image warning.
+If you transfer handoffs manually, include the optional
+[`metadata/runner-images.json`](docs/decisions/0200-runner-image-recovery.md)
+from the same generation. Restore only the approved image and check
+the fresh run before treating the job as recovered.
+
 ##### Back up and restore approved images offline
 
 Before cleaning a worker, save its images to private storage outside the

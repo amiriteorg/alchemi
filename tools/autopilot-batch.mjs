@@ -675,7 +675,8 @@ export function publish(config,{results,tips,rechecks,images},delivery) {
     return completed;
   });
   if (images!==undefined) for (const [index,row] of repositories.entries()) {
-    const issue=imageIssue(projects[index],row,images);
+    const project=projects[index];
+    const issue=imageIssue(project,row,images,results.get(project.name));
     if (issue) row.imageIssue=issue;
   }
   // Pin files must represent the entire operator selection.
@@ -684,13 +685,21 @@ export function publish(config,{results,tips,rechecks,images},delivery) {
   const summary={version:1,planSha256,generatedAt:new Date(now).toISOString(),repositories,exitCode};
   save(join(metadata,"summary.json"),summary);
   if (rechecks) save(join(metadata,"rechecks.json"),{version:1,planSha256,generatedAt:summary.generatedAt,projects:rechecks});
-  if (config.handoffs) for (const row of repositories) {
+  if (config.handoffs) for (const [index,row] of repositories.entries()) {
     const {copies,receipts}=handoffs.get(row.id);
+    // Older scoped readers reject image observations for jobs with receipts.
+    // Keep their summary unchanged and bind the full observation to its bytes.
+    const {imageIssue:issue,...scoped}=row;
+    const legacy=issue && imageIssue(projects[index],row,images);
+    if (legacy) scoped.imageIssue=legacy;
+    const handoff={version:1,scope:"handoff",generatedAt:summary.generatedAt,
+      embeddedPython:Boolean(config.embedded),digests:receipts,repositories:[scoped],exitCode:batchStatus([row])};
     for (const copy of copies) {
       const folder=join(copy,"metadata");
       save(join(folder,"heads.json"),{[row.repository]:heads[row.repository]});
-      save(join(folder,"summary.json"),{version:1,scope:"handoff",generatedAt:summary.generatedAt,
-        embeddedPython:Boolean(config.embedded),digests:receipts,repositories:[row],exitCode:batchStatus([row])});
+      save(join(folder,"summary.json"),handoff);
+      if (issue && !isDeepStrictEqual(issue,legacy))
+        save(join(folder,"runner-images.json"),{version:1,summarySha256:hash(JSON.stringify(handoff)+"\n"),issue});
     }
   }
   delivery?.publish(projects.map(p=>p.id));

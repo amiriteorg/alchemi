@@ -118,9 +118,11 @@ function interrupted(root:string,path:string,p:z.infer<typeof single>["repositor
   const h=openHandoff(root,path,p.repository,p.id);
   const {entry,tests}=h;
   requireValid(entry.head===p.head && h.brief.generatedAt===p.review.generatedAt &&
-    isDeepStrictEqual(entry.imageIssue,issue));
+    (isDeepStrictEqual(entry.imageIssue,issue) || isDeepStrictEqual(h.runnerImages,issue)));
   const absent=(file:string)=>!lstatSync(file,{throwIfNoEntry:false});
-  const roles=new Set(issue.roles);
+  // Supplemental roles have receipts. Keep all normal approval and probe
+  // checks for those, and allow missing files only for the original roles.
+  const roles=new Set(entry.imageIssue?.roles);
   if (roles.has("contract")) {
     const digest=tests.binding.sha256;
     requireValid(digest && !p.tests && entry.total===undefined && entry.failed===undefined);

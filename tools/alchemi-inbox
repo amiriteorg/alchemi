@@ -1197,7 +1197,7 @@ def integration_tests(options, row, now):
     info = options.summary
     entry, = [e for e in info["repositories"] if e["repository"] == row["repository"] or e["id"] == row["id"]]
     if "integration" not in entry:
-        return None
+        return None, False
     pin = entry["integration"]
     name = row["repository"].split("/")[1]
     raw = read_export(options.directory / "integrations" / (name + ".json"), 131072)
@@ -1264,7 +1264,7 @@ def integration_tests(options, row, now):
                 row["warnings"].append("isolation-unverified")
         except READ_ERRORS:
             row["warnings"].append("isolation-unavailable")
-    return result
+    return result, all(f["first"] is None and f["second"] is None for f in files)
 
 
 def selected_tests(options, row, now, contract):
@@ -1532,7 +1532,7 @@ def rust_tests(options, row, now):
         row["warnings"].append("rust-unverified")
 
 
-def image_issue(options, row, now):
+def image_issue(options, row, now, empty_integration):
     # This observation belongs to one generation. Never read advice,
     # image IDs, commands or socket paths from it.
     if not options.tests or "review" not in row or not options.directory:
@@ -1543,10 +1543,7 @@ def image_issue(options, row, now):
         return
     entry, = [e for e in summary["repositories"]
               if e["repository"] == row["repository"] or e["id"] == row["id"]]
-    issue = entry.get("imageIssue")
-    if (not issue or set(issue) != {"status", "roles"} or issue["status"] not in ("unavailable", "unlisted")
-            or type(issue["roles"]) is not list or not 1 <= len(issue["roles"]) <= 6
-            or len(set(issue["roles"])) != len(issue["roles"]) or not positive(entry["id"])
+    if (not positive(entry["id"])
             or any(entry[k] != row[k] for k in ("repository", "id", "head"))
             or timestamp(summary["generatedAt"], now) < timestamp(row["review"]["generatedAt"], now)):
         return
@@ -1560,9 +1557,46 @@ def image_issue(options, row, now):
         "rust": entry.get("rust") == pending and "rust" not in row,
     }
     allowed["comparison"] = allowed["rust"]
-    if all(allowed.get(role) for role in issue["roles"]):
+    rust = row.get("rust", {})
+    if rust.get("behavior") != "unverified":
+        rust = {}
+    observed = {
+        "integration": empty_integration and row["integration"]["behavior"] == "unverified",
+        "rust": rust.get("original", rust).get("reason") == "runnerUnavailable",
+        "comparison": rust.get("alternative", {}).get("reason") == "runnerUnavailable",
+    }
+
+    def valid(issue, roles):
+        return (type(issue) is dict and set(issue) == {"status", "roles"}
+                and issue["status"] in ("unavailable", "unlisted") and type(issue["roles"]) is list
+                and 1 <= len(issue["roles"]) <= 6 and all(type(r) is str and roles.get(r) for r in issue["roles"])
+                and len(set(issue["roles"])) == len(issue["roles"]))
+
+    issue = entry.get("imageIssue")
+    if not options.handoff:
+        for role, eligible in observed.items():
+            allowed[role] |= eligible
+    if valid(issue, allowed):
         row["imageIssue"] = issue
-        row["warnings"].append("image-" + issue["status"])
+    if options.handoff:
+        # Older handoffs only have the summary. A bad optional observation
+        # cannot replace its warning or change the validated results.
+        try:
+            raw = read_export(options.directory / "metadata/runner-images.json", 1024)
+            extra = json.loads(raw, object_pairs_hook=unique_fields)
+            full = extra["issue"]
+            base = row.get("imageIssue", {})
+            if (raw == (json.dumps(extra, separators=(",", ":")) + "\n").encode()
+                    and set(extra) == {"version", "summarySha256", "issue"} and type(extra["version"]) is int
+                    and extra["version"] == 1 and extra["summarySha256"] == options.summary_sha256
+                    and valid(full, {**observed, **dict.fromkeys(base.get("roles", []), True)})
+                    and (not base or base["status"] == full["status"])
+                    and set(base.get("roles", [])) < set(full["roles"])):
+                row["imageIssue"] = full
+        except READ_ERRORS:
+            pass
+    if "imageIssue" in row:
+        row["warnings"].append("image-" + row["imageIssue"]["status"])
 
 
 def queue_action(row):
@@ -1721,6 +1755,7 @@ def queue_action(row):
 
 def queue_row(project, pin, brief, receipt, hashes, options, now):
     warnings = []
+    empty_integration = False
     row = {"repository": project, "head": pin["head"] if pin else None, "warnings": warnings}
     if not pin:
         warnings.append("head-unavailable")
@@ -1767,7 +1802,7 @@ def queue_row(project, pin, brief, receipt, hashes, options, now):
             warnings.append("selection-unavailable")
         if options.summary and any("integration" in entry for entry in options.summary["repositories"]):
             try:
-                integration = integration_tests(options, row, now)
+                integration, empty_integration = integration_tests(options, row, now)
                 if integration:
                     row["integration"] = integration
                     if integration["behavior"] == "unverified":
@@ -1780,7 +1815,7 @@ def queue_row(project, pin, brief, receipt, hashes, options, now):
         except READ_ERRORS:
             warnings.append("rust-unavailable")
     try:
-        image_issue(options, row, now)
+        image_issue(options, row, now, empty_integration)
     except READ_ERRORS:
         pass
     rank, reason, suggestion = queue_action(row)
@@ -1843,6 +1878,7 @@ def handoff(a):
             raise ValueError("Mismatched project")
         check_checkout(project, pin["head"])
         a.summary = summary
+        a.summary_sha256 = sha256(raw).hexdigest()
         a.py_suites = "selection" in entry or "integration" in entry
         a.rust_suites = "rust" in entry
         a.tests = a.file_review = True

@@ -4238,6 +4238,125 @@ test("watch image inventory checks every approved role without executing or publ
     }),null);
 });
 
+test("watch image recovery distinguishes empty integration attempts and unavailable Rust runners from test failures",async()=>{
+  const {imageIssue,recovered}=await import("./image-health.mjs");
+  const p={integration:{image:"a"},rust:{image:"b",compareImage:"c"}};
+  const job={behavior:"unverified",receiptSha256:"x"};
+  const row={verdict:"review",integration:job,rust:job};
+  const empty={first:null,second:null,status:"unverified",diagnostics:{state:"incomplete"}};
+  const unavailable={reason:"runnerUnavailable",attempts:Array(2).fill({stage:"runnerUnavailable"})};
+  const result={integration:{receipt:{files:[empty,empty]}},
+    rust:{receipt:{report:{original:{reason:"repeatedPass"},alternative:unavailable}}}};
+  const issue=imageIssue(p,row,new Set(),result);
+  assert.deepEqual(issue,{status:"unlisted",roles:["integration","comparison"]});
+  assert(!recovered(p,issue,new Set(["b"])));
+  assert(recovered(p,issue,new Set(["c"])));
+  assert.deepEqual(imageIssue(p,row,null,result),{...issue,status:"unavailable"});
+  assert.equal(imageIssue(p,row,new Set(["a","c"]),result),undefined);
+  result.integration.receipt.files[1]={...empty,first:{}};
+  result.rust.receipt.report.alternative={reason:"buildUnavailable"};
+  assert.equal(imageIssue(p,row,new Set(),result),undefined);
+  result.rust.receipt.report=unavailable;
+  assert.deepEqual(imageIssue(p,row,new Set(),result),{status:"unlisted",roles:["rust"]});
+  result.rust.receipt.report={...unavailable,attempts:[{stage:"runnerUnavailable"},{stage:"complete"}]};
+  assert.equal(imageIssue(p,row,new Set(),result),undefined);
+});
+
+test("watch image observations retain independent integration and Rust reports with no execution",
+  {skip:process.env.ALCHEMI_ORG_RUNTIME!=="1"},async t=>{
+    const f=watchFixture(t),[p]=f.projects,cwd=join(f.parent,"1"),current=f.review(1);
+    f.commit(1,"audit-store");
+    handoffCheckout(f,1,"store");
+    const source=join(cwd,"src/postage.mjs"),test="test_price.py";
+    f.change(1,"src/postage.mjs",readFileSync(source,"utf8").replace("> 50",">= 50"));
+    f.change(1,test,"import unittest\nclass Test(unittest.TestCase):\n    def test_price(self): self.assertTrue(True)\n");
+    f.change(1,"guard.rs","#[test] fn check() {}");
+    const head=f.commits.get(1),hash=data=>createHash("sha256").update(data).digest("hex");
+    const image="sha256:"+hash(f.parent),cli=resolve("target/release/alchemi");
+    const {snapshotId}=JSON.parse(execFileSync(cli,["test-plan",cwd,"--head",head,"--focus",test]));
+    const plan=join(f.parent,"integration.json"),report=join(f.parent,"rust.json");
+    const scope=JSON.stringify({version:1,repository:"sample/store",id:1,headCommit:head,snapshotId,image,
+      framework:"unittest",generatedHelpers:false,manifest:{version:1,pythonPaths:[test],fixtures:{}},
+      tests:[{test,collected:1,suiteId:hash("suite")}]})+"\n";
+    writeFileSync(plan,scope,{mode:0o600});
+    p.integration={plan,image,sha256:hash(scope),generatedHelpers:false,packageFiles:false};
+    const bytes=execFileSync(cli,["rust-test",cwd,"--head",head,"--standalone","guard.rs","--sandbox-image",image,"--plan"]);
+    writeFileSync(report,bytes,{mode:0o600});
+    p.rust={report,image,sha256:hash(bytes)};
+    // Simulate the missing ID reappearing only at the start of poll three.
+    // Its actual absence during the new runs must keep the queue incomplete.
+    const {inventory}=await import("./image-health.mjs");
+    let restored=false,attempts=0;
+    const watched=await f.watch(3,{
+      inventory:(...args)=>{
+        const ids=inventory(...args);
+        assert(ids && !ids.has(image));
+        if (f.events.length===2 && !restored) {
+          ids.add(image);
+          restored=true;
+        }
+        return ids;
+      },
+      analyze:input=>{
+        if (input.selected) attempts++;
+        return f.analyze(input);
+      },
+    },[...f.args(),"--py-integrations","--rust-suites"]);
+    const issue={status:"unlisted",roles:["integration","rust"]};
+    const [row]=watched.projects;
+    assert.deepEqual(f.events.map(e=>e.refreshed),[1,0,1]);
+    assert.equal(attempts,4);
+    assert.equal(row.trigger,"image-recovery");
+    assert.notEqual(row.batch,f.events[0].projects[0].batch);
+    assert.equal(watched.exitCode,2);
+    assert.deepEqual(row.imageIssue,issue);
+    const scoped=join(current,"metadata"),summary=json(join(scoped,"summary.json"));
+    const [entry]=summary.repositories;
+    assert.equal(entry.imageIssue,undefined);
+    assert(entry.integration.receiptSha256 && entry.rust.receiptSha256);
+    const file=join(scoped,"runner-images.json"),saved=readFileSync(file);
+    assert(!saved.includes(image));
+    const queue=()=>{
+      const r=spawnSync(resolve("tools/alchemi-inbox"),["--handoff",current,"--json"],{cwd,encoding:"utf8"});
+      assert.equal(r.status,2,r.stderr);
+      return JSON.parse(r.stdout).repositories[0];
+    };
+    const setup=(approve=true)=>spawnSync(resolve("tools/alchemi-agent"),["--handoff",current,
+      ...(approve?["--rust-report",report,"--rust-report-sha256",p.rust.sha256]:[])],{cwd,encoding:"utf8"});
+    const observed=queue();
+    assert.deepEqual(observed.imageIssue,issue);
+    assert.equal(observed.tests.behavior,"passed");
+    assert.equal(observed.integration.observedFiles,0);
+    assert.equal(observed.rust.reason,"runnerUnavailable");
+    assert.equal(observed.action.reason,"image-unlisted");
+    assert.equal(setup(false).status,2);
+    const connected=setup();
+    assert.equal(connected.status,0,connected.stderr);
+    assert.match(connected.stderr,/Image interruption/);
+    assert(!connected.stdout.includes(image));
+    const batch=join(f.dir,"updates",row.batch);
+    const all=spawnSync(resolve("tools/alchemi-inbox"),["--queue","--heads",join(batch,"metadata/heads.json"),
+      "--directory",batch,"--tests","--py-suites","--rust-suites","--json"],{encoding:"utf8"});
+    assert.deepEqual(JSON.parse(all.stdout).repositories[0].imageIssue,issue);
+    for (const edit of [r=>r.summarySha256=hash("other"),r=>r.issue.roles.push("comparison"),
+      r=>r.issue.roles.push("rust"),r=>r.issue.status="PRIVATE",r=>r.version=2]) {
+      const altered=JSON.parse(saved);
+      edit(altered);
+      writeFileSync(file,JSON.stringify(altered)+"\n");
+      const legacy=queue();
+      assert.equal(legacy.imageIssue,undefined);
+      assert.deepEqual(legacy.rust,observed.rust);
+      assert.deepEqual(legacy.integration,observed.integration);
+      const fallback=setup();
+      assert.equal(fallback.status,0,fallback.stderr);
+      assert.doesNotMatch(fallback.stderr,/Image interruption|PRIVATE/);
+    }
+    writeFileSync(file,saved);
+    writeFileSync(join(current,"integrations/store.json"),"{}\n");
+    assert.equal(queue().imageIssue,undefined);
+    assert.equal(setup().status,2);
+  });
+
 test("watch image recovery retries only the affected project and updates a connected agent",
   {skip:process.env.ALCHEMI_ORG_RUNTIME!=="1"},async t=>{
     const f=watchFixture(t,["store","shop"]),[p]=f.projects;

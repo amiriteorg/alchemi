@@ -10,6 +10,10 @@ MIT OR Apache-2.0. Reviewers, work tracker, supported platform matrix and privac
 ## Repository map and invariants
 
 - `crates/alchemi-core` owns the report types, fingerprinting and configuration.
+- [ADR 0200](docs/decisions/0200-runner-image-recovery.md) covers
+  image recovery for jobs with inconclusive reports. Run the 0199
+  suites. Require two absent observations per file or a matching pair
+  of unavailable Rust attempts. Preserve older scoped handoffs.
 - [ADR 0199](docs/decisions/0199-agent-image-interruptions.md) covers
   read-only setup during image interruptions. Run the 0144 and 0157 suites.
   Bind missing receipts to the affected roles and retain separate approvals

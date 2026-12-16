@@ -1,5 +1,6 @@
 // One operator-supplied default-branch handoff. Resolve the generation once
 // per call and never derive a filesystem path from a receipt.
+import {createHash} from "node:crypto";
 import {lstatSync,realpathSync} from "node:fs";
 import {join} from "node:path";
 import {z} from "zod";
@@ -40,6 +41,20 @@ const metadata=z.strictObject({
   repositories:z.tuple([project]),exitCode:count.max(2),
 });
 const heads=z.record(projectName,z.strictObject({id:positive,head:commitId}));
+const runnerImages=z.strictObject({version:z.literal(1),summarySha256:digest,issue:imageIssue});
+
+function readRunnerImages(root:string,dir:string,raw:unknown,base?:z.infer<typeof imageIssue>) {
+  try {
+    const file=join(dir,"metadata","runner-images.json");
+    if (!lstatSync(file,{throwIfNoEntry:false})) return;
+    const {summarySha256,issue}=runnerImages.parse(readExternal(root,file,undefined,1024,true));
+    const prior=base?.roles??[];
+    if (summarySha256!==createHash("sha256").update(JSON.stringify(raw)+"\n").digest("hex") ||
+        (base && base.status!==issue.status) || new Set(issue.roles).size!==issue.roles.length ||
+        issue.roles.length<=prior.length || !prior.every(role=>issue.roles.includes(role))) return;
+    return issue;
+  } catch { /* Optional evidence cannot invalidate the original handoff. */ }
+}
 
 export function openHandoff(root:string,directory:string,repository:string,expectedId?:number) {
   const dir=realpathSync(directory);
@@ -48,7 +63,7 @@ export function openHandoff(root:string,directory:string,repository:string,expec
     if (lstatSync(join(dir,folder),{throwIfNoEntry:false})?.isSymbolicLink()) throw Error("Unexpected handoff link");
   }
   const meta=(file:string)=>readExternal(root,join(dir,"metadata",file),undefined,65536,true);
-  const summary=metadata.parse(meta("summary.json"));
+  const raw=meta("summary.json"),summary=metadata.parse(raw);
   const [entry]=summary.repositories;
   const target=heads.parse(meta("heads.json"));
   const brief=readBrief(root,join(dir,"agents",name),repo,summary.digests.brief);
@@ -77,13 +92,31 @@ export function openHandoff(root:string,directory:string,repository:string,expec
       brief.verdict==="incomplete" || brief.warnings?.length || (challenge && !selection) || (entry.isolation && !integration) ||
       age>7200000 || age< -60000 || Date.parse(brief.generatedAt)>end ||
       summary.exitCode!==(incomplete?2:failed?1:0)) throw Error("Mismatched handoff");
-  return {brief,entry,end,tests:{root,file:join(dir,name),binding:{entry,end,sha256:summary.digests.tests}},
+  return {brief,entry,end,runnerImages:readRunnerImages(root,dir,raw,entry.imageIssue),
+    tests:{root,file:join(dir,name),binding:{entry,end,sha256:summary.digests.tests}},
     rust:join(dir,"rust",name),integration:join(dir,"integrations",name),selected:join(dir,"selected",name),challenge:join(dir,"challenges",name),
     isolation:join(dir,"isolation",name),regression:join(dir,"regressions",name)};
 }
 type Handoff=ReturnType<typeof openHandoff>;
 export type ContractBinding=Handoff["tests"]["binding"];
 export type SelectionBinding=Pick<Handoff,"entry"|"end">;
+
+// Require the validated scheduled results, including the independent Rust
+// approval. The optional record cannot explain a missing or invalid receipt.
+export function observedImages(h:Handoff,emptyIntegration:boolean,rust:z.infer<typeof inboxReport>["rust"]) {
+  const base=h.entry.imageIssue,extra=h.runnerImages;
+  if (!extra) return base;
+  const scheduled=rust?.source==="scheduled" && rust.behavior==="unverified"?rust:undefined;
+  const original=scheduled && "original" in scheduled?scheduled.original:scheduled;
+  const alternative=scheduled && "alternative" in scheduled?scheduled.alternative:undefined;
+  const allowed={
+    integration:emptyIntegration,
+    rust:original?.reason==="runnerUnavailable",
+    comparison:alternative?.reason==="runnerUnavailable",
+  };
+  return extra.roles.every(role=>base?.roles.includes(role) ||
+    ((role==="integration" || role==="rust" || role==="comparison") && allowed[role]))?extra:base;
+}
 
 // A Git change can be mode-only. Name a pin mismatch only if the
 // independent static comparison of both commits agrees with the handoff.
