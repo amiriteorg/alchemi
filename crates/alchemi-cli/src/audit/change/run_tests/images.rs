@@ -13,6 +13,44 @@ use std::{
     process::ExitCode,
 };
 
+pub(super) fn range(text: &str) -> Result<(u32, u32)> {
+    let (a, b) = text.split_once('-').context("expected FIRST-LAST")?;
+    let (first, last) = (a.parse::<u32>()?, b.parse::<u32>()?);
+    ensure!(
+        first > 0 && first <= last && text == format!("{first}-{last}"),
+        "expected a positive, ordered line range"
+    );
+    Ok((first, last))
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct Scope<'a> {
+    first_line: u32,
+    pub(super) last_line: u32,
+    full_suite_id: &'a str,
+}
+
+impl Scope<'_> {
+    pub(super) fn binding(&self) -> String {
+        format!(
+            "pytest-range/v1/{}/{}-{}",
+            self.full_suite_id, self.first_line, self.last_line
+        )
+    }
+}
+
+impl Args {
+    pub(super) fn pytest_scope(&self) -> Option<Scope<'_>> {
+        let (first_line, last_line) = self.pytest_range?;
+        Some(Scope {
+            first_line,
+            last_line,
+            full_suite_id: self.pytest_suite_id.as_deref()?,
+        })
+    }
+}
+
 fn transitions(a: &Trial, before: &Cases, b: &Trial, after: &Cases, minimum: u32) -> Option<Value> {
     if a.suite_id != b.suite_id
         || a.collected != b.collected
@@ -153,9 +191,13 @@ pub(super) fn compare(
         Status::combine([a.status, b.status].into_iter())
     };
     // A comparison is not a SelectedRuns approval, even when both groups pass.
+    // Bind the range explicitly so readers can detect a stripped scope.
+    let scope = args.pytest_scope();
+    let binding = scope.as_ref().map(Scope::binding);
+    let parts = [domain, head, &a.selection_id, &b.selection_id];
     let mut result = json!({
         "version":1,"kind":kind,"headCommit":head,"snapshotId":a.snapshot_id,
-        "comparisonId":fingerprint([domain,head,&a.selection_id,&b.selection_id]),
+        "comparisonId":fingerprint(parts.into_iter().chain(binding.as_deref())),
         "backend":a.backend,"framework":a.framework,"pythonRoot":a.python_root,"minTests":a.min_tests,
         "pytestAsyncio":a.pytest_asyncio,"diagnoseInputs":a.diagnose_inputs,"failureLines":a.failure_lines,
         "pythonPaths":a.python_paths,"fixtures":a.fixtures,"shellSources":a.shell_sources,
@@ -170,6 +212,9 @@ pub(super) fn compare(
         result["helpers"] = json!({"deadlineSeconds":60,"before":"noexec","after":"exec"});
     } else {
         result["extendedImageCheck"] = json!(args.extended_image_check);
+    }
+    if let Some(scope) = scope {
+        result["pytestRange"] = json!(scope);
     }
     let mut out = io::stdout().lock();
     serde_json::to_writer(&mut out, &result)?;

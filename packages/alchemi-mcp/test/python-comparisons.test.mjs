@@ -89,6 +89,32 @@ test("historical comparisons are read-only and revalidated every time",async t=>
   assert.equal((await read()).isError,true);
 });
 
+test("pytest ranges bind the full collection and limit agent guidance to selected lines",async t=>{
+  const f=fixture(t);
+  const scope={firstLine:2,lastLine:8,fullSuiteId:sha("full")};
+  const r={...f.image,framework:"pytest",extendedImageCheck:true,pytestRange:scope};
+  r.comparisonId=fingerprint("python-image-comparison/v1",r.headCommit,r.before.selectionId,
+    r.after.selectionId,"pytest-range/v1/"+scope.fullSuiteId+"/2-8");
+  const {client,read}=await f.open(...f.flags(f.pin("range",r)));
+  assert(!(await client.listTools()).tools.some(t=>t.name==="alchemi_recheck_tests"));
+  const [report]=(await read()).structuredContent.reports;
+  assert.deepEqual(report.pytestRange,scope);
+  assert.equal(report.status,"unverified");
+  const advice=report.files[0].advice;
+  assert.equal(advice.reason,"new-coverage");
+  assert.match(advice.suggestion,/lines 2–8 only/);
+  assert.match(advice.verify,/whole file/);
+  for (const change of [
+    x=>delete x.pytestRange,x=>x.pytestRange.firstLine=1,x=>x.pytestRange.lastLine=1,
+    x=>x.pytestRange.fullSuiteId=sha("changed"),x=>x.extendedImageCheck=false,
+    x=>x.framework="unittest",x=>x.pythonPaths=null,x=>x.comparisonId=f.image.comparisonId,
+  ]) {
+    const invalid=structuredClone(r);
+    change(invalid);
+    await assert.rejects(readPythonComparisons(f.root,[f.pin("bad",invalid)],async()=>f.snapshotId));
+  }
+});
+
 test("inbox actions group overlapping controls, keep scheduled results and drop stale reports",async t=>{
   const f=fixture(t),s=schedule(f);
   await s.check(async()=>({code:1,report:f.report,changedTests:[]}));

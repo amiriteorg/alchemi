@@ -160,6 +160,8 @@ pub(super) fn selection(
             regression_snapshot_id: None,
             memory_limit: None,
             extended_image_check: false,
+            pytest_range: None,
+            pytest_suite_id: None,
             replay_snapshot_id: None,
             min_tests,
             sandbox_image: image.to_owned(),

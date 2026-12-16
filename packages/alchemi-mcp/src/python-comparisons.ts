@@ -27,6 +27,9 @@ const row=z.strictObject({passed:count,failed:count,skipped:count});
 const transitions=z.strictObject({fromPassed:row,fromFailed:row,fromSkipped:row}).nullable();
 const file=z.strictObject({test:path,before:selectedFile,after:selectedFile,transitions});
 const pins=z.record(path,digest);
+const line=z.int().min(1).max(4294967295);
+const pytestRange=z.strictObject({firstLine:line,lastLine:line,fullSuiteId:digest})
+  .refine(r=>r.firstLine<=r.lastLine);
 const common={
   version:z.literal(1),headCommit:commitId,snapshotId:digest,comparisonId:digest,
   backend:z.literal("docker"),framework:z.enum(["pytest","unittest"]),minTests:count.positive(),
@@ -36,7 +39,7 @@ const common={
   before:group,after:group,files:z.array(file).min(1).max(64),status,verifiedPatch:z.literal(false),
 };
 const receipt=z.discriminatedUnion("kind",[
-  z.strictObject({...common,kind:z.literal("pythonImageComparison"),extendedImageCheck:z.boolean()}),
+  z.strictObject({...common,kind:z.literal("pythonImageComparison"),extendedImageCheck:z.boolean(),pytestRange:pytestRange.optional()}),
   z.strictObject({...common,kind:z.literal("pythonMemoryComparison"),memory}),
   z.strictObject({...common,kind:z.literal("pythonHelperComparison"),helpers}),
 ]);
@@ -78,9 +81,15 @@ function validate(r:Receipt) {
   const budget=r.kind==="pythonMemoryComparison";
   const sameImage=r.kind!=="pythonImageComparison";
   const domain=budget?"python-memory-comparison/v1":sameImage?"python-helper-comparison/v1":"python-image-comparison/v1";
+  const parts=[domain,r.headCommit,a.selectionId,b.selectionId];
+  if (r.kind==="pythonImageComparison" && r.pytestRange) {
+    if (!r.extendedImageCheck || r.framework!=="pytest") throw Error("Invalid pytest range");
+    const {fullSuiteId,firstLine,lastLine}=r.pytestRange;
+    parts.push("pytest-range/v1/"+fullSuiteId+"/"+firstLine+"-"+lastLine);
+  }
   if ((sameImage || r.extendedImageCheck) && (!r.pythonPaths || files.length!==1) ||
       (a.image===b.image)!==sameImage || a.selectionId===b.selectionId ||
-      fingerprint(domain,r.headCommit,a.selectionId,b.selectionId)!==r.comparisonId)
+      fingerprint(...parts)!==r.comparisonId)
     throw Error("Invalid comparison scope");
   checkSide(r,"before");
   checkSide(r,"after");
@@ -120,6 +129,16 @@ const advice=z.strictObject({
 }).optional();
 
 function guidance(r:Receipt,f:File):z.infer<typeof advice> {
+  const result=baseGuidance(r,f);
+  if (!result || r.kind!=="pythonImageComparison" || !r.pytestRange) return result;
+  const {firstLine,lastLine}=r.pytestRange;
+  const suggestion=f.transitions?result.suggestion:
+    "Check the full collection ID, selected lines, prerequisites and guest deadline before comparing outcomes.";
+  return {...result,suggestion:"Selected pytest lines "+firstLine+"–"+lastLine+" only. "+suggestion,
+    verify:result.verify+" Run the whole file separately before claiming full coverage."};
+}
+
+function baseGuidance(r:Receipt,f:File):z.infer<typeof advice> {
   const t=f.transitions;
   const verify="Repeat both controls twice at the same commit and compare test identities before changing assertions.";
   if (r.kind==="pythonMemoryComparison") {
@@ -161,10 +180,10 @@ function guidance(r:Receipt,f:File):z.infer<typeof advice> {
 const summary=z.strictObject({
   reportSha256:digest,comparisonId:digest,kind:z.enum(["pythonImageComparison","pythonMemoryComparison","pythonHelperComparison"]),
   before:group,after:group,framework:common.framework,minTests:common.minTests,status,
-  helpers:helpers.optional(),memory:memory.optional(),extendedImageCheck:z.boolean().optional(),
+  helpers:helpers.optional(),memory:memory.optional(),extendedImageCheck:z.boolean().optional(),pytestRange:pytestRange.optional(),
   files:z.array(z.strictObject({test:path,before:observation,after:observation,transitions,advice})).min(1).max(64),
 });
-const regressionSummary=summary.omit({helpers:true,memory:true,extendedImageCheck:true}).extend({
+const regressionSummary=summary.omit({helpers:true,memory:true,extendedImageCheck:true,pytestRange:true}).extend({
   kind:z.literal("pythonRegression"),baseCommit:commitId,baseSnapshotId:digest,baselineWithTestsId:digest,
   behavior:z.literal("unverified"),inputsMatch:z.literal(true),
   files:z.array(z.strictObject({test:path,before:observation,after:observation,outcome,changes:transition,advice})).min(1).max(64),
@@ -210,7 +229,8 @@ export async function readPythonComparisons(root:string,entries:ReturnType<typeo
     const {before,after}=r;
     return {reportSha256:digest,comparisonId,kind,before,after,framework,minTests,status,
       ...(r.kind==="pythonMemoryComparison"?{memory:r.memory}:
-          r.kind==="pythonHelperComparison"?{helpers:r.helpers}:{extendedImageCheck:r.extendedImageCheck}),
+          r.kind==="pythonHelperComparison"?{helpers:r.helpers}:
+          {extendedImageCheck:r.extendedImageCheck,pytestRange:r.pytestRange}),
       files:r.files.map(f=>({test:f.test,before:observe(f.before),after:observe(f.after),transitions:f.transitions,advice:guidance(r,f)}))};
   });
   // The same file can appear at several limits. Replan it once and never sum cases across controls.

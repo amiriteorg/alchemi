@@ -126,3 +126,226 @@ async def test_price(price):
     let skipped = run(&image, &flags, 2);
     assert_eq!(skipped["tests"][0]["first"]["skipped"], 1);
 }
+
+#[test]
+fn pytest_range_requires_a_full_collection_pin_and_explicit_image_comparison() {
+    let run = |framework: &str, extra: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_alchemi"))
+            .args([
+                "run-tests",
+                "--framework",
+                framework,
+                "--head",
+                "HEAD",
+                "--test",
+                "test_private.py",
+                "--snapshot-id",
+                "unused",
+                "--sandbox-image",
+                "unused",
+                "--docker-socket",
+                "unused",
+                "--diagnose",
+                "--input-manifest",
+                "--compare-image",
+                "other",
+            ])
+            .args(extra)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2));
+        assert!(out.stdout.is_empty());
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(!err.contains("unexpected argument"), "{err}");
+        err.into_owned()
+    };
+    let id = "f".repeat(64);
+    assert!(
+        run(
+            "pytest",
+            &["--pytest-range", "2-4", "--extended-image-check"]
+        )
+        .contains("--pytest-suite-id")
+    );
+    assert!(run("pytest", &["--pytest-suite-id", &id]).contains("--pytest-range"));
+    assert!(
+        run(
+            "pytest",
+            &["--pytest-suite-id", &id, "--pytest-range", "2-4"]
+        )
+        .contains("--extended-image-check")
+    );
+    let scoped = |framework: &str, spec: &str, pin: &str| {
+        run(
+            framework,
+            &[
+                "--pytest-range",
+                spec,
+                "--pytest-suite-id",
+                pin,
+                "--extended-image-check",
+            ],
+        )
+    };
+    for spec in [
+        "0-3",
+        "2-1",
+        "1-",
+        "3",
+        "2:4",
+        "1-2-3",
+        "1-4294967296",
+        "01-2",
+        "+1-2",
+    ] {
+        assert!(scoped("pytest", spec, &id).contains("invalid value"));
+    }
+    assert!(scoped("unittest", "2-4", &id).contains("requires --framework pytest"));
+    for bad in ["abcd", &"A".repeat(64)] {
+        assert!(scoped("pytest", "2-4", bad).contains("suite ID"));
+    }
+}
+
+#[test]
+#[ignore = "requires two pinned pytest images and Docker"]
+fn pytest_range_keeps_the_complete_collection_and_selected_cases_separate() {
+    use std::{io::Write, process::Stdio};
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let name = "test_price.py";
+    let file = root.join(name);
+    fs::write(
+        &file,
+        r#"import pytest
+def test_PRIVATE_outside():
+    raise AssertionError("PRIVATE_not_selected")
+@pytest.mark.parametrize("price", [1,2])
+def test_PRIVATE_selected(price):
+    assert price > 0
+def test_PRIVATE_other():
+    pass
+"#,
+    )
+    .unwrap();
+    for args in [
+        vec!["init", "-q"],
+        vec!["add", name],
+        vec![
+            "-c",
+            "user.name=local",
+            "-c",
+            "user.email=local@example.invalid",
+            "commit",
+            "-qm",
+            "fixture",
+        ],
+    ] {
+        assert!(
+            Command::new("git")
+                .current_dir(root)
+                .args(args)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+    let cli = env!("CARGO_BIN_EXE_alchemi");
+    let plan = Command::new(cli)
+        .arg("test-plan")
+        .arg(root)
+        .args(["--head", "HEAD", "--focus", name])
+        .output()
+        .unwrap();
+    let plan: Value = serde_json::from_slice(&plan.stdout).unwrap();
+    let image = std::env::var("ALCHEMI_PYTEST_IMAGE").unwrap();
+    let other = std::env::var("ALCHEMI_PYTEST_ASYNCIO_IMAGE").unwrap();
+    let socket = std::env::var("ALCHEMI_DOCKER_SOCKET").unwrap();
+    let run = |flags: &[&str], code| {
+        let mut child = Command::new(cli)
+            .arg("run-tests")
+            .arg(root)
+            .args([
+                "--framework",
+                "pytest",
+                "--head",
+                plan["headCommit"].as_str().unwrap(),
+                "--snapshot-id",
+                plan["snapshotId"].as_str().unwrap(),
+                "--test",
+                name,
+                "--diagnose",
+                "--input-manifest",
+                "--sandbox-image",
+                &image,
+                "--compare-image",
+                &other,
+                "--extended-image-check",
+                "--docker-socket",
+                &socket,
+            ])
+            .args(flags)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(br#"{"version":1,"pythonPaths":["test_price.py"],"fixtures":{}}"#)
+            .unwrap();
+        let out = child.wait_with_output().unwrap();
+        let text = String::from_utf8(out.stdout).unwrap();
+        let err = String::from_utf8(out.stderr).unwrap();
+        assert!(!text.contains("PRIVATE_") && !err.contains("PRIVATE_"));
+        assert_eq!(out.status.code(), Some(code), "{err} {text}");
+        if text.is_empty() {
+            return Value::Null;
+        }
+        serde_json::from_str(&text).unwrap()
+    };
+    let full = run(&[], 1);
+    assert!(full.get("pytestRange").is_none());
+    let trial = &full["files"][0]["before"]["first"];
+    assert_eq!(trial["collected"], 4);
+    let suite = trial["suiteId"].as_str().unwrap();
+    fs::write(&file, "raise AssertionError('PRIVATE_dirty')").unwrap();
+    let scoped = |range: &str, id: &str, code| {
+        run(&["--pytest-range", range, "--pytest-suite-id", id], code)
+    };
+    let partial = scoped("4-5", suite, 0);
+    assert_eq!(
+        partial["pytestRange"],
+        serde_json::json!({"firstLine":4,"lastLine":5,"fullSuiteId":suite})
+    );
+    assert_ne!(partial["comparisonId"], full["comparisonId"]);
+    assert_eq!(
+        partial["files"][0]["transitions"]["fromPassed"]["passed"],
+        2
+    );
+    for side in ["before", "after"] {
+        assert_ne!(partial[side]["selectionId"], full[side]["selectionId"]);
+        let pair = &partial["files"][0][side];
+        assert_eq!(pair["first"], pair["second"]);
+        assert_ne!(pair["first"]["suiteId"], suite);
+    }
+    let failing = scoped("2-2", suite, 1);
+    assert_eq!(
+        failing["files"][0]["transitions"]["fromFailed"]["failed"],
+        1
+    );
+    assert!(scoped("1-9", suite, 2).is_null());
+    // Even the correct ID of the selected cases cannot stand in for the full file.
+    let subset = partial["files"][0]["before"]["first"]["suiteId"]
+        .as_str()
+        .unwrap();
+    for r in [scoped("1-1", suite, 2), scoped("4-5", subset, 2)] {
+        assert_eq!(r["status"], "unverified");
+        assert!(r["files"][0]["transitions"].is_null());
+        for side in ["before", "after"] {
+            assert!(r["files"][0][side]["first"].is_null());
+            assert!(r["files"][0][side]["second"].is_null());
+        }
+    }
+}
