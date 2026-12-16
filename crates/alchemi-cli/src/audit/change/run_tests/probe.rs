@@ -33,6 +33,7 @@ impl Cases {
 }
 
 pub(super) struct Evaluation {
+    pub samples: [Option<super::timing::Sample>; 2],
     pub events: [super::memory::Event; 2],
     pub report: SelectedRuns,
     pub cases: Vec<Option<Cases>>,

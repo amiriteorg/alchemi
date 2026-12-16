@@ -3450,6 +3450,35 @@ the range. A recovery applies only to the selected cases. Recheck
 the full file before changing any budget. See
 [ADR 0195](docs/decisions/0195-pytest-memory-range.md).
 
+#### Find slow unittest cases
+
+If one file repeatedly returns no result, profile it in four fresh,
+offline Docker guests. Use the full commit ID and matching snapshot
+from `test-plan`. Keep the reviewed manifest and report outside the
+checkout. Use the same image, Python root and minimum count as the
+original selection.
+
+```sh
+alchemi run-tests . --head "$head" --snapshot-id "$snapshot" \
+  --test tests/test_export.py --framework unittest --diagnose \
+  --input-manifest --profile-unittest --sandbox-image "$image" \
+  --docker-socket "$socket" < "$manifest" > "$reports/timing.json"
+```
+
+Check `before.status` first. The ordinary limit is 6 seconds, 30 with
+image tools or 60 with explicitly enabled [temporary programs](#run-a-test-that-generates-a-temporary-command).
+The two longer runs have a 120 second limit each. For example,
+`{"line":42,"cases":2,"ms":[3125,3300]}` in `timing.lines` means the
+cases at line 42 together took just over three seconds in each run.
+Check waits and cleanup there. Totals include per-case setup and
+teardown and exclude imports and discovery.
+
+Missing baseline evidence still exits 2. A longer run alone cannot
+establish a timeout. If the profiled runs fail, skip cases or disagree
+on the collection or line mapping, timings are withheld. Read the
+[limits and verdicts](docs/decisions/0202-unittest-profiling.md) before
+sharing a report.
+
 #### Include shell sources that tests inspect
 
 Some Python tests read a shell script to check that its settings agree
@@ -3676,6 +3705,7 @@ verdict. See [evidence limits and interpretation](docs/decisions/0141-operator-e
 
 Save the original compact JSON from [image comparisons](docs/decisions/0176-python-image-comparison.md),
 [memory comparisons](docs/decisions/0177-python-memory-comparison.md),
+[unittest timings](#find-slow-unittest-cases),
 [temporary helper comparisons](docs/decisions/0193-temporary-helper-comparison.md)
 or [new regression tests](#check-a-new-regression-test)
 outside the project. Review the origin of each report and keep its SHA-256
@@ -3686,6 +3716,7 @@ establish who ran the tests.
 node packages/alchemi-mcp/dist/server.js --root "$project" \
   --python-comparison "$image_sha=/private/reports/images.json" \
   --python-comparison "$memory_sha=/private/reports/memory.json" \
+  --python-comparison "$timing_sha=/private/reports/timing.json" \
   --python-comparison "$helper_sha=/private/reports/helpers.json"
 ```
 
@@ -3693,6 +3724,10 @@ Start with `alchemi_python_actions` and `{}`, even without an Autopilot
 inbox. Match `headCommit` to the revision under review. Read up to five
 investigations at a time. Pass the returned `nextCursor` as `cursor`
 until it disappears. If the pins change, restart with `{}`.
+
+For `slow-tests`, inspect the recommended line and both measurements
+in `alchemi_python_comparisons`. Check the original limit and repeat
+the selection there. Agents receive historical results only.
 
 For example, `failure-location-changed` means the same single failing
 case was reported at `previousLine` under the first setting and `line`

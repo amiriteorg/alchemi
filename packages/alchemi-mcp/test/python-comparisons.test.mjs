@@ -498,3 +498,58 @@ test("partial locations cannot pair multiple failures or inflate repeated observ
   assert.equal(actions[0].previousLine,undefined);
   assert.deepEqual(actions[0].comparisonIds,[r.comparisonId,repeat.comparisonId]);
 });
+
+function timingReceipt(f) {
+  const r=structuredClone(f.memory);
+  delete r.memory;
+  r.kind="pythonTimingComparison";
+  r.before.status=r.status="unverified";
+  r.timing={baselineSeconds:6,profileSeconds:120,generatedHelpers:false,
+    lines:[{line:7,cases:1,ms:[7200,7201]}]};
+  r.comparisonId=fingerprint("python-timing-comparison/v1",r.headCommit,r.before.selectionId,
+    r.after.selectionId,"unittest-timing/v1/6/120");
+  const file=r.files[0];
+  file.before={test:file.test,first:null,second:null,status:"unverified",
+    diagnostics:{state:"incomplete",failures:{},next:[]}};
+  file.transitions=null;
+  return r;
+}
+
+test("unittest timings guide investigation without explaining missing trials or changing the gate",async t=>{
+  const f=fixture(t),r=timingReceipt(f);
+  const {client,read}=await f.open(...f.flags(f.pin("timing",r)));
+  assert(!(await client.listTools()).tools.some(t=>t.name==="alchemi_recheck_tests"));
+  const [report]=(await read()).structuredContent.reports;
+  assert.equal(report.status,"unverified");
+  assert.deepEqual(report.timing,r.timing);
+  const [action]=(await read(actionTool)).structuredContent.actions;
+  assert.equal(action.reason,"slow-tests");
+  assert.equal(action.line,7);
+  assert.match(action.suggestion,/7200 and 7201/);
+  assert.match(action.suggestion,/cannot explain/);
+  assert.deepEqual(action.comparisonIds,[r.comparisonId]);
+  r.timing.lines[0].ms[1]=100;
+  const one=await readPythonComparisons(f.root,[f.pin("quick",r)],async()=>f.snapshotId);
+  assert.equal(one.reports[0].files[0].advice.reason,"incomparable");
+});
+
+test("reject timing receipts with inconsistent settings, collections or counters",async t=>{
+  const f=fixture(t);
+  for (const edit of [
+    r=>r.status="passed",r=>r.framework="pytest",r=>r.timing.generatedHelpers=true,
+    r=>r.timing.baselineSeconds=30,r=>r.timing.profileSeconds=121,r=>r.timing.lines=[],
+    r=>r.timing.lines[0].ms=[2],r=>r.timing.lines[0].ms=[1,120001],
+    r=>r.timing.lines[0].line=0,r=>r.timing.lines[0].cases=2,
+    r=>r.timing.lines[0].name="PRIVATE_case",r=>r.comparisonId=f.memory.comparisonId,
+    r=>r.after.image="sha256:"+sha("another"),
+    r=>r.files[0].before.first={...r.files[0].after.first,suiteId:sha("other")},
+    ...[[7,1],[6,1],[8,120000]].map(([line,ms])=>r=>{
+      r.files[0].after.first.collected=r.files[0].after.second.collected=2;
+      r.timing.lines.push({line,cases:1,ms:[0,ms]});
+    }),
+  ]) {
+    const r=timingReceipt(f);
+    edit(r);
+    await assert.rejects(readPythonComparisons(f.root,[f.pin("invalid",r)],async()=>f.snapshotId));
+  }
+});
