@@ -2,6 +2,9 @@
 
 ## 0.1.0 (unreleased)
 
+- Connect agents to fresh monitor handoffs during Docker image outages.
+  Agents can see independent results and which checks remain unverified.
+
 - Back up pinned Docker images for a monitor plan and verify the archives
   offline. Operators can restore missing IDs on a matching Linux platform.
 

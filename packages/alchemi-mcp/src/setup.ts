@@ -17,7 +17,8 @@ import {committedInventory,defaultBinary,inventoryInvocation,inventoryReport} fr
 import {commitId} from "./bisect.js";
 import {isolationSummary} from "./isolation.js";
 import {regressionSummary} from "./regression.js";
-import {inboxReport,projectName,readExternal} from "./inbox.js";
+import {openHandoff} from "./handoff.js";
+import {imageIssue,inboxReport,projectName,readExternal} from "./inbox.js";
 import {rustCheckSummary} from "./rust-check.js";
 import {rustSummary,scheduledRustPair} from "./rust.js";
 
@@ -95,14 +96,67 @@ const single=z.object({
   source:z.literal("handoff"),checkoutCommit:commitId,exitCode:z.number().int(),
   repositories:z.tuple([z.object({
     id:z.number().int().positive(),repository:projectName,head:commitId,
-    review:z.object({generatedAt:z.iso.datetime()}),tests:z.object({failed:z.number().int().nonnegative()}),
+    review:z.object({generatedAt:z.iso.datetime()}),
+    tests:z.object({behavior:z.enum(["passed","failed"]),failed:count}).optional(),
+    imageIssue:imageIssue.optional(),
     selected:z.object({behavior:z.string(),inputChanges:z.unknown().optional()}).optional(),
     rust:rustQueue.optional(),
     integration:z.object({behavior:z.string(),isolation:isolationSummary.optional()}).optional(),
     challenge:z.object({regression:regressionSummary.optional()}).optional(),
-    warnings:z.array(z.enum(["selection-unverified","rust-unverified","rust-approval-required","integration-unverified","isolation-unverified","challenge-unverified","regression-unverified"])),
+    warnings:z.array(z.enum(["selection-unverified","rust-unverified","rust-approval-required","integration-unverified","isolation-unverified","challenge-unverified","regression-unverified",
+      "image-unlisted","image-unavailable","tests-unavailable","selection-unavailable","integration-unavailable",
+      "isolation-unavailable","rust-unavailable","challenge-unavailable"])),
   })]),
 });
+
+// Missing evidence alone is never permission to connect. Check the monitor's
+// interruption record separately from the two readers' fallback warnings.
+function interrupted(root:string,path:string,p:z.infer<typeof single>["repositories"][0]) {
+  const missing=new Set<string>();
+  const issue=p.imageIssue;
+  if (!issue) return {missing};
+  const h=openHandoff(root,path,p.repository,p.id);
+  const {entry,tests}=h;
+  requireValid(entry.head===p.head && h.brief.generatedAt===p.review.generatedAt &&
+    isDeepStrictEqual(entry.imageIssue,issue));
+  const absent=(file:string)=>!lstatSync(file,{throwIfNoEntry:false});
+  const roles=new Set(issue.roles);
+  if (roles.has("contract")) {
+    const digest=tests.binding.sha256;
+    requireValid(digest && !p.tests && entry.total===undefined && entry.failed===undefined);
+    const receipt=z.strictObject({
+      version:z.literal(1),kind:z.literal("contract"),repository:z.literal(p.repository),
+      generatedAt:z.iso.datetime(),head:z.null(),behavior:z.literal("unverified"),stage:z.literal("review"),
+    }).parse(readExternal(root,tests.file,digest,65536,true));
+    const time=Date.parse(receipt.generatedAt);
+    requireValid(time>=Date.parse(p.review.generatedAt) && time<=h.end);
+    missing.add("tests-unavailable");
+  }
+  if (roles.has("selection")) {
+    requireValid(!p.selected && absent(h.selected));
+    missing.add("selected-unavailable");
+  }
+  if (entry.challenge && (roles.has("selection") || roles.has("contract"))) {
+    requireValid(isDeepStrictEqual(entry.challenge,{status:"unverified"}) && absent(h.challenge) && absent(h.regression));
+    missing.add("challenge-unavailable");
+  }
+  if (roles.has("integration")) {
+    requireValid(!p.integration && absent(h.integration) && absent(h.isolation) &&
+      (!entry.isolation || isDeepStrictEqual(entry.isolation,{status:"unverified"})));
+    missing.add("integration-unavailable");
+  }
+  if (roles.has("isolation")) {
+    requireValid(absent(h.isolation));
+    missing.add("isolation-unavailable");
+  }
+  if (roles.has("rust") || roles.has("comparison")) {
+    requireValid(!p.rust && absent(h.rust));
+    missing.add("rust-unavailable");
+  }
+  // Compare the original pins and generation again after the stdio probe.
+  return {missing,generation:tests.binding};
+}
+
 function inspect(root:string,path:string) {
   const result=spawnSync("python3",["-I",reader,"--handoff",path,"--json"],{
     cwd:root,env:{PATH:process.env.PATH,GIT_CONFIG_GLOBAL:"/dev/null",GIT_CONFIG_NOSYSTEM:"1",
@@ -112,7 +166,17 @@ function inspect(root:string,path:string) {
   const review=single.parse(JSON.parse(result.stdout));
   const [project]=review.repositories;
   requireValid(review.checkoutCommit===project.head && review.exitCode===result.status);
-  return project;
+  const {missing,generation}=interrupted(root,path,project);
+  const warnings=new Set([...missing].map(w=>w==="selected-unavailable"?"selection-unavailable":w));
+  // The standalone reader only checks challenges after reading a selection.
+  if (!project.selected) warnings.delete("challenge-unavailable");
+  if (project.imageIssue) {
+    requireValid(review.exitCode===2);
+    warnings.add("image-"+project.imageIssue.status);
+  }
+  requireValid(!!project.tests===!missing.has("tests-unavailable") &&
+    isDeepStrictEqual(warnings,new Set(project.warnings.filter(w=>w.startsWith("image-") || w.endsWith("-unavailable")))));
+  return {...project,missing,generation};
 }
 type Project=ReturnType<typeof inspect>;
 type Options={command:string,args:string[]};
@@ -233,7 +297,8 @@ async function probe(options:Options,{reports,project,review,feedback,inventory,
     identity.parse(inbox);
     identity.parse(next);
     const statuses=z.object({
-      scheduled:z.object({failed:z.number()}),
+      scheduled:z.object({behavior:z.string(),failed:count}).optional(),
+      imageIssue:imageIssue.optional(),
       rust:inboxReport.shape.rust,
       selected:z.object({behavior:z.string()}).optional(),selectionDrift:z.unknown().optional(),
       integration:z.object({status:z.string(),isolation:isolationSummary.optional()}).optional(),
@@ -241,7 +306,7 @@ async function probe(options:Options,{reports,project,review,feedback,inventory,
       warnings:z.array(z.string()),
     }).parse(inbox);
     const drift=project.selected?.inputChanges;
-    const action=z.object({rust:z.string().optional(),rustApprovedHead:rustSummary.shape.approvedHead,
+    const action=z.object({contract:z.string().optional(),rust:z.string().optional(),rustApprovedHead:rustSummary.shape.approvedHead,
       warnings:z.array(z.string())}).parse(next);
     const pending=project.warnings.includes("rust-approval-required");
     requireValid(statuses.warnings.includes("rust-approval-required")===pending &&
@@ -250,7 +315,10 @@ async function probe(options:Options,{reports,project,review,feedback,inventory,
       (!statuses.rust || statuses.rust.source==="scheduled") &&
       isDeepStrictEqual(queueRust(statuses.rust),project.rust) && action.rust===project.rust?.behavior &&
       action.rustApprovedHead===project.rust?.approvedHead);
-    requireValid(statuses.scheduled.failed===project.tests.failed &&
+    requireValid(isDeepStrictEqual(statuses.scheduled,project.tests) && action.contract===project.tests?.behavior &&
+      isDeepStrictEqual(statuses.imageIssue,project.imageIssue) &&
+      isDeepStrictEqual(statuses.warnings,action.warnings) &&
+      [...project.missing].every(w=>statuses.warnings.includes(w)) &&
       statuses.integration?.status===project.integration?.behavior &&
       isDeepStrictEqual(statuses.integration?.isolation,project.integration?.isolation) &&
       statuses.warnings.includes("isolation-unverified")===project.warnings.includes("isolation-unverified") &&
@@ -259,7 +327,7 @@ async function probe(options:Options,{reports,project,review,feedback,inventory,
       isDeepStrictEqual(statuses.challenge?.regression,project.challenge?.regression) &&
       statuses.warnings.includes("regression-unverified")===project.warnings.includes("regression-unverified") &&
       statuses.warnings.every(w=>w==="working-changes" || w==="regression-unverified" || w==="isolation-unverified" ||
-        (w==="rust-approval-required" && pending) ||
+        project.missing.has(w) || (w==="rust-approval-required" && pending) ||
         (w==="selected-unavailable" && !!drift)));
     if (project.selected) await read("alchemi_test_results");
     if (project.rust) await read("alchemi_rust_results");
@@ -363,6 +431,8 @@ async function setup() {
     if (template) return console.error("Private template created. Edit only decision values, then connect with "+
       (inventory?"--inventory ":"")+"--feedback FILE.");
   } else process.stdout.write(config);
+  if (project?.imageIssue)
+    console.error("Image interruption. Affected checks remain unverified. Read alchemi_inbox and repeat setup with any required approvals after recovery.");
   if (project?.warnings.includes("rust-approval-required"))
     console.error("New Rust approval required. Rust results are disabled. Repeat setup with the approved report after the worker reruns.");
   if (compiler) console.error("Read alchemi_rust_check for compiler evidence. Test behavior remains unverified.");

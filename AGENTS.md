@@ -10,6 +10,10 @@ MIT OR Apache-2.0. Reviewers, work tracker, supported platform matrix and privac
 ## Repository map and invariants
 
 - `crates/alchemi-core` owns the report types, fingerprinting and configuration.
+- [ADR 0199](docs/decisions/0199-agent-image-interruptions.md) covers
+  read-only setup during image interruptions. Run the 0144 and 0157 suites.
+  Bind missing receipts to the affected roles and retain separate approvals
+  for available suites.
 - [ADR 0198](docs/decisions/0198-offline-image-backup.md) covers private
   Docker image recovery. Run the 0157 suites and `make check-image-backup`.
   Preserve native platform checks and require independent manifest pins.
