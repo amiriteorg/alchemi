@@ -67,7 +67,7 @@ function fixture(t) {
 test("historical comparisons are read-only and revalidated every time",async t=>{
   const f=fixture(t);
   const disabled=await f.open();
-  assert(!(await disabled.client.listTools()).tools.some(t=>t.name===tool));
+  assert(!(await disabled.client.listTools()).tools.some(t=>t.name===tool || t.name===actionTool));
   const pin=f.pin("memory=data",f.memory);
   const {client,read}=await f.open(...f.flags(pin),...f.flags(f.pin("image",f.image)));
   const tools=(await client.listTools()).tools;
@@ -228,6 +228,11 @@ test("equal failure counts distinguish persistent cases from exchanged failures"
   const read=()=>readPythonComparisons(f.root,[f.pin("controls",r)],async()=>f.snapshotId);
   const advice=async()=> (await read()).reports[0].files[0].advice;
   assert.equal((await advice()).reason,"persistent-failures");
+  entry.after.diagnostics.lines[0].line=10;
+  assert.equal((await advice()).reason,"failure-location-changed");
+  entry.after.diagnostics.lines=[];
+  assert.equal((await advice()).reason,"persistent-failures");
+  entry.after.diagnostics.lines=[{line:10,count:1,kind:"assertion"}];
   entry.transitions={fromPassed:row(0,1),fromFailed:row(1),fromSkipped:row()};
   await assert.rejects(read(),/transition counts/);
   entry.after.first.failureId=entry.after.second.failureId=sha("exchanged");
@@ -388,4 +393,108 @@ test("paired helper evidence stays read-only and preserves the restricted failur
   r.status="unverified";
   const incomplete=await readPythonComparisons(f.root,[f.pin("incomplete",r)],async()=>f.snapshotId);
   assert.equal(incomplete.reports[0].files[0].advice.reason,"incomparable");
+});
+
+const actionTool="alchemi_python_actions";
+function ranged(report,firstLine,fullSuiteId=sha("full")) {
+  const r=structuredClone(report),lastLine=firstLine+6;
+  r.framework="pytest";
+  if (r.kind==="pythonImageComparison") r.extendedImageCheck=true;
+  r.pytestRange={firstLine,lastLine,fullSuiteId};
+  const domain=r.kind==="pythonImageComparison"?"python-image-comparison/v1":"python-memory-comparison/v1";
+  r.comparisonId=fingerprint(domain,r.headCommit,r.before.selectionId,r.after.selectionId,
+    "pytest-range/v1/"+fullSuiteId+"/"+firstLine+"-"+lastLine);
+  return r;
+}
+
+test("Python actions keep independent scopes, shifted failures and the original gate",async t=>{
+  const f=fixture(t),s=schedule(f);
+  const moved=ranged(f.image,11),entry=moved.files[0];
+  moved.before.status=moved.after.status=moved.status="failed";
+  entry.before=structuredClone(f.memory.files[0].before);
+  entry.after=structuredClone(entry.before);
+  entry.after.diagnostics.lines[0].line=13;
+  entry.transitions={fromPassed:row(),fromFailed:row(0,1),fromSkipped:row()};
+  const same=ranged(f.memory,11),other=ranged(f.memory,2),different=ranged(f.memory,2,sha("other"));
+  const pins=[same,moved,other,different,f.memory].map((r,i)=>f.pin("compare"+i,r));
+  const flags=pins.flatMap(f.flags);
+  const {client,read}=await f.open(...flags);
+  const tools=(await client.listTools()).tools;
+  assert.equal(tools.find(t=>t.name===actionTool)?.annotations.readOnlyHint,true);
+  assert(!tools.some(t=>t.name==="alchemi_recheck_tests" || t.name==="alchemi_next"));
+  const page=(await read(actionTool)).structuredContent;
+  assert.equal(page.headCommit,f.headCommit);
+  assert.equal(page.snapshotId,f.snapshotId);
+  assert.equal(page.verifiedPatch,false);
+  assert.equal(page.actions.length,5);
+  assert.equal(page.omittedActions,0);
+  assert.equal(page.nextCursor,undefined);
+  const task=page.actions.find(a=>a.reason==="failure-location-changed");
+  assert.deepEqual(task.pytestRange,moved.pytestRange);
+  assert.deepEqual(task.comparisonIds,[moved.comparisonId,same.comparisonId]);
+  assert.equal(task.line,13);
+  assert.equal(task.previousLine,7);
+  assert.equal(task.cases,1);
+  assert.match(task.verify,/whole file/);
+  assert.deepEqual(page.actions.filter(a=>a.reason==="memory-recovery").map(a=>a.comparisonIds),
+    [[same.comparisonId,moved.comparisonId],[other.comparisonId],[different.comparisonId],[f.memory.comparisonId]]);
+  const r=(await read()).structuredContent.reports[1];
+  assert.equal(r.status,"failed");
+  assert.equal(r.files[0].advice.reason,task.reason);
+  assert.equal((await read(actionTool,{file:"other"})).isError,true);
+  await s.check(async()=>({code:1,report:f.report,changedTests:[]}));
+  const {call}=await f.connect(f.report,[...s.flags,...flags.slice(0,4)]);
+  const actions=(await call("alchemi_next")).structuredContent.actions;
+  assert.deepEqual(actions.filter(a=>a.source==="python-comparison"),[page.actions[0],task]);
+  writeFileSync(pins[1].file,"{}");
+  assert.equal((await read(actionTool)).isError,true);
+  entry.after.diagnostics.lines[0].line=7;
+  const unchanged=await readPythonComparisons(f.root,[f.pin("unchanged",moved)],async()=>f.snapshotId);
+  assert.equal(unchanged.reports[0].files[0].advice.reason,"persistent-failures");
+});
+
+test("Python action cursors bind the exact validated pins across pages",async t=>{
+  const f=fixture(t);
+  const pins=Array.from({length:6},(_,i)=>f.pin("control"+i,ranged(f.image,10*i+1)));
+  const {read}=await f.open(...pins.flatMap(f.flags));
+  const first=(await read(actionTool)).structuredContent;
+  assert.equal(first.actions.length,5);
+  assert.equal(first.omittedActions,1);
+  const cursor=first.nextCursor;
+  const last=(await read(actionTool,{cursor})).structuredContent;
+  assert.equal(last.actions.length,1);
+  assert.equal(last.actions[0].pytestRange.firstLine,51);
+  assert.equal(last.nextCursor,undefined);
+  assert.equal((await read(actionTool,{cursor:"10"+cursor.slice(1)})).isError,true);
+  const equivalent=ranged(f.image,51);
+  equivalent.files[0].after.diagnostics.next=["PRIVATE_alternate"];
+  const changed=f.pin("changed",equivalent);
+  const other=await f.open(...[...pins.slice(0,5),changed].flatMap(f.flags));
+  assert.equal((await other.read(actionTool)).structuredContent.omittedActions,1);
+  assert.equal((await other.read(actionTool,{cursor})).isError,true);
+  writeFileSync(pins[0].file,"{}");
+  assert.equal((await read(actionTool,{cursor})).isError,true);
+});
+
+test("partial locations cannot pair multiple failures or inflate repeated observations",async t=>{
+  const f=fixture(t),r=ranged(f.image,1),entry=r.files[0];
+  const failed=structuredClone(f.memory.files[0].before);
+  for (const trial of [failed.first,failed.second]) trial.collected=trial.failed=2;
+  failed.diagnostics.failures={assertion:2};
+  entry.before=failed;
+  entry.after=structuredClone(failed);
+  entry.after.diagnostics.lines[0].line=5;
+  r.before.status=r.after.status=r.status="failed";
+  entry.transitions={fromPassed:row(),fromFailed:row(0,2),fromSkipped:row()};
+  const second=structuredClone(r);
+  second.after.image="sha256:"+sha("third");
+  second.after.selectionId=sha("third selection");
+  const repeat=ranged(second,1);
+  const {read}=await f.open(...f.flags(f.pin("one",r)),...f.flags(f.pin("two",repeat)));
+  const {actions}=(await read(actionTool)).structuredContent;
+  assert.equal(actions.length,1);
+  assert.equal(actions[0].reason,"persistent-failures");
+  assert.equal(actions[0].cases,2);
+  assert.equal(actions[0].previousLine,undefined);
+  assert.deepEqual(actions[0].comparisonIds,[r.comparisonId,repeat.comparisonId]);
 });

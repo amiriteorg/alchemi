@@ -28,7 +28,7 @@ const transitions=z.strictObject({fromPassed:row,fromFailed:row,fromSkipped:row}
 const file=z.strictObject({test:path,before:selectedFile,after:selectedFile,transitions});
 const pins=z.record(path,digest);
 const line=z.int().min(1).max(4294967295);
-const pytestRange=z.strictObject({firstLine:line,lastLine:line,fullSuiteId:digest})
+export const pytestRange=z.strictObject({firstLine:line,lastLine:line,fullSuiteId:digest})
   .refine(r=>r.firstLine<=r.lastLine);
 const common={
   version:z.literal(1),headCommit:commitId,snapshotId:digest,comparisonId:digest,
@@ -123,9 +123,9 @@ function observe(f:File["before"]) {
   return {status:f.status,state,trial:state==="repeated"?f.first:null,failures,lines};
 }
 const advice=z.strictObject({
-  reason:z.enum(["helper-recovery","memory-recovery","memory-pressure","incomparable","new-failures","persistent-failures",
+  reason:z.enum(["helper-recovery","memory-recovery","memory-pressure","incomparable","new-failures","failure-location-changed","persistent-failures",
     "changed-outcome","lost-coverage","skipped","new-coverage","candidate-failed","missed-regression","regression-detected","unconfirmed-failure"]),
-  line:count.positive().optional(),lineCases:count.positive().optional(),side:z.literal("head").optional(),
+  previousLine:line.optional(),line:count.positive().optional(),lineCases:count.positive().optional(),side:z.literal("head").optional(),
   suggestion:z.string(),verify:z.string(),cases:count.positive().optional(),
 }).optional();
 
@@ -166,6 +166,19 @@ function baseGuidance(r:Receipt,f:File):z.infer<typeof advice> {
   if (t.fromPassed.failed+t.fromSkipped.failed) return {
     reason:"new-failures",cases:t.fromPassed.failed+t.fromSkipped.failed,
     suggestion:"Reproduce newly failing cases. Check changed runtime prerequisites and distinguish previous skips from previous passes.",verify};
+  // The transition and both repeated collections must identify one common
+  // failure. Aggregate locations cannot pair individual cases in a larger set.
+  if (t.fromFailed.failed===1 && f.before.first?.failed===1 && f.after.first?.failed===1) {
+    const location=(side:File["before"])=>{
+      const lines=side.diagnostics.lines;
+      return lines?.length===1 && lines[0]?.count===1?lines[0].line:undefined;
+    };
+    const previousLine=location(f.before),line=location(f.after);
+    if (previousLine && line && previousLine!==line) return {
+      reason:"failure-location-changed",cases:1,lineCases:1,side:"head",previousLine,line,
+      suggestion:"The same case still failed. Compare the earlier failure at line "+previousLine+
+        " with line "+line+" under the second setting. Check both paths before inferring a cause.",verify};
+  }
   if (t.fromFailed.failed) return {reason:"persistent-failures",cases:t.fromFailed.failed,
     suggestion:"Check shared prerequisites and reproduce the failures at the reported test locations under both settings.",verify};
   if (t.fromFailed.skipped+t.fromPassed.skipped) return {

@@ -3598,8 +3598,18 @@ node packages/alchemi-mcp/dist/server.js --root "$project" \
   --python-comparison "$helper_sha=/private/reports/helpers.json"
 ```
 
-Ask the agent to call `alchemi_python_comparisons` with `{}`. Check
-`headCommit` first. For image, helper and memory reports, inspect `transitions.fromSkipped` to
+Start with `alchemi_python_actions` and `{}`, even without an Autopilot
+inbox. Match `headCommit` to the revision under review. Read up to five
+investigations at a time. Pass the returned `nextCursor` as `cursor`
+until it disappears. If the pins change, restart with `{}`.
+
+For example, `failure-location-changed` means the same single failing
+case was reported at `previousLine` under the first setting and `line`
+under the second. Inspect both locations. A change of line alone gives
+no cause or repair proof. An empty action list gives no test verdict.
+
+Call `alchemi_python_comparisons` with `{}` to inspect both outcomes.
+For image, helper and memory reports, inspect `transitions.fromSkipped` to
 see how many cases started passing or failing. When `pytestRange` is
 present, read its bounds and full collection ID before interpreting
 the selected counts. A memory comparison can
@@ -3610,8 +3620,11 @@ The reader grants no test execution and cannot verify a patch.
 Supply up to 16 reports for one local commit and snapshot, with up to
 64 file entries in total. Files can recur across reports. Never add
 their counts together. With a [fresh matching handoff](#give-a-coding-agent-the-handoff-over-mcp),
-`alchemi_next` groups comparison actions by file. The first ID in
+`alchemi_next` keeps one leading full-file recommendation per file.
+Both tools keep [selected pytest ranges](docs/decisions/0196-python-actions.md)
+separate by file, bounds and full collection ID. The first ID in
 `comparisonIds` identifies the report behind the advice and count.
+The rest link to other controls in that scope.
 Use `alchemi_inbox.pythonComparisons` to inspect every control. If any
 report fails validation, the inbox warns `python-comparisons-unavailable`
 and keeps independent results. See [validation and limits](docs/decisions/0178-python-comparison-evidence.md).
@@ -6601,6 +6614,7 @@ The client starts the process. It communicates over stdin and stdout. There is n
 | `alchemi_inbox` (opt-in) | None | Autopilot suggestions and a fresh static comparison of the working tree against the reviewed commit |
 | `alchemi_test_inputs` (opt-in) | None | [Compare approved inputs](#review-pinned-test-inputs) at the inbox commit without running tests |
 | `alchemi_test_evidence` (opt-in) | None | [Read independent test reports](#give-an-agent-several-test-reports-without-execution-access) at one commit |
+| `alchemi_python_actions` (opt-in) | Optional `cursor` | [Prioritize Python investigations](#give-an-agent-python-image-and-memory-comparisons) from pinned reports, five at a time |
 | `alchemi_python_comparisons` (opt-in) | None | [Compare Python outcomes](#give-an-agent-python-image-and-memory-comparisons) across images or memory limits at one commit |
 | `alchemi_test_results` (opt-in) | None | [Read a pinned report](#give-agents-a-test-report) with repeated counts and guidance |
 | `alchemi_recheck_tests` (opt-in) | `reportSha256`, `candidate`, optional listed `test` | Rerun selected files in isolated Docker guests and compare observations |

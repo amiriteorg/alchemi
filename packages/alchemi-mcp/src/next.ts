@@ -1,5 +1,5 @@
 import {createHash} from "node:crypto";
-import type {PythonComparisons} from "./python-comparisons.js";
+import {pytestRange,pythonComparisons,type PythonComparisons} from "./python-comparisons.js";
 import {commitId} from "./bisect.js";
 import {isolationAdvice} from "./isolation.js";
 import type {Integration} from "./integration.js";
@@ -29,6 +29,7 @@ const action=z.strictObject({
   column:count.positive().optional(),mutationId:z.string().regex(/^[a-f0-9]{64}$/).optional(),witnesses:witnesses.optional(),
   regression:challengeSummary.shape.regression,
   journey:count.positive().optional(),caseId:z.string().optional(),
+  pytestRange:pytestRange.optional(),previousLine:count.positive().optional(),
   comparisonIds:z.array(z.string().regex(/^[0-9a-f]{64}$/)).min(1).max(16).optional(),
   candidateCommit:commandComparison.shape.candidateCommit.optional(),
 });
@@ -177,35 +178,77 @@ function evidenceActions(evidence:TestEvidence,selection:Selection|undefined,add
   }
 }
 
-// A file may have several controls. Lead with the most specific investigation
-// and retain every comparison ID without summing overlapping observations.
-function comparisonActions(controls:PythonComparisons, add:(rank:Rank,a:Action)=>void) {
+// A full file, a line range and the same lines in a different collection
+// are independent scopes. Link controls only within an exact scope.
+function comparisonActions(controls:PythonComparisons, add:(rank:Rank,a:Action)=>void, standalone=false) {
   type File=PythonComparisons["reports"][number]["files"][number];
-  const grouped=new Map<string,{id:string,advice:File["advice"]}[]>();
+  type Entry={id:string,advice:File["advice"]};
+  const grouped=new Map<string,{file:string,scope?:z.infer<typeof pytestRange>,entries:Entry[]}>();
   for (const report of controls.reports) {
+    const scope="pytestRange" in report?report.pytestRange:undefined;
     for (const {test,advice} of report.files) {
-      const entries=grouped.get(test)??[];
-      entries.push({id:report.comparisonId,advice});
-      grouped.set(test,entries);
+      const key=JSON.stringify([test,scope]);
+      const group=grouped.get(key)??{file:test,scope,entries:[]};
+      group.entries.push({id:report.comparisonId,advice});
+      grouped.set(key,group);
     }
   }
   const ranks={
     "candidate-failed":Rank.Failure,"missed-regression":Rank.Coverage,
     "regression-detected":Rank.Recovery,"unconfirmed-failure":Rank.Evidence,
     "helper-recovery":Rank.Evidence,"memory-recovery":Rank.Evidence,"memory-pressure":Rank.Evidence,incomparable:Rank.Evidence,
-    "new-failures":Rank.Failure,"persistent-failures":Rank.Failure,"changed-outcome":Rank.Recovery,
+    "new-failures":Rank.Failure,"failure-location-changed":Rank.Failure,"persistent-failures":Rank.Failure,"changed-outcome":Rank.Recovery,
     "lost-coverage":Rank.Coverage,skipped:Rank.Coverage,"new-coverage":Rank.Coverage,
   };
-  for (const [file,entries] of grouped) {
-    const rank=(entry:typeof entries[number])=>entry.advice?ranks[entry.advice.reason]:Infinity;
+  for (const {file,scope,entries} of grouped.values()) {
+    const rank=(entry:Entry)=>entry.advice?ranks[entry.advice.reason]:Infinity;
     entries.sort((a,b)=>rank(a)-rank(b) || (b.advice?.cases??0)-(a.advice?.cases??0));
-    const advice=entries[0]?.advice;
-    if (!advice) continue;
-    const comparisonIds=entries.map(e=>e.id);
-    const extra=entries.length>1?" Review all "+entries.length+" comparisons for this file in alchemi_inbox.":"";
-    add(ranks[advice.reason],{source:"python-comparison",priority:"investigate",file,comparisonIds,
-      ...advice,suggestion:advice.suggestion+extra});
+    const seen=new Set<string>();
+    for (const {id,advice} of entries) {
+      if (!advice) continue;
+      const key=JSON.stringify([advice.reason,advice.previousLine,advice.line]);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const comparisonIds=[id,...entries.filter(e=>e.id!==id).map(e=>e.id)];
+      const extra=entries.length>1?" Review all "+entries.length+" comparisons for this scope in alchemi_python_comparisons.":"";
+      add(ranks[advice.reason],{source:"python-comparison",priority:"investigate",file,comparisonIds,
+        ...(scope && {pytestRange:scope}),...advice,suggestion:advice.suggestion+extra});
+      // Preserve the single full-file recommendation in the mixed inbox.
+      if (!standalone && !scope) break;
+    }
   }
+}
+
+type Queue={rank:Rank,action:Action}[];
+function page(queue:Queue,cursor:string|undefined,binding?:unknown[]) {
+  queue.sort((a,b)=>a.rank-b.rank || (b.action.cases??0)-(a.action.cases??0));
+  const start=cursor?Number(cursor.split(":")[0]):0;
+  const end=start+5;
+  let nextCursor:string|undefined;
+  if (binding) {
+    const digest=createHash("sha256").update(JSON.stringify([...binding,queue])).digest("hex");
+    const token=(offset:number)=>offset+":"+createHash("sha256").update(digest+":"+offset).digest("hex");
+    if (cursor && (start%5 || start>=queue.length || cursor!==token(start))) throw Error("Expired cursor");
+    if (end<queue.length) nextCursor=token(end);
+  } else if (cursor) throw Error("Unavailable queue");
+  return {actions:queue.slice(start,end).map(x=>x.action),
+    omittedActions:Math.max(0,queue.length-end),...(nextCursor && {nextCursor})};
+}
+
+export const pythonActionsInput=nextInput.pick({cursor:true});
+export const pythonActionsReport=pythonComparisons.omit({reports:true}).extend({
+  actions:z.array(action.pick({source:true,priority:true,file:true,reason:true,suggestion:true,verify:true,
+    comparisonIds:true,pytestRange:true,previousLine:true,line:true,lineCases:true,side:true,cases:true})
+    .required({file:true,comparisonIds:true}).extend({source:z.literal("python-comparison"),priority:z.literal("investigate")})).max(5),
+  omittedActions:count,nextCursor:cursorToken.optional(),
+});
+
+export function pythonActions(controls:PythonComparisons,cursor?:string) {
+  const {headCommit,snapshotId,verifiedPatch,reports}=controls;
+  const queue:Queue=[];
+  comparisonActions(controls,(rank,action)=>queue.push({rank,action}),true);
+  const binding=["python-actions/v1",headCommit,snapshotId,reports.map(r=>r.reportSha256)];
+  return pythonActionsReport.parse({headCommit,snapshotId,verifiedPatch,...page(queue,cursor,binding)});
 }
 
 // Only consume the validated inbox. No additional repository access or test execution.
@@ -214,7 +257,7 @@ export function prioritize(r:Inbox, selection:Selection|undefined, focus:z.infer
   cursor?:string) {
   const {repository,reviewedCommit,previousCommit,pull,generatedAt,warnings,behavior,verifiedPatch,
     working,autopilot,scheduled,rendered}=r;
-  const queue:{rank:Rank;action:Action}[]=[];
+  const queue:Queue=[];
   const add=(rank:Rank,action:Action)=>queue.push({rank,action});
   const stale=warnings.includes("stale") || warnings.includes("clock-skew");
   const workspace=r.workspaceReview;
@@ -437,7 +480,6 @@ export function prioritize(r:Inbox, selection:Selection|undefined, focus:z.infer
       suggestion:"Check whether the examples exposed a wrong answer and whether test collection stayed stable.",
       verify:"Repeat the pinned challenge in isolation before drawing conclusions about test coverage."});
   }
-  queue.sort((a,b)=>a.rank-b.rank || (b.action.cases??0)-(a.action.cases??0));
   const pair=r.command?.comparison;
   const summary={
     repository,reviewedCommit,previousCommit,pull,generatedAt,warnings,behavior,verifiedPatch,
@@ -454,15 +496,6 @@ export function prioritize(r:Inbox, selection:Selection|undefined, focus:z.infer
   };
   // Only a validated full inventory opts into paged actions. Rebuild
   // the complete ranking on each call, including unsampled locations.
-  const start=cursor?Number(cursor.split(":")[0]):0;
-  const end=start+5;
-  let nextCursor:string|undefined;
-  if (!stale && feedback?.additional) {
-    const digest=createHash("sha256").update(JSON.stringify(["next/v1",summary,queue])).digest("hex");
-    const token=(offset:number)=>offset+":"+createHash("sha256").update(digest+":"+offset).digest("hex");
-    if (cursor && (start%5 || start>=queue.length || cursor!==token(start))) throw Error("Expired cursor");
-    if (end<queue.length) nextCursor=token(end);
-  } else if (cursor) throw Error("Unavailable queue");
-  return nextReport.parse({...summary,actions:queue.slice(start,end).map(x=>x.action),
-    omittedActions:Math.max(0,queue.length-end),...(nextCursor && {nextCursor})});
+  const binding=!stale && feedback?.additional?["next/v1",summary]:undefined;
+  return nextReport.parse({...summary,...page(queue,cursor,binding)});
 }

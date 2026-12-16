@@ -2,6 +2,10 @@
 
 ## 0.1.0 (unreleased)
 
+- Read ranked investigations with `alchemi_python_actions` from pinned
+  reports without a scheduled inbox. Agents can distinguish selected
+  pytest ranges and see when one failing case changes location.
+
 - Isolate slow pytest cases with `--compare-memory` and `--pytest-range`.
   The read-only agent reports both limits and distinguishes incomplete
   evidence from a repeated recovery.
