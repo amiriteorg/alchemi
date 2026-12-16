@@ -40,7 +40,7 @@ const common={
 };
 const receipt=z.discriminatedUnion("kind",[
   z.strictObject({...common,kind:z.literal("pythonImageComparison"),extendedImageCheck:z.boolean(),pytestRange:pytestRange.optional()}),
-  z.strictObject({...common,kind:z.literal("pythonMemoryComparison"),memory}),
+  z.strictObject({...common,kind:z.literal("pythonMemoryComparison"),memory,pytestRange:pytestRange.optional()}),
   z.strictObject({...common,kind:z.literal("pythonHelperComparison"),helpers}),
 ]);
 type Receipt=z.infer<typeof receipt>;
@@ -82,8 +82,9 @@ function validate(r:Receipt) {
   const sameImage=r.kind!=="pythonImageComparison";
   const domain=budget?"python-memory-comparison/v1":sameImage?"python-helper-comparison/v1":"python-image-comparison/v1";
   const parts=[domain,r.headCommit,a.selectionId,b.selectionId];
-  if (r.kind==="pythonImageComparison" && r.pytestRange) {
-    if (!r.extendedImageCheck || r.framework!=="pytest") throw Error("Invalid pytest range");
+  if ("pytestRange" in r && r.pytestRange) {
+    if (r.framework!=="pytest" || (r.kind==="pythonImageComparison" && !r.extendedImageCheck))
+      throw Error("Invalid pytest range");
     const {fullSuiteId,firstLine,lastLine}=r.pytestRange;
     parts.push("pytest-range/v1/"+fullSuiteId+"/"+firstLine+"-"+lastLine);
   }
@@ -130,9 +131,9 @@ const advice=z.strictObject({
 
 function guidance(r:Receipt,f:File):z.infer<typeof advice> {
   const result=baseGuidance(r,f);
-  if (!result || r.kind!=="pythonImageComparison" || !r.pytestRange) return result;
+  if (!result || !("pytestRange" in r) || !r.pytestRange) return result;
   const {firstLine,lastLine}=r.pytestRange;
-  const suggestion=f.transitions?result.suggestion:
+  const suggestion=f.transitions || result.reason==="memory-pressure"?result.suggestion:
     "Check the full collection ID, selected lines, prerequisites and guest deadline before comparing outcomes.";
   return {...result,suggestion:"Selected pytest lines "+firstLine+"–"+lastLine+" only. "+suggestion,
     verify:result.verify+" Run the whole file separately before claiming full coverage."};
@@ -147,6 +148,15 @@ function baseGuidance(r:Receipt,f:File):z.infer<typeof advice> {
       reason:"memory-recovery",cases:t!.fromFailed.passed,
       suggestion:"Profile peak memory and subprocess lifetimes. The same suite passed at "+m.after.limitMiB+
         " MiB after repeated kills at 512 MiB. Keep the original failure visible.",verify};
+    if (r.before.status==="failed" && m.before.events.every(e=>e==="oomKill") &&
+        m.after.events.every(e=>e==="quiet") && f.after.diagnostics.state==="incomplete") {
+      const narrow=r.framework==="pytest" && !r.pytestRange && f.before.first!.collected>1;
+      return {reason:"memory-pressure",
+        suggestion:"Both 512 MiB runs recorded memory kills. The "+m.after.limitMiB+
+          " MiB runs had quiet counters but incomplete test evidence. Check the guest deadline and subprocess exits."+
+          (narrow?" Ask the operator to isolate each failing pytest case with --pytest-range and the original full-file --pytest-suite-id.":""),
+        verify};
+    }
     if ([m.before,m.after].some(g=>g.events.every(e=>e==="oomKill"))) return {
       reason:"memory-pressure",suggestion:"Inspect the limit and process memory in each guest. Repeated kills cannot identify the affected process or establish a cause.",verify};
     if (r.status==="unverified" && [m.before,m.after].some(g=>g.events.some(e=>e!=="quiet")))
@@ -228,7 +238,7 @@ export async function readPythonComparisons(root:string,entries:ReturnType<typeo
     validate(r);
     const {before,after}=r;
     return {reportSha256:digest,comparisonId,kind,before,after,framework,minTests,status,
-      ...(r.kind==="pythonMemoryComparison"?{memory:r.memory}:
+      ...(r.kind==="pythonMemoryComparison"?{memory:r.memory,pytestRange:r.pytestRange}:
           r.kind==="pythonHelperComparison"?{helpers:r.helpers}:
           {extendedImageCheck:r.extendedImageCheck,pytestRange:r.pytestRange}),
       files:r.files.map(f=>({test:f.test,before:observe(f.before),after:observe(f.after),transitions:f.transitions,advice:guidance(r,f)}))};

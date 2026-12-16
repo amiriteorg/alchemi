@@ -3292,9 +3292,10 @@ See [ADR 0176](docs/decisions/0176-python-image-comparison.md).
 
 #### Narrow a slow pytest comparison
 
-If a whole file takes too long on the second image, compare a range of
-test definitions. Start with a full-file `run-tests` report on the
-original image, using the same commit, file, snapshot and manifest.
+If a whole file takes too long on the second image or at a different
+memory limit, compare a range of test definitions. Start with a full-file
+`run-tests` report on the original image, using the same commit, file,
+snapshot and manifest.
 Check that both trials collected the same complete suite. Skips are
 allowed for this step. Keep the report and its digest outside the repo.
 
@@ -3346,6 +3347,27 @@ are `inconclusive`. Repeated failures with complete evidence return 1.
 Skips, unstable results, missing samples and inconsistent evidence
 remain unverified (exit 2). The command never updates approvals or
 changes scheduled jobs. See [ADR 0177](docs/decisions/0177-python-memory-comparison.md).
+
+If one guest runs out of memory and the other returns no complete
+results, quiet counters alone tell you little. For pytest, isolate
+one test definition at a time. Obtain `suite` from two matching
+[full-file collections](#narrow-a-slow-pytest-comparison), then use
+the same image and manifest at both limits.
+
+```sh
+alchemi run-tests . --head "$head" --snapshot-id "$snapshot" \
+  --test tests/test_model.py --framework pytest --python-root src \
+  --diagnose --failure-lines --compare-memory 1024 \
+  --pytest-range 10-25 --pytest-suite-id "$suite" \
+  --sandbox-image "$ALCHEMI_PYTEST_IMAGE" --docker-socket "$ALCHEMI_DOCKER_SOCKET" \
+  --input-manifest < "$MANIFEST" > memory-range.json
+```
+
+Check `pytestRange`, `memory` and `files[0].transitions` together.
+Every guest must match the full collection, including cases outside
+the range. A recovery applies only to the selected cases. Recheck
+the full file before changing any budget. See
+[ADR 0195](docs/decisions/0195-pytest-memory-range.md).
 
 #### Include shell sources that tests inspect
 

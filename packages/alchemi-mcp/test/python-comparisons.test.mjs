@@ -115,6 +115,54 @@ test("pytest ranges bind the full collection and limit agent guidance to selecte
   }
 });
 
+test("memory advice preserves pytest scope, measured events and the original failure",async t=>{
+  const f=fixture(t);
+  const scope={firstLine:4,lastLine:9,fullSuiteId:sha("full")};
+  const r={...f.memory,framework:"pytest",pytestRange:scope};
+  r.comparisonId=fingerprint("python-memory-comparison/v1",r.headCommit,r.before.selectionId,
+    r.after.selectionId,"pytest-range/v1/"+scope.fullSuiteId+"/4-9");
+  const {client,read}=await f.open(...f.flags(f.pin("memory-range",r)));
+  assert(!(await client.listTools()).tools.some(t=>t.name==="alchemi_recheck_tests"));
+  const [report]=(await read()).structuredContent.reports;
+  assert.deepEqual(report.pytestRange,scope);
+  assert.deepEqual(report.memory,r.memory);
+  assert.equal(report.status,"failed");
+  const advice=report.files[0].advice;
+  assert.equal(advice.reason,"memory-recovery");
+  assert.match(advice.suggestion,/lines 4–9 only/);
+  assert.match(advice.suggestion,/2048 MiB/);
+  assert.match(advice.verify,/whole file/);
+  for (const change of [
+    x=>delete x.pytestRange,x=>x.pytestRange.firstLine=5,x=>x.pytestRange.lastLine=10,
+    x=>x.pytestRange.fullSuiteId=sha("changed"),x=>x.extendedImageCheck=true,
+    x=>x.framework="unittest",x=>x.memory.before.events[0]="quiet",x=>x.comparisonId=f.memory.comparisonId,
+  ]) {
+    const invalid=structuredClone(r);
+    change(invalid);
+    await assert.rejects(readPythonComparisons(f.root,[f.pin("bad",invalid)],async()=>f.snapshotId));
+  }
+});
+
+test("quiet counters with missing results suggest isolation only for a full pytest collection",async t=>{
+  const f=fixture(t),r=f.memory,entry=r.files[0];
+  r.framework="pytest";
+  r.status=r.after.status="unverified";
+  r.memory.assessment="inconclusive";
+  entry.before.first.collected=entry.before.second.collected=2;
+  entry.before.first.failureId=entry.before.second.failureId=sha("one failure");
+  entry.after={test:file,first:null,second:null,status:"unverified",
+    diagnostics:{state:"incomplete",failures:{},next:[]}};
+  entry.transitions=null;
+  const advice=async()=> (await readPythonComparisons(f.root,[f.pin("incomplete",r)],async()=>f.snapshotId))
+    .reports[0].files[0].advice;
+  const a=await advice();
+  assert.equal(a.reason,"memory-pressure");
+  assert.match(a.suggestion,/incomplete test evidence/);
+  assert.match(a.suggestion,/--pytest-suite-id/);
+  r.framework="unittest";
+  assert.doesNotMatch((await advice()).suggestion,/--pytest/);
+});
+
 test("inbox actions group overlapping controls, keep scheduled results and drop stale reports",async t=>{
   const f=fixture(t),s=schedule(f);
   await s.check(async()=>({code:1,report:f.report,changedTests:[]}));

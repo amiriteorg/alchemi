@@ -120,8 +120,8 @@ pub struct Args {
     /// Allow 120 seconds per guest on both images for one manifest-selected test file.
     #[arg(long, requires_all = ["compare_image","input_manifest"])]
     extended_image_check: bool,
-    /// Compare only tests whose reported one-based pytest line is in FIRST-LAST.
-    #[arg(long, value_name="FIRST-LAST", value_parser=images::range, requires_all = ["pytest_suite_id", "extended_image_check", "compare_image", "input_manifest", "head", "diagnose"])]
+    /// Limit a memory or extended image comparison to one-based pytest locations in FIRST-LAST.
+    #[arg(long, value_name="FIRST-LAST", value_parser=images::range, requires_all = ["pytest_suite_id", "input_manifest", "head", "diagnose"])]
     pytest_range: Option<(u32, u32)>,
     /// Original full-file pytest suite ID. Checked before narrowing each collection.
     #[arg(long, requires = "pytest_range")]
@@ -311,6 +311,11 @@ pub fn run(args: Args) -> Result<ExitCode> {
         "--pytest-asyncio requires --framework pytest"
     );
     if let Some(id) = &args.pytest_suite_id {
+        ensure!(
+            args.compare_memory.is_some()
+                || (args.extended_image_check && args.compare_image.is_some()),
+            "--pytest-range requires --compare-memory or --compare-image with --extended-image-check"
+        );
         ensure!(
             args.framework == "pytest",
             "--pytest-range requires --framework pytest"

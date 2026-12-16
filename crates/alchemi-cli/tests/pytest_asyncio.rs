@@ -128,7 +128,7 @@ async def test_price(price):
 }
 
 #[test]
-fn pytest_range_requires_a_full_collection_pin_and_explicit_image_comparison() {
+fn pytest_range_requires_a_full_collection_pin_and_explicit_comparison() {
     let run = |framework: &str, extra: &[&str]| {
         let out = Command::new(env!("CARGO_BIN_EXE_alchemi"))
             .args([
@@ -147,8 +147,6 @@ fn pytest_range_requires_a_full_collection_pin_and_explicit_image_comparison() {
                 "unused",
                 "--diagnose",
                 "--input-manifest",
-                "--compare-image",
-                "other",
             ])
             .args(extra)
             .output()
@@ -160,54 +158,55 @@ fn pytest_range_requires_a_full_collection_pin_and_explicit_image_comparison() {
         err.into_owned()
     };
     let id = "f".repeat(64);
-    assert!(
-        run(
-            "pytest",
-            &["--pytest-range", "2-4", "--extended-image-check"]
-        )
-        .contains("--pytest-suite-id")
-    );
     assert!(run("pytest", &["--pytest-suite-id", &id]).contains("--pytest-range"));
-    assert!(
-        run(
-            "pytest",
-            &["--pytest-suite-id", &id, "--pytest-range", "2-4"]
-        )
-        .contains("--extended-image-check")
-    );
-    let scoped = |framework: &str, spec: &str, pin: &str| {
-        run(
-            framework,
-            &[
-                "--pytest-range",
-                spec,
-                "--pytest-suite-id",
-                pin,
-                "--extended-image-check",
-            ],
-        )
-    };
-    for spec in [
-        "0-3",
-        "2-1",
-        "1-",
-        "3",
-        "2:4",
-        "1-2-3",
-        "1-4294967296",
-        "01-2",
-        "+1-2",
+    for mode in [
+        &[][..],
+        &["--compare-image", "other"],
+        &["--generated-helpers"],
+        &["--compare-generated-helpers"],
     ] {
-        assert!(scoped("pytest", spec, &id).contains("invalid value"));
+        let mut flags = vec!["--pytest-suite-id", &id, "--pytest-range", "2-4"];
+        flags.extend_from_slice(mode);
+        let error = run("pytest", &flags);
+        assert!(
+            error.contains("--extended-image-check") && error.contains("--compare-memory"),
+            "{error}"
+        );
     }
-    assert!(scoped("unittest", "2-4", &id).contains("requires --framework pytest"));
-    for bad in ["abcd", &"A".repeat(64)] {
-        assert!(scoped("pytest", "2-4", bad).contains("suite ID"));
+    for mode in [
+        &["--compare-memory", "1024"][..],
+        &["--compare-image", "other", "--extended-image-check"],
+    ] {
+        let mut args = mode.to_vec();
+        args.extend(["--pytest-range", "2-4"]);
+        assert!(run("pytest", &args).contains("--pytest-suite-id"));
+        let scoped = |framework: &str, spec: &str, pin: &str| {
+            let mut flags = mode.to_vec();
+            flags.extend(["--pytest-range", spec, "--pytest-suite-id", pin]);
+            run(framework, &flags)
+        };
+        for spec in [
+            "0-3",
+            "2-1",
+            "1-",
+            "3",
+            "2:4",
+            "1-2-3",
+            "1-4294967296",
+            "01-2",
+            "+1-2",
+        ] {
+            assert!(scoped("pytest", spec, &id).contains("invalid value"));
+        }
+        assert!(scoped("unittest", "2-4", &id).contains("requires --framework pytest"));
+        for bad in ["abcd", &"A".repeat(64)] {
+            assert!(scoped("pytest", "2-4", bad).contains("suite ID"));
+        }
     }
 }
 
 #[test]
-#[ignore = "requires two pinned pytest images and Docker"]
+#[ignore = "requires two pinned pytest images and Docker with cgroup v2"]
 fn pytest_range_keeps_the_complete_collection_and_selected_cases_separate() {
     use std::{io::Write, process::Stdio};
     let temp = tempfile::tempdir().unwrap();
@@ -224,6 +223,10 @@ def test_PRIVATE_selected(price):
     assert price > 0
 def test_PRIVATE_other():
     pass
+from pathlib import Path
+if Path('/sys/fs/cgroup/memory.max').read_text().strip() == str(2048 << 20):
+    def test_PRIVATE_extra():
+        pass
 "#,
     )
     .unwrap();
@@ -260,7 +263,7 @@ def test_PRIVATE_other():
     let image = std::env::var("ALCHEMI_PYTEST_IMAGE").unwrap();
     let other = std::env::var("ALCHEMI_PYTEST_ASYNCIO_IMAGE").unwrap();
     let socket = std::env::var("ALCHEMI_DOCKER_SOCKET").unwrap();
-    let run = |flags: &[&str], code| {
+    let compare = |mode: &[&str], flags: &[&str], code| {
         let mut child = Command::new(cli)
             .arg("run-tests")
             .arg(root)
@@ -277,12 +280,10 @@ def test_PRIVATE_other():
                 "--input-manifest",
                 "--sandbox-image",
                 &image,
-                "--compare-image",
-                &other,
-                "--extended-image-check",
                 "--docker-socket",
                 &socket,
             ])
+            .args(mode)
             .args(flags)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -304,6 +305,13 @@ def test_PRIVATE_other():
             return Value::Null;
         }
         serde_json::from_str(&text).unwrap()
+    };
+    let run = |flags: &[&str], code| {
+        compare(
+            &["--compare-image", &other, "--extended-image-check"],
+            flags,
+            code,
+        )
     };
     let full = run(&[], 1);
     assert!(full.get("pytestRange").is_none());
@@ -335,12 +343,46 @@ def test_PRIVATE_other():
         failing["files"][0]["transitions"]["fromFailed"]["failed"],
         1
     );
-    assert!(scoped("1-9", suite, 2).is_null());
+    assert!(scoped("1-13", suite, 2).is_null());
     // Even the correct ID of the selected cases cannot stand in for the full file.
     let subset = partial["files"][0]["before"]["first"]["suiteId"]
         .as_str()
         .unwrap();
-    for r in [scoped("1-1", suite, 2), scoped("4-5", subset, 2)] {
+    let memory = |limit: &str, range: &str, pin: &str, code| {
+        compare(
+            &["--compare-memory", limit],
+            &["--pytest-range", range, "--pytest-suite-id", pin],
+            code,
+        )
+    };
+    let bounded = memory("1024", "4-5", suite, 0);
+    assert_eq!(bounded["kind"], "pythonMemoryComparison");
+    assert_eq!(bounded["pytestRange"], partial["pytestRange"]);
+    assert_eq!(bounded["memory"]["assessment"], "passedAtBothLimits");
+    assert_eq!(bounded["before"]["image"], bounded["after"]["image"]);
+    assert_ne!(bounded["comparisonId"], partial["comparisonId"]);
+    for side in ["before", "after"] {
+        assert_eq!(
+            bounded["memory"][side]["events"],
+            serde_json::json!(["quiet", "quiet"])
+        );
+        assert_eq!(bounded["files"][0][side]["first"]["suiteId"], subset);
+        assert_ne!(bounded[side]["selectionId"], partial[side]["selectionId"]);
+    }
+    let failed = memory("1024", "2-2", suite, 1);
+    assert_eq!(failed["memory"]["assessment"], "inconclusive");
+    assert_eq!(failed["files"][0]["transitions"]["fromFailed"]["failed"], 1);
+    // At 2048 MiB a new case outside the range invalidates the entire comparison.
+    let drift = memory("2048", "4-5", suite, 2);
+    assert_eq!(drift["before"]["status"], "passed");
+    assert_eq!(drift["after"]["status"], "unverified");
+    assert_eq!(drift["memory"]["assessment"], "inconclusive");
+    assert!(drift["files"][0]["transitions"].is_null());
+    for r in [
+        scoped("1-1", suite, 2),
+        scoped("4-5", subset, 2),
+        memory("1024", "4-5", subset, 2),
+    ] {
         assert_eq!(r["status"], "unverified");
         assert!(r["files"][0]["transitions"].is_null());
         for side in ["before", "after"] {
