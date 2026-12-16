@@ -48,8 +48,10 @@ pub(super) fn data_path(path: &str, manifest: bool) -> bool {
         && !alchemi_graph::build::metadata(path)
         && (matches!(ext, Some("txt" | "json" | "csv" | "order"))
             || (manifest
-                && (matches!(ext, Some("svg" | "yaml" | "yml" | "md" | "toml" | "conf"))
-                    || version_file(path)
+                && (matches!(
+                    ext,
+                    Some("jsonl" | "svg" | "yaml" | "yml" | "md" | "toml" | "conf")
+                ) || version_file(path)
                     || path.rsplit('/').next() == Some("VERSION"))))
 }
 
@@ -305,6 +307,10 @@ mod tests {
         assert!(tool_path(&format!("{path}x")));
         assert!(!tool_path(&format!("{path}xx")));
         assert!(data_path("test.txt", false));
+        assert!(data_path("fixtures/events.jsonl", true));
+        assert!(!data_path("fixtures/events.jsonl", false));
+        assert!(!data_path("fixtures/events.jsonl.py", true));
+        assert!(!data_path(".cache/events.jsonl", true));
         assert!(!data_path("sample.svg", false));
         assert!(data_path("sample.svg", true));
         for file in ["bin/tool", "program.sh", "Cargo.toml", ".hidden/data.json"] {

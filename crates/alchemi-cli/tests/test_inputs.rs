@@ -1506,3 +1506,76 @@ fn memory_comparison_keeps_failures_and_never_treats_an_assertion_as_an_oom() {
     assert_eq!(skipped["status"], "unverified");
     assert_eq!(skipped["memory"]["assessment"], "inconclusive");
 }
+
+#[test]
+#[ignore = "uses the pinned Python image"]
+fn jsonl_requires_manifest_pins_and_preserves_committed_bytes() {
+    let dir = project();
+    let root = dir.path();
+    // Include a malformed record and a missing final newline. The project owns parsing.
+    let bytes = "{\"id\":1}\r\nPRIVATE_bad record\n{\"id\":2}";
+    fs::write(root.join("stream.jsonl"), bytes).unwrap();
+    fs::write(
+        root.join("test_price.py"),
+        r#"import unittest
+from pathlib import Path
+
+class Stream(unittest.TestCase):
+    def test_bytes(self):
+        self.assertEqual(Path("stream.jsonl").read_bytes(),
+                         b'{"id":1}\r\nPRIVATE_bad record\n{"id":2}')
+"#,
+    )
+    .unwrap();
+    commit(root);
+    let id = plan(root);
+    fs::write(root.join("stream.jsonl"), "PRIVATE_dirty").unwrap();
+    let mut m = json!({"version":1,"pythonPaths":["test_price.py","src"],"fixtures":{}});
+    let check = |m: &Value, code| run(root, &id, &m.to_string(), true, code).0;
+    let missing = run_with(
+        root,
+        &id,
+        &m.to_string(),
+        true,
+        1,
+        &[
+            "--diagnose",
+            "--diagnose-inputs",
+            "--probe-fixture",
+            &format!("stream.jsonl={}", digest(bytes)),
+        ],
+    )
+    .0;
+    assert_eq!(missing["status"], "failed");
+    assert_eq!(
+        missing["tests"][0]["diagnostics"]["missingInputs"][0]["path"],
+        "stream.jsonl"
+    );
+    assert_eq!(missing["fixtureProbe"]["changes"][0]["nowPassing"], 1);
+    assert_eq!(missing["fixtureProbe"]["tests"][0]["status"], "passed");
+    m["fixtures"]["stream.jsonl"] = json!(digest(bytes));
+    let r = run_with(
+        root,
+        &id,
+        &m.to_string(),
+        true,
+        0,
+        &["--diagnose", "--diagnose-inputs"],
+    )
+    .0;
+    assert_eq!(r["fixtures"], m["fixtures"]);
+    // ADR 0103 binds probes separately even with the same staged bytes.
+    assert_ne!(r["selectionId"], missing["fixtureProbe"]["selectionId"]);
+    assert_eq!(
+        r["tests"][0]["first"],
+        missing["fixtureProbe"]["tests"][0]["first"]
+    );
+    assert_ne!(r["selectionId"], missing["selectionId"]);
+    assert_eq!(r["tests"][0]["first"], r["tests"][0]["second"]);
+    assert_eq!(
+        r["tests"][0]["first"]["suiteId"],
+        missing["tests"][0]["first"]["suiteId"]
+    );
+    m["fixtures"]["stream.jsonl"] = json!(digest("PRIVATE_dirty"));
+    assert!(check(&m, 2).is_null());
+}

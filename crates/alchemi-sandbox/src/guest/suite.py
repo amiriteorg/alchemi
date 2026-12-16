@@ -348,7 +348,7 @@ for filename, content in request["files"].items():
         path.suffix in (".txt", ".json", ".csv", ".order")
         or ("pythonPaths" in request and (
             path.name == "VERSION" or (path.name == "versions.env" and version_data(content))
-            or path.suffix in (".svg", ".yaml", ".yml", ".md", ".toml", ".conf")
+            or path.suffix in (".jsonl", ".svg", ".yaml", ".yml", ".md", ".toml", ".conf")
         ))
     ):
         fixtures[filename] = hashlib.sha256(content.encode()).hexdigest()
