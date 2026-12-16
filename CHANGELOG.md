@@ -2,6 +2,10 @@
 
 ## 0.1.0 (unreleased)
 
+- Compare selected pytest lines across two local images with
+  `--pytest-range` and `--pytest-suite-id`. Each guest checks the full
+  collection first. Agents see the exact scope of the comparison.
+
 - Compare Python tests with and without executable temporary helpers
   using `run-tests --compare-generated-helpers`. Share repeated case
   transitions and the original failures through read-only MCP reports.

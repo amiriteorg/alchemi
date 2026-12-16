@@ -146,6 +146,10 @@ def unittest_results(paths, target):
     return names, failed, skipped - failed
 
 
+def digest(ids):
+    return hashlib.sha256(json.dumps([request["framework"], sorted(ids)]).encode()).hexdigest()
+
+
 def pytest_results(pytest, target, async_plugin):
     class Outcomes:
         def __init__(self):
@@ -163,6 +167,29 @@ def pytest_results(pytest, target, async_plugin):
             if items:
                 self.incomplete = True
 
+        if scope:
+            @pytest.hookimpl(wrapper=True, tryfirst=True)
+            def pytest_collection_modifyitems(self, session, items):
+                # Apply the operator range after the project's normal collection hooks.
+                result = yield
+                ids = [item.nodeid for item in items]
+                if (self.incomplete or len(set(ids)) != len(ids) or digest(ids) != scope["fullSuiteId"]
+                        or any(item.path.resolve() != target for item in items)):
+                    raise ValueError("full collection mismatch")
+                chosen = []
+                for item in items:
+                    filename, line, _ = item.location
+                    if (type(line) is not int or line < 0
+                            or (session.config.rootpath / filename).resolve() != target):
+                        raise ValueError("unknown test location")
+                    if scope["firstLine"] <= line + 1 <= scope["lastLine"]:
+                        chosen.append(item)
+                if not chosen:
+                    raise ValueError("empty test range")
+                self.expected = [item.nodeid for item in chosen]
+                items[:] = chosen
+                return result
+
         def pytest_collection_finish(self, session):
             config = session.config
             if async_plugin and (
@@ -174,6 +201,8 @@ def pytest_results(pytest, target, async_plugin):
             if target and any(item.path.resolve() != target for item in session.items):
                 self.incomplete = True
             self.names = [item.nodeid for item in session.items]
+            if scope and self.names != self.expected:
+                self.incomplete = True
 
         def pytest_runtest_logreport(self, report):
             if report.failed:
@@ -242,6 +271,12 @@ executable = sys.argv[1:] == ["python-helper-exec"]
 if extended or helper_pair:
     del sys.argv[1:]
 request = json.load(sys.stdin)
+scope = request.get("pytestRange")
+if scope is not None and (not extended or memory_mode or request["framework"] != "pytest"
+                          or set(scope) != {"firstLine", "lastLine", "fullSuiteId"}
+                          or type(scope["firstLine"]) is not int or type(scope["lastLine"]) is not int
+                          or not 1 <= scope["firstLine"] <= scope["lastLine"]):
+    sys.exit(125)
 if extended and (not request.get("compareCases") or not request.get("diagnose")
                  or not request.get("target") or not request.get("pythonPaths")
                  or request.get("generatedHelpers") or request.get("original") or request.get("probe")):
@@ -418,6 +453,8 @@ if "target" in request:
         material.append("helper-comparison/60/v1")
     elif extended:
         material.append("image-comparison/120/v1")
+        if scope:
+            material.append(f"pytest-range/v1/{scope['fullSuiteId']}/{scope['firstLine']}-{scope['lastLine']}")
     if request.get("compareCases"):
         if not diagnose or request.get("probe"):
             sys.exit(125)
@@ -431,11 +468,6 @@ else:
     sys.exit(125)
 if len(set(names)) != len(names):
     sys.exit(125)
-
-
-
-def digest(ids):
-    return hashlib.sha256(json.dumps([request["framework"], sorted(ids)]).encode()).hexdigest()
 
 
 reply = dict(id=digest(names), collected=len(names), failed=len(failed), skipped=len(skipped))

@@ -3290,6 +3290,33 @@ the cause separately. For a slow external tool, add
 contains paths and cannot approve a new runtime or a repair.
 See [ADR 0176](docs/decisions/0176-python-image-comparison.md).
 
+#### Narrow a slow pytest comparison
+
+If a whole file takes too long on the second image, compare a range of
+test definitions. Start with a full-file `run-tests` report on the
+original image, using the same commit, file, snapshot and manifest.
+Check that both trials collected the same complete suite. Skips are
+allowed for this step. Keep the report and its digest outside the repo.
+
+```sh
+suite=$(jq -er '.tests | select(length == 1) | .[0] |
+  select(.first.suiteId != null and .first.suiteId == .second.suiteId) |
+  .first.suiteId' full-file.json) || exit 2
+alchemi run-tests . --head "$head" --snapshot-id "$snapshot" \
+  --test tests/test_model.py --framework pytest --python-root src \
+  --diagnose --sandbox-image "$ALCHEMI_PYTEST_IMAGE" --compare-image "$OTHER_IMAGE" \
+  --extended-image-check --pytest-range 10-25 --pytest-suite-id "$suite" \
+  --docker-socket "$ALCHEMI_DOCKER_SOCKET" --input-manifest \
+  < "$MANIFEST" > range.json
+```
+
+Each guest checks the full collection before selecting cases by their
+one-based pytest location. Include the first decorator for a decorated
+test. Both endpoints count and all parameters at a selected line run.
+An empty selection or changed collection gives no transition counts.
+Set `--min-tests` for the selected cases. A pass covers only the range.
+Repeat the full file separately. See [ADR 0194](docs/decisions/0194-pytest-range.md).
+
 #### Check whether a Python failure changes with more memory
 
 If a subprocess exits during a test, compare the default 512 MiB limit
@@ -3551,7 +3578,9 @@ node packages/alchemi-mcp/dist/server.js --root "$project" \
 
 Ask the agent to call `alchemi_python_comparisons` with `{}`. Check
 `headCommit` first. For image, helper and memory reports, inspect `transitions.fromSkipped` to
-see how many cases started passing or failing. A memory comparison can
+see how many cases started passing or failing. When `pytestRange` is
+present, read its bounds and full collection ID before interpreting
+the selected counts. A memory comparison can
 show that the same cases passed at a higher limit while the original
 failure still stands. Profile memory use before proposing a change.
 The reader grants no test execution and cannot verify a patch.

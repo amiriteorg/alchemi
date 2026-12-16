@@ -120,6 +120,12 @@ pub struct Args {
     /// Allow 120 seconds per guest on both images for one manifest-selected test file.
     #[arg(long, requires_all = ["compare_image","input_manifest"])]
     extended_image_check: bool,
+    /// Compare only tests whose reported one-based pytest line is in FIRST-LAST.
+    #[arg(long, value_name="FIRST-LAST", value_parser=images::range, requires_all = ["pytest_suite_id", "extended_image_check", "compare_image", "input_manifest", "head", "diagnose"])]
+    pytest_range: Option<(u32, u32)>,
+    /// Original full-file pytest suite ID. Checked before narrowing each collection.
+    #[arg(long, requires = "pytest_range")]
+    pytest_suite_id: Option<String>,
     #[arg(long, alias = "sandbox-endpoint")]
     docker_socket: PathBuf,
     #[arg(long, value_enum, default_value_t=Backend::Docker)]
@@ -304,6 +310,19 @@ pub fn run(args: Args) -> Result<ExitCode> {
         !args.pytest_asyncio || args.framework == "pytest",
         "--pytest-asyncio requires --framework pytest"
     );
+    if let Some(id) = &args.pytest_suite_id {
+        ensure!(
+            args.framework == "pytest",
+            "--pytest-range requires --framework pytest"
+        );
+        ensure!(
+            id.len() == 64
+                && id
+                    .bytes()
+                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()),
+            "expected lowercase SHA-256 suite ID"
+        );
+    }
     let root = args.path.canonicalize()?;
     ensure!(root.is_dir(), "expected a project directory");
     let resolve = || {
@@ -642,6 +661,17 @@ fn prepare<'a>(
     } else if args.extended_image_check {
         binding.push_str("\0image-comparison/120/v1");
     }
+    if let Some(scope) = args.pytest_scope() {
+        ensure!(
+            selected.len() == 1
+                && selected
+                    .iter()
+                    .all(|name| scope.last_line as usize <= physical_lines(files[name])),
+            "pytest range outside committed test file"
+        );
+        binding.push('\0');
+        binding.push_str(&scope.binding());
+    }
     let snapshot_id = inspect::identity(input);
     Ok(Prepared {
         files,
@@ -717,6 +747,8 @@ fn evaluate_staged(
         #[serde(skip_serializing_if = "std::ops::Not::not")]
         pytest_asyncio: bool,
         #[serde(skip_serializing_if = "Option::is_none")]
+        pytest_range: Option<images::Scope<'a>>,
+        #[serde(skip_serializing_if = "Option::is_none")]
         python_paths: Option<&'a [String]>,
         #[serde(skip_serializing_if = "Option::is_none")]
         package_files: Option<&'a BTreeMap<String, String>>,
@@ -748,6 +780,7 @@ fn evaluate_staged(
             python_root: import_root,
             generated_helpers: args.generated_helpers,
             pytest_asyncio: args.pytest_asyncio,
+            pytest_range: args.pytest_scope(),
             python_paths: manifest.map(|m| m.python_paths.as_slice()),
             package_files,
             shell_sources,
