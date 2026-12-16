@@ -867,6 +867,18 @@ Use the reviewed digest from your own configuration. Integrations alone
 require no approval file on the agent machine. For manual setup, follow
 the steps below.
 
+If the worker reports an [image interruption](docs/decisions/0199-agent-image-interruptions.md),
+use the same setup command. Check `alchemi_next` for the operator action
+and `alchemi_inbox` for the affected roles and independent results.
+For example, the contract can pass while selected tests and their
+mutation checks remain unverified. A successful connection only means
+the agent can read the handoff. The incomplete queue still exits 2.
+
+Omit the approval options for a suite with no result during the outage.
+Keep supplying approvals for other suites with results. After recovery,
+repeat setup with the separate approvals for any newly available suites.
+Setup still rejects stale handoffs and unexplained gaps.
+
 Build the [stdio server](packages/alchemi-mcp) with `make build-mcp` in
 a trusted Alchemi checkout after installing its locked npm dependencies.
 Use Node 22 or later. Give each project a separate server configuration.

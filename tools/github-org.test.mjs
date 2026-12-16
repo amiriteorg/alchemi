@@ -2312,6 +2312,22 @@ test("Rust batch preserves guard evidence, failures and passing contracts withou
     const config=setup();
     assert.equal(config.status,0,config.stderr);
     assert.doesNotMatch(config.stdout,/socket|--rust-image/);
+    // A missing contract image cannot grant access to the independent Rust suite.
+    const contractPath=join(dir,"store.json"),contract=readFileSync(contractPath);
+    const interrupted=structuredClone(summary),[entry]=interrupted.repositories;
+    const stub=JSON.stringify({version:1,kind:"contract",repository:entry.repository,generatedAt:summary.generatedAt,
+      head:null,stage:"review",behavior:"unverified"})+"\n";
+    delete entry.total;
+    delete entry.failed;
+    Object.assign(entry,{behavior:"unverified",reason:"review",imageIssue:{status:"unlisted",roles:["contract"]}});
+    interrupted.digests.tests=digest(stub);
+    writeFileSync(contractPath,stub);
+    writeFileSync(meta,JSON.stringify(interrupted)+"\n");
+    assert.equal(spawnSync(resolve("tools/alchemi-agent"),["--handoff",dir],{cwd}).status,2);
+    const partial=setup();
+    assert.equal(partial.status,0,partial.stderr);
+    writeFileSync(contractPath,contract);
+    writeFileSync(meta,JSON.stringify(summary)+"\n");
     const plain={stage:"buildUnavailable"},hit={...plain,oomLimitMiB:2048};
     const low={...plain,lowSpaceLimitMiB:1024},both={...hit,...low};
     const deadline={stage:"runnerDeadline",limitSeconds:60};
@@ -3536,6 +3552,13 @@ class Test(unittest.TestCase):
     assert(!existsSync(file));
     assert.equal(queue().integration.passed,3);
     assert(queue().warnings.includes("isolation-unavailable"));
+    assert.equal(setup().status,2);
+    const meta=join(f.latest,"handoffs/1/metadata/summary.json");
+    const interrupted=json(meta);
+    interrupted.repositories[0].imageIssue={status:"unlisted",roles:["isolation"]};
+    writeFileSync(meta,JSON.stringify(interrupted)+"\n");
+    const connected=setup();
+    assert.equal(connected.status,0,connected.stderr);
   });
 
 test("recurring delivery keeps scoped files separate and replaces a result when the tip moves",async t=>{
@@ -4250,10 +4273,14 @@ test("watch image recovery retries only the affected project and updates a conne
       },
       sleep:async()=>{
         if (f.events.length!==1) return;
-        await client.connect(new StdioClientTransport({command:process.execPath,cwd:checkout,
-          env:{PATH:process.env.PATH},stderr:"pipe",args:[resolve("packages/alchemi-mcp/dist/server.js"),
-            "--root",checkout,"--binary",resolve("target/release/alchemi"),"--inbox-repo","sample/store",
-            "--inbox-handoff",current,"--handoff-id","1"]}));
+        const setup=()=>spawnSync(resolve("tools/alchemi-agent"),["--handoff",current],{cwd:checkout,encoding:"utf8"});
+        const config=setup();
+        assert.equal(config.status,0,config.stderr);
+        assert.match(config.stderr,/unverified/);
+        assert(!config.stdout.includes(approved));
+        await client.connect(new StdioClientTransport({...JSON.parse(config.stdout).mcpServers.alchemi,
+          cwd:checkout,env:{PATH:process.env.PATH},stderr:"pipe"}));
+        assert(!(await client.listTools()).tools.some(tool=>tool.name.startsWith("alchemi_recheck")));
         const first=(await next()).structuredContent;
         assert.equal(first.actions[0].reason,"image-unlisted");
         assert.equal(first.contract,undefined);
@@ -4270,8 +4297,23 @@ test("watch image recovery retries only the affected project and updates a conne
           writeFileSync(file,JSON.stringify(data));
           assert((await next()).isError);
           assert(!queue().stdout.includes("PRIVATE"));
+          assert.equal(setup().status,2);
         }
         writeFileSync(file,saved);
+        const stub=join(current,"store.json"),original=readFileSync(stub);
+        for (const edit of [{head:row.head},{stage:"inventory"},{repository:"sample/other"},
+          {generatedAt:"2000-01-01T00:00:00.000Z"},{note:"PRIVATE"}]) {
+          const bytes=JSON.stringify({...JSON.parse(original),...edit})+"\n";
+          const data=JSON.parse(saved);
+          data.digests.tests=createHash("sha256").update(bytes).digest("hex");
+          writeFileSync(file,JSON.stringify(data)+"\n");
+          writeFileSync(stub,bytes);
+          const rejected=setup();
+          assert.equal(rejected.status,2);
+          assert.equal(rejected.stdout,"");
+        }
+        writeFileSync(file,saved);
+        writeFileSync(stub,original);
       }
     });
     assert.deepEqual(executions,["sample/store","sample/shop","sample/store"]);
@@ -4281,6 +4323,43 @@ test("watch image recovery retries only the affected project and updates a conne
     assert.equal(f.events[0].projects[1].imageIssue,undefined);
     assert.equal((await next()).structuredContent.contract,"failed");
     assert.equal(result.exitCode,1);
+  });
+
+test("watch image interruption keeps independent contract evidence and rejects unrelated gaps",
+  {skip:process.env.ALCHEMI_ORG_RUNTIME!=="1"},async t=>{
+    const f=watchFixture(t),cwd=join(f.parent,"1");
+    f.commit(1,"audit-store");
+    handoffCheckout(f,1,"store");
+    await f.watch(1);
+    const current=f.review(1),file=join(current,"metadata/summary.json");
+    const summary=json(file),[entry]=summary.repositories;
+    assert.equal(entry.behavior,"failed");
+    summary.exitCode=2;
+    entry.selection={behavior:"unverified"};
+    entry.challenge={status:"unverified"};
+    const setup=()=>{
+      writeFileSync(file,JSON.stringify(summary)+"\n");
+      return spawnSync(resolve("tools/alchemi-agent"),["--handoff",current],{cwd,encoding:"utf8"});
+    };
+    assert.equal(setup().status,2);
+    entry.imageIssue={status:"unavailable",roles:["selection"]};
+    const partial=setup();
+    assert.equal(partial.status,0,partial.stderr);
+    assert.doesNotMatch(partial.stdout,/--test-report|--rust-report|socket/);
+    entry.rust={behavior:"unverified"};
+    assert.equal(setup().status,2);
+    entry.imageIssue.roles.push("rust","comparison");
+    entry.integration={behavior:"unverified"};
+    entry.isolation={status:"unverified"};
+    entry.imageIssue.roles.push("integration");
+    const several=setup();
+    assert.equal(several.status,0,several.stderr);
+    entry.challenge.receiptSha256="f".repeat(64);
+    assert.equal(setup().status,2);
+    delete entry.challenge.receiptSha256;
+    mkdirSync(join(current,"selected"),{recursive:true});
+    writeFileSync(join(current,"selected/store.json"),"{}\n");
+    assert.equal(setup().status,2);
   });
 
 test("watch image inventory identifies an absent Docker image without disclosing its pin to the agent",
