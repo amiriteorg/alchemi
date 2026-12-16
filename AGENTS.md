@@ -10,6 +10,10 @@ MIT OR Apache-2.0. Reviewers, work tracker, supported platform matrix and privac
 ## Repository map and invariants
 
 - `crates/alchemi-core` owns the report types, fingerprinting and configuration.
+- [ADR 0203](docs/decisions/0203-python-test-inventory.md) covers
+  committed Python test filenames. Run the CLI test_plan and trace
+  tests and the 0201 suites. Check missing files separately from
+  incomplete attempts. Never combine job and operator verdicts.
 - [ADR 0202](docs/decisions/0202-unittest-profiling.md) covers unittest
   timing comparisons. Run the 0193 suites and the CLI test_inputs tests
   with Docker. Keep ordinary verdicts and validate both timing samples

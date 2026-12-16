@@ -274,7 +274,10 @@ test("a selected suite requires a separate private approval and a matching local
   const call=await connect(t,JSON.parse(result.stdout).mcpServers.alchemi);
   const read=async()=> (await call("alchemi_inbox")).structuredContent;
   assert.equal((await read()).selected.behavior,"failed");
+  const inv=()=>call("alchemi_test_inventory",{source:"scheduled"});
+  assert.equal((await inv()).structuredContent.failed,1);
   writeFileSync(path,encode({...report,snapshotId:sha("other")}));
+  assert.equal((await inv()).isError,true);
   const changed=await read();
   assert.equal(changed.selected,undefined);
   assert.equal(changed.scheduled.failed,1);
@@ -359,7 +362,7 @@ test("hourly connections validate report tools across origin and commit changes"
   assert.equal(result.status,0,result.stderr);
   const opts=JSON.parse(result.stdout).mcpServers.alchemi;
   const call=await connect(t,opts);
-  const tools=["alchemi_test_evidence","alchemi_test_actions","alchemi_python_comparisons","alchemi_python_actions"];
+  const tools=["alchemi_test_evidence","alchemi_test_actions","alchemi_test_inventory","alchemi_python_comparisons","alchemi_python_actions"];
   for (const name of tools) assert.equal((await call(name)).structuredContent.headCommit,row.head);
   const next=(await call("alchemi_next")).structuredContent;
   assert.ok(next.actions.some(a=>a.comparisonIds?.length===2));

@@ -62,6 +62,9 @@ test("a separately pinned job retains repeated failures and reaches agents witho
   const {client,call}=await open();
   assert.ok(!(await client.listTools()).tools.some(t=>t.name==="alchemi_recheck_tests"));
   const r=(await call("alchemi_inbox")).structuredContent;
+  const inv=(await call("alchemi_test_inventory",{source:"integration"})).structuredContent;
+  assert.deepEqual([inv.selectionStatus,inv.total,inv.failed,inv.missing],["failed",2,1,1]);
+  assert.equal((await call("alchemi_test_inventory",{source:"scheduled"})).isError,true);
   assert.equal(r.integration.failed,1);
   assert.equal(r.integration.verifiedPatch,false);
   assert.equal(r.behavior,"unverified");
@@ -118,6 +121,7 @@ test("the inbox independently checks the local commit against the approved snaps
   const {call}=await open();
   const inbox=(await call("alchemi_inbox")).structuredContent;
   assert.equal(inbox.integration,undefined);
+  assert.equal((await call("alchemi_test_inventory",{source:"integration"})).isError,true);
   assert.ok(inbox.warnings.includes("integration-unavailable"));
 });
 
@@ -159,8 +163,11 @@ test("incomplete or skipped work stays unverified even when no failures are repo
   assert.equal(result.skipped,1);
   const {call}=await open();
   assert.equal((await call("alchemi_next")).structuredContent.integration.passed,0);
+  const inventory=async()=> (await call("alchemi_test_inventory",{source:"integration"})).structuredContent;
+  assert.equal((await inventory()).unverified,1);
   Object.assign(r.tests[0],{second:null,diagnostics:{state:"incomplete",failures:{},next:[]}});
   assert.equal((await check(()=>runs)).observedFiles,0);
+  assert.equal((await inventory()).incomplete,1);
   assert.equal((await call("alchemi_inbox")).structuredContent.integration.status,"unverified");
 });
 
@@ -176,6 +183,8 @@ test("a passing replacement collection cannot clear the scheduled gate",async t=
   const {call}=await open();
   const next=(await call("alchemi_next")).structuredContent;
   assert.equal(next.integration.status,"unverified");
+  const inventory=(await call("alchemi_test_inventory",{source:"integration"})).structuredContent;
+  assert.deepEqual([inventory.selectionStatus,inventory.passed,inventory.unverified],["unverified",0,1]);
   assert.ok(next.actions.some(a=>a.source==="integration" && a.reason==="different-collection"));
 });
 

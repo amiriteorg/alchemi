@@ -354,3 +354,108 @@ fn comparison_keeps_empty_sides_and_rejects_excess_changes() {
     commit(root);
     run(root, &args, false);
 }
+
+fn inventory(root: &Path, head: &str, directory: Option<&str>, ok: bool) -> Value {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_alchemi"));
+    for (key, _) in std::env::vars_os() {
+        if key.to_string_lossy().starts_with("GIT_") {
+            cmd.env_remove(key);
+        }
+    }
+    cmd.arg("test-inventory").arg(root).args(["--head", head]);
+    if let Some(dir) = directory {
+        cmd.args(["--directory", dir]);
+    }
+    let out = cmd.output().unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(if ok { 0 } else { 2 }),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(!String::from_utf8_lossy(&out.stdout).contains("PRIVATE_"));
+    if !ok {
+        assert!(out.stdout.is_empty());
+        return Value::Null;
+    }
+    serde_json::from_slice(&out.stdout).unwrap()
+}
+
+#[test]
+fn inventory_keeps_committed_scope_and_never_imports_test_modules() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    local_git(root, &["init", "-q"]);
+    for path in [
+        "test.py",
+        "tests/test_api.py",
+        "tests/nested/db_test.py",
+        "tests/__init__.py",
+        "tests/conftest.py",
+        "tests/helper.py",
+        "tests/nested/.local/test_hidden.py",
+        "tests/.hidden_test.py",
+        "tests2/testSample.py",
+        "tests/test_ui.js",
+        "src/app.py",
+    ] {
+        fs::create_dir_all(root.join(path).parent().unwrap()).unwrap();
+        fs::write(root.join(path), "print('PRIVATE_source')").unwrap();
+    }
+    let head = commit(root);
+    let id = run(
+        root,
+        &["--head", &head, "--focus", "tests/test_api.py"],
+        true,
+    );
+    fs::remove_file(root.join("tests/test_api.py")).unwrap();
+    fs::write(root.join("tests/test_dirty.py"), "").unwrap();
+    let all = inventory(root, "HEAD", None, true);
+    assert_eq!(
+        all,
+        json!({"version":1,"kind":"pythonTestInventory","snapshotId":id["snapshotId"],
+        "headCommit":head,"behavior":"unverified","directory":null,"total":4,
+        "tests":["test.py","tests/nested/db_test.py","tests/test_api.py","tests2/testSample.py"]})
+    );
+    let tests = inventory(root, &head, Some("tests"), true);
+    assert_eq!(tests["directory"], "tests");
+    assert_eq!(tests["snapshotId"], all["snapshotId"]);
+    assert_eq!(
+        tests["tests"],
+        json!(["tests/nested/db_test.py", "tests/test_api.py"])
+    );
+    assert_eq!(inventory(root, &head, Some("src"), true)["total"], 0);
+    for invalid in [
+        "",
+        "../tests",
+        "/tests",
+        "tests/",
+        "tests/nested/.local",
+        "missing",
+        "tests/test_api.py",
+    ] {
+        inventory(root, &head, Some(invalid), false);
+    }
+    inventory(root, "--help", None, false);
+    inventory(root, "missing", None, false);
+}
+
+#[test]
+fn inventory_rejects_oversize_sets_without_emitting_a_partial_list() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    local_git(root, &["init", "-q"]);
+    for group in ["first", "second"] {
+        fs::create_dir(root.join(group)).unwrap();
+        for n in 0..1200 {
+            fs::write(
+                root.join(format!("{group}/test_{}_{n}.py", "a".repeat(215))),
+                "",
+            )
+            .unwrap();
+        }
+    }
+    let head = commit(root);
+    inventory(root, &head, None, false);
+    assert_eq!(inventory(root, &head, Some("first"), true)["total"], 1200);
+}
