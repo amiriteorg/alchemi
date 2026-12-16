@@ -91,3 +91,16 @@ Unsigned checksums only detect mismatches against a trusted reference.
   rewrite repositories or erase evidence. Rotate compromised credentials
   through the responsible owner. Publish a corrected version only after a new
   approval and verification cycle.
+
+## Linux rehearsal
+
+Run [CLI release rehearsal](../.github/workflows/rehearsal.yml) manually
+on the selected ref and check the printed SHA against the reviewed commit.
+The job uses Ubuntu 24.04 x86-64, runs the full engineering profile,
+checks evidence freshness and smoke-tests a new unsigned archive. It
+prints the archive digest and discards the files with the runner. The
+workflow also tests changes to its own definition on pull requests.
+A PR run checks GitHub's proposed merge commit and cannot substitute for
+a run on the chosen main revision. No job in this workflow signs, uploads
+or promotes an archive. An SBOM and independently verified signatures
+are still required on the final trusted builds.

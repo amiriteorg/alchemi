@@ -1,0 +1,69 @@
+name: CLI release rehearsal
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/rehearsal.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cli-rehearsal-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rehearse:
+    name: Unsigned CLI on Linux x86-64
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Check out the selected revision without credentials
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: '3.12'
+
+      - name: Record the host and pinned toolchain
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = x86_64
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test -z "$(git status --porcelain)"
+          git rev-parse HEAD
+          rustup toolchain install --no-self-update
+          rustc -Vv
+          cargo --version
+          go version
+
+      - name: Install scanners from the engineering kit
+        run: |
+          set -euo pipefail
+          python -m pip install --disable-pip-version-check semgrep==1.182.0
+          go install github.com/zricethezav/gitleaks/v8@v8.30.1
+          go install github.com/google/osv-scanner/v2/cmd/osv-scanner@v2.7.0
+          go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+
+      - name: Verify the full profile and evidence chain
+        run: |
+          set -euo pipefail
+          ./.agents/bin/eng verify --profile full --ci
+          ./.agents/bin/eng evidence verify
+          ./.agents/bin/eng evidence fresh --require-head
+
+      - name: Rehearse locally and discard the unsigned bytes with the runner
+        run: |
+          set -euo pipefail
+          python3 tools/package_cli.py --output target/candidate
+          (cd target/candidate && sha256sum --check SHA256SUMS)
+          ./.agents/bin/eng release-check --version 0.1.0 \
+            --artifact target/candidate/alchemi-0.1.0-x86_64-unknown-linux-gnu.tar.gz \
+            --notes CHANGELOG.md --rollback docs/release.md
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test -z "$(git status --porcelain)"
