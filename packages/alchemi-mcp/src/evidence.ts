@@ -31,7 +31,7 @@ export function evidencePins(args:string[],kind:keyof typeof reportLimits="test-
 
 // The validated scheduled run has already been checked against its approval.
 // Compare configuration only, without returning the approved paths or values.
-const settings=["backend","image","framework","minTests","pythonRoot","pytestAsyncio",
+export const settings=["backend","image","framework","minTests","pythonRoot","pytestAsyncio",
   "pythonPaths","fixtures","shellSources","imageTools","packageFiles","generatedHelpers"] as const;
 const detail=selectedSummary.shape.files.element.pick({
   test:true,status:true,state:true,observation:true,failures:true,locations:true,next:true,

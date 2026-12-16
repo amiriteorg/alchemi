@@ -2,6 +2,10 @@
 
 ## 0.1.0 (unreleased)
 
+- Compare two Python test bundles at one commit with `--test-baseline`
+  and `alchemi_test_changes`. Agents can spot new failures and lost
+  coverage even when the total failure count falls.
+
 - Review up to 256 Python test files in one pinned `--test-bundle`.
   Use `alchemi_test_prerequisites` to find missing inputs shared by
   several tests while keeping input names private.

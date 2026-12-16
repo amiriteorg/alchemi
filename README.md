@@ -3744,6 +3744,31 @@ and compare `matchedFailures` with `missingFileFailures`. An empty list
 can reflect missing diagnostics. Shared inputs alone cannot explain a
 failure. See [test bundles](docs/decisions/0204-test-bundles.md).
 
+#### Compare two test runs at the same commit
+
+After changing the runner or adding fixtures, connect the original and
+current bundles together. Use the SHA-256 digests recorded when each
+trusted bundle was produced. Keep both files outside the checkout.
+
+```sh
+./tools/alchemi-agent --root /work/shop \
+  --test-bundle "$current_sha=/private/reports/current.jsonl" \
+  --test-baseline "$previous_sha=/private/reports/previous.jsonl"
+```
+
+Ask the agent to read `alchemi_test_changes` and follow `nextCursor`
+through every page. Check `counts.nowFailing` and `counts.baselineOnly`
+first. A missing test file can lower the failure count. Compare the
+complete `baseline` and `current` results with `matched`, which only
+counts repeatable files with the same framework, suite ID and collection
+size. Skips remain visible and prevent a newly passing verdict.
+
+Each file lists changed settings by name. Use the current report digest
+in `alchemi_test_evidence` to investigate. The other tools still read
+the current bundle. To isolate a suspected input, repeat the run with
+a controlled fixture probe. A comparison alone cannot establish cause.
+See [comparison rules](docs/decisions/0205-test-bundle-changes.md).
+
 #### Find Python test files missing from a report
 
 First list conventional test files at the commit under review.
