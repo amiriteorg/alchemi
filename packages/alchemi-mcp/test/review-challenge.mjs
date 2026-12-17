@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { consistentStrength } from "../dist/strengthen.js";
-import { consistentChallenge, reviewContext } from "../dist/challenge.js";
+import { challengeSlots, consistentChallenge, reviewContext } from "../dist/challenge.js";
 
 const script = fileURLToPath(new URL("../dist/server.js", import.meta.url));
 const fixture = file => fileURLToPath(new URL("../../../fixtures/" + file, import.meta.url));
@@ -82,9 +82,9 @@ async function checkReviews(t,strict) {
   assert.equal(report.trials[0].line,4);
   const context=reviewContext(audit);
   const suite=audit.checks[0].suite;
-  const valid=r=>consistentChallenge(r,1,snapshotId,image,suite,new Map(),context);
+  const valid=r=>consistentChallenge(r,1,snapshotId,image,challengeSlots(audit),suite,context);
   assert.ok(valid(report));
-  assert.equal(consistentChallenge(report,1,snapshotId,image,suite),false);
+  assert.equal(consistentChallenge(report,1,snapshotId,image,challengeSlots(audit),suite),false);
   for (const tamper of [
     r=>r.review.sarifIntegrity={scope:"listed",files:2,webFiles:2,runs:1},
     ...(strict?[r=>delete r.review.sarifIntegrity]:[]),
@@ -101,7 +101,7 @@ async function checkReviews(t,strict) {
   assert.equal(tests.verified,true);
   assert.deepEqual(tests.after.review,report.review);
   assert.equal(tests.after.summary.detected,2);
-  const proof=r=>consistentStrength(r,0,snapshotId,image,new Set(["BULK case 1"]),new Map(),suite,context);
+  const proof=r=>consistentStrength(r,0,snapshotId,image,new Set(["BULK case 1"]),challengeSlots(audit),suite,context);
   assert.ok(proof(tests));
   const moved=structuredClone(tests);
   moved.after.trials[0].column++;

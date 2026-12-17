@@ -2,6 +2,9 @@
 
 ## 0.1.0 (unreleased)
 
+- Agents now reject test gaps that cite missing or duplicated contract
+  examples. The same check applies before and after generating regression tests.
+
 - See which tools your agent requested in the current MCP session.
   Enable `--session-usage` and call `alchemi_session_usage`. Counts include
   refused requests and reset when the server restarts.

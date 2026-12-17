@@ -33,7 +33,7 @@ export const challengeReport = z.strictObject({
 });
 
 type Audit = z.infer<typeof auditReport>;
-export type ReviewContext = { id: string; integrity?: z.infer<typeof sarifIntegrity>; targets: string[]; outcomes: Set<string> };
+export type ReviewContext = { id: string; integrity?: z.infer<typeof sarifIntegrity>; targets: string[] };
 function key(t: Pick<Audit["issues"][number], "file" | "line" | "endLine" | "rule" | "priority" | "evidence">) {
   return JSON.stringify([t.file, t.line, t.endLine, t.rule, t.priority, t.evidence]);
 }
@@ -48,17 +48,39 @@ export function reviewContext(a: Audit): ReviewContext | undefined {
       a.issues.some(i=>i.priority==="blocker" && !i.rule.startsWith("sarif."))) return;
   const targets = a.issues.filter(i=>/^(sarif|github)\./.test(i.rule));
   if (!targets.length || targets.some(t=>!t.endLine || t.endLine<t.line)) return;
-  const outcomes = new Set<string>();
-  for (const r of a.requirements) {
-    r.cases.forEach((c,i)=>{
-      const key=r.id+" case "+(i+1);
-      outcomes.add(key);
-      if(c.inputCheck) outcomes.add(key+" inputs");
+  return {id:inputs.id, integrity:inputs.sarifIntegrity, targets:targets.map(key).sort()};
+}
+
+// Mirror Evidence::collect in alchemi-core. A case that changes its
+// arguments occupies the same position as its ordinary output check.
+export type ChallengeSlots = ReadonlyMap<string, number>;
+export function challengeSlots(audit: Audit): ChallengeSlots {
+  const slots = new Map<string, number>();
+  let position = 0;
+  for (const r of audit.requirements) {
+    r.api?.forEach((scenario,i) => scenario.steps.forEach((_,j) =>
+      slots.set(r.id+" api "+(i+1)+" step "+(j+1),position++)));
+    r.cases.forEach((c,i) => {
+      const label = r.id+" case "+(i+1);
+      if (c.inputCheck) slots.set(label+" inputs",position);
+      slots.set(label,position++);
     });
-    r.journeys?.forEach((_,i)=>outcomes.add(r.id+" journey "+(i+1)));
-    r.api?.forEach((s,i)=>s.steps.forEach((_,j)=>outcomes.add(r.id+" api "+(i+1)+" step "+(j+1))));
+    r.journeys?.forEach((_,i) => slots.set(r.id+" journey "+(i+1),position++));
   }
-  return {id:inputs.id, integrity:inputs.sarifIntegrity, targets:targets.map(key).sort(), outcomes};
+  return slots;
+}
+
+function consistentExamples(sample: z.infer<typeof run>, slots: ChallengeSlots): boolean {
+  let previous = -1;
+  let mismatch = 0;
+  for (const failure of sample.failures) {
+    const position = slots.get(failure);
+    if (position === undefined || position <= previous) return false;
+    previous = position;
+    if (sample.mismatches[mismatch] === failure) mismatch++;
+    else if (failure.endsWith(" inputs")) return false;
+  }
+  return mismatch === sample.mismatches.length;
 }
 
 function consistentTargets(r: z.infer<typeof challengeReport>, ready: boolean, expected?: ReviewContext) {
@@ -81,8 +103,8 @@ function consistentTargets(r: z.infer<typeof challengeReport>, ready: boolean, e
 
 // Check the evidence before an agent can present a sample as fully detected.
 export function consistentChallenge(
-  report: z.infer<typeof challengeReport>, code: number, snapshot: string, image: string, suite?: Suite,
-  protectedOutcomes: ReadonlyMap<string, string> = new Map(), expected?: ReviewContext,
+  report: z.infer<typeof challengeReport>, code: number, snapshot: string, image: string,
+  slots: ChallengeSlots, suite?: Suite, expected?: ReviewContext,
 ): boolean {
   const { baseline, trials, summary } = report;
   if (report.snapshotId !== snapshot || report.image !== image) return false;
@@ -91,7 +113,7 @@ export function consistentChallenge(
         suite.collected < report.nodeTests.minTests || suite.collected > 10000) return false;
   } else if (report.nodeTests || report.pythonTests !== suite?.framework) return false;
   for (const run of [...baseline, ...trials.flatMap(t => t.runs)]) {
-    if ([...run.failures, ...run.mismatches].some(k => (expected && !expected.outcomes.has(k)) || ((k.includes(" api ") || k.endsWith(" inputs")) && !protectedOutcomes.has(k)))) return false;
+    if (!consistentExamples(run, slots)) return false;
   }
   const ready = baseline.length === 2 && baseline[0]?.suiteId === baseline[1]?.suiteId &&
     !!suite === !!baseline[0]?.suiteId && baseline.every(r =>

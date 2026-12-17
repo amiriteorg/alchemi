@@ -7227,6 +7227,11 @@ statistics and decisions. Use `--performance` on the CLI for the same check.
 
 To enable `alchemi_challenge_tests`, append `--enable-challenges` alongside `--audit-spec`, `--sandbox-image` and `--docker-socket`. Ask the agent to **audit the project, challenge its tests if the audit passes, and explain which regression test would close each confirmed gap**. Use `nodeTests`, a root npm test script or a Python contract with `pythonTests`. This samples up to three changes and can run eight complete audits. Allow enough time in the client.
 
+A confirmed gap names an example from that audit. If a challenge
+cites an unknown or duplicate example, the server rejects the report.
+Repeat the audit and challenge with the same trusted CLI and contract
+before proposing a fix. See [ADR 0209](docs/decisions/0209-challenge-examples.md).
+
 Enable `alchemi_strengthen_tests` separately with `--enable-strengthening`,
 `--audit-spec`, `--sandbox-image` and `--docker-socket`. The server also uses
 configured `--audit-checklist` and `--audit-examples` files. Ask the agent to

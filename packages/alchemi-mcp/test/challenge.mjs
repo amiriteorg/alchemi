@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { consistentChallenge } from "../dist/challenge.js";
+import { challengeSlots, consistentChallenge } from "../dist/challenge.js";
 
 test("challenge a passing audit and confirm a missed requirement without disclosing source", async t => {
   const dir = mkdtempSync(join(tmpdir(), "alchemi-challenge-"));
@@ -50,6 +50,14 @@ test("challenge a passing audit and confirm a missed requirement without disclos
   assert.equal(report.summary.detected,2);
   assert.deepEqual(report.trials[0].witnesses,["BULK case 1"]);
   assert.equal(readFileSync(file,"utf8"),original);
+  assert.ok(consistentChallenge(report,1,id,image,challengeSlots(baseline)));
+  for (const labels of [["BULK case 2"],["UNKNOWN case 1"],["BULK journey 1"],["BULK case 1","BULK case 1"]]) {
+    const changed = structuredClone(report);
+    const gap = changed.trials.find(t=>t.witnesses.length);
+    gap.witnesses = labels;
+    for (const run of gap.runs) run.failures = run.mismatches = labels;
+    assert.equal(consistentChallenge(changed,1,id,image,challengeSlots(baseline)),false,labels.join(", "));
+  }
   for (const tamper of [
     r => r.summary.confirmedGaps++,
     r => r.trials[0].runs.pop(),
@@ -59,7 +67,7 @@ test("challenge a passing audit and confirm a missed requirement without disclos
   ]) {
     const changed = structuredClone(report);
     tamper(changed);
-    assert.equal(consistentChallenge(changed,1,id,image),false);
+    assert.equal(consistentChallenge(changed,1,id,image,challengeSlots(baseline)),false);
   }
   writeFileSync(file,original.replace(">=",">"));
   assert.equal((await challenge(id)).isError,true);

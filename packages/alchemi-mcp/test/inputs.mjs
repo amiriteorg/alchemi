@@ -1,3 +1,4 @@
+import { challengeSlots } from "../dist/challenge.js";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -83,7 +84,7 @@ test("repairs and generated assertions must cover caller data",async t=>{
   assert.equal(strength.verified,true);
   assert.deepEqual(strength.tests[0].witnesses,[key]);
   const check=observed=>consistentStrength(strength,0,next.snapshotId,image,new Set([key]),observed,next.checks[0].suite);
-  assert.ok(check(new Map([[key,"passed"]])));
+  assert.ok(check(challengeSlots(next)));
   assert.equal(check(new Map()),false);
 });
 

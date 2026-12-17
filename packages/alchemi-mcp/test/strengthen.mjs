@@ -1,3 +1,4 @@
+import { challengeSlots } from "../dist/challenge.js";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -64,10 +65,18 @@ test("verify test-only improvements through the SDK without transmitting test so
   assert.deepEqual(report.tests[0].witnesses,["BULK case 1"]);
   assert.equal(readFileSync(file,"utf8"),original);
   assert.throws(()=>readFileSync(join(root,report.tests[0].file)),/ENOENT/);
-  const check=r=>consistentStrength(r,0,snapshot,image,new Set(["BULK case 1"]),new Map());
+  const check=r=>consistentStrength(r,0,snapshot,image,new Set(["BULK case 1"]),challengeSlots(audit));
   assert.equal(check(report),true);
   for(const tamper of [
     r=>r.before.summary.confirmedGaps++,
+    r=>r.tests[0].witnesses.push(r.tests[0].witnesses[0]),
+    r=>{
+      // Matching before/after failures are still invalid outside the audit.
+      for (const phase of [r.before,r.after]) {
+        const trial=phase.trials.find(t=>t.result==="detected" && r.before.trials.some(b=>b.id===t.id && b.result==="detected"));
+        for (const run of trial.runs) run.failures.push("UNKNOWN case 1");
+      }
+    },
     r=>r.after.trials[0].id="a".repeat(64),
     r=>r.after.trials[0].runs.pop(),
     r=>r.after.baseline[0].test="failed",

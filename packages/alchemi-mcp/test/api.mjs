@@ -7,9 +7,9 @@ import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { apiOutcomes, consistentChecks } from "../dist/audit.js";
+import { consistentChecks } from "../dist/audit.js";
 import { consistentRepair } from "../dist/repair.js";
-import { consistentChallenge } from "../dist/challenge.js";
+import { challengeSlots, consistentChallenge } from "../dist/challenge.js";
 
 test("the client can verify a stateful HTTP fix and identify the missed reads", async t => {
   const dir = mkdtempSync(join(tmpdir(), "alchemi-api-"));
@@ -67,6 +67,6 @@ test("the client can verify a stateful HTTP fix and identify the missed reads", 
   assert.equal(green.snapshotId,repair.attempts[0].confirmation.snapshotId);
   const challenge = await call("alchemi_challenge_tests",{snapshotId:green.snapshotId});
   assert.ok(challenge.trials.some(t => t.file==="src/cart.mjs" && reads.every(k=>t.witnesses.includes(k))));
-  assert.equal(consistentChallenge(challenge,1,green.snapshotId,image,undefined,apiOutcomes(green)),true);
-  assert.equal(consistentChallenge(challenge,1,green.snapshotId,image),false);
+  assert.equal(consistentChallenge(challenge,1,green.snapshotId,image,challengeSlots(green)),true);
+  assert.equal(consistentChallenge(challenge,1,green.snapshotId,image,new Map()),false);
 });
