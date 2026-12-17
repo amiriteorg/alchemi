@@ -1,3 +1,4 @@
+import { challengeSlots } from "../dist/challenge.js";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -75,7 +76,7 @@ test("the SDK binds Node test evidence to the audited suite across tools", async
   assert.equal(report.retainedSuiteId,suite.id);
   assert.equal(report.candidateCount,3);
   assert.equal(report.tests[0].controls[0].name,"node:test");
-  const valid = r=>consistentStrength(r,0,snapshotId,image,new Set(["BULK case 1"]),new Map(),suite);
+  const valid = r=>consistentStrength(r,0,snapshotId,image,new Set(["BULK case 1"]),challengeSlots(audit),suite);
   assert.equal(valid(report),true);
   for (const tamper of [
     r=>r.before.nodeTests.minTests--,

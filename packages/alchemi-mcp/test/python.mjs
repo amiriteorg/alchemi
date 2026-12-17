@@ -13,7 +13,7 @@ import { test } from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { consistentChecks } from "../dist/audit.js";
-import { consistentChallenge } from "../dist/challenge.js";
+import { challengeSlots, consistentChallenge } from "../dist/challenge.js";
 import { consistentStrength } from "../dist/strengthen.js";
 import { consistentRepair } from "../dist/repair.js";
 
@@ -58,7 +58,7 @@ test("an agent can challenge and verify Python changes only against the audited 
   assert.equal(generated.verified,true);
   assert.equal(generated.retainedSuiteId,suite.id);
   assert.equal(generated.candidateCount,suite.collected + 1);
-  const check = r => consistentStrength(r,0,audit.snapshotId,image,new Set(["LOAN case 1"]),new Map(),suite);
+  const check = r => consistentStrength(r,0,audit.snapshotId,image,new Set(["LOAN case 1"]),challengeSlots(audit),suite);
   assert.equal(check(generated),true);
   assert.equal(check({...generated,retainedSuiteId:generated.after.baseline[0].suiteId}),false);
   assert.equal(check({...generated,candidateCount:suite.collected}),false);
@@ -73,7 +73,7 @@ test("an agent can challenge and verify Python changes only against the audited 
   assert.equal(repair.attempts[0].confirmation.suiteId,suite.id);
   assert.equal(readFileSync(path,"utf8"),broken);
   const wrong = {...suite, id:"0".repeat(64)};
-  assert.equal(consistentChallenge(challenge,1,audit.snapshotId,image,wrong),false);
+  assert.equal(consistentChallenge(challenge,1,audit.snapshotId,image,challengeSlots(audit),wrong),false);
   assert.equal(consistentRepair(repair,0,failure.snapshotId,image,unifiedDiff,wrong.id),false);
   suite.passed = 0;
   assert.equal(consistentChecks(audit),false);

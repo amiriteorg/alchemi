@@ -38,7 +38,7 @@ import { z } from "zod";
 import { consistentExploration, exploration, sitePage } from "./explore.js";
 import { compareLimit, compareInputs, compareReport, consistentComparison } from "./compare.js";
 import { consistentStrength, strengthReport } from "./strengthen.js";
-import { challengeLimit, challengeReport, consistentChallenge, reviewContext, type ReviewContext } from "./challenge.js";
+import { challengeLimit, challengeReport, challengeSlots, type ChallengeSlots, consistentChallenge, reviewContext, type ReviewContext } from "./challenge.js";
 import type { Measurements } from "./scaling.js";
 import { consistentRepair, repairReport, consistentSuggestion, suggestionReport, setReport, type Suggestion } from "./repair.js";
 import { apiOutcomes, tableOutcomes, auditReport, consistentChecks, consistentOpenApi, consistentReviews, type Suite } from "./audit.js";
@@ -505,7 +505,7 @@ function success(data: Record<string, unknown>): CallToolResult {
 
 // Arguments come from launch configuration and the last validated audit. Diffs go through stdin.
 let comparison: ReturnType<typeof compareInputs> | undefined;
-let latestAudit: { edits?: { id:string; items:Suggestion[] }; review?: ReviewContext; snapshot: string; verdict: "passed" | "failed"; suite?: Suite; checks: Map<string,string>; scaling: Measurements; protectedOutcomes: Map<string, string>; table: Map<string, string>; eligible: Set<string> } | undefined;
+let latestAudit: { slots: ChallengeSlots; edits?: { id:string; items:Suggestion[] }; review?: ReviewContext; snapshot: string; verdict: "passed" | "failed"; suite?: Suite; checks: Map<string,string>; scaling: Measurements; protectedOutcomes: Map<string, string>; table: Map<string, string>; eligible: Set<string> } | undefined;
 type Request =
   | { operation: "appStore" }
   | { operation: "ruleCandidates"; guard?: string | undefined }
@@ -1468,7 +1468,7 @@ server.registerTool("alchemi_audit", {
       r.journeys?.forEach((j,i)=>protectedOutcomes.set(r.id+" journey "+(i+1),j.status));
       if(edits && !r.cases.length && !r.api?.length && !r.journeys?.length)protectedOutcomes.set(r.id,"unverified");
     }
-    latestAudit = { edits, review, snapshot: result.snapshotId, verdict: result.verdict, suite, checks: new Map(result.checks.map(c=>[c.name,c.status])), scaling, protectedOutcomes, table: tableOutcomes(result), eligible };
+    latestAudit = { slots: challengeSlots(result), edits, review, snapshot: result.snapshotId, verdict: result.verdict, suite, checks: new Map(result.checks.map(c=>[c.name,c.status])), scaling, protectedOutcomes, table: tableOutcomes(result), eligible };
   }
   return success(result);
 }));
@@ -1526,10 +1526,10 @@ if (challenges && sandboxImage) server.registerTool("alchemi_challenge_tests", {
   const { snapshotId } = input;
   const audit = challengeAudit(input);
   if (!audit) return failure(challengeError);
-  const { suite, protectedOutcomes, review } = audit;
+  const { suite, slots, review } = audit;
   return request({ operation: "challenge", snapshot: snapshotId, reviewId: review?.id }, signal, (raw, code) => {
     const report = challengeReport.parse(raw);
-    if (!consistentChallenge(report, code, snapshotId, sandboxImage, suite, protectedOutcomes, review)) {
+    if (!consistentChallenge(report, code, snapshotId, sandboxImage, slots, suite, review)) {
       return failure("Inconsistent challenge evidence. Check the Alchemi binary.");
     }
     return success(report);
@@ -1547,10 +1547,10 @@ if (strengthening && sandboxImage) server.registerTool("alchemi_strengthen_tests
   const { snapshotId } = input;
   const audit = challengeAudit(input);
   if (!audit) return failure(challengeError);
-  const { suite, protectedOutcomes, review, eligible } = audit;
+  const { suite, slots, review, eligible } = audit;
   return request({ operation: "strengthen", snapshot: snapshotId, reviewId: review?.id }, signal, (raw, code) => {
     const report = strengthReport.parse(raw);
-    if (!consistentStrength(report, code, snapshotId, sandboxImage, eligible, protectedOutcomes, suite, review)) {
+    if (!consistentStrength(report, code, snapshotId, sandboxImage, eligible, slots, suite, review)) {
       return failure("Inconsistent test verification evidence. Check the Alchemi binary.");
     }
     return success(report);

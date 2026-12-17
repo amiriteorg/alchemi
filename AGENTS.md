@@ -10,6 +10,9 @@ MIT OR Apache-2.0. Reviewers, work tracker, supported platform matrix and privac
 ## Repository map and invariants
 
 - `crates/alchemi-core` owns the report types, fingerprinting and configuration.
+- [ADR 0209](docs/decisions/0209-challenge-examples.md) covers MCP challenge
+  evidence. Run the 0008 and 0014 suites and `make check-mcp check-review-challenge`.
+  Preserve the collector's ordering and bind both measurements to the original audit.
 - [ADR 0208](docs/decisions/0208-mcp-session-usage.md) covers opt-in MCP
   request counts. Run `make check-mcp check-challenge`. Keep counters in
   memory, names registration-only and usage independent of verification.
