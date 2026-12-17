@@ -59,3 +59,15 @@ if (navigator.clipboard?.writeText) {
     });
   }
 }
+
+// WebKit can resolve the fragment but leave a fresh guide navigation at the top.
+if (location.hash) {
+  window.addEventListener('load', () => requestAnimationFrame(() => {
+    if (performance.getEntriesByType('navigation')[0]?.type !== 'navigate') return;
+    const target = document.getElementById(location.hash.slice(1));
+    if (scrollY === 0 && target?.matches('.guide-body section') &&
+        target.getBoundingClientRect().top >= innerHeight) {
+      target.scrollIntoView();
+    }
+  }));
+}
