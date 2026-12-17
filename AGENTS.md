@@ -11,6 +11,9 @@ See the [0.1.0 packet](docs/release-0.1.0.md) for platform scope and data handli
 
 ## Repository map and invariants
 
+- [ADR 0219](docs/decisions/0219-organization-triage.md) covers the offline
+  review inbox. Run the 0218 suites and dashboard checks in the triage guide.
+  Keep incomplete scans separate from decreases and never embed raw diagnostics.
 - [ADR 0218](docs/decisions/0218-scheduled-checker.md) covers the cron
   queue. Run `make check-github-org` and the full profile. Keep scanner
   access read-only and reproduce findings separately before publication.

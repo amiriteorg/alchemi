@@ -54,3 +54,9 @@ a separate job after each successful collection. Use the following policy.
 
 Set `ALCHEMI_PAUSED=true` to prevent scans. Disable the agent trigger too.
 Keep reports private and set a retention policy for the operator host.
+
+## Review the whole organization
+
+[Build the offline review inbox](triage.md) from a completed checker
+directory. Compare successive runs or use the policy exit code in CI.
+Keep the dashboard with the private reports.

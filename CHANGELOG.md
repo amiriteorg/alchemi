@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- [Review findings across repositories](docs/triage.md) offline. Compare
+  two scans, find security flags, gate CI on increases and copy a focused
+  agent task without sharing the full report.
+
 - [Schedule organization checks](docs/checker.md) and give agents stable
   identifiers for test problems across commits without logging paths.
 

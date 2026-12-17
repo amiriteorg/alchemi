@@ -1,0 +1,77 @@
+:root {
+  color-scheme: dark;
+  --line: #ffffff21;
+  --muted: #a7b3bd;
+  --ice: #c1e6f4;
+  font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  color: #f0f3f5;
+  background: #101113;
+}
+* { box-sizing: border-box }
+body {
+  margin: 0;
+  background: radial-gradient(ellipse at 75% -15%, #45576145, transparent 53rem);
+  min-height: 100vh;
+}
+header, main { width: min(1190px, 92%); margin: auto }
+header, .heading, nav, .filters, .meta, #list button { display: flex; align-items: center; gap: .75rem }
+header { padding: 1.25rem 0; border-bottom: 1px solid var(--line); font-size: 1.13rem; flex-wrap: wrap }
+header strong { letter-spacing: -.04em }
+#org { border-left: 1px solid var(--line); padding-left: 1rem; color: var(--muted); font-size: .94rem }
+time { margin-left: auto }
+time, small, code, .meta, footer { font: 13px/1.55 ui-monospace, SFMono-Regular, Consolas, monospace; color: var(--muted) }
+.heading { justify-content: space-between; margin-top: 2rem; flex-wrap: wrap }
+h1, h2, p { margin: 0 }
+h1 { font-size: clamp(2rem,4vw,2.7rem); font-weight: 560; letter-spacing: -.055em }
+h2 { font-size: 1.4rem; letter-spacing: -.03em; margin: .5rem 0 .2rem }
+h3 { font-size: .89rem; margin: 1.45rem 0 .35rem; color: var(--ice) }
+p { color: #c3cbd2 }
+#baseline { margin-top: .25rem; font-size: .9rem; color: var(--muted) }
+#verdict { border-radius: 2rem; border: 1px solid currentColor; padding: .3rem .8rem; font-size: .86rem }
+.clear { color: #8edbc3 }
+.warn { color: #f3cf86 }
+.alert { color: #ffaba2 }
+nav { flex-wrap: wrap; gap: .3rem; padding: 1.7rem 0 .8rem }
+button, select, input, textarea {
+  color: inherit; background: #ffffff09; border: 1px solid var(--line); border-radius: 9px;
+  min-height: 44px; padding: .6rem .9rem; font: inherit; min-width: 0;
+}
+button, select { cursor: pointer }
+button:hover:not(:disabled), select:hover { background-color: #ffffff10 }
+button:disabled { opacity: .46; cursor: default }
+:focus-visible { outline: 2px solid #abe3ff; outline-offset: 2px }
+nav button { background: transparent; color: #bfccd5; border-color: transparent; font-size: .94rem; font-variant-numeric: tabular-nums }
+nav [aria-pressed=true], aside button { color: #111820; background: var(--ice); font-weight: 560 }
+nav [aria-pressed=true]:hover:not(:disabled), aside button:hover:not(:disabled) { background: white }
+.filters { margin-bottom: 1.1rem; flex-wrap: wrap }
+input { flex: 1 1 20rem }
+input::placeholder { color: var(--muted) }
+select { max-width: 100%; flex: 1 1 12rem }
+option { color: #eee; background: #191b20 }
+.layout { display: grid; grid-template-columns: minmax(0, 1.65fr) minmax(0,1fr); align-items: start; gap: 1.4rem }
+section, aside { border: 1px solid var(--line); border-radius: 16px; background: linear-gradient(137deg,#ffffff09,#ffffff03); box-shadow: inset 0 1px #ffffff08 }
+.meta { padding: .55rem 1rem; gap: .4rem }
+.meta button { font-size: 1rem; min-width: 44px; padding: 0 }
+#status { margin-right: auto }
+#list button { border: 0; border-top: 1px solid var(--line); border-radius: 0; justify-content: space-between; width: 100%; text-align: left; padding: .95rem 1.15rem }
+#list button:last-child { border-radius: 0 0 15px 15px }
+#list button[aria-current] { background: #a7deff13; box-shadow: inset 3px 0 var(--ice) }
+#list button span:first-child { min-width: 0 }
+#list button strong, #list button small { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+#list button strong { font-weight: 530 }
+#list button span:last-child { font-variant-numeric: tabular-nums; font-size: .95rem }
+#list p, aside { padding: 1.4rem }
+aside { position: sticky; top: 1rem; overflow-wrap: anywhere }
+aside:empty { display: none }
+aside p + p, aside button, textarea { margin-top: 1rem }
+aside p[role=status] { font-size: .9rem; margin-top: .4rem }
+textarea { width: 100%; height: 12rem }
+code { display: block }
+footer { margin-top: 1.5rem; padding: 1rem 0 2rem; border-top: 1px solid var(--line) }
+@media (max-width:760px) {
+  .layout { grid-template-columns: 100% }
+  aside { position: static }
+  time { margin-left: 0; flex-basis: 100% }
+  nav button { padding: .5rem .6rem }
+  .heading { margin-top: 1rem }
+}
