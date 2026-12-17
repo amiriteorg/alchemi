@@ -2456,3 +2456,166 @@ fn jest_globals_invalid_base_reports_no_private_policy_or_partial_verdict() {
     ]);
     review(dir.path(), &[], 2);
 }
+
+fn quality(p: &Path, args: &[&str], code: i32) -> Value {
+    let output = command(p, env!("CARGO_BIN_EXE_alchemi"))
+        .args(["quality", ".", "--format", "json"])
+        .args(args)
+        .output()
+        .unwrap();
+    let out = String::from_utf8(output.stdout).unwrap();
+    let err = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(output.status.code(), Some(code), "{err} {out}");
+    assert!(!out.contains("PRIVATE_") && !err.contains("PRIVATE_"));
+    if out.is_empty() {
+        assert_eq!(code, 2);
+        return Value::Null;
+    }
+    serde_json::from_str(&out).unwrap()
+}
+
+#[test]
+fn quality_keeps_existing_web_security_visible_without_executing_code() {
+    let dir = project(&[
+        ("index.js", "const apiKey = 'PRIVATE_SAMPLE';"),
+        ("test/index.test.js", "require('../index.js');"),
+        ("package.json", r#"{"scripts":{"test":"touch ran"}}"#),
+        (
+            ".alchemi.toml",
+            r#"disabled_rules = ["alchemi.security.credential-literal"]"#,
+        ),
+    ]);
+    let root = dir.path();
+    fs::write(root.join("index.js"), "").unwrap();
+    let report = quality(root, &[], 1);
+    assert_eq!(report["version"], 1);
+    assert_eq!(report["profile"], "static");
+    assert_eq!(report["webImplementationFiles"], 1);
+    assert_eq!(report["webSecurity"], "review");
+    assert_eq!(report["securityFindings"], 1);
+    assert_eq!(report["sourceReview"], "passed");
+    assert_eq!(report["requirements"], "unverified");
+    assert_eq!(report["projectTests"], "unverified");
+    assert_eq!(report["exitCode"], 1);
+    assert_eq!(report["inventory"]["headCommit"], report["headCommit"]);
+    assert_eq!(
+        report["inventory"]["findings"][0]["rule"],
+        "alchemi.security.credential-literal"
+    );
+    assert!(report["verification"].is_null());
+    assert!(!root.join("ran").exists());
+    let strict = quality(root, &["--profile", "product"], 2);
+    assert_eq!(strict["webSecurity"], "review");
+    assert_eq!(strict["exitCode"], 2);
+    assert!(strict["actions"].as_array().unwrap().len() >= 2);
+}
+
+#[test]
+fn quality_distinguishes_absent_coverage_incomplete_parsing_and_clean_static_inputs() {
+    let dir = project(&[
+        ("a.js", "export const x=1;"),
+        ("a.test.js", "import './a.js';"),
+    ]);
+    let root = dir.path();
+    let clean = quality(root, &[], 0);
+    assert_eq!(clean["webSecurity"], "passed");
+    assert_eq!(clean["sourceReview"], "passed");
+    assert_eq!(clean["inventory"]["behavior"], "unverified");
+    assert_eq!(
+        clean,
+        quality(root, &["--head", clean["headCommit"].as_str().unwrap()], 0)
+    );
+    assert!(quality(root, &["--head", "missing"], 2).is_null());
+    assert!(
+        quality(
+            root,
+            &[
+                "--spec",
+                "contract.json",
+                "--docker-socket",
+                "/tmp/none",
+                "--sandbox-image",
+                "invalid"
+            ],
+            2
+        )
+        .is_null()
+    );
+    let rust = project(&[("src/lib.rs", "pub fn answer() -> u32 { 42 }")]);
+    let absent = quality(rust.path(), &[], 2);
+    assert_eq!(absent["webImplementationFiles"], 0);
+    assert_eq!(absent["webSecurity"], "unverified");
+    for file in ["a.d.ts", "a.test.ts"] {
+        let nonproduction = project(&[(file, "export {};")]);
+        assert_eq!(
+            quality(nonproduction.path(), &[], 2)["webSecurity"],
+            "unverified"
+        );
+    }
+    let broken = project(&[("a.js", "const {")]);
+    let incomplete = quality(broken.path(), &[], 2);
+    assert_eq!(incomplete["sourceReview"], "unverified");
+    assert_eq!(incomplete["webSecurity"], "unverified");
+    let missing = project(&[("a.js", "export const x=1;")]);
+    assert_eq!(quality(missing.path(), &[], 1)["sourceReview"], "review");
+}
+
+#[test]
+#[ignore = "uses the pinned Node image"]
+fn quality_product_repeats_a_contract_and_requires_test_collection_independently() {
+    let image = std::env::var("ALCHEMI_SANDBOX_IMAGE").unwrap();
+    let socket = std::env::var("ALCHEMI_DOCKER_SOCKET").unwrap();
+    let external = tempfile::tempdir().unwrap();
+    let spec = external.path().join("contract.json");
+    let evaluate = |source: &str, expected: i32, tests: bool, code: i32| {
+        let dir = project(&[
+            ("src/n.mjs", source),
+            (
+                "test/n.test.mjs",
+                "import {test} from 'node:test'; import {f} from '../src/n.mjs'; test('one',()=>{if(f(1)!==1)throw Error()});",
+            ),
+        ]);
+        let mut contract = serde_json::json!({"version":1,"requirements":[{"id":"DOUBLE","title":"PRIVATE_TITLE","cases":[{"module":"src/n.mjs","export":"f","args":[2],"expect":expected}]}]});
+        if tests {
+            contract["nodeTests"] = serde_json::json!({"minTests":1});
+        }
+        fs::write(&spec, contract.to_string()).unwrap();
+        quality(
+            dir.path(),
+            &[
+                "--profile",
+                "product",
+                "--spec",
+                spec.to_str().unwrap(),
+                "--sandbox-image",
+                &image,
+                "--docker-socket",
+                &socket,
+            ],
+            code,
+        )
+    };
+    let good = "export const f=x=>x;";
+    let pass = evaluate(good, 2, true, 0);
+    assert_eq!(pass["projectTests"], "passed");
+    assert_eq!(pass["requirements"], "passed");
+    assert_eq!(pass["verification"]["headCommit"], pass["headCommit"]);
+    assert_eq!(pass["verification"]["comparison"]["image"], image);
+    let fail = evaluate(good, 4, true, 1);
+    assert_eq!(fail["projectTests"], "passed");
+    assert_eq!(fail["requirements"], "failed");
+    let risky = evaluate(
+        "export const f=x=>x; const apiKey='PRIVATE_SAMPLE';",
+        2,
+        true,
+        1,
+    );
+    assert_eq!(risky["webSecurity"], "review");
+    assert_eq!(risky["requirements"], "passed");
+    let bad_test = evaluate("export const f=x=>2;", 2, true, 1);
+    assert_eq!(bad_test["projectTests"], "failed");
+    assert_eq!(bad_test["requirements"], "passed");
+    let no_tests = evaluate(good, 2, false, 2);
+    assert_eq!(no_tests["projectTests"], "unverified");
+    assert_eq!(no_tests["requirements"], "passed");
+}

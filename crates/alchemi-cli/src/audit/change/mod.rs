@@ -6,6 +6,7 @@ pub mod command_test;
 pub mod fix;
 pub mod inventory;
 pub mod page;
+pub mod quality;
 pub mod quarantine;
 mod replay;
 pub mod run_tests;

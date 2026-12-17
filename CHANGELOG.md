@@ -1,6 +1,12 @@
 # Changelog
 
-## 0.1.0 (unreleased)
+## Unreleased
+
+- Check a whole Git commit with [`alchemi quality`](docs/quality.md).
+  See web security findings even on an unchanged branch. The product
+  profile separately checks requirements and repeated project tests.
+
+## [0.1.0](https://github.com/amiriteorg/alchemi/releases/tag/v0.1.0)
 
 - Connect an agent when a changed Python test input prevents a scheduled
   challenge. The agent can see which checks remain unverified and whether

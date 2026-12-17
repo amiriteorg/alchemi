@@ -11,6 +11,10 @@ See the [0.1.0 packet](docs/release-0.1.0.md) for platform scope and data handli
 
 ## Repository map and invariants
 
+- [ADR 0216](docs/decisions/0216-project-quality.md) covers committed project checks.
+  Run the core quality tests, CLI review tests, `make check-review check-mcp`
+  and the full profile. Keep web security, source review, requirements and test
+  collection independent. Never allow a static pass to attest runtime behavior.
 - [ADR 0215](docs/decisions/0215-release-signing.md) covers protected signing.
   Run its Python, workflow and full checks. Keep PR jobs unprivileged,
   require the selected main revision and reject rehearsal subjects for release.
