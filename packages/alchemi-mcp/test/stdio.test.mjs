@@ -1,4 +1,5 @@
 import { test } from "node:test";
+import { countRequests } from "../dist/session-usage.js";
 import { appStoreReport, consistentAppStore } from "../dist/app-store.js";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -532,4 +533,66 @@ raise Exception('PRIVATE_CODE')
   assert.notEqual(fresh.snapshotId,data.snapshotId);
   assert.deepEqual(fresh.embeddedPython.sites,[]);
   assert.equal((await call("trace_tests",{focus:file,embeddedPython:true})).isError,true);
+});
+
+test("session usage counts requests, keeps unknown names private and never changes the finding cache", async t => {
+  const {client,call,git,root} = await project(t, ["--session-usage"]);
+  const before = git("status","--porcelain").toString();
+  const names = (await client.listTools()).tools.map(tool=>tool.name).sort();
+  const usage = async () => {
+    const response = await call("session_usage");
+    assert.ok(!response.isError);
+    assert.deepEqual(JSON.parse(response.content[0].text),response.structuredContent);
+    return response.structuredContent;
+  };
+  const initial = await usage();
+  assert.ok(names.includes("alchemi_session_usage"));
+  assert.deepEqual(initial, {
+    scope:"session", unavailable:0,
+    tools:names.filter(name=>name!=="alchemi_session_usage").map(name=>({name,requests:0})),
+  });
+  const result = await call("check_diff");
+  const findingId = result.structuredContent.findings[0].id;
+  // Include SDK argument errors and requests refused by the application.
+  assert.equal((await call("check_diff",{PRIVATE_arg:true})).isError,true);
+  assert.equal((await call("explain_finding",{findingId:"0".repeat(64)})).isError,true);
+  for (const name of ["PRIVATE_missing","verify_repair","__proto__"]) {
+    assert.equal((await call(name,{secret:"PRIVATE_value"})).isError,true);
+  }
+  assert.equal((await call("session_usage",{secret:"PRIVATE_arg"})).isError,true);
+  const expected = structuredClone(initial);
+  expected.tools.find(t=>t.name==="alchemi_check_diff").requests=2;
+  expected.tools.find(t=>t.name==="alchemi_explain_finding").requests=1;
+  expected.unavailable=3;
+  assert.deepEqual(await usage(),expected);
+  assert.deepEqual(await usage(),expected);
+  assert.equal((await call("explain_finding",{findingId})).structuredContent.finding.id,findingId);
+  assert.equal(git("status","--porcelain").toString(),before);
+  const other = await project(t, ["--session-usage"]);
+  assert.notEqual(root,other.root);
+  assert.deepEqual((await other.call("session_usage")).structuredContent,initial);
+});
+
+test("only named tool requests count and client strings cannot create new report rows", async () => {
+  const handlers = new Map();
+  const transport = {};
+  const registry = countRequests({
+    registerTool(name, config, handler) { handlers.set(name,handler); },
+  },transport);
+  registry.registerTool("alchemi_audit",{},()=>{});
+  const read = async () => (await handlers.get("alchemi_session_usage")()).structuredContent;
+  const params = {name:"alchemi_audit"};
+  for (const message of [
+    {method:"tools/call",params}, // notification
+    {method:"tools/list",id:1,params},
+    {id:2,result:{name:"alchemi_audit"}},
+    {method:"tools/call",id:3,params:{name:["alchemi_audit"]}},
+  ]) transport.onmessage(message);
+  const initial = await read();
+  transport.onmessage({method:"tools/call",id:0,params});
+  for (let i=1;i<=1000;i++) {
+    transport.onmessage({method:"tools/call",id:i,params:{name:"PRIVATE_"+i}});
+  }
+  assert.deepEqual(initial,{scope:"session",unavailable:0,tools:[{name:"alchemi_audit",requests:0}]});
+  assert.deepEqual(await read(),{scope:"session",unavailable:1000,tools:[{name:"alchemi_audit",requests:1}]});
 });

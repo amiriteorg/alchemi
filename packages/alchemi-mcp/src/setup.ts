@@ -8,6 +8,7 @@ import {isDeepStrictEqual,parseArgs} from "node:util";
 import {Client} from "@modelcontextprotocol/sdk/client/index.js";
 import {StdioClientTransport} from "@modelcontextprotocol/sdk/client/stdio.js";
 import {z} from "zod";
+import {sessionUsage,usageTool} from "./session-usage.js";
 import {autopilotConnection} from "./autopilot.js";
 import {prReport} from "./pr-review.js";
 import {changesReport} from "./test-changes.js";
@@ -23,7 +24,7 @@ import {imageIssue,inboxReport,projectName,readExternal} from "./inbox.js";
 import {rustCheckSummary} from "./rust-check.js";
 import {rustSummary,scheduledRustPair} from "./rust.js";
 
-const usage=`Usage: alchemi-agent [--root DIR] [--format json|codex] [--output FILE]
+const usage=`Usage: alchemi-agent [--root DIR] [--format json|codex] [--output FILE] [--session-usage]
                      [--test-evidence SHA256=/absolute/report.json]...
                      [--test-bundle SHA256=/absolute/reports.jsonl]
                      [--test-baseline SHA256=/absolute/previous.jsonl]
@@ -230,9 +231,9 @@ async function probeReports(read:Read,{tests,comparisons,compiler,baseline,bundl
 
 type Sources={
   reports:Reports,project?:Project,review?:StaticReview,feedback?:string,inventory?:"inventory"|"working-inventory",
-  templateRoot?:string,prReview?:boolean,
+  templateRoot?:string,prReview?:boolean,usageEnabled?:boolean,
 };
-async function probe(options:Options,{reports,project,review,feedback,inventory,templateRoot,prReview}:Sources) {
+async function probe(options:Options,{reports,project,review,feedback,inventory,templateRoot,prReview,usageEnabled}:Sources) {
   const client=new Client({name:"alchemi-setup",version:"1"});
   const transport=new StdioClientTransport({...options,stderr:"ignore"});
   try {
@@ -244,6 +245,13 @@ async function probe(options:Options,{reports,project,review,feedback,inventory,
       requireValid(!r.isError && r.structuredContent);
       return r.structuredContent;
     };
+    requireValid(tools.some(t=>t.name===usageTool)===!!usageEnabled);
+    if (usageEnabled) {
+      const report=sessionUsage.parse(await read(usageTool));
+      const names=tools.map(t=>t.name).filter(name=>name!==usageTool).sort();
+      requireValid(report.unavailable===0 && report.tools.every(t=>t.requests===0) &&
+        isDeepStrictEqual(report.tools.map(t=>t.name),names));
+    }
     if (review) {
       const b=review.brief;
       const identity=z.object({repository:z.literal(b.repository),reviewedCommit:z.literal(b.head),
@@ -353,7 +361,7 @@ async function setup() {
   const s={type:"string"} as const;
   const {tokens,values:v}=parseArgs({tokens:true,options:{
     "test-evidence":{...s,multiple:true},"test-bundle":s,"test-baseline":s,"python-comparison":{...s,multiple:true},
-    autopilot:{type:"boolean"},inventory:{type:"boolean"},"working-inventory":{type:"boolean"},directory:s,pr:s,target:s,feedback:s,"feedback-template":s,
+    "session-usage":{type:"boolean"},autopilot:{type:"boolean"},inventory:{type:"boolean"},"working-inventory":{type:"boolean"},directory:s,pr:s,target:s,feedback:s,"feedback-template":s,
     root:s,format:s,output:s,handoff:s,"test-report":s,"test-report-sha256":s,help:{type:"boolean"},"pr-review":{type:"boolean"},
     "rust-check-evidence":s,"rust-report":s,"rust-report-sha256":s,
   }});
@@ -395,6 +403,7 @@ async function setup() {
   message="Check the external JSON Lines test bundle and its digest.";
   const reports={baseline,bundle,tests:bundle?readBundle(root,bundle).map(({digest})=>({digest})):individual,comparisons:pairs,compiler};
   const args=[server,"--root",root];
+  if (v["session-usage"]) args.push("--session-usage");
   if (v["test-bundle"]) args.push("--test-bundle",v["test-bundle"]);
   if (v["test-baseline"]) args.push("--test-baseline",v["test-baseline"]);
   if (cargo) args.push("--rust-check-evidence",cargo);
@@ -426,7 +435,7 @@ async function setup() {
   requireValid([options.command,...args].every(a=>!/[\p{Cc}]/u.test(a)));
   message="The read-only MCP check failed. Verify the trusted build, local commits, report pins and any separate approval digest.";
   const labels=await probe(options,{reports,project,review,feedback:v.feedback,inventory,prReview:v["pr-review"],
-    templateRoot:template && inventory ? root : undefined});
+    usageEnabled:v["session-usage"],templateRoot:template && inventory ? root : undefined});
   if (review) {
     message="The project or hourly report changed during setup. Retry with a consistent review.";
     requireValid(isDeepStrictEqual(review,inspectStatic()));
