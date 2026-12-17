@@ -31,14 +31,24 @@ if (navigator.clipboard?.writeText) {
     const bar = pre.previousElementSibling;
     const copy = document.createElement('button');
     copy.type = 'button';
-    copy.textContent = 'Copy commands';
+    const quick = pre.closest('.quick');
+    if (quick) {
+      copy.setAttribute('aria-label', 'Copy review command');
+      copy.title = 'Copy review command';
+    } else {
+      copy.textContent = 'Copy commands';
+    }
     const feedback = document.createElement('span');
     feedback.setAttribute('role', 'status');
     bar.append(feedback, copy);
+    let timeout;
     copy.addEventListener('click', async () => {
+      clearTimeout(timeout);
+      feedback.textContent = '';
       try {
         await navigator.clipboard.writeText(pre.textContent);
         feedback.textContent = 'Copied';
+        timeout = setTimeout(() => { feedback.textContent = ''; }, 2000);
       } catch {
         const range = document.createRange();
         range.selectNodeContents(pre);
@@ -48,4 +58,16 @@ if (navigator.clipboard?.writeText) {
       }
     });
   }
+}
+
+// WebKit can resolve the fragment but leave a fresh guide navigation at the top.
+if (location.hash) {
+  window.addEventListener('load', () => requestAnimationFrame(() => {
+    if (performance.getEntriesByType('navigation')[0]?.type !== 'navigate') return;
+    const target = document.getElementById(location.hash.slice(1));
+    if (scrollY === 0 && target?.matches('.guide-body section') &&
+        target.getBoundingClientRect().top >= innerHeight) {
+      target.scrollIntoView();
+    }
+  }));
 }

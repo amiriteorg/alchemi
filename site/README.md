@@ -15,9 +15,17 @@ npx --yes wrangler@4.173.1 deploy --config site/wrangler.jsonc --dry-run
 ```
 
 The check compares each example with the current CLI and fixtures. It also
-checks local links and the list of public files. Only files under
-`site/public` are published. To reproduce the shipping walkthrough use the
+checks local links, versioned download URLs, guide commands and the list of
+public files. Before changing versions, compare the filenames with the published
+GitHub Release and update both pages and the assertions in `check.mjs`.
+
+Only files under `site/public` are published. To reproduce the shipping
+walkthrough use the
 [Docker setup](../README.md#run-examples) and the [repair steps](../README.md#verify-a-repair).
+
+Check fragment navigation in WebKit with the cache enabled. In a short
+viewport, follow **Guide**, go back and immediately follow **Verify** with Enter. The verification heading should be visible. Scroll
+down, navigate away and go back to check that history restores your place.
 
 For an approved production update, select the Cloudflare account that owns
 the zone via `CLOUDFLARE_ACCOUNT_ID` and run the same Wrangler command without

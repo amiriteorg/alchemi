@@ -8,9 +8,27 @@ const read = file => readFileSync(new URL(file, root), 'utf8');
 const page = file => read('site/public/' + file);
 const home = page('index.html');
 const guide = page('guide.html');
-const firstScan = html => html.match(/<pre><code>([\s\S]+?)<\/code><\/pre>/)[1].replaceAll('<wbr>', '');
-assert.equal(firstScan(home), firstScan(guide));
-assert.equal(firstScan(home).split('\n').at(-1), './target/release/alchemi scan fixtures/checkout');
+const release = 'https://github.com/amiriteorg/alchemi/releases';
+const version = 'v0.1.0';
+const packages = [
+  'alchemi-0.1.0-aarch64-apple-darwin.dmg',
+  'alchemi-0.1.0-x86_64-unknown-linux-gnu.tar.gz',
+];
+for (const html of [home, guide]) {
+  const links = [...html.matchAll(/href="([^"]+)"/g)].map(match => match[1]);
+  for (const asset of packages) {
+    assert(links.includes(`${release}/download/${version}/${asset}`), asset);
+  }
+  assert(links.includes(`${release}/tag/${version}`), 'release and signature instructions');
+  assert(html.includes('<pre><code>alchemi review . --base HEAD</code></pre>'));
+  assert(!html.includes('./target/release/alchemi'), 'commands should work with the installed CLI');
+}
+assert(guide.includes(`${release}/download/${version}/SHA256SUMS`));
+assert(guide.includes('git clone --depth 1 --branch ' + version + ' '));
+assert(guide.includes('alchemi scan fixtures/checkout'));
+assert(guide.includes('alchemi challenge fixtures/challenge-discount'));
+assert(guide.includes('alchemi repair fixtures/audit-store'));
+assert(guide.includes('/blob/' + version + '/packages/alchemi-action/example.yml'));
 const files = readdirSync(new URL('site/public/', root));
 assert.deepEqual(files.sort(), [
   '404.html', '_headers', 'alchemi.webp', 'guide.html', 'index.html',
@@ -59,4 +77,4 @@ const cases = JSON.parse(read('fixtures/audit-store/alchemi.audit.json'))
 for (const { args: [cart], expect } of cases) {
   assert(guide.includes('<th scope="row">$' + cart + '</th><td>$' + expect + '</td>'));
 }
-console.log('Public asset list, internal links, CLI findings and shipping expectations match.');
+console.log('Public assets, release links, guide commands, CLI findings and shipping expectations match.');

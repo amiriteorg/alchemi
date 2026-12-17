@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#101215">
-  <title>From first scan to verified fix · Alchemi guide</title>
+  <title>Install Alchemi and verify a fix · Alchemi guide</title>
   <meta name="description" content="Review AI-generated code, test requirements in a local sandbox and verify repairs before opening a pull request. Open source and self-hosted.">
   <link rel="canonical" href="https://alchemi.sh/guide">
   <link rel="icon" href="/mark.webp">
@@ -13,41 +13,96 @@
 </head>
 <body>
   <a class="skip" href="#main">Skip to content</a>
-  <header class="wrap">
-    <a class="brand" href="/" aria-label="Alchemi home"><img src="/mark.webp" width="56" height="56" alt="">Alchemi</a>
+  <header class="wrap guide-nav">
+    <div class="identity">
+      <a class="brand" href="/" aria-label="Alchemi home"><img src="/mark.webp" width="48" height="48" alt="">alchemi</a>
+      <a class="version" href="https://github.com/amiriteorg/alchemi/releases/tag/v0.1.0" aria-label="Release notes for v0.1.0">v0.1.0</a>
+    </div>
     <nav aria-label="Main">
       <a href="#github">GitHub setup</a>
-      <a href="https://github.com/amiriteorg/alchemi">Source ↗</a>
+      <a class="repo" href="https://github.com/amiriteorg/alchemi">GitHub <svg aria-hidden="true" viewBox="0 0 16 16" width="15" height="15"><path d="M3 13 13 3M4 3h9v9"/></svg></a>
     </nav>
   </header>
   <main class="wrap" id="main">
     <div class="guide-head">
-      <h1>Verify a fix</h1>
-      <p class="lead">A shop charges $5 for shipping on a $50 order that should ship free. Both tests pass. Here’s how to catch the missing case and check the patch.</p>
+      <h1>Get started</h1>
+      <p class="lead">Review a change in your repo, find a gap in a passing test suite and verify a fix in a local sandbox.</p>
     </div>
     <div class="guide-layout">
       <aside aria-label="Guide contents">
-        <a href="#scan">01 &nbsp; Scan the code</a>
-        <a href="#promise">02 &nbsp; Define expected results</a>
-        <a href="#audit">03 &nbsp; Run the audit</a>
-        <a href="#repair">04 &nbsp; Verify the fix</a>
-        <a href="#project">05 &nbsp; Use your repo</a>
-        <a href="#github">06 &nbsp; Set up GitHub</a>
+        <a href="#install">Install Alchemi</a>
+        <a href="#verify">Verify downloads</a>
+        <a href="#scan">Run a review</a>
+        <a href="#challenge">Challenge a test suite</a>
+        <a href="#promise">Define a requirement</a>
+        <a href="#audit">Reproduce a failure</a>
+        <a href="#repair">Verify a fix</a>
+        <a href="#project">Test your project</a>
+        <a href="#github">GitHub setup</a>
       </aside>
       <div class="guide-body">
-        <section id="scan">
-          <h2>Build and scan</h2>
-          <p>Start in an empty directory on macOS or Linux with Git, rustup and a C compiler. Build from the public repository. Keep the same terminal open for the rest of the guide.</p>
-          <pre><code>git clone https://github.com/amiriteorg/alchemi.git
+        <section id="install">
+          <h2>Install Alchemi</h2>
+          <p>Choose your build of Alchemi 0.1.0 and <a href="#verify">verify the download</a> before you open it. The CLI runs locally. You only need Docker for the sandbox examples.</p>
+          <h3>macOS · Apple silicon</h3>
+          <p>Open the <a href="https://github.com/amiriteorg/alchemi/releases/download/v0.1.0/alchemi-0.1.0-aarch64-apple-darwin.dmg">notarized disk image</a>. Copy <code>alchemi</code> to a directory on your <code>PATH</code>.</p>
+          <h3>Linux · x86-64</h3>
+          <p>Extract the <a href="https://github.com/amiriteorg/alchemi/releases/download/v0.1.0/alchemi-0.1.0-x86_64-unknown-linux-gnu.tar.gz">Linux archive</a> in an empty directory. Copy <code>alchemi</code> to a directory on your <code>PATH</code>.</p>
+          <p>On either platform, if you copied the binary to <code>~/.local/bin</code>, check the install in your current terminal.</p>
+          <pre><code>export PATH="$HOME/.local/bin:$PATH"
+alchemi --version</code></pre>
+          <details>
+            <summary>Build from source</summary>
+            <p>With Git, rustup and a C compiler, run these commands from a new directory. Keep this terminal open for the examples. Other platforms have no verified release build for 0.1.0.</p>
+            <pre><code>git clone --depth 1 --branch v0.1.0 https://github.com/amiriteorg/alchemi.git
 cd alchemi
 cargo build --locked --release
-./target/release/alchemi scan fixtures/checkout</code></pre>
-          <p>The scanner flags <code>test.only</code> on line 1. This can leave other tests out of the run. Exit code 1 means it found a problem. The scan reads source without executing it.</p>
+export PATH="$PWD/target/release:$PATH"
+alchemi --version</code></pre>
+          </details>
+        </section>
+        <section id="verify">
+          <h2>Verify downloads</h2>
+          <p>In your downloads folder, run the command for your platform. Match the entire hash to the line for that filename in <a href="https://github.com/amiriteorg/alchemi/releases/download/v0.1.0/SHA256SUMS">SHA256SUMS</a>. Stop if they differ.</p>
+          <pre><code>shasum -a 256 alchemi-0.1.0-aarch64-apple-darwin.dmg</code></pre>
+          <pre><code>sha256sum alchemi-0.1.0-x86_64-unknown-linux-gnu.tar.gz</code></pre>
+          <p>A checksum catches a damaged download. To confirm who signed it, follow the <a href="https://github.com/amiriteorg/alchemi/releases/tag/v0.1.0">Sigstore instructions for 0.1.0</a> with the matching statement and signature bundle.</p>
+        </section>
+        <section id="scan">
+          <h2>Review a change</h2>
+          <p>In your Git repository, compare uncommitted changes with the latest commit. The built-in reviewer reads your files locally without running the project.</p>
+          <pre><code>alchemi review . --base HEAD</code></pre>
+          <p>For a committed branch, fetch the base before going offline and compare from the common ancestor. Replace <code>origin/main</code> if your base branch differs.</p>
+          <pre><code>alchemi review . --base origin/main --head HEAD --merge-base</code></pre>
+          <p>Read the new findings and affected tests. A clean static review leaves runtime behavior unverified.</p>
+          <h3>Try a known finding</h3>
+          <p>Download the sample projects in a fresh directory. If you built from source, skip the clone and stay in the Alchemi checkout.</p>
+          <pre><code>git clone --depth 1 --branch v0.1.0 https://github.com/amiriteorg/alchemi.git
+cd alchemi</code></pre>
+          <pre><code>alchemi scan fixtures/checkout</code></pre>
+          <p>Expect exit 1. The scanner flags <code>test.only</code> on line 1 because it can leave other tests out of the run.</p>
+        </section>
+        <section id="challenge">
+          <h2>Challenge a passing suite</h2>
+          <p>The pricing tests cover orders of three and twenty items. Would they notice if a discount started at eleven items instead of ten?</p>
+          <h3>Prepare the sandbox</h3>
+          <p>From the Alchemi checkout, select a trusted local Docker engine. Adjust the socket path if needed. Keep this terminal and image ID for the rest of the examples.</p>
+          <pre><code>docker pull node:24-alpine
+export ALCHEMI_DOCKER_SOCKET=/var/run/docker.sock
+if [ "$(uname)" = Darwin ]; then
+  export ALCHEMI_DOCKER_SOCKET="$HOME/.docker/run/docker.sock"
+fi
+export ALCHEMI_SANDBOX_IMAGE="$(docker image inspect --format '{{.Id}}' node:24-alpine)"</code></pre>
+          <pre><code>alchemi challenge fixtures/challenge-discount \
+  --docker-socket "$ALCHEMI_DOCKER_SOCKET" \
+  --sandbox-image "$ALCHEMI_SANDBOX_IMAGE" \
+  --format html &gt; test-strength.html</code></pre>
+          <p>Expect exit 1. Open <code>test-strength.html</code>. The tests miss the change at the discount threshold. Check the requirement and add a test for exactly ten items.</p>
         </section>
         <section id="promise">
           <h2>Define the expected totals</h2>
-          <p>Switch to <a href="https://github.com/amiriteorg/alchemi/tree/main/fixtures/audit-store">Parcel Counter</a>. The shop promises free shipping on orders of $50 or more. Its tests try $15 and $80. Both pass even though the implementation uses <code>subtotal &gt; 50</code>.</p>
-          <p>A useful acceptance test checks just below, exactly at and just above the threshold. Compare these cases from the <a href="https://github.com/amiriteorg/alchemi/blob/main/fixtures/audit-store/alchemi.audit.json">sample contract</a>.</p>
+          <p>Switch to <a href="https://github.com/amiriteorg/alchemi/tree/v0.1.0/fixtures/audit-store">Parcel Counter</a>. The shop promises free shipping on orders of $50 or more. Its tests try $15 and $80. Both pass even though the implementation uses <code>subtotal &gt; 50</code>.</p>
+          <p>A useful acceptance test checks just below, exactly at and just above the threshold. Compare these cases from the <a href="https://github.com/amiriteorg/alchemi/blob/v0.1.0/fixtures/audit-store/alchemi.audit.json">sample contract</a>.</p>
           <div class="calculator">
             <table>
               <caption>Shipping example · totals with postage</caption>
@@ -64,13 +119,7 @@ cargo build --locked --release
         <section id="audit">
           <h2>Reproduce the failure</h2>
           <p>Use a trusted local Docker engine for this Node example. The commands select Docker Desktop on macOS or the default Linux socket. Adjust the absolute socket path for a different setup. Keep the image ID fixed across runs.</p>
-          <pre><code>docker pull node:24-alpine
-export ALCHEMI_DOCKER_SOCKET=/var/run/docker.sock
-if [ "$(uname)" = Darwin ]; then
-  export ALCHEMI_DOCKER_SOCKET="$HOME/.docker/run/docker.sock"
-fi
-export ALCHEMI_SANDBOX_IMAGE="$(docker image inspect --format '{{.Id}}' node:24-alpine)"</code></pre>
-          <pre><code>./target/release/alchemi audit fixtures/audit-store \
+          <pre><code>alchemi audit fixtures/audit-store \
   --docker-socket "$ALCHEMI_DOCKER_SOCKET" \
   --sandbox-image "$ALCHEMI_SANDBOX_IMAGE" \
   --format html &gt; parcel-audit.html</code></pre>
@@ -79,13 +128,13 @@ export ALCHEMI_SANDBOX_IMAGE="$(docker image inspect --format '{{.Id}}' node:24-
         <section id="repair">
           <h2>Verify the patch</h2>
           <p>Alchemi can try a small boundary correction for this case. It first reproduces the failure and checks the candidate in two fresh containers. The command writes a patch and leaves the shop unchanged.</p>
-          <pre><code>./target/release/alchemi repair fixtures/audit-store \
+          <pre><code>alchemi repair fixtures/audit-store \
   --docker-socket "$ALCHEMI_DOCKER_SOCKET" \
   --sandbox-image "$ALCHEMI_SANDBOX_IMAGE" \
   --format patch &gt; shipping-fix.patch
 cat shipping-fix.patch</code></pre>
           <p>Look for the change from <code>&gt; 50</code> to <code>&gt;= 50</code>. Recheck that exact patch to keep a machine-readable record.</p>
-          <pre><code>./target/release/alchemi repair fixtures/audit-store \
+          <pre><code>alchemi repair fixtures/audit-store \
   --patch shipping-fix.patch \
   --docker-socket "$ALCHEMI_DOCKER_SOCKET" \
   --sandbox-image "$ALCHEMI_SANDBOX_IMAGE" \
@@ -93,18 +142,17 @@ cat shipping-fix.patch</code></pre>
           <p>Inspect <code>shipping-proof.json</code>. Look for a failed baseline, two passing candidate runs and <code>"verified": true</code>. That evidence covers the cases you supplied. Add a permanent $50 regression test before shipping a real fix.</p>
         </section>
         <section id="project">
-          <h2>Review your repo</h2>
+          <h2>Test your project</h2>
           <p>Set an absolute path to a trusted local Git checkout. Run this from the Alchemi directory. The report compares working changes with the latest commit and lists tests that could be affected.</p>
           <pre><code>PROJECT=/absolute/path/to/your/project
-./target/release/alchemi scan "$PROJECT"
-./target/release/alchemi review "$PROJECT" --base HEAD \
+alchemi scan "$PROJECT"
+alchemi review "$PROJECT" --base HEAD \
   --format html &gt; review.html</code></pre>
-          <p>For a committed branch, add <code>--base origin/main --head HEAD --merge-base</code> in place of <code>--base HEAD</code>. Read each finding in context. A clean static review leaves runtime behavior unverified.</p>
           <p>Pick one customer promise. Write it under a “Requirements” heading as a Markdown bullet in <code>product.md</code> outside the project. Generate a draft, then edit it to add independent examples with the right module, export, arguments and expected values.</p>
-          <pre><code>./target/release/alchemi audit "$PROJECT" \
+          <pre><code>alchemi audit "$PROJECT" \
   --brief product.md --draft &gt; acceptance.json</code></pre>
           <p>Choose a trusted runtime image that already contains your offline dependencies. For a compatible Node project, repeat the audit with the reviewed contract. Use a disposable runner for untrusted code.</p>
-          <pre><code>./target/release/alchemi audit "$PROJECT" \
+          <pre><code>alchemi audit "$PROJECT" \
   --spec "$PWD/acceptance.json" \
   --sandbox-image "$ALCHEMI_SANDBOX_IMAGE" \
   --docker-socket "$ALCHEMI_DOCKER_SOCKET" \
@@ -113,7 +161,16 @@ cat shipping-fix.patch</code></pre>
         </section>
         <section id="github">
           <h2>GitHub setup</h2>
-          <p>Autopilot checks default branches every hour on your own Linux server. Use a regular account with Git, Python 3.9+ and local Docker access. From the Alchemi clone, substitute your organization or use <code>--user YOUR_LOGIN</code> for a personal account.</p>
+          <h3>Review every pull request</h3>
+          <ol>
+            <li>Start with one repository. Review the <a href="https://github.com/amiriteorg/alchemi/blob/v0.1.0/packages/alchemi-action/example.yml">example workflow</a> and its pinned commits. Copy it to <code>.github/workflows/alchemi.yml</code> on a branch.</li>
+            <li>Keep read-only permissions and PR comments off. Open a PR, inspect the job summary and review the retained reports before merging. The example scans PRs and runs a daily inventory at 03:17 UTC.</li>
+            <li>Use a separate trusted job for sandbox tests. Keep the contract, image, credentials and reviewer outside the proposed checkout. Require review of changes to the workflow itself.</li>
+            <li>Roll out to more repos after checking false positives and coverage. The default Action does not push code or merge PRs.</li>
+          </ol>
+          <a href="https://github.com/amiriteorg/alchemi/tree/v0.1.0/packages/alchemi-action">GitHub Action setup ↗</a>
+          <h3>Monitor an account or organization</h3>
+          <p>Autopilot checks default branches every hour on your own Linux server. Use a regular account with Git, Python 3.9+ and local Docker access. From the <a href="#scan">Alchemi clone</a>, substitute your organization or use <code>--user YOUR_LOGIN</code> for a personal account.</p>
           <pre><code>./tools/autopilot install --org amiriteorg
 ./tools/autopilot status --org amiriteorg
 cat ~/.local/share/alchemi/amiriteorg/latest/digest.md</code></pre>
@@ -122,14 +179,6 @@ cat ~/.local/share/alchemi/amiriteorg/latest/digest.md</code></pre>
           <p><a href="https://github.com/amiriteorg/alchemi#give-agents-a-brief">Install the reader</a> on the agent machine. In the project checkout, use your trusted SSH alias for the server. Omit <code>--host YOUR_SERVER</code> on the server itself.</p>
           <pre><code>alchemi-inbox --host YOUR_SERVER --json</code></pre>
           <p>Put that command in your agent instructions for task start and PR review. Check the commit and warnings first. Ask the agent to reproduce the highest priority issue, write a failing test and show it passing after the fix. Each suggestion still needs that proof.</p>
-          <h3>Review every pull request</h3>
-          <ol>
-            <li>Start with one repository. Review the <a href="https://github.com/amiriteorg/alchemi/blob/main/packages/alchemi-action/example.yml">example workflow</a> and its pinned commits. Copy it to <code>.github/workflows/alchemi.yml</code> on a branch.</li>
-            <li>Keep read-only permissions. Open a PR, inspect the job summary and review the retained reports before merging. The example scans PRs and runs a daily inventory at 03:17 UTC.</li>
-            <li>Use a separate trusted job for sandbox tests. Keep the contract, image, credentials and reviewer outside the proposed checkout. Require review of changes to the workflow itself.</li>
-            <li>Roll out to more repos after checking false positives and coverage. The default Action does not push code or merge PRs.</li>
-          </ol>
-          <a href="https://github.com/amiriteorg/alchemi/tree/main/packages/alchemi-action">GitHub Action setup ↗</a>
         </section>
       </div>
     </div>
