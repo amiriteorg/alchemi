@@ -113,7 +113,7 @@ PR_GUIDANCE = {
         "Check for template placeholders before editing. For generated code, inspect the rendered file with the project compiler.",
         "Repeat the scan and report any inputs still unverified."),
     "alchemi.quality.focused-test": (
-        "Check whether the focused test is an intentional fixture. Otherwise remove .only.",
+        "Check for an intentional fixture. Otherwise remove .only or replace fit and fdescribe with it and describe, checking aliases.",
         "Run the complete suite and confirm neighboring tests execute."),
     "alchemi.accessibility.img-alt": (
         "Describe the image's purpose or add empty alt text for decoration.",

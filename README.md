@@ -6431,7 +6431,7 @@ separately. See [repair design and limits](docs/decisions/0007-verified-repairs.
 
 | ID | What it reports |
 | --- | --- |
-| `alchemi.quality.focused-test` | Direct calls to `test.only`, `it.only`, or `describe.only` that may skip the rest of a suite |
+| `alchemi.quality.focused-test` | Focused calls such as `test.only`, `it['only']`, `describe.only.each`, `fit` and `fdescribe` that may skip other tests |
 | `alchemi.quality.debugger` | A debugger statement, excluding comments and strings |
 | `alchemi.accessibility.img-alt` | A JSX `img` with neither an `alt` attribute nor spread props |
 | `alchemi.security.dynamic-code` | Direct calls to `eval`, `Function` or `new Function` with arguments |
@@ -6510,8 +6510,16 @@ and static review of these two embedded files. No tests run in this mode.
 
 Run `alchemi arena run --jest --observations` for the upstream
 eslint-plugin-jest focused-test examples. The [public results](docs/arena.md)
-show four matches and 22 misses across 26 labeled sites. This mode currently
-exits 1 and prints the differences. No plugin install or network is required.
+show 25 matches across 26 labeled sites. The remaining miss uses a
+configured global alias. This mode exits 1 and prints the difference.
+No plugin install or network is required.
+
+The [focused-test rule](docs/decisions/0212-focused-tests.md) checks
+`@jest/globals` aliases and recognizes bare `fit` and `fdescribe` in likely
+test files. Review each finding before editing. Remove the `only` modifier
+or switch the imported or global function from `fit` to `it` or from
+`fdescribe` to `describe`. Run the full suite and check that neighboring
+tests actually ran.
 
 ## Benchmark verified repairs
 

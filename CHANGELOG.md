@@ -2,6 +2,11 @@
 
 ## 0.1.0 (unreleased)
 
+- Catch focused Jest tests written with bracket access, parameterized
+  tables, `fit`, `fdescribe` and explicit aliases. The scanner matched 25
+  of 26 labeled sites in the [Jest benchmark](docs/arena.md), up from four.
+  It still misses a global alias defined only in project settings.
+
 - See what the reviewer misses in the [Arena report](docs/arena.md).
   Run `alchemi arena run --jest --observations` offline to compare focused
   test detection against all 39 examples from eslint-plugin-jest.

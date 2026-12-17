@@ -2374,3 +2374,33 @@ fn helper() { if missing() { return; } assert!(ok()); }
     fs::write(&file, risk.replace("missing()", "disabled()")).unwrap();
     assert_eq!(review(root, &[], 1)["resolved"], 1);
 }
+
+#[test]
+fn focused_test_changes_block_review_and_clear_without_claiming_execution() {
+    let path = "price.test.js";
+    let clean =
+        "import { it as check } from '@jest/globals';\ncheck.each([1])('PRIVATE_CASE', run);";
+    let dir = project(&[(path, clean)]);
+    let root = dir.path();
+    let base = oid(root, "HEAD");
+    fs::write(
+        root.join(path),
+        clean.replace("check.each", "check.only.each"),
+    )
+    .unwrap();
+    commit(root);
+    let head = oid(root, "HEAD");
+    fs::write(root.join(path), clean).unwrap();
+    let report = review(root, &["--base", &base, "--head", &head], 1);
+    assert_eq!(report["verdict"], "blocked");
+    assert_eq!(report["behavior"], "unverified");
+    let hits = report["findings"].as_array().unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0]["rule"], "alchemi.quality.focused-test");
+    assert_eq!(hits[0]["priority"], "blocker");
+    assert_eq!(hits[0]["line"], 2);
+    commit(root);
+    let fixed = review(root, &["--base", &head, "--head", "HEAD"], 0);
+    assert_eq!(fixed["findings"], serde_json::json!([]));
+    assert_eq!(fixed["behavior"], "unverified");
+}

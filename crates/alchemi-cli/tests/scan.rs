@@ -621,3 +621,160 @@ fn import_queries_preserve_typed_tags_and_runtime_comparisons() {
     assert_eq!(syntax.mutations("a.js", comparison, 16).unwrap().0, 2);
     assert_eq!(syntax.mutations("a.ts", comparison, 16).unwrap().0, 0);
 }
+
+#[test]
+fn focused_test_variants_are_scanned_once_and_can_be_disabled() {
+    let dir = tempdir().unwrap();
+    let source = r#"import { test as check, fdescribe as suite } from "@jest/globals";
+import * as cases from "@jest/globals";
+const { it: spec } = require('@jest/globals');
+check.concurrent.only.each([[1]])("PRIVATE_TITLE", run);
+suite.each`a | b`("PRIVATE_TITLE", run);
+spec["only"]("PRIVATE_TITLE", run);
+cases.test.only.each<number>([1])("PRIVATE_TITLE", run);
+fit("PRIVATE_TITLE", run);
+describe['only'].each`table`("PRIVATE_TITLE", run);
+test.only("PRIVATE_TITLE", run);
+"#;
+    fs::write(dir.path().join("focus.test.ts"), source).unwrap();
+    let hits = scan(dir.path(), &[], 1);
+    let list = hits.as_array().unwrap();
+    assert_eq!(list.len(), 7);
+    assert_eq!(list[4]["title"], "Remove the focused test selection");
+    assert_eq!(list[6]["title"], "Remove .only from the test selection");
+    for (i, finding) in list.iter().enumerate() {
+        assert_eq!(finding["ruleId"], "alchemi.quality.focused-test");
+        assert_eq!(finding["location"]["startLine"], i + 4);
+        assert_eq!(finding["severity"], "high");
+    }
+    assert!(!hits.to_string().contains("PRIVATE_TITLE"));
+    let sarif = scan(dir.path(), &["--format", "sarif"], 1);
+    let results = sarif["runs"][0]["results"].as_array().unwrap();
+    assert_eq!(results.len(), list.len());
+    for (hit, result) in list.iter().zip(results) {
+        assert_eq!(result["partialFingerprints"]["alchemi/v1"], hit["id"]);
+    }
+    fs::write(
+        dir.path().join(".alchemi.toml"),
+        "disabled_rules = ['alchemi.quality.focused-test']",
+    )
+    .unwrap();
+    assert_eq!(scan(dir.path(), &[], 0), serde_json::json!([]));
+}
+
+#[test]
+fn focused_test_bindings_respect_local_names_and_keep_neighboring_calls() {
+    let dir = tempdir().unwrap();
+    let file = dir.path().join("prices.spec.ts");
+    fs::write(
+        &file,
+        r#"import { fdescribe as group, describe as fit } from '@jest/globals';
+group("first", run);
+function local(group: Function) { group(); }
+{ const group = render; group(); }
+function hoisted() { group(); var group = render; }
+const arrow = (group: Function) => group();
+try {} catch (group) { group(); }
+function nested({ group }: Tools) { group(); }
+fit();
+group("second", run);
+"#,
+    )
+    .unwrap();
+    let hits = scan(dir.path(), &[], 1);
+    let lines: Vec<_> = hits
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["location"]["startLine"].as_u64().unwrap())
+        .collect();
+    assert_eq!(lines, [2, 10]);
+}
+
+#[test]
+fn focused_test_controls_ignore_lookalikes_and_incomplete_tables() {
+    let dir = tempdir().unwrap();
+    fs::write(dir.path().join("model.js"), "fit(data); fdescribe(data);").unwrap();
+    fs::write(
+        dir.path().join("helpers.test.js"),
+        r#"
+        import { fit } from './math';
+        function fdescribe() {}
+        fit(data); fdescribe(); model.fit(data);
+        context.only(); other.test.only(); test[only](); it[method]();
+        test.only.each([]); it.only.each`column`; test.skip.each([])();
+        const saved = test.only; saved.call(test); describe.only.call(other);
+        test.each([])(); test.concurrent(); describe.concurrent.only();
+        function using(require) {
+            const { fdescribe: run } = require('@jest/globals'); run();
+        }
+    "#,
+    )
+    .unwrap();
+    assert_eq!(scan(dir.path(), &[], 0), serde_json::json!([]));
+}
+
+#[test]
+fn focused_test_keeps_existing_direct_fixtures_and_handles_commonjs() {
+    let dir = tempdir().unwrap();
+    fs::write(
+        dir.path().join("custom.cjs"),
+        r#"const test = base.extend({});
+test.only("old", run);
+const jestApi = require("@jest/globals");
+jestApi.it.concurrent.only.each([1])("one", run);
+const { fdescribe: suite } = require("@jest/globals");
+suite("two", run);
+"#,
+    )
+    .unwrap();
+    let hits = scan(dir.path(), &[], 1);
+    let lines: Vec<_> = hits
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["location"]["startLine"].as_u64().unwrap())
+        .collect();
+    assert_eq!(lines, [2, 4, 6]);
+}
+
+#[test]
+fn focused_test_imports_and_patterns_do_not_infer_arbitrary_runners() {
+    let dir = tempdir().unwrap();
+    fs::write(
+        dir.path().join("library.ts"),
+        r#"import { fit as single } from '@jest/globals';
+import { type fdescribe as typeAlias } from '@jest/globals';
+import type { fit as declarationOnly } from '@jest/globals';
+import { fdescribe as unrelated } from 'another-module';
+import { describe as fdescribe } from '@jest/globals';
+single("one", run);
+typeAlias(); declarationOnly(); unrelated(); fdescribe();
+const { fit: mock } = fake('@jest/globals');
+const { fit: dynamic } = require(packageName);
+const { fit: extra } = require('@jest/globals', options);
+const { fit: thirdParty } = require('./model');
+mock(); dynamic(); extra(); thirdParty();
+"#,
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("nested.test.js"),
+        r#"import { fit as single } from '@jest/globals';
+function f() { const [single] = handlers; single(); }
+function g({ fire: single = fallback }) { single(); }
+const h = single => single();
+for (const single of list) single();
+const j = function single() { single(); };
+function k(...single) { single(); }
+function m() { if (ok) { var single = other; } single(); }
+single("two", run);
+"#,
+    )
+    .unwrap();
+    let hits = scan(dir.path(), &[], 1);
+    let list = hits.as_array().unwrap();
+    assert_eq!(list.len(), 2, "{hits}");
+    assert_eq!(list[0]["location"]["startLine"], 6);
+    assert_eq!(list[1]["location"]["startLine"], 9);
+}
