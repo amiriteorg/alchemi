@@ -73,7 +73,7 @@ jobs:
           ./cosign sign-blob --yes --bundle statement.sigstore.json statement.json
           verify() {
             ./cosign verify-blob --bundle statement.sigstore.json \
-              --certificate-identity "https://$GITHUB_WORKFLOW_REF" \
+              --certificate-identity "https://github.com/$GITHUB_WORKFLOW_REF" \
               --certificate-oidc-issuer https://token.actions.githubusercontent.com \
               --certificate-github-workflow-sha "$GITHUB_SHA" \
               --certificate-github-workflow-repository "$GITHUB_REPOSITORY" \

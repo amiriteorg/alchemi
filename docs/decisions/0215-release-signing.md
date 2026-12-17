@@ -34,6 +34,15 @@ Use [Cosign 3.1.6](https://github.com/sigstore/cosign/releases/tag/v3.1.6)
 (MIT) retains only two public files for independent verification. Both
 tools are confined to the signing job. Neither ships in the CLI.
 
+## Certificate identity
+
+[The first rehearsal](https://github.com/amiriteorg/alchemi/actions/runs/49962273693)
+signed the test statement, then stopped at verification. The runner's
+`GITHUB_WORKFLOW_REF` starts with the repository owner. Prefix it with
+`https://github.com/` to match the certificate and the operator command
+exactly. Keep the workflow path, main ref, OIDC issuer and source SHA
+checks. A failed verification must prevent bundle delivery.
+
 ## Verification and rollback
 
 Run `python3 -IB tools/test_release_statement.py`, `make check`,
