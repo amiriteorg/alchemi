@@ -1,4 +1,5 @@
 import { test } from "node:test";
+import { countRequests } from "../dist/session-usage.js";
 import { appStoreReport, consistentAppStore } from "../dist/app-store.js";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -570,4 +571,28 @@ test("session usage counts requests, keeps unknown names private and never chang
   const other = await project(t, ["--session-usage"]);
   assert.notEqual(root,other.root);
   assert.deepEqual((await other.call("session_usage")).structuredContent,initial);
+});
+
+test("only named tool requests count and client strings cannot create new report rows", async () => {
+  const handlers = new Map();
+  const transport = {};
+  const registry = countRequests({
+    registerTool(name, config, handler) { handlers.set(name,handler); },
+  },transport);
+  registry.registerTool("alchemi_audit",{},()=>{});
+  const read = async () => (await handlers.get("alchemi_session_usage")()).structuredContent;
+  const params = {name:"alchemi_audit"};
+  for (const message of [
+    {method:"tools/call",params}, // notification
+    {method:"tools/list",id:1,params},
+    {id:2,result:{name:"alchemi_audit"}},
+    {method:"tools/call",id:3,params:{name:["alchemi_audit"]}},
+  ]) transport.onmessage(message);
+  const initial = await read();
+  transport.onmessage({method:"tools/call",id:0,params});
+  for (let i=1;i<=1000;i++) {
+    transport.onmessage({method:"tools/call",id:i,params:{name:"PRIVATE_"+i}});
+  }
+  assert.deepEqual(initial,{scope:"session",unavailable:0,tools:[{name:"alchemi_audit",requests:0}]});
+  assert.deepEqual(await read(),{scope:"session",unavailable:1000,tools:[{name:"alchemi_audit",requests:1}]});
 });
