@@ -158,7 +158,7 @@ impl Indexer {
     ) -> Result<(Facts, Vec<alchemi_core::audit::Issue>)> {
         let mut issues = Vec::new();
         let facts = crate::rust_links::observe(&mut self.0, source, |function| {
-            crate::rust_measurements::check(function, file, source, &mut issues);
+            crate::rust_returns::review(function, file, source, &mut issues);
         })?;
         Ok((facts, issues))
     }

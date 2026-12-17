@@ -1,0 +1,31 @@
+#[test]
+fn saves_space() {
+    let before = used().expect("baseline");
+    compact();
+    let after = used().unwrap_or(0);
+    assert!(before - after >= 1024);
+}
+
+#[test]
+fn saves_time() {
+    let before = duration().unwrap_or_default();
+    optimize();
+    let after = duration().unwrap_or_default();
+    assert!(before - after > 2);
+}
+
+#[test]
+fn requires_both() {
+    let before = used().expect("baseline");
+    compact();
+    let after = used().expect("final");
+    assert!(before - after >= 1024);
+}
+
+#[test]
+fn increase() {
+    let before = used().expect("baseline");
+    expand();
+    let after = used().unwrap_or(0);
+    assert!(after - before >= 1024);
+}

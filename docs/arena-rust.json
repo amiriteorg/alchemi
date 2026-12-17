@@ -1,0 +1,70 @@
+{
+  "corpus": "rust-tests-v1",
+  "corpusId": "1de0277328c329cb596a2cf539f700ebdec195d072995b875b662fb4046cfb81",
+  "differences": [],
+  "falsePositivesPerKloc": 0.0,
+  "files": 2,
+  "host": {
+    "arch": "aarch64",
+    "os": "macos",
+    "parallelism": 18
+  },
+  "latencyUs": {
+    "p50": 212,
+    "p95": 225,
+    "runs": 21
+  },
+  "lines": 90,
+  "observations": [
+    {
+      "file": "guards.rs",
+      "line": 3,
+      "rule": "testing.early-success"
+    },
+    {
+      "file": "guards.rs",
+      "line": 12,
+      "rule": "testing.early-success"
+    },
+    {
+      "file": "guards.rs",
+      "line": 21,
+      "rule": "testing.early-success"
+    },
+    {
+      "file": "readings.rs",
+      "line": 5,
+      "rule": "testing.zero-fallback"
+    },
+    {
+      "file": "readings.rs",
+      "line": 13,
+      "rule": "testing.zero-fallback"
+    }
+  ],
+  "rules": {
+    "testing.early-success": {
+      "falseNegatives": 0,
+      "falsePositives": 0,
+      "matched": 3,
+      "precision": 1.0,
+      "recall": 1.0
+    },
+    "testing.zero-fallback": {
+      "falseNegatives": 0,
+      "falsePositives": 0,
+      "matched": 2,
+      "precision": 1.0,
+      "recall": 1.0
+    }
+  },
+  "summary": {
+    "falseNegatives": 0,
+    "falsePositives": 0,
+    "matched": 5,
+    "precision": 1.0,
+    "recall": 1.0
+  },
+  "toolVersion": "0.1.0",
+  "version": 1
+}

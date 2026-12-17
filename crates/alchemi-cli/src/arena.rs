@@ -19,6 +19,9 @@ pub enum Command {
         /// Check graph passes against labeled sites and paired controls.
         #[arg(long)]
         specialists: bool,
+        /// Check native Rust test advisories against paired static controls.
+        #[arg(long, conflicts_with_all = ["specialists", "repairs"])]
+        rust: bool,
         /// Include observed rule IDs, embedded filenames and line numbers.
         #[arg(long, conflicts_with = "repairs")]
         observations: bool,
@@ -152,6 +155,33 @@ fn score(mut remaining: Vec<Hit>, observed: Vec<Hit>) -> (Counts, Value, Vec<Val
     (overall, json!(rules), differences)
 }
 
+const RUST: &[(&str, &str)] = &[
+    (
+        "guards.rs",
+        include_str!("../../../fixtures/arena/guards.rs.txt"),
+    ),
+    (
+        "readings.rs",
+        include_str!("../../../fixtures/arena/readings.rs.txt"),
+    ),
+];
+
+fn measure_rust() -> Result<Vec<Hit>> {
+    let mut indexer = alchemi_adapters::index::Indexer::default();
+    let mut hits = vec![];
+    for &(file, source) in RUST {
+        for issue in indexer.review_rust(file, source)?.1 {
+            hits.push(Hit {
+                file: issue.file,
+                rule: issue.rule,
+                line: issue.line,
+            });
+        }
+    }
+    hits.sort();
+    Ok(hits)
+}
+
 const GRAPH: &[(&str, &str)] = &[
     (
         "prices.py",
@@ -182,6 +212,7 @@ const GRAPH: &[(&str, &str)] = &[
 pub fn run(command: Command) -> Result<ExitCode> {
     let Command::Run {
         specialists,
+        rust,
         observations,
         repairs,
         node_image,
@@ -196,7 +227,23 @@ pub fn run(command: Command) -> Result<ExitCode> {
         return crate::audit::arena::run(node, python, socket);
     }
     let config = crate::sources::parse_config(SETTINGS)?;
-    let (corpus, cases, labels) = if specialists {
+    let (corpus, cases, labels) = if rust {
+        let labels = [
+            ("guards.rs", "testing.early-success", 3),
+            ("guards.rs", "testing.early-success", 12),
+            ("guards.rs", "testing.early-success", 21),
+            ("readings.rs", "testing.zero-fallback", 5),
+            ("readings.rs", "testing.zero-fallback", 13),
+        ]
+        .into_iter()
+        .map(|(file, rule, line)| Hit {
+            file: file.into(),
+            rule: rule.into(),
+            line,
+        })
+        .collect();
+        ("rust-tests-v1", RUST, labels)
+    } else if specialists {
         let labels = [
             ("app.ts", "loop-io", 3),
             ("app.ts", "forwarding-chain", 6),
@@ -219,9 +266,12 @@ pub fn run(command: Command) -> Result<ExitCode> {
         ("web-seed-v1", &CASES[..], expected())
     };
     let id = fingerprint(
-        [SETTINGS, &serde_json::to_string(&labels)?]
-            .into_iter()
-            .chain(cases.iter().flat_map(|&(name, source)| [name, source])),
+        [
+            if rust { corpus } else { SETTINGS },
+            &serde_json::to_string(&labels)?,
+        ]
+        .into_iter()
+        .chain(cases.iter().flat_map(|&(name, source)| [name, source])),
     );
     let lines = cases
         .iter()
@@ -232,6 +282,9 @@ pub fn run(command: Command) -> Result<ExitCode> {
         .map(|&(file, text)| (file.to_owned(), text.to_owned()))
         .collect();
     let run_pass = || -> Result<Vec<Hit>> {
+        if rust {
+            return measure_rust();
+        }
         if !specialists {
             return measure(&config);
         }

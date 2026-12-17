@@ -10,6 +10,10 @@ MIT OR Apache-2.0. Reviewers, work tracker, supported platform matrix and privac
 ## Repository map and invariants
 
 - `crates/alchemi-core` owns the report types, fingerprinting and configuration.
+- [ADR 0206](docs/decisions/0206-rust-early-success.md) covers Rust
+  tests that return before later checks. Run the 0170 suites, the CLI
+  Arena tests and `make check-arena`. Preserve probe selection, static
+  uncertainty and source privacy. Pin each Rust corpus change.
 - [ADR 0205](docs/decisions/0205-test-bundle-changes.md) covers paired
   test bundles. Run the 0204 suites. Match repeatable collections only,
   preserve skipped cases and validate both pins on every comparison.

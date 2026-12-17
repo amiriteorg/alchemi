@@ -18,14 +18,14 @@ const sample=data=>brief("sample",{...row,findings:data.findings.length},data,
 test("full feedback excludes new, ambiguous, unlocated and protected sites, including the tail",()=>{
   const at=(rule,line,file="app.ts")=>({...findings[3],rule,line,file});
   const data={...raw,findings:[...findings,findings[20],
-    at("testing.zero-fallback",50),at("testing.unchecked-snapshot",51),
+    at("testing.early-success",49,"device.rs"),at("testing.zero-fallback",50),at("testing.unchecked-snapshot",51),
     at("testing.skipped",52,"PRIVATE_UNSAFE\n.ts"),at("testing.skipped",53,"./bad.ts"),
     at("alchemi.security.dynamic-code",54),at("unrecognized",55),at("unrecognized",56)]};
   const b=sample(data);
   const current=committedInventory(b,data,1);
   const {template,additional}=fullFeedback(b,current);
   assert.deepEqual(template.sites.map(s=>s.line),[
-    ...findings.slice(2).map(f=>f.line).filter(n=>n!==5 && n!==21),50,51,
+    ...findings.slice(2).map(f=>f.line).filter(n=>n!==5 && n!==21),49,50,51,
   ]);
   assert.doesNotMatch(JSON.stringify({template,additional}),/PRIVATE_|bad\.ts/);
   assert.equal(additional.filter(t=>t.line===21).length,1);

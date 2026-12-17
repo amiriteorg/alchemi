@@ -268,6 +268,29 @@ test("nightly contract reproduces the $50 failure in two independent guests",
     assert.deepEqual(pair.current.outcomes,pair.baseline.outcomes);
   });
 
+test("Rust guard advice keeps a conditional return separate from a runtime observation",async t=>{
+  const f=setup(t);
+  f.commit(1);
+  await f.first("--repo","store");
+  f.change(1,"device.rs",`#[test] fn PRIVATE_render() -> Result<(), Error> {
+    let Some(device) = PRIVATE_device()? else { return Ok(()) };
+    if render(device) != expected() { return Err(mismatch()); }
+    Ok(())
+  }`);
+  const {code,text}=await f.call("--repo","store",...f.since);
+  const brief=json(join(f.output,"agents/store.json"));
+  assert.equal(code,1,text);
+  assert.equal(brief.verdict,"review");
+  assert.equal(brief.findings,1);
+  assert.equal(brief.newFindings,1);
+  assert.equal(brief.blockers,0);
+  assert.equal(brief.behavior,"unverified");
+  assert.equal(brief.verifiedPatch,false);
+  assert.deepEqual(brief.tasks,[item({rule:"testing.early-success",priority:"review",file:"device.rs",line:2},"new")]);
+  assert.match(brief.tasks[0].verify,/both paths/);
+  assert.doesNotMatch(JSON.stringify({brief,text}),/PRIVATE_|return Ok|mismatch/);
+});
+
 test("Rust measurement warnings reach inventory and change briefs without test source",async t=>{
   const f=setup(t);
   f.commit(1);
@@ -1130,6 +1153,7 @@ test("standalone pull advice agrees with the MCP task builder",()=>{
     'import runpy,json; print(json.dumps(runpy.run_path("tools/alchemi-inbox")["PR_GUIDANCE"]))']));
   assert(Object.hasOwn(guidance,"quality.partial-collection"));
   assert(Object.hasOwn(guidance,"testing.no-import"));
+  assert(Object.hasOwn(guidance,"testing.early-success"));
   assert(Object.hasOwn(guidance,"testing.zero-fallback"));
   assert(Object.hasOwn(guidance,"testing.unchecked-snapshot"));
   for (const [rule,pair] of Object.entries(guidance)) {
