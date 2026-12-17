@@ -886,7 +886,13 @@ For example, the contract can pass while selected tests and their
 mutation checks remain unverified. A successful connection only means
 the agent can read the handoff. The incomplete queue still exits 2.
 
-Omit the approval options for a suite with no result during the outage.
+Omit the approval options for a suite that has no result because its
+image is missing. If the worker reports [changed Python inputs](docs/decisions/0214-agent-selection-drift.md),
+keep supplying the original test report and digest. Setup checks the
+change against local Git. Read `selectionDrift` in `alchemi_inbox` for the
+counts. Selected tests and their challenge remain unverified even when
+the contract passes.
+
 Keep supplying approvals for other suites with results. After recovery,
 repeat setup with the separate approvals for any newly available suites.
 Setup still rejects stale handoffs and unexplained gaps.

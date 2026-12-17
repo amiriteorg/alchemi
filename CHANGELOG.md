@@ -2,6 +2,10 @@
 
 ## 0.1.0 (unreleased)
 
+- Connect an agent when a changed Python test input prevents a scheduled
+  challenge. The agent can see which checks remain unverified and whether
+  the independent contract passed.
+
 - Catch focused Jest tests written with bracket access, parameterized
   tables, `fit`, `fdescribe` and explicit aliases. The scanner matched 25
   of 26 labeled sites in the [Jest benchmark](docs/arena.md), up from four.

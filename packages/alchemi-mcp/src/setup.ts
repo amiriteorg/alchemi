@@ -121,11 +121,13 @@ const single=z.object({
 function interrupted(root:string,path:string,p:z.infer<typeof single>["repositories"][0]) {
   const missing=new Set<string>();
   const issue=p.imageIssue;
-  if (!issue) return {missing};
+  const drift=p.selected?.inputChanges;
+  if (!issue && !drift) return {missing};
   const h=openHandoff(root,path,p.repository,p.id);
   const {entry,tests}=h;
   requireValid(entry.head===p.head && h.brief.generatedAt===p.review.generatedAt &&
-    (isDeepStrictEqual(entry.imageIssue,issue) || isDeepStrictEqual(h.runnerImages,issue)));
+    (issue ? isDeepStrictEqual(entry.imageIssue,issue) || isDeepStrictEqual(h.runnerImages,issue)
+      : !entry.imageIssue && !h.runnerImages));
   const absent=(file:string)=>!lstatSync(file,{throwIfNoEntry:false});
   // Supplemental roles have receipts. Keep all normal approval and probe
   // checks for those, and allow missing files only for the original roles.
@@ -145,7 +147,10 @@ function interrupted(root:string,path:string,p:z.infer<typeof single>["repositor
     requireValid(!p.selected && absent(h.selected));
     missing.add("selected-unavailable");
   }
-  if (entry.challenge && (roles.has("selection") || roles.has("contract"))) {
+  // Input drift precludes a selected run and its challenge even after the
+  // contract image returns. The server independently replays the pinned inputs.
+  if (drift) requireValid(absent(h.selected) && isDeepStrictEqual(entry.selection,{behavior:"unverified",inputChanges:drift}));
+  if (entry.challenge && (drift || roles.has("selection") || roles.has("contract"))) {
     requireValid(isDeepStrictEqual(entry.challenge,{status:"unverified"}) && absent(h.challenge) && absent(h.regression));
     missing.add("challenge-unavailable");
   }
@@ -177,8 +182,8 @@ function inspect(root:string,path:string) {
   requireValid(review.checkoutCommit===project.head && review.exitCode===result.status);
   const {missing,generation}=interrupted(root,path,project);
   const warnings=new Set([...missing].map(w=>w==="selected-unavailable"?"selection-unavailable":w));
-  // The standalone reader only checks challenges after reading a selection.
-  if (!project.selected) warnings.delete("challenge-unavailable");
+  // The standalone reader returns early for drift, before checking challenges.
+  if (!project.selected || project.selected.inputChanges) warnings.delete("challenge-unavailable");
   if (project.imageIssue) {
     requireValid(review.exitCode===2);
     warnings.add("image-"+project.imageIssue.status);

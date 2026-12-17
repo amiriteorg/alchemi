@@ -482,3 +482,68 @@ test("one-setting comparisons require repeated results tied to the same passing 
   assert(incomplete.warnings.includes("isolation-unverified"));
   assert(!(await next()).actions.some(a=>a.reason==="integration-sensitivity"));
 });
+
+test("setup retains an unavailable challenge when approved inputs changed, including during image recovery", async t=>{
+  const f=await project(t);
+  const {root,report,commit,path}=f.fixture;
+  const approval=JSON.stringify({...report,pythonPaths:["tests","mathlib.py"],
+    fixtures:{"sample.yaml":sha("count: 2\n")},shellSources:{"example.sh":sha("echo PRIVATE_BODY\n")}})+"\n";
+  writeFileSync(path,approval);
+  writeFileSync(join(root,"example.sh"),"echo PRIVATE_CHANGED\n");
+  const head=commit(4);
+  f.entry.verdict="no-new-findings";
+  const {repository,id,verdict}=f.entry;
+  const inputChanges={baselineCommit:report.headCommit,changed:1,total:2};
+  const git=spawnSync("git",["remote","add","origin","https://github.com/"+repository+".git"],{cwd:root});
+  assert.equal(git.status,0);
+  const tool=fileURLToPath(new URL("../../../tools/alchemi-agent",import.meta.url));
+  function run(approved=true) {
+    f.publish();
+    return spawnSync(tool,["--handoff",f.dir,...(approved?["--test-report",path,"--test-report-sha256",sha(approval)]:[])],
+      {cwd:root,env:{PATH:process.env.PATH},encoding:"utf8",timeout:30000});
+  }
+  const accepted=()=>{
+    const result=run();
+    assert.equal(result.status,0,result.stderr);
+    assert.doesNotMatch(result.stdout+result.stderr,/PRIVATE_|example\.sh|sample\.yaml/);
+    assert.ok(JSON.parse(result.stdout).mcpServers.alchemi.args.includes("--test-report"));
+  };
+  const rejected=(approved=true)=>{
+    const result=run(approved);
+    assert.equal(result.status,2);
+    assert.equal(result.stdout,"");
+  };
+  f.entry.head=head;
+  f.entry.selection={behavior:"unverified",inputChanges};
+  f.entry.challenge={status:"unverified"};
+  f.metadata.exitCode=2;
+  const generatedAt=f.contract.generatedAt;
+  f.save("metadata/heads.json",{[repository]:{head,id}});
+  const review={version:1,repository,head,base:null,verdict,generatedAt,behavior:"unverified",
+    findings:0,blockers:0,verifiedPatch:false,tasks:[]};
+  const receipt={...f.contract,head};
+  f.metadata.digests.brief=f.save("agents/shop.json",review);
+  f.metadata.digests.tests=f.save("shop.json",receipt);
+  mkdirSync(join(f.dir,"files"));
+  f.entry.filesSha256=f.save("files/shop.json",{version:1,repository,id,head,
+    briefSha256:sha(JSON.stringify(review)),testsSha256:sha(JSON.stringify(receipt)),findings:[],examples:[]});
+  renameSync(join(f.dir,"selected/shop.json"),join(f.dir,"old-selection"));
+  renameSync(join(f.dir,"challenges/shop.json"),join(f.dir,"old-challenge"));
+  accepted();
+  rejected(false);
+  inputChanges.changed=2;
+  rejected();
+  inputChanges.changed=1;
+  delete f.entry.filesSha256;
+  delete f.entry.total;
+  delete f.entry.failed;
+  Object.assign(f.entry,{behavior:"unverified",reason:"review",imageIssue:{status:"unlisted",roles:["contract"]}});
+  f.metadata.digests.tests=f.save("shop.json",{version:1,kind:"contract",repository,generatedAt,
+    head:null,behavior:"unverified",stage:"review"});
+  accepted();
+  f.entry.challenge={status:"detected"};
+  rejected();
+  f.entry.challenge={status:"unverified"};
+  f.save("challenges/shop.json",f.challenge);
+  rejected();
+});

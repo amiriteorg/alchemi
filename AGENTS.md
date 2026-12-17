@@ -10,6 +10,10 @@ MIT OR Apache-2.0. Reviewers, work tracker, supported platform matrix and privac
 ## Repository map and invariants
 
 - `crates/alchemi-core` owns the report types, fingerprinting and configuration.
+- [ADR 0214](docs/decisions/0214-agent-selection-drift.md) covers agent
+  setup when changed test inputs prevent a challenge. Run the 0199 suites
+  and MCP handoff tests. Keep the independent approval, Git comparison
+  and both unavailable warnings.
 - [ADR 0213](docs/decisions/0213-jest-globals.md) covers Jest globals.
   Run the 0212 suites, CLI init, audit and policy tests and
   `make check-mcp check-sandbox check-audit check-review check-repair`.
