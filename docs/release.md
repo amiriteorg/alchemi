@@ -143,3 +143,47 @@ native libraries, toolchain inputs, notices and licensing separately.
 Both the local and hosted rehearsals leave signing and publication to the
 trusted release process. Repeat verification on the final bytes after any
 platform signing step.
+
+## Sign and verify a statement
+
+Use [ADR 0215](decisions/0215-release-signing.md) and the [owner packet](release-0.1.0.md).
+Dispatch only from reviewed main with its **full** commit ID. The default
+exercise creates a public test statement. No binaries are submitted.
+
+```sh
+gh workflow run release-sign.yml --repo amiriteorg/alchemi --ref main \
+  -f revision="$REVIEWED_COMMIT" -f target=rehearsal
+```
+
+For a release, first verify all retained bytes on trusted hosts. Use
+`eng release-check --attest` with relative artifact paths under
+`target/linux/` or `target/mac/`. Pass the final tarball, CycloneDX file,
+then the stapled Mac disk image when applicable, in that order. Use
+`--require-sbom` and verify the evidence chain. Confirm the statement
+contains only public metadata and independently record its SHA-256.
+Dispatch with target `linux` or `mac`, the exact digest in `digest` and
+the statement file's single-line base64 in `statement`. Never enter
+private evidence, credentials or binaries. Review the workflow source,
+commit and inputs before approving the environment prompt.
+
+Download the two files into a new directory within seven days. Use
+[Cosign](https://docs.sigstore.dev/cosign/verifying/verify/) 3.1.6 in a
+separate trusted environment. Set `RUN_ID` to the approved run.
+
+```sh
+gh run download "$RUN_ID" --repo amiriteorg/alchemi --name signed-statement
+cosign verify-blob --bundle statement.sigstore.json \
+  --certificate-identity https://github.com/amiriteorg/alchemi/.github/workflows/release-sign.yml@refs/heads/main \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  --certificate-github-workflow-repository amiriteorg/alchemi \
+  --certificate-github-workflow-ref refs/heads/main \
+  --certificate-github-workflow-trigger workflow_dispatch \
+  --certificate-github-workflow-sha "$REVIEWED_COMMIT" statement.json
+```
+
+Reject a changed statement and an unexpected signing identity. Rehearsals
+have the `REHEARSAL.txt` subject and a test predicate. Never publish them
+as release provenance. For each actual package compare the statement
+byte-for-byte with the approved copy. Rehash every named subject, verify
+the source, builder and scope, and retain the bundle with the manifest.
+Obtain final approval before tagging.

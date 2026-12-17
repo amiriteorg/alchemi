@@ -56,13 +56,13 @@ before using it.
    Gatekeeper assessment and verification of the mounted CLI and licenses.
    Compute final SHA-256 digests after stapling. Include the disk image in
    provenance. On Linux verify the retained bytes on a native x86-64 host.
-4. Sign the per-target in-toto statements using Sigstore. The proposed
-   signer is a manually dispatched, protected workflow on reviewed main,
+4. Sign the per-target in-toto statements using Sigstore. The [signer](decisions/0215-release-signing.md)
+   uses a manually dispatched, protected workflow on reviewed main,
    before tagging. Require the exact certificate identity
    `https://github.com/amiriteorg/alchemi/.github/workflows/release-sign.yml@refs/heads/main`
    and issuer `https://token.actions.githubusercontent.com`. Reject any
-   other workflow, source repository or commit. The signer is a proposal
-   until configured and rehearsed. No PR job may request this identity.
+   other workflow, source repository or commit. Require a successful rehearsal
+   before signing any release. No PR job may request this identity.
 5. In a separate clean workspace verify the bundle, transparency evidence,
    source, builder, exact subjects, SHA-256 manifest, SBOM and CLI smoke
    checks. Require rejection of a deliberately changed subject. Recheck
