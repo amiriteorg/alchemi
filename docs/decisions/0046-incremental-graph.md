@@ -1,7 +1,7 @@
 # 0046. Incremental local repository graph
 
 Accepted for opt-in CLI development. Extends [0005](0005-repository-audit.md)
-and [0038](0038-local-git-review.md). Release ownership remains TBD.
+and [0038](0038-local-git-review.md). See [release ownership](../release-0.1.0.md#responsibility).
 
 ## Context and decision
 

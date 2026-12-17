@@ -1,8 +1,7 @@
 # 0040. Check pull requests without release authority
 
-Engineering decision for P1.1. The threat model below is a draft for human
-review. Merging this document does not approve the residual risks, assign data
-ownership or authorize a release.
+Engineering decision for P1.1. See the [0.1.0 owner packet](../release-0.1.0.md)
+for the human decision, responsibilities and remaining release gates.
 
 ## Decision
 
@@ -66,7 +65,7 @@ outside these guarantees.
 - The CLI does not manage client logs, CI retention or published comments.
   Before operating on private repositories, a human must designate data owners,
   permitted recipients, retention limits, deletion procedures and an incident
-  contact. These decisions are pending.
+  contact. See the [project policy](../release-0.1.0.md#boundaries-and-privacy) for Alchemi's own records.
 - On suspected exposure, stop the job and disable the affected integration.
   Notify the designated owner privately. Have an authorized operator revoke the
   affected credentials and isolate the runner. Preserve restricted evidence,
