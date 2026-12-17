@@ -4747,3 +4747,91 @@ test("cron checker identifies repeat work without emitting arbitrary findings or
   assert.deepEqual(proposals({...row,verdict:"incomplete"},source),[]);
   await assert.rejects(check(args,env,f.request,f.analyze));
 });
+
+test("organization triage reads a real checker bundle without exposing diagnostics",async t=>{
+  const {check}=await import("./alchemi-checker.mjs");
+  const {runTriage}=await import("./triage.mjs");
+  const f=setup(t);
+  f.commit(1);
+  f.change(1,"index.test.js","test.only('PRIVATE_CASE',()=>{});");
+  await check(["--org","sample","--output",f.output],env,f.request,f.analyze);
+  const output=f.output+"-triage";
+  const args=["--run",f.output,"--output",output];
+  const result=runTriage(args);
+  assert.equal(result.code,1);
+  const report=json(join(output,"triage.json"));
+  assert.equal(report.projects[0].head,f.commits.get(1));
+  assert.equal(report.totals.blockers,1);
+  assert.equal(report.behavior,"unverified");
+  assert.doesNotMatch(result.text,/store|index.test/);
+  const html=readFileSync(join(output,"index.html"),"utf8");
+  assert.match(html,/default-src 'none'/);
+  assert.doesNotMatch(html,/PRIVATE_CASE|fixture-only/);
+  assert.equal(statSync(join(output,"index.html")).mode&0o077,0);
+  assert.throws(()=>runTriage(args));
+  const queue=json(join(f.output,"queue.json"));
+  const old=f.output+"-prior";
+  cpSync(f.output,old,{recursive:true});
+  writeFileSync(join(old,"queue.json"),JSON.stringify({...queue,generatedAt:"2020-01-01T00:00:00.000Z"}));
+  assert.equal(runTriage(["--run",f.output,"--previous",old,"--fail-on","new-blocker",
+    "--output",output+"-compared"]).code,0);
+  queue.repositories[0].head="f".repeat(40);
+  writeFileSync(join(f.output,"queue.json"),JSON.stringify(queue));
+  assert.throws(()=>runTriage([...args.slice(0,3),output+"-bad"]));
+  assert(!existsSync(output+"-bad"));
+});
+
+test("organization triage compares multiplicities and never treats gaps as fixes",async()=>{
+  const {triage}=await import("./triage.mjs");
+  const head="a".repeat(40);
+  const flag={rule:"alchemi.security.dynamic-html",file:"src/view.js",line:4,priority:"review",
+    title:"PRIVATE_TITLE",action:"</script><script>PRIVATE_PAYLOAD</script>"};
+  function project(findings,id=1,name="site") {
+    const verdict=findings.some(f=>f.priority==="blocker")?"blocked":findings.length?"review":"no-new-findings";
+    return {name,id,head,verdict,report:{version:1,headCommit:head,baseCommit:head,verdict,
+      behavior:"unverified",findings,unparsed:[]}};
+  }
+  const run=(...repositories)=>({org:"sample",generatedAt:"2026-01-02T00:00:00.000Z",repositories});
+  const old={...run(project([flag])),generatedAt:"2026-01-01T00:00:00.000Z"};
+  const moved={...flag,line:12};
+  const shifted=run(project([moved],1,"renamed"));
+  assert.equal(triage(shifted,old,"new-security").exitCode,0);
+  assert.equal(triage(shifted,old,"security").exitCode,1);
+  const more=triage(run(project([moved,moved])),old,"new-security");
+  assert.equal(more.exitCode,1);
+  assert.equal(more.totals.added,1);
+  assert.equal(more.totals.matched,1);
+  assert.deepEqual(more.projects[0].groups[0].lines,[12,12]);
+  assert.doesNotMatch(JSON.stringify(more),/PRIVATE|script>/);
+  const removed=triage(run(project([])),old,"new-any");
+  assert.equal(removed.totals.decreased,1);
+  assert.equal(removed.projects[0].absent[0].count,1);
+  const replacement=triage(run(project([],2)),old,"new-any");
+  assert.equal(replacement.exitCode,2);
+  assert.equal(replacement.missing[0].id,1);
+  assert.equal(replacement.totals.decreased,0);
+  const gap={name:"site",id:1,verdict:"incomplete"};
+  const lost=triage(run(gap),old);
+  assert.equal(lost.exitCode,2);
+  assert.equal(lost.totals.decreased,0);
+  assert.equal(lost.projects[0].findings,null);
+  assert.equal(triage(shifted,{...old,repositories:[gap]},"new-security").exitCode,2);
+  const partial=project([flag]);
+  partial.report.unparsed=["a"];
+  assert.throws(()=>triage(run(partial)));
+  partial.report.verdict=partial.verdict="incomplete";
+  assert.equal(triage(run(partial),old,"security").exitCode,2);
+  assert.equal(triage(run(project([{...flag,file:"../bad"}])),old,"new-any").exitCode,2);
+  const blocker=project([{...flag,priority:"blocker"}]);
+  assert.equal(triage(run(blocker),old,"new-blocker").exitCode,1);
+  assert.throws(()=>triage(shifted,old,"unknown"));
+  assert.throws(()=>triage(shifted,undefined,"new-blocker"));
+  assert.throws(()=>triage(run(project([]),project([],1,"duplicate"))));
+  assert.throws(()=>triage(shifted,{...old,org:"other"}));
+  assert.throws(()=>triage(old,shifted));
+  for (const patch of [{behavior:"passed"},{baseCommit:"b".repeat(40)},{verdict:"blocked"},{comparison:{}}]) {
+    const bad=project([flag]);
+    Object.assign(bad.report,patch);
+    assert.throws(()=>triage(run(bad)));
+  }
+});
