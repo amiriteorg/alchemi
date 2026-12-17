@@ -22,6 +22,9 @@ pub enum Command {
         /// Check native Rust test advisories against paired static controls.
         #[arg(long, conflicts_with_all = ["specialists", "repairs"])]
         rust: bool,
+        /// Compare the focused-test rule to eslint-plugin-jest labels. Differences exit 1.
+        #[arg(long, conflicts_with_all = ["specialists", "repairs", "rust"])]
+        jest: bool,
         /// Include observed rule IDs, embedded filenames and line numbers.
         #[arg(long, conflicts_with = "repairs")]
         observations: bool,
@@ -61,6 +64,7 @@ const CASES: [(&str, &str); 5] = [
     ),
 ];
 const RUNS: usize = 21;
+const FOCUS: &str = "alchemi.quality.focused-test";
 
 #[derive(Clone, Debug, Serialize, Ord, PartialOrd, Eq, PartialEq)]
 struct Hit {
@@ -95,11 +99,15 @@ fn expected() -> Vec<Hit> {
     .collect()
 }
 
-fn measure(config: &Config) -> Result<Vec<Hit>> {
+fn measure(config: &Config, cases: &[(&str, &str)], only_rule: Option<&str>) -> Result<Vec<Hit>> {
     let mut syntax = WebSyntax::default();
     let mut hits = vec![];
-    for (file, source) in CASES {
+    for &(file, source) in cases {
         for item in syntax.analyze(file, source, config)? {
+            // The upstream suite labels focused tests only.
+            if only_rule.is_some_and(|rule| item.rule_id != rule) {
+                continue;
+            }
             hits.push(Hit {
                 file: item.location.file,
                 rule: item.rule_id,
@@ -213,6 +221,7 @@ pub fn run(command: Command) -> Result<ExitCode> {
     let Command::Run {
         specialists,
         rust,
+        jest,
         observations,
         repairs,
         node_image,
@@ -227,7 +236,25 @@ pub fn run(command: Command) -> Result<ExitCode> {
         return crate::audit::arena::run(node, python, socket);
     }
     let config = crate::sources::parse_config(SETTINGS)?;
-    let (corpus, cases, labels) = if rust {
+    let jest_rows: Vec<(String, String, Vec<usize>)>;
+    let jest_cases;
+    let (corpus, cases, labels) = if jest {
+        // Each upstream snippet is a separate file, including repeated examples.
+        jest_rows = serde_json::from_str(include_str!("../../../fixtures/arena/jest/cases.json"))?;
+        let mut labels = Vec::new();
+        jest_cases = jest_rows
+            .iter()
+            .map(|(file, source, lines)| {
+                labels.extend(lines.iter().map(|&line| Hit {
+                    file: file.clone(),
+                    rule: FOCUS.into(),
+                    line,
+                }));
+                (file.as_str(), source.as_str())
+            })
+            .collect::<Vec<_>>();
+        ("jest-focus-v1", jest_cases.as_slice(), labels)
+    } else if rust {
         let labels = [
             ("guards.rs", "testing.early-success", 3),
             ("guards.rs", "testing.early-success", 12),
@@ -286,7 +313,7 @@ pub fn run(command: Command) -> Result<ExitCode> {
             return measure_rust();
         }
         if !specialists {
-            return measure(&config);
+            return measure(&config, cases, jest.then_some(FOCUS));
         }
         let mut hits: Vec<_> = crate::inspect::analyze(&input, &config, &Default::default(), None)?
             .into_iter()
@@ -319,6 +346,12 @@ pub fn run(command: Command) -> Result<ExitCode> {
         "latencyUs":{"runs":RUNS,"p50":percentile(50),"p95":percentile(95)},
         "differences":differences
     });
+    if jest {
+        output["attribution"] = json!({
+            "source": "https://github.com/jest-community/eslint-plugin-jest/blob/0206a8aaa1f8bc31a5bec051cb6c51d043637566/src/rules/__tests__/no-focused-tests.test.ts",
+            "license": include_str!("../../../fixtures/arena/jest/LICENSE")
+        });
+    }
     if observations {
         output["observations"] = json!(reference);
     }
@@ -335,6 +368,16 @@ pub fn run(command: Command) -> Result<ExitCode> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn unrelated_reports_do_not_count_against_single_rule_labels() {
+        let cases = [("check.test.js", "debugger; test.only()")];
+        let config = crate::sources::parse_config(SETTINGS).unwrap();
+        assert_eq!(measure(&config, &cases, None).unwrap().len(), 2);
+        let focused = measure(&config, &cases, Some(FOCUS)).unwrap();
+        assert_eq!(focused.len(), 1);
+        assert_eq!(focused[0].rule, FOCUS);
+    }
+
     #[test]
     fn duplicates_wrong_lines_and_wrong_rules_are_never_matches() {
         let labels = expected();

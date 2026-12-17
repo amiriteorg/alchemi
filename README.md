@@ -19,7 +19,7 @@ The built-in reviewer works offline with JavaScript, TypeScript, JSX, TSX and Py
 | A mistake that keeps coming back | [Compile a local rule](#compile-a-local-rule) from accepted findings and catch repeats in scans and PRs. |
 | An iOS app with a UI test target | [Check button behavior and accessibility](#verify-an-ios-journey) on multiple simulators with an independent contract. |
 | A change to a shared function | [Index the project](#index-a-project) and find possible callers and affected tests. |
-| A new Alchemi build | [Run the local Arena benchmark](#benchmark-the-built-in-web-rules) against labeled examples. |
+| A new Alchemi build | [Read the Arena results](docs/arena.md) or [run the benchmark](#benchmark-the-built-in-web-rules) against labeled examples. |
 | Source code without Git history | [Scan local web files](#try-it) or [audit a directory](#audit-a-generated-project). |
 | A web feature with acceptance criteria | [Test the same flow on desktop and mobile](#test-a-browser-flow-from-a-checklist) directly from Markdown. |
 | A button that looks successful even when broken | [Check the result before, after and without the action](#verify-that-an-action-changes-the-result). |
@@ -6507,6 +6507,11 @@ guards and missing measurement fallbacks without a compiler or Docker.
 The [Rust reference run](docs/arena-rust.json) matched five labeled
 sites across 90 lines with no extra findings. The timing covers parsing
 and static review of these two embedded files. No tests run in this mode.
+
+Run `alchemi arena run --jest --observations` for the upstream
+eslint-plugin-jest focused-test examples. The [public results](docs/arena.md)
+show four matches and 22 misses across 26 labeled sites. This mode currently
+exits 1 and prints the differences. No plugin install or network is required.
 
 ## Benchmark verified repairs
 

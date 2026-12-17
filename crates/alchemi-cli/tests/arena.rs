@@ -74,14 +74,9 @@ fn observed_locations_are_opt_in_and_match_each_static_corpus() {
     assert!(report.get("observations").is_none());
 }
 
-#[test]
-fn rust_arena_pins_both_review_rules_and_their_controls() {
-    let output = run(&["--rust", "--observations"]);
-    assert!(output.status.success());
-    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
-    let baseline: Value =
-        serde_json::from_str(include_str!("../../../docs/arena-rust.json")).unwrap();
+fn assert_static_reference(report: &Value, baseline: &Value) {
     for field in [
+        "version",
         "corpus",
         "corpusId",
         "files",
@@ -94,6 +89,16 @@ fn rust_arena_pins_both_review_rules_and_their_controls() {
     ] {
         assert_eq!(report[field], baseline[field], "{field}");
     }
+}
+
+#[test]
+fn rust_arena_pins_both_review_rules_and_their_controls() {
+    let output = run(&["--rust", "--observations"]);
+    assert!(output.status.success());
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let baseline: Value =
+        serde_json::from_str(include_str!("../../../docs/arena-rust.json")).unwrap();
+    assert_static_reference(&report, &baseline);
     assert_eq!(report["corpus"], "rust-tests-v1");
     assert_eq!(
         report["corpusId"],
@@ -122,7 +127,7 @@ fn incomplete_runner_settings_and_mixed_modes_cannot_produce_a_score() {
         "--docker-socket",
         "/missing/docker.sock",
     ];
-    for invalid in ["--specialists", "--observations", "--rust"] {
+    for invalid in ["--specialists", "--observations", "--rust", "--jest"] {
         let mut both = flags.to_vec();
         both.push(invalid);
         let result = run(&both);
@@ -170,5 +175,43 @@ fn generated_fixes_must_survive_an_independent_contract_and_negative_control() {
     let text = String::from_utf8(output.stdout).unwrap();
     for hidden in ["diff --git", "subtotal", "tickets.py", "postage.mjs"] {
         assert!(!text.contains(hidden));
+    }
+}
+
+#[test]
+fn jest_labels_include_every_upstream_suite_and_keep_misses_visible() {
+    let output = run(&["--jest", "--observations"]);
+    assert_eq!(output.status.code(), Some(1));
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let baseline: Value =
+        serde_json::from_str(include_str!("../../../docs/arena-jest.json")).unwrap();
+    assert_static_reference(&report, &baseline);
+    assert_eq!(report["attribution"], baseline["attribution"]);
+    assert_eq!(
+        report["corpusId"],
+        "d4c5159151a96bd18d69f0ebdd9d8ca73b9144322ffadb2654866ca9b8c3256b"
+    );
+    assert_eq!(report["corpus"], "jest-focus-v1");
+    assert_eq!(report["files"], 39);
+    assert_eq!(report["lines"], 54);
+    assert_eq!(report["summary"]["matched"], 4);
+    assert_eq!(report["summary"]["falseNegatives"], 22);
+    assert_eq!(report["summary"]["falsePositives"], 0);
+    assert_eq!(report["differences"].as_array().unwrap().len(), 22);
+    assert_eq!(report["latencyUs"]["runs"], 21);
+    assert!(
+        report["attribution"]["license"]
+            .as_str()
+            .unwrap()
+            .contains("Jonathan Kim")
+    );
+    let plain = run(&["--jest"]);
+    assert_eq!(plain.status.code(), Some(1));
+    let plain: Value = serde_json::from_slice(&plain.stdout).unwrap();
+    assert!(plain.get("observations").is_none());
+    for flag in ["--rust", "--specialists"] {
+        let both = run(&["--jest", flag]);
+        assert_eq!(both.status.code(), Some(2));
+        assert!(both.stdout.is_empty());
     }
 }

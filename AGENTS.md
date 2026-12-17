@@ -10,6 +10,10 @@ MIT OR Apache-2.0. Reviewers, work tracker, supported platform matrix and privac
 ## Repository map and invariants
 
 - `crates/alchemi-core` owns the report types, fingerprinting and configuration.
+- [ADR 0211](docs/decisions/0211-independent-arena.md) covers the public
+  Arena report and independent Jest labels. Run the 0065 suites and CLI
+  Arena tests. Keep all upstream controls, license, misses and repeated
+  labels. Compare the table with the raw reports before publishing.
 - [ADR 0210](docs/decisions/0210-forgejo-poll.md) covers scheduled Forgejo
   review. Run the 0061 suites and `make check-forgejo-fix-live`. Require
   stable discovery and private per-repository state. Recheck the pull

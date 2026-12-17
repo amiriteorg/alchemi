@@ -1,0 +1,217 @@
+{
+  "attribution": {
+    "license": "MIT License\n\nCopyright (c) 2018 Jonathan Kim\n\nPermission is hereby granted, free of charge, to any person obtaining a copy\nof this software and associated documentation files (the \"Software\"), to deal\nin the Software without restriction, including without limitation the rights\nto use, copy, modify, merge, publish, distribute, sublicense, and/or sell\ncopies of the Software, and to permit persons to whom the Software is\nfurnished to do so, subject to the following conditions:\n\nThe above copyright notice and this permission notice shall be included in all\ncopies or substantial portions of the Software.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR\nIMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,\nFITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE\nAUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER\nLIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,\nOUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE\nSOFTWARE.\n",
+    "source": "https://github.com/jest-community/eslint-plugin-jest/blob/0206a8aaa1f8bc31a5bec051cb6c51d043637566/src/rules/__tests__/no-focused-tests.test.ts"
+  },
+  "corpus": "jest-focus-v1",
+  "corpusId": "d4c5159151a96bd18d69f0ebdd9d8ca73b9144322ffadb2654866ca9b8c3256b",
+  "differences": [
+    {
+      "missing": {
+        "file": "aliases-invalid-03.test.js",
+        "line": 3,
+        "rule": "alchemi.quality.focused-test"
+      }
+    },
+    {
+      "missing": {
+        "file": "globals-invalid-02.test.js",
+        "line": 1,
+        "rule": "alchemi.quality.focused-test"
+      }
+    },
+    {
+      "missing": {
+        "file": "globals-invalid-03.test.js",
+        "line": 1,
+        "rule": "alchemi.quality.focused-test"
+      }
+    },
+    {
+      "missing": {
+        "file": "globals-invalid-04.test.js",
+        "line": 1,
+        "rule": "alchemi.quality.focused-test"
+      }
+    },
+    {
+      "missing": {
+        "file": "globals-invalid-05.test.js",
+        "line": 1,
+        "rule": "alchemi.quality.focused-test"
+      }
+    },
+    {
+      "missing": {
+        "file": "aliases-invalid-02.test.js",
+        "line": 4,
+        "rule": "alchemi.quality.focused-test"
+      }
+    },
+    {
+      "missing": {
+        "file": "globals-invalid-07.test.js",
+        "line": 1,
+        "rule": "alchemi.quality.focused-test"
+      }
+    },
+    {
+      "missing": {
+        "file": "globals-invalid-08.test.js",
+        "line": 1,
+        "rule": "alchemi.quality.focused-test"
+      }
+    },
+    {
+      "missing": {
+        "file": "globals-invalid-09.test.js",
+        "line": 1,
+        "rule": "alchemi.quality.focused-test"
+      }
+    },
+    {
+      "missing": {
+        "file": "globals-invalid-10.test.js",
+        "line": 1,
+        "rule": "alchemi.quality.focused-test"
+      }
+    },
+    {
+      "missing": {
+        "file": "aliases-invalid-02.test.js",
+        "line": 3,
+        "rule": "alchemi.quality.focused-test"
+      }
+    },
+    {
+      "missing": {
+        "file": "globals-invalid-12.test.js",
+        "line": 1,
+        "rule": "alchemi.quality.focused-test"
+      }
+    },
+    {
+      "missing": {
+        "file": "globals-invalid-13.test.js",
+        "line": 1,
+        "rule": "alchemi.quality.focused-test"
+      }
+    },
+    {
+      "missing": {
+        "file": "globals-invalid-14.test.js",
+        "line": 1,
+        "rule": "alchemi.quality.focused-test"
+      }
+    },
+    {
+      "missing": {
+        "file": "globals-invalid-15.test.js",
+        "line": 1,
+        "rule": "alchemi.quality.focused-test"
+      }
+    },
+    {
+      "missing": {
+        "file": "globals-invalid-16.test.js",
+        "line": 1,
+        "rule": "alchemi.quality.focused-test"
+      }
+    },
+    {
+      "missing": {
+        "file": "globals-invalid-17.test.js",
+        "line": 1,
+        "rule": "alchemi.quality.focused-test"
+      }
+    },
+    {
+      "missing": {
+        "file": "globals-invalid-18.test.js",
+        "line": 1,
+        "rule": "alchemi.quality.focused-test"
+      }
+    },
+    {
+      "missing": {
+        "file": "globals-invalid-19.test.js",
+        "line": 1,
+        "rule": "alchemi.quality.focused-test"
+      }
+    },
+    {
+      "missing": {
+        "file": "aliases-invalid-01.test.js",
+        "line": 3,
+        "rule": "alchemi.quality.focused-test"
+      }
+    },
+    {
+      "missing": {
+        "file": "imports-invalid-02.test.js",
+        "line": 3,
+        "rule": "alchemi.quality.focused-test"
+      }
+    },
+    {
+      "missing": {
+        "file": "imports-invalid-03.test.js",
+        "line": 3,
+        "rule": "alchemi.quality.focused-test"
+      }
+    }
+  ],
+  "falsePositivesPerKloc": 0.0,
+  "files": 39,
+  "host": {
+    "arch": "aarch64",
+    "os": "macos",
+    "parallelism": 18
+  },
+  "latencyUs": {
+    "p50": 342,
+    "p95": 503,
+    "runs": 21
+  },
+  "lines": 54,
+  "observations": [
+    {
+      "file": "globals-invalid-01.test.js",
+      "line": 1,
+      "rule": "alchemi.quality.focused-test"
+    },
+    {
+      "file": "globals-invalid-06.test.js",
+      "line": 1,
+      "rule": "alchemi.quality.focused-test"
+    },
+    {
+      "file": "globals-invalid-11.test.js",
+      "line": 1,
+      "rule": "alchemi.quality.focused-test"
+    },
+    {
+      "file": "imports-invalid-01.test.js",
+      "line": 3,
+      "rule": "alchemi.quality.focused-test"
+    }
+  ],
+  "rules": {
+    "alchemi.quality.focused-test": {
+      "falseNegatives": 22,
+      "falsePositives": 0,
+      "matched": 4,
+      "precision": 1.0,
+      "recall": 0.15384615384615385
+    }
+  },
+  "summary": {
+    "falseNegatives": 22,
+    "falsePositives": 0,
+    "matched": 4,
+    "precision": 1.0,
+    "recall": 0.15384615384615385
+  },
+  "toolVersion": "0.1.0",
+  "version": 1
+}
