@@ -30,6 +30,10 @@ trust requirements. They are outside the CLI archive.
    [changelog](../CHANGELOG.md) and release notes. Document report and CLI
    compatibility, required adapters and migration or rollback steps. Verify
    the actual PR checks and review dependency and license changes.
+4. Refresh the [Arena reference measurements](arena.md) for the release
+   using [ADR 0211](decisions/0211-independent-arena.md). Review misses,
+   control outcomes, corpus IDs and timing changes before selecting the
+   final revision. Keep the upstream MIT notice with the Jest examples.
 
 ## Rehearse locally
 

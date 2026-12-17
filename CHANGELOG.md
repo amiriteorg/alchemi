@@ -2,6 +2,10 @@
 
 ## 0.1.0 (unreleased)
 
+- See what the reviewer misses in the [Arena report](docs/arena.md).
+  Run `alchemi arena run --jest --observations` offline to compare focused
+  test detection against all 39 examples from eslint-plugin-jest.
+
 - Schedule static reviews of open Forgejo pull requests from a trusted host.
   Keep reports private by default or opt in to one updated comment and a
   commit status per review.

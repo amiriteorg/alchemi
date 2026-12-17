@@ -2,6 +2,7 @@ import {readFileSync} from "node:fs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import {grade} from "./arena.mjs";
+import {table} from "./arena-table.mjs";
 
 const results=JSON.parse(readFileSync(new URL("../docs/arena.json",import.meta.url),"utf8"));
 
@@ -29,3 +30,34 @@ for (const [label,change] of Object.entries({
     assert.throws(()=>grade(changed));
   });
 }
+
+test("the public table matches all four static reference reports",()=>{
+  const text=readFileSync(new URL("../docs/arena.md",import.meta.url),"utf8");
+  assert.equal(text.split("\n").filter(line=>line.startsWith("|")).join("\n"),table());
+});
+
+test("each Jest site is counted once, including two errors in one case",()=>{
+  const json=path=>JSON.parse(readFileSync(new URL(path,import.meta.url),"utf8"));
+  const cases=json("../fixtures/arena/jest/cases.json");
+  const report=json("../docs/arena-jest.json");
+  const rule="alchemi.quality.focused-test";
+  const expected=cases.flatMap(([file,,lines])=>lines.map(line=>({file,line,rule})));
+  assert.equal(new Set(cases.map(([file])=>file)).size,39);
+  assert.equal(cases.filter(([,,lines])=>!lines.length).length,14);
+  assert.equal(expected.length,26);
+  assert.equal(report.lines,cases.reduce((count,[,text])=>count+text.split("\n").length,0));
+  assert.equal(report.files,cases.length);
+  assert.equal(report.attribution.license,readFileSync(new URL("../fixtures/arena/jest/LICENSE",import.meta.url),"utf8"));
+  const missing=[...expected];
+  for (const hit of report.observations) {
+    const index=missing.findIndex(label=>label.file===hit.file && label.line===hit.line && hit.rule===rule);
+    assert.ok(index>=0,"unexpected or duplicate observation");
+    missing.splice(index,1);
+  }
+  const ordered=items=>items.map(item=>JSON.stringify(item)).sort();
+  assert.deepEqual(ordered(report.differences),ordered(missing.map(hit=>({missing:hit}))));
+  const matched=report.observations.length;
+  assert.deepEqual(report.summary,{matched,falseNegatives:missing.length,falsePositives:0,
+    precision:1,recall:matched/expected.length});
+  assert.deepEqual(report.rules,{[rule]:report.summary});
+});
