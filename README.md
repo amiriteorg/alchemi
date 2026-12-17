@@ -166,7 +166,9 @@ Add the same external `--spec`, pinned `--sandbox-image` and local
 Nightly runs repeat the head audit in independent guests and flag disagreements.
 
 The [GitHub Action](packages/alchemi-action/README.md) annotates the job and
-can update one review comment. Publication is opt-in. The Action never pushes
+can update one review comment. A separate default-branch job can send
+[complete inventories to GitHub code scanning](packages/alchemi-action/README.md#github-code-scanning).
+Both options are off by default. The Action never pushes
 or merges. See [ADR 0050](docs/decisions/0050-suggest-only-ci.md) for the
 artifact contract, limits and failure handling.
 

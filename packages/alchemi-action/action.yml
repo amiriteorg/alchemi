@@ -7,8 +7,11 @@ inputs:
   publish:
     description: Update the GitHub Actions bot comment for a same-repository pull request
     default: 'false'
+  code-scanning:
+    description: Upload a complete static default-branch inventory to GitHub code scanning
+    default: 'false'
   token:
-    description: GitHub Actions token with pull-requests write permission for publication
+    description: Job token with security-events write for code scanning or pull-requests write for comments
     default: ''
   paused:
     description: Stop before building, reviewing or contacting GitHub
@@ -47,6 +50,9 @@ outputs:
   verdict:
     description: Original review verdict before optional growth limits
     value: ${{ steps.review.outputs.verdict }}
+  code-scanning:
+    description: Delivery status when requested (complete, withheld or unconfirmed)
+    value: ${{ steps.review.outputs.code-scanning }}
   growth:
     description: Source growth decision when enabled for a PR (within, exceeded or incomplete)
     value: ${{ steps.review.outputs.growth }}
@@ -57,6 +63,7 @@ runs:
       shell: bash
       env:
         ALCHEMI_BIN: ${{ inputs.binary }}
+        ALCHEMI_CODE_SCANNING: ${{ inputs.code-scanning }}
         ALCHEMI_PUBLISH: ${{ inputs.publish }}
         ALCHEMI_TOKEN: ${{ inputs.token }}
         ALCHEMI_PAUSED: ${{ inputs.paused }}

@@ -2,6 +2,10 @@
 
 ## 0.1.0 (unreleased)
 
+- Send complete default-branch inventories to GitHub code scanning with
+  the Action's optional `code-scanning` input. Delivery status is separate
+  from the review verdict.
+
 - Find Rust tests that can return success before checking a result.
   Review the guard with `testing.early-success` and run
   `alchemi arena run --rust` to measure both Rust test advisories.

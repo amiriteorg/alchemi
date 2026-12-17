@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { appendFileSync, mkdtempSync, readFileSync, realpathSync } from "node:fs";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { prepareSarif, uploadSarif } from "./code-scanning.mjs";
 import { actionPublisher } from "../../tools/github-review.mjs";
 
 const source = fileURLToPath(new URL("../../", import.meta.url));
@@ -188,6 +189,21 @@ export async function run(env, request = fetch, log = console.log) {
   check(env.ALCHEMI_PAUSED === "false", "Alchemi paused or invalid pause setting.");
   check(["true", "false"].includes(env.ALCHEMI_PUBLISH), "Invalid publication setting.");
   const job = event(env);
+  const scanning = env.ALCHEMI_CODE_SCANNING ?? "false";
+  check(["true", "false"].includes(scanning), "Invalid code scanning setting.");
+  if (scanning === "true") {
+    check(
+      !job.base &&
+        env.ALCHEMI_PUBLISH === "false" &&
+        env.GITHUB_SERVER_URL === "https://github.com" &&
+        env.GITHUB_REF?.startsWith("refs/heads/") &&
+        env.ALCHEMI_TOKEN?.trim() &&
+        !env.ALCHEMI_SPEC &&
+        !env.ALCHEMI_IMAGE &&
+        !env.ALCHEMI_ENDPOINT,
+      "Code scanning requires a separate static default-branch inventory and GitHub.com token.",
+    );
+  }
   const limits = {
     maxSourceGrowthBytes: byteLimit(env.ALCHEMI_MAX_SOURCE_GROWTH_BYTES),
     maxUnreachedGrowthBytes: byteLimit(env.ALCHEMI_MAX_UNREACHED_GROWTH_BYTES),
@@ -300,6 +316,24 @@ export async function run(env, request = fetch, log = console.log) {
   appendFileSync(env.GITHUB_STEP_SUMMARY, readFileSync(join(dir, "digest.md")));
   for (const line of annotations(report, limit)) log(line);
   if (send) await send(report, growth);
+  if (scanning === "true") {
+    let status = "withheld";
+    try {
+      const sarif = prepareSarif(report, readFileSync(join(dir, "review.sarif")));
+      status = "unconfirmed";
+      await uploadSarif(env, sarif, request, deadline);
+      status = "complete";
+    } catch {
+      throw new Stop(
+        status === "withheld"
+          ? "Code scanning withheld. Check inventory completeness, size and SARIF consistency."
+          : "Code scanning unconfirmed. Check repository, default branch, permissions and processing.",
+      );
+    } finally {
+      appendFileSync(env.GITHUB_OUTPUT, "code-scanning=" + status + "\n");
+      appendFileSync(env.GITHUB_STEP_SUMMARY, "\nGitHub code scanning · " + status + "\n");
+    }
+  }
   return result.status;
 }
 
