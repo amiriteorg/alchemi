@@ -26,6 +26,79 @@ impl From<Status> for Gate {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct SecretSite {
+    pub file: String,
+    pub line: usize,
+    pub end_line: usize,
+    pub rule: String,
+}
+
+#[derive(Serialize, Debug, Clone, Copy)]
+#[serde(rename_all = "camelCase")]
+pub enum SecretGap {
+    Snapshot,
+    Scanner,
+    Report,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SecretScan {
+    pub image: String,
+    pub status: Gate,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub submitted_files: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub findings: Option<Vec<SecretSite>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gap: Option<SecretGap>,
+}
+
+impl SecretScan {
+    pub fn new(image: String, result: Result<(usize, Vec<SecretSite>), SecretGap>) -> Self {
+        match result {
+            Ok((count, sites)) if count > 0 => Self {
+                image,
+                status: if sites.is_empty() {
+                    Gate::Passed
+                } else {
+                    Gate::Review
+                },
+                submitted_files: Some(count),
+                findings: Some(sites),
+                gap: None,
+            },
+            other => Self {
+                image,
+                status: Gate::Unverified,
+                submitted_files: None,
+                findings: None,
+                gap: Some(other.err().unwrap_or(SecretGap::Snapshot)),
+            },
+        }
+    }
+
+    pub fn action(&self) -> Option<&'static str> {
+        match self.gap {
+            Some(SecretGap::Snapshot) => {
+                Some("Check the committed tree for unsupported entries and analyzer size limits.")
+            }
+            Some(SecretGap::Scanner) => {
+                Some("Check the local Docker socket and pinned Gitleaks image, then rerun.")
+            }
+            Some(SecretGap::Report) => {
+                Some("Check the pinned scanner's output format and reported locations.")
+            }
+            None if self.status == Gate::Review => Some(
+                "Review matches privately. Revoke and replace any real credentials and remove them from source.",
+            ),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Quality {
     pub version: u8,
     pub profile: &'static str,
@@ -33,6 +106,8 @@ pub struct Quality {
     pub web_implementation_files: usize,
     pub security_findings: usize,
     pub web_security: Gate,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub secret_scan: Option<SecretScan>,
     pub source_review: Gate,
     pub requirements: Gate,
     pub project_tests: Gate,
@@ -92,6 +167,24 @@ impl Quality {
         product: bool,
         inventory: Report,
         verification: Option<Report>,
+    ) -> Result<Self, &'static str> {
+        Self::assess_with_secrets(
+            head,
+            web_implementation_files,
+            product,
+            inventory,
+            verification,
+            None,
+        )
+    }
+
+    pub fn assess_with_secrets(
+        head: String,
+        web_implementation_files: usize,
+        product: bool,
+        inventory: Report,
+        verification: Option<Report>,
+        secret_scan: Option<SecretScan>,
     ) -> Result<Self, &'static str> {
         for report in std::iter::once(&inventory).chain(&verification) {
             if report.base_commit != head
@@ -157,6 +250,10 @@ impl Quality {
             actions.push("Work through the source findings, starting with blockers.");
         }
         let mut required = vec![web_security, source_review];
+        if let Some(scan) = &secret_scan {
+            required.push(scan.status);
+            actions.extend(scan.action());
+        }
         if product {
             required.extend([requirements, project_tests]);
             if let Some(report) = &verification {
@@ -200,6 +297,7 @@ impl Quality {
             web_implementation_files,
             web_security,
             security_findings,
+            secret_scan,
             source_review,
             requirements,
             project_tests,
@@ -215,6 +313,18 @@ impl Quality {
 mod tests {
     use super::*;
     use crate::repair::Run;
+
+    #[test]
+    fn only_a_nonempty_submitted_tree_can_pass_the_secret_check() {
+        let scan = |result| SecretScan::new("image".into(), result);
+        assert_eq!(scan(Ok((0, vec![]))).status, Gate::Unverified);
+        assert_eq!(scan(Ok((1, vec![]))).status, Gate::Passed);
+        for gap in [SecretGap::Snapshot, SecretGap::Scanner, SecretGap::Report] {
+            let missing = scan(Err(gap));
+            assert_eq!(missing.status, Gate::Unverified);
+            assert!(missing.findings.is_none() && missing.action().is_some());
+        }
+    }
 
     fn sample() -> Run {
         Run {

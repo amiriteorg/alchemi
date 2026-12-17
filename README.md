@@ -10,7 +10,7 @@ The built-in reviewer works offline with JavaScript, TypeScript, JSX, TSX and Py
 
 | What you have | Where to start |
 | --- | --- |
-| A project you want to ship | [Check one commit](docs/quality.md) for source and web security findings, independent requirements and repeatable project tests. |
+| A project you want to ship | [Check one commit](docs/quality.md) for source and web security findings, independent requirements and repeatable project tests. Optionally [scan committed files for secrets](docs/quality.md#check-committed-files-for-secrets). |
 | A coding agent | [Generate a tested MCP configuration](#generate-a-tested-agent-configuration) or [connect it to recurring reviews](#keep-agents-connected-across-reviews). |
 | A pull request or local changes | [Review a Git change](#review-a-git-change) to find new problems, affected tests and regressions. |
 | A GitLab merge request or Forgejo pull request | [Review on your own forge](#review-on-gitlab-or-forgejo) with one comment, a commit status and private SARIF. |

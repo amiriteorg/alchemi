@@ -202,7 +202,7 @@ impl Reviews {
     }
 }
 
-fn relative(root: &Path, raw: &str) -> Result<String> {
+pub(crate) fn relative(root: &Path, raw: &str) -> Result<String> {
     ensure!(
         raw.len() <= 4096 && !raw.chars().any(char::is_control),
         "invalid diagnostic path"

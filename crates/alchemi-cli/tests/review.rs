@@ -2619,3 +2619,66 @@ fn quality_product_repeats_a_contract_and_requires_test_collection_independently
     assert_eq!(no_tests["projectTests"], "unverified");
     assert_eq!(no_tests["requirements"], "passed");
 }
+
+#[test]
+fn quality_secrets_unavailable_preserves_the_inventory_and_fails_closed() {
+    let dir = project(&[
+        ("index.js", "const apiKey = 'PRIVATE_SAMPLE';"),
+        ("test/index.test.js", "require('../index.js');"),
+    ]);
+    let root = dir.path();
+    let original = quality(root, &[], 1);
+    assert!(original.get("secretScan").is_none());
+    let image = format!("sha256:{}", "a".repeat(64));
+    let args = [
+        "--secrets-image",
+        &image,
+        "--analyzer-socket",
+        "/missing/alchemi.sock",
+    ];
+    let result = quality(root, &args, 2);
+    assert_eq!(result["secretScan"]["status"], "unverified");
+    assert_eq!(result["secretScan"]["image"], image);
+    assert!(result["secretScan"].get("findings").is_none());
+    assert_eq!(result["exitCode"], 2);
+    assert_eq!(result["webSecurity"], "review");
+    assert_eq!(result["inventory"], original["inventory"]);
+    assert!(quality(root, &args[..2], 2).is_null());
+    assert!(
+        quality(
+            root,
+            &[
+                "--secrets-image",
+                "latest",
+                "--analyzer-socket",
+                "/missing/alchemi.sock"
+            ],
+            2
+        )
+        .is_null()
+    );
+}
+
+#[test]
+fn quality_secret_scan_does_not_pass_a_partial_tree() {
+    let dir = project(&[
+        ("a.js", "export const x=1;"),
+        ("a.test.js", "import './a.js';"),
+        ("dist/config.txt", &"x".repeat(2 * 1024 * 1024 + 1)),
+    ]);
+    let image = format!("sha256:{}", "a".repeat(64));
+    let report = quality(
+        dir.path(),
+        &[
+            "--secrets-image",
+            &image,
+            "--analyzer-socket",
+            "/missing/alchemi.sock",
+        ],
+        2,
+    );
+    assert_eq!(report["webSecurity"], "passed");
+    assert_eq!(report["secretScan"]["status"], "unverified");
+    assert_eq!(report["secretScan"]["gap"], "snapshot");
+    assert!(report["secretScan"].get("submittedFiles").is_none());
+}

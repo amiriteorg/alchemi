@@ -60,7 +60,7 @@ tests and type declarations. The syntax checks also inspect selected test
 files. No implementation or incomplete parsing leaves web security
 unverified. In mixed projects a passing web check says nothing about Rust,
 Python, infrastructure, dependencies, authorization or runtime data flow.
-This command does not run other scanners. A finding requests review and
+The default invocation runs no external scanner. A finding requests review and
 does not establish that a credential is real or that a bug is exploitable.
 
 Both profiles require source and web security checks. Only product requires
@@ -68,6 +68,52 @@ the runtime evidence. Exit 0 means the selected checks passed, 1 means a
 failure or review item, and 2 means incomplete required evidence or an
 error. Incomplete evidence takes precedence for the exit code. Keep the
 other results visible. A static zero leaves behavior unverified.
+
+## Check committed files for secrets
+
+Add a Gitleaks check to either profile. For example, a clean web review
+can coexist with a credential in a tracked `.env` file. Build the scanner
+image once from a trusted Alchemi checkout. The build downloads tools.
+Record and review the resulting image ID before using it as a policy pin.
+Do not use the test-only `--fixture` image for project reviews.
+
+```sh
+python3 tools/analyzers/build.py
+```
+
+Set `ALCHEMI_ANALYZER_IMAGE` to that full `sha256:` ID and
+`ALCHEMI_DOCKER_SOCKET` to the absolute path of a local Docker socket.
+Use an operator-owned directory for the report. Keep paths and rule IDs
+private even though the report omits matched values and snippets.
+
+```sh
+umask 077
+./target/release/alchemi quality "$PROJECT" --head "$HEAD_ID" \
+  --secrets-image "$ALCHEMI_ANALYZER_IMAGE" \
+  --analyzer-socket "$ALCHEMI_DOCKER_SOCKET" --format json > quality.json
+```
+
+The [isolated scanner](decisions/0042-local-analyzers.md) runs offline
+with the image's rules. It receives files from this commit only. That
+includes ignored tracked files, dotfiles and build outputs. Link targets
+are submitted as plain text and never followed. Uncommitted edits, older
+commits and external objects such as Git LFS payloads are outside the check.
+
+Check `secretScan.image` against the approved pin and require
+`secretScan.status` when enforcing this policy. The field is absent
+unless requested. Web security counts and runtime results stay separate.
+
+- **passed** means Gitleaks returned no matches. `submittedFiles` counts
+  inputs. The scanner can skip files or patterns under its own policy.
+- **review** means inspect `findings` privately by file, line and rule.
+  Confirm each match before acting. Revoke and replace real credentials,
+  remove them from source and check past exposure. A clean later commit
+  cannot establish that an earlier credential was revoked.
+- **unverified** means the required scan was incomplete. Exit 2 takes
+  precedence. Check `gap` for `snapshot`, `scanner` or `report`.
+  Submodules, unsupported paths, more than 4,096 entries, a blob over
+  2 MiB or more than 16 MiB of paths and data prevent submission.
+  A missing image, unavailable socket or invalid result cannot pass.
 
 ## Give the next agent a precise task
 
@@ -96,7 +142,7 @@ The CLI is the first consumer of the [core policy](../crates/alchemi-core/src/qu
 The following are proposed integrations, in order.
 
 1. **Expand security coverage.** Add separate offline checks for dependency
-   advisories with database freshness, secret scanning with redacted evidence,
+   advisories with database freshness
    and language-specific policies. Track unsupported files. Require labeled
    positive and negative examples and [Arena measurements](arena.md) before
    enabling each rule by default.
@@ -111,5 +157,5 @@ The following are proposed integrations, in order.
    and false alarms to [compile recurring patterns into local rules](../README.md#compile-a-local-rule).
    A changed policy starts a new baseline.
 
-See [ADR 0216](decisions/0216-project-quality.md) for ownership, checks
+See [ADR 0216](decisions/0216-project-quality.md) and [ADR 0217](decisions/0217-quality-secrets.md) for ownership, checks
 and rollback.
