@@ -5,6 +5,7 @@ CARGO ?= $(shell command -v cargo || printf '%s' "$$HOME/.cargo/bin/cargo")
 check:
 	sh tools/test_pre_push.sh
 	python3 -IB tools/test_scanner_evidence.py
+	python3 -IB tools/test_release_statement.py
 	"$(CARGO)" fmt --all --check
 	"$(CARGO)" clippy --locked --workspace --all-targets -- -D warnings
 	"$(CARGO)" test --locked --workspace

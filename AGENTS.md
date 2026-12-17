@@ -11,6 +11,10 @@ See the [0.1.0 packet](docs/release-0.1.0.md) for platform scope and data handli
 
 ## Repository map and invariants
 
+- [ADR 0215](docs/decisions/0215-release-signing.md) covers protected signing.
+  Run its Python, workflow and full checks. Keep PR jobs unprivileged,
+  require the selected main revision and reject rehearsal subjects for release.
+
 - `crates/alchemi-core` owns the report types, fingerprinting and configuration.
 - [ADR 0214](docs/decisions/0214-agent-selection-drift.md) covers agent
   setup when changed test inputs prevent a challenge. Run the 0199 suites

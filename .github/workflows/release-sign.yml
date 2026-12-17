@@ -1,0 +1,97 @@
+name: Sign CLI provenance
+
+on:
+  workflow_dispatch:
+    inputs:
+      revision:
+        description: Reviewed full main commit
+        required: true
+        type: string
+      target:
+        description: Rehearsal never signs a release subject
+        required: true
+        type: choice
+        default: rehearsal
+        options: [rehearsal, linux, mac]
+      digest:
+        description: Approved SHA-256 of the public statement (empty for rehearsal)
+        type: string
+      statement:
+        description: Base64 of the public in-toto statement (empty for rehearsal)
+        type: string
+
+permissions: {}
+
+jobs:
+  sign:
+    if: >-
+      github.repository == 'amiriteorg/alchemi' &&
+      github.repository_id == '1494584989' &&
+      github.ref == 'refs/heads/main' &&
+      github.actor_id == '311940280' &&
+      github.run_attempt == 1 &&
+      inputs.revision == github.sha
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: release
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Read the reviewed statement validator
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+          sparse-checkout: tools/release_statement.py
+          sparse-checkout-cone-mode: false
+
+      - name: Check protection and bind the statement to this run
+        env:
+          EXPECTED_REVISION: ${{ inputs.revision }}
+          TARGET: ${{ inputs.target }}
+          EXPECTED_SHA256: ${{ inputs.digest }}
+          STATEMENT_B64: ${{ inputs.statement }}
+        run: |
+          set -euo pipefail
+          test "$EXPECTED_REVISION" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$GITHUB_WORKFLOW_REF" = 'amiriteorg/alchemi/.github/workflows/release-sign.yml@refs/heads/main'
+          api=https://api.github.com/repos/amiriteorg/alchemi/environments/release
+          curl -fsS "$api" -o settings.json
+          curl -fsS "$api/deployment-branch-policies" -o policies.json
+          python3 -IB tools/release_statement.py settings.json policies.json
+
+      - name: Sign, verify identity and reject a changed statement
+        run: |
+          set -euo pipefail
+          curl -fsSL --proto '=https' --proto-redir '=https' \
+            https://github.com/sigstore/cosign/releases/download/v3.1.6/cosign-linux-amd64 -o cosign
+          echo '318a99ade4156a0c4113aa983b46c0a0830fa7896a096c63121ee47b610a94c6  cosign' | sha256sum -c -
+          chmod 700 cosign
+          head=$(curl -fsS https://api.github.com/repos/amiriteorg/alchemi/git/ref/heads/main | jq -er .object.sha)
+          test "$head" = "$GITHUB_SHA"
+          ./cosign sign-blob --yes --bundle statement.sigstore.json statement.json
+          verify() {
+            ./cosign verify-blob --bundle statement.sigstore.json \
+              --certificate-identity "https://$GITHUB_WORKFLOW_REF" \
+              --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+              --certificate-github-workflow-sha "$GITHUB_SHA" \
+              --certificate-github-workflow-repository "$GITHUB_REPOSITORY" \
+              --certificate-github-workflow-ref refs/heads/main \
+              --certificate-github-workflow-trigger workflow_dispatch "$1"
+          }
+          verify statement.json
+          { cat statement.json; echo; } > altered.json
+          if verify altered.json; then echo 'Accepted altered statement' >&2; exit 1; fi
+          verify statement.json
+          sha256sum statement.json statement.sigstore.json
+
+      - name: Preserve the statement and signature for independent verification
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: signed-statement
+          path: |
+            statement.json
+            statement.sigstore.json
+          if-no-files-found: error
+          retention-days: 7
