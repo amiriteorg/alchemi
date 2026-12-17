@@ -268,7 +268,7 @@ impl WebSyntax {
         let language = grammar(file).context("unsupported file type")?;
         self.parser.set_language(&language)?;
         let tree = parse_source(&mut self.parser, file, source)?;
-        let bindings = focused::Bindings::collect(tree.root_node(), file, source);
+        let bindings = focused::Bindings::collect(tree.root_node(), file, source, config);
         let mut findings = Vec::new();
         let mut counts = HashMap::<String, usize>::new();
         visit(tree.root_node(), |node| {

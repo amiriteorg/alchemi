@@ -778,3 +778,88 @@ single("two", run);
     assert_eq!(list[0]["location"]["startLine"], 6);
     assert_eq!(list[1]["location"]["startLine"], 9);
 }
+
+#[test]
+fn jest_globals_replay_the_same_independent_labels_with_and_without_context() {
+    let dir = tempdir().unwrap();
+    let cases: Vec<(&str, String, Vec<u64>)> =
+        serde_json::from_str(include_str!("../../../fixtures/arena/jest/cases.json")).unwrap();
+    let mut labels = vec![];
+    for (file, source, lines) in cases {
+        fs::write(dir.path().join(file), source).unwrap();
+        labels.extend(lines.into_iter().map(|line| (file.to_owned(), line)));
+    }
+    labels.sort();
+    for configured in [false, true] {
+        if configured {
+            fs::write(
+                dir.path().join(".alchemi.toml"),
+                "version=2\n[project.jest_globals]\ncontext='describe'",
+            )
+            .unwrap();
+        }
+        let hits = scan(dir.path(), &[], 1);
+        let mut found = vec![];
+        for hit in hits.as_array().unwrap() {
+            assert_eq!(hit["ruleId"], "alchemi.quality.focused-test");
+            let site = &hit["location"];
+            found.push((
+                site["file"].as_str().unwrap().to_owned(),
+                site["startLine"].as_u64().unwrap(),
+            ));
+        }
+        found.sort();
+        let mut expected = labels.clone();
+        if !configured {
+            expected.retain(|(file, _)| file != "globals-invalid-02.test.js");
+        }
+        assert_eq!(found, expected);
+        let sarif = scan(dir.path(), &["--format", "sarif"], 1);
+        let results = sarif["runs"][0]["results"].as_array().unwrap();
+        assert_eq!(results.len(), found.len());
+        for (i, result) in results.iter().enumerate() {
+            assert_eq!(result["partialFingerprints"]["alchemi/v1"], hits[i]["id"]);
+        }
+    }
+}
+
+#[test]
+fn jest_globals_only_resolve_unbound_names_in_tests() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let config = "version=2\n[project.jest_globals]\nquick='fit'\ncheck='it'\ncontext='describe'";
+    fs::write(root.join(".alchemi.toml"), config).unwrap();
+    fs::write(root.join("a.test.ts"), "quick();").unwrap();
+    fs::write(root.join("ordinary.js"), "quick(); context.only();").unwrap();
+    fs::write(
+        root.join("b.test.ts"),
+        r#"import * as actual from '@jest/globals';
+import { quick } from 'other';
+quick(); actual.context.only();
+function helper(context: any) { context.only(); }
+{ check.only(); const check = helper; }
+context.concurrent.only();
+context['only'].each([[1]])('PRIVATE_LABEL', run);
+check.concurrent.only();
+"#,
+    )
+    .unwrap();
+    let hits = scan(root, &[], 1);
+    let lines: Vec<_> = hits
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|hit| hit["location"]["startLine"].as_u64().unwrap())
+        .collect();
+    assert_eq!(lines, [1, 7, 8]);
+    assert!(!hits.to_string().contains("PRIVATE_LABEL"));
+    fs::write(
+        root.join(".alchemi.toml"),
+        config.replace(
+            "version=2",
+            "version=2\n[project]\ndisabled_rules=['alchemi.quality.focused-test']",
+        ),
+    )
+    .unwrap();
+    assert_eq!(scan(root, &[], 0), serde_json::json!([]));
+}

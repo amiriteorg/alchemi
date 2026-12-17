@@ -6440,7 +6440,7 @@ separately. See [repair design and limits](docs/decisions/0007-verified-repairs.
 | `alchemi.security.legacy-digest` | A literal MD5 or SHA-1 selection in `crypto.createHash` or `crypto.subtle.digest` |
 | `alchemi.security.route-guard` | A literal Express-style route without the configured middleware before its handler. Opt in below. |
 
-These checks inspect syntax. They cannot resolve shadowed test helpers, decide if an image description is useful, or infer what a spread supplies.
+These checks inspect syntax. They cannot prove which tests ran, decide if an image description is useful, or infer what a spread supplies.
 
 To disable a check after [initialization](#initialize-a-project), edit `disabled_rules`
 under `[project]`. Version 2 also accepts stack hints and the fixed settings
@@ -6451,6 +6451,32 @@ files still accept a single top-level setting.
 ```toml
 disabled_rules = ["alchemi.quality.debugger"]
 ```
+
+### Declare Jest global aliases
+
+If your test setup makes `context` a global alias for `describe`, tell
+Alchemi how to recognize `context.only()`. Add this table to your version 2
+`.alchemi.toml`, keeping a single top-level version line.
+
+```toml
+version = 2
+
+[project.jest_globals]
+context = "describe"
+```
+
+Run `alchemi scan .` to check the working tree. Each key names a global
+in your tests. Its value must be `describe`, `it`, `test`, `fit` or
+`fdescribe`. Reserve those names and `require`. Use up to 32 simple
+ASCII names of at most 128 characters each. Aliases apply only to unbound
+names on recognized test paths such as `cart.test.ts`. Alchemi reads no
+Jest scripts. Local variables and imports take precedence.
+
+Git review uses the base commit's aliases on both sides, so a change to
+this table takes effect in subsequent comparisons. A full inventory uses
+the selected commit. Invalid committed configuration now stops review
+when that commit supplies policy. Remove the table before using an older
+CLI. See [the policy details](docs/decisions/0213-jest-globals.md).
 
 ### Require explicit middleware on routes
 
@@ -6467,8 +6493,9 @@ For example, `router.post("/demo", authorize, save)` satisfies this policy.
 The guard must be a direct identifier before the final handler. This
 convention suits projects using literal paths on `app` or `router`. It
 cannot see global middleware, resolve aliases, verify permissions or assess
-the guard's implementation. Git review ignores these TOML overrides and
-applies the base commit's compiled rules alongside its built-in defaults.
+the guard's implementation. Git review ignores route guard overrides and rule
+suppressions. It applies the base commit's compiled rules and Jest aliases
+alongside its built-in defaults.
 
 The five web security rules raise review items. A match can be deliberate,
 such as a placeholder credential or sanitized markup. Confirm each case
@@ -6511,7 +6538,8 @@ and static review of these two embedded files. No tests run in this mode.
 Run `alchemi arena run --jest --observations` for the upstream
 eslint-plugin-jest focused-test examples. The [public results](docs/arena.md)
 show 25 matches across 26 labeled sites. The remaining miss uses a
-configured global alias. This mode exits 1 and prints the difference.
+[configured global alias](#declare-jest-global-aliases). Arena uses
+no project configuration. It exits 1 and prints the difference.
 No plugin install or network is required.
 
 The [focused-test rule](docs/decisions/0212-focused-tests.md) checks

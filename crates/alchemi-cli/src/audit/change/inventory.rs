@@ -122,8 +122,8 @@ pub fn run(args: Args) -> Result<ExitCode> {
         output["comparison"] = comparison;
         status
     } else if args.working {
-        let mut rules = base::policy(&root, &head)?;
-        let selection = super::review_selection(None, &rules);
+        let mut policy = base::policy(&root, &head)?;
+        let selection = super::review_selection(None, &policy.rules);
         let after = base::working_tree(&root, &before, selection)?;
         ensure!(!after.is_empty(), "no supported working inputs");
         // Compare with an empty baseline just as nightly does. Delta-only
@@ -133,7 +133,7 @@ pub fn run(args: Args) -> Result<ExitCode> {
             &Files::new(),
             &after,
             &Budgets::default(),
-            &mut rules,
+            &mut policy,
             super::StaticOptions {
                 build: selection.build,
                 ..Default::default()

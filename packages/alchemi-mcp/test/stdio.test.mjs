@@ -596,3 +596,15 @@ test("only named tool requests count and client strings cannot create new report
   assert.deepEqual(initial,{scope:"session",unavailable:0,tools:[{name:"alchemi_audit",requests:0}]});
   assert.deepEqual(await read(),{scope:"session",unavailable:1000,tools:[{name:"alchemi_audit",requests:1}]});
 });
+
+test("changing a Jest alias invalidates a preview even with identical file contents", async t => {
+  const { root, call } = await project(t);
+  const policy = join(root, ".alchemi.toml");
+  const config = target => `version = 2\n[project.jest_globals]\nPRIVATE_ALIAS = "${target}"\n`;
+  writeFileSync(policy, config("describe"));
+  const initial = await call("check_diff", { paths: [file] });
+  assert.doesNotMatch(JSON.stringify(initial), /PRIVATE_ALIAS/);
+  const findingId = initial.structuredContent.findings[0].id;
+  writeFileSync(policy, config("test"));
+  assert.equal((await call("verify_patch", { findingId, unifiedDiff: patch })).isError, true);
+});

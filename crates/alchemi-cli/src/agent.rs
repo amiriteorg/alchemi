@@ -38,6 +38,7 @@ fn snapshot(file: &str, text: &str, config: &Config, policy: Option<&str>) -> St
             .into_iter()
             .chain(config.disabled_rules.iter().map(String::as_str))
             .chain(config.guard_identity().as_deref())
+            .chain(config.jest_identity().as_deref())
             .chain(policy),
     )
 }

@@ -411,6 +411,7 @@ impl Project {
             ]
             .into_iter()
             .chain(config.guard_identity().as_deref())
+            .chain(config.jest_identity().as_deref())
             .chain(trace.as_deref())
             .chain(docs.as_deref())
             .chain(self.openapi.as_ref().map(|api| api.id.as_str()))

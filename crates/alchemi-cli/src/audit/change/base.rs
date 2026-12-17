@@ -135,10 +135,19 @@ pub(super) fn load(root: &Path, id: &str, selection: Selection) -> Result<Files>
     read_blobs(root, blobs, 2 * 1024 * 1024)
 }
 
+pub(super) struct Policy {
+    pub rules: alchemi_compiler::Scanner,
+    pub config: alchemi_core::Config,
+}
+
 // Read only policy committed at the comparison base. Never consult the proposed
 // checkout, its ignore files or its replacement rules when selecting policy.
-pub(super) fn policy(root: &Path, id: &str) -> Result<alchemi_compiler::Scanner> {
-    let tree = listing(root, &["ls-tree", "-rz", id, "--", ".alchemi"])?;
+pub(super) fn policy(root: &Path, id: &str) -> Result<Policy> {
+    let mut config = alchemi_core::Config::default();
+    let tree = listing(
+        root,
+        &["ls-tree", "-rz", id, "--", ".alchemi", ".alchemi.toml"],
+    )?;
     let mut blobs = vec![];
     for record in tree.split_terminator('\0') {
         let (header, path) = record.split_once('\t').context("invalid policy tree")?;
@@ -146,6 +155,25 @@ pub(super) fn policy(root: &Path, id: &str) -> Result<alchemi_compiler::Scanner>
             !matches!(path, ".alchemi" | ".alchemi/rules"),
             "expected rule directories in base"
         );
+        ensure!(
+            !path.starts_with(".alchemi.toml/"),
+            "expected regular base configuration"
+        );
+        if path == ".alchemi.toml" {
+            let (mode, oid) = header
+                .split_once(" blob ")
+                .context("invalid base configuration")?;
+            ensure!(
+                matches!(mode, "100644" | "100755"),
+                "expected regular base configuration"
+            );
+            let files = read_blobs(root, vec![(path, oid)], 2 * 1024 * 1024)?;
+            // Only additive recognition is allowed. Never import rule suppressions.
+            config.jest_globals = sources::parse_config(&files[path])
+                .map_err(|_| anyhow::anyhow!("invalid base .alchemi.toml"))?
+                .jest_globals;
+            continue;
+        }
         let Some(name) = path.strip_prefix(".alchemi/rules/") else {
             continue;
         };
@@ -160,14 +188,20 @@ pub(super) fn policy(root: &Path, id: &str) -> Result<alchemi_compiler::Scanner>
         blobs.push((name, oid));
     }
     if blobs.is_empty() {
-        return alchemi_compiler::Scanner::new(&[]);
+        return Ok(Policy {
+            rules: alchemi_compiler::Scanner::new(&[])?,
+            config,
+        });
     }
     let files = read_blobs(root, blobs, rules::MAX_BYTES)?;
     let installed = files
         .iter()
         .map(|(name, body)| rules::parse(name.as_ref(), body))
         .collect::<Result<Vec<_>>>()?;
-    alchemi_compiler::Scanner::new(&installed)
+    Ok(Policy {
+        rules: alchemi_compiler::Scanner::new(&installed)?,
+        config,
+    })
 }
 
 pub(super) fn read_blobs(root: &Path, blobs: Vec<(&str, &str)>, limit: usize) -> Result<Files> {

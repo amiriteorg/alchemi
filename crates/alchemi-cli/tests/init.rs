@@ -163,3 +163,41 @@ fn path_discovery_never_invokes_tools_or_includes_local_paths_in_config() {
     );
     assert!(!root.join("ran").exists());
 }
+
+#[test]
+fn jest_globals_are_bounded_versioned_and_order_independent() {
+    let parse =
+        |settings: &str| Config::parse(&format!("version=2\n[project.jest_globals]\n{settings}"));
+    assert!(Config::parse("[project.jest_globals]\ncontext='describe'").is_err());
+    assert!(Config::parse("version=2\n[project]\njest_globals=[]").is_err());
+    for invalid in [
+        "it='fit'",
+        "describe='test'",
+        "require='it'",
+        "fdescribe='fit'",
+        "fit='it'",
+        "test='describe'",
+        "a='only'",
+        "a='b'\nb='test'",
+        "a='test'\na='it'",
+        "a=2",
+        "'x.y'='fit'",
+        "''='it'",
+        "0a='it'",
+    ] {
+        assert!(parse(invalid).is_err(), "{invalid}");
+    }
+    assert!(parse(&format!("{}='test'", "a".repeat(129))).is_err());
+    let mut entries: Vec<_> = (0..32).map(|i| format!("name{i}='test'")).collect();
+    assert!(parse(&entries.join("\n")).is_ok());
+    entries.push("tooMany='fit'".into());
+    assert!(parse(&entries.join("\n")).is_err());
+    let empty = parse("").unwrap();
+    assert!(empty.same_policy(&Config::default()));
+    assert_eq!(empty.jest_identity(), None);
+    let first = parse("context='describe'\n'$check2'='fdescribe'").unwrap();
+    let reordered = parse("'$check2'='fdescribe'\ncontext='describe'").unwrap();
+    assert!(first.same_policy(&reordered));
+    assert_eq!(first.jest_identity(), reordered.jest_identity());
+    assert!(!first.same_policy(&empty));
+}

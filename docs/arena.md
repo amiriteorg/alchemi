@@ -34,11 +34,18 @@ only the same corpus ID and comparable environments.
 The [upstream focused-test suite](https://github.com/jest-community/eslint-plugin-jest/blob/0206a8aaa1f8bc31a5bec051cb6c51d043637566/src/rules/__tests__/no-focused-tests.test.ts)
 from eslint-plugin-jest 29.0.1 provides 14 valid snippets and 25 invalid
 snippets. One has two errors. Alchemi scored all 39, including a repeated
-example and a configured alias that Alchemi cannot resolve. It reads syntax
+example and a global alias with no binding in the snippet. It reads syntax
 without loading Jest settings or running tests. The unresolved alias counts
 against recall. The other three corpora use Alchemi's own labels. Their
 results are kept separate. [ADR 0212](decisions/0212-focused-tests.md)
 records the additional time spent recognizing focused calls.
+
+A separate [CLI regression test](../crates/alchemi-cli/tests/scan.rs)
+scans the same 39 files twice. The default scan matches 25 sites.
+[Declaring `context` as `describe`](../README.md#declare-jest-global-aliases)
+matches all 26. Neither scan produces extra findings. Only the default
+run contributes to the table above. Reproduce the comparison with
+`cargo test --locked -p alchemi-cli --test scan jest_globals_replay`.
 
 ## Verified repairs
 
