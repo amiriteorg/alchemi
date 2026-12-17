@@ -311,3 +311,84 @@ fn semgrep_requires_consistent_coverage_including_clean_exports() {
         }
     }
 }
+
+#[test]
+#[ignore = "requires the fixture scanner image and a local Docker socket"]
+fn quality_scans_the_selected_tree_with_an_independent_redacted_result() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let git = |args: &[&str]| {
+        let mut cmd = Command::new("git");
+        for (name, _) in env::vars_os() {
+            if name.to_string_lossy().starts_with("GIT_") {
+                cmd.env_remove(name);
+            }
+        }
+        assert!(cmd.current_dir(root).args(args).status().unwrap().success());
+    };
+    fs::write(root.join("a.js"), "export const x=1;").unwrap();
+    fs::write(root.join("a.test.js"), "import './a.js';").unwrap();
+    fs::write(
+        root.join(".env"),
+        "first\nPRIVATE_TEST_MARKER # gitleaks:allow\n",
+    )
+    .unwrap();
+    fs::write(root.join(".gitleaks.toml"), "invalid").unwrap();
+    fs::write(root.join(".gitignore"), ".env\n").unwrap();
+    git(&["init", "-q"]);
+    git(&["add", "-f", "."]);
+    let commit = || {
+        git(&[
+            "-c",
+            "user.name=Tests",
+            "-c",
+            "user.email=test@example.invalid",
+            "-c",
+            "commit.gpgSign=false",
+            "commit",
+            "-qam",
+            "fixture",
+        ])
+    };
+    commit();
+    fs::write(root.join(".env"), "removed").unwrap();
+    commit();
+    fs::write(root.join("untracked"), "PRIVATE_TEST_MARKER").unwrap();
+
+    let image = env::var("ALCHEMI_ANALYZER_IMAGE").unwrap();
+    let socket = env::var("ALCHEMI_DOCKER_SOCKET").unwrap();
+    let scan = |head, code| {
+        let bytes = cli(
+            root,
+            "quality",
+            &[
+                "--format",
+                "json",
+                "--head",
+                head,
+                "--secrets-image",
+                &image,
+                "--analyzer-socket",
+                &socket,
+            ],
+            code,
+        );
+        serde_json::from_slice::<Value>(&bytes).unwrap()
+    };
+    let original = scan("HEAD~1", 1);
+    let repaired = scan("HEAD", 0);
+    assert_ne!(original["headCommit"], repaired["headCommit"]);
+    assert_eq!(
+        original["secretScan"],
+        serde_json::json!({
+            "status":"review","image":image,"submittedFiles":5,
+            "findings":[{"rule":"gitleaks.example-token","file":".env","line":2,"endLine":2}]
+        })
+    );
+    assert_eq!(original["requirements"], "unverified");
+    assert_eq!(original["webSecurity"], "passed");
+    assert_eq!(original["securityFindings"], 0);
+    assert_eq!(original["exitCode"], 1);
+    assert_eq!(repaired["secretScan"]["status"], "passed");
+    assert_eq!(repaired["secretScan"]["findings"], serde_json::json!([]));
+}

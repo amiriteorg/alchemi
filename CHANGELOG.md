@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- [Check committed files for secrets](docs/quality.md#check-committed-files-for-secrets)
+  with a pinned local Gitleaks image. See locations without matched values
+  and distinguish a clean report from an unavailable scan.
+
 - Check a whole Git commit with [`alchemi quality`](docs/quality.md).
   See web security findings even on an unchanged branch. The product
   profile separately checks requirements and repeated project tests.
