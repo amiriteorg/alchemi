@@ -32,7 +32,7 @@ assert(guide.includes('/blob/' + version + '/packages/alchemi-action/example.yml
 const files = readdirSync(new URL('site/public/', root));
 assert.deepEqual(files.sort(), [
   '404.html', '_headers', 'alchemi.webp', 'guide.html', 'index.html',
-  'mark.webp', 'site.js', 'style.css', 'trace.svg',
+  'mark.webp', 'site.js', 'style.css',
 ]);
 
 for (const html of [home, guide, page('404.html')]) {

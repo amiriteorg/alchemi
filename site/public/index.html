@@ -11,47 +11,30 @@
   <link rel="stylesheet" href="/style.css">
   <script defer src="/site.js"></script>
 </head>
-<body class="home">
+<body>
   <a class="skip" href="#main">Skip to content</a>
-  <header class="wrap">
-    <div class="identity">
-      <a class="brand" href="/" aria-label="Alchemi home"><img src="/mark.webp" width="48" height="48" alt="">alchemi</a>
-      <a class="version" href="https://github.com/amiriteorg/alchemi/releases/tag/v0.1.0" aria-label="Release notes for v0.1.0">v0.1.0</a>
-    </div>
-    <nav aria-label="Main">
-      <a href="/guide">Guide</a>
-      <a class="setup" href="/guide#github">GitHub setup</a>
-      <a class="repo" href="https://github.com/amiriteorg/alchemi">GitHub <svg aria-hidden="true" viewBox="0 0 16 16" width="15" height="15"><path d="M3 13 13 3M4 3h9v9"/></svg></a>
-    </nav>
-  </header>
-  <main id="main">
+  <main id="main" class="wrap">
     <section class="intro" id="start" aria-labelledby="headline">
-      <div class="emblem">
-        <img alt="" src="/alchemi.webp" width="1200" height="1200" fetchpriority="high">
-      </div>
+      <img alt="" src="/alchemi.webp" width="1200" height="1200" fetchpriority="high">
       <h1 id="headline">alchemi</h1>
-      <p class="lead">Offline code review for AI-generated projects.</p>
-      <p class="privacy">No account, no model, no upload.</p>
-      <div class="downloads">
-        <a href="https://github.com/amiriteorg/alchemi/releases/download/v0.1.0/alchemi-0.1.0-aarch64-apple-darwin.dmg" aria-label="Download for macOS, Apple silicon, DMG">
-          <svg aria-hidden="true" viewBox="0 0 24 24" width="22" height="22"><path d="M12 3v12m-5-5 5 5 5-5M4 15v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4"/></svg>
-          <span>macOS <small>Apple silicon</small></span>
-        </a>
-        <a href="https://github.com/amiriteorg/alchemi/releases/download/v0.1.0/alchemi-0.1.0-x86_64-unknown-linux-gnu.tar.gz" aria-label="Download for Linux, x86-64, tar.gz">
-          <svg aria-hidden="true" viewBox="0 0 24 24" width="22" height="22"><path d="M12 3v12m-5-5 5 5 5-5M4 15v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4"/></svg>
-          <span>Linux <small>x86-64</small></span>
-        </a>
-      </div>
-      <nav class="release-links" aria-label="Installation">
-        <a href="/guide#install">Install guide</a>
-        <a href="/guide#verify">Verify downloads</a>
-      </nav>
+      <p class="lead">Review AI-generated code, run tests and verify patches on your own machine.</p>
       <div class="shell quick">
         <div class="file"><span aria-hidden="true">$</span></div>
         <pre><code>alchemi review . --base HEAD</code></pre>
       </div>
+      <nav class="downloads" aria-label="Downloads">
+        <a class="version" href="https://github.com/amiriteorg/alchemi/releases/tag/v0.1.0" aria-label="Release notes for v0.1.0">v0.1.0</a>
+        <a href="https://github.com/amiriteorg/alchemi/releases/download/v0.1.0/alchemi-0.1.0-aarch64-apple-darwin.dmg" aria-label="Download for macOS, Apple silicon, DMG">macOS <small>Apple silicon</small></a>
+        <a href="https://github.com/amiriteorg/alchemi/releases/download/v0.1.0/alchemi-0.1.0-x86_64-unknown-linux-gnu.tar.gz" aria-label="Download for Linux, x86-64, tar.gz">Linux <small>x86-64</small></a>
+      </nav>
+      <nav aria-label="Main">
+        <a href="/guide#install">Guide</a>
+        <a href="/guide#verify">Verify</a>
+        <a href="/guide#github">GitHub setup</a>
+        <a href="https://github.com/amiriteorg/alchemi">Source ↗</a>
+      </nav>
     </section>
-    <details class="wrap" id="examples">
+    <details id="examples">
       <summary>Example findings</summary>
       <div class="viewer">
         <div class="options" role="group" aria-label="Sample project" hidden>

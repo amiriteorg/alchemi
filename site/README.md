@@ -24,8 +24,7 @@ walkthrough use the
 [Docker setup](../README.md#run-examples) and the [repair steps](../README.md#verify-a-repair).
 
 Check fragment navigation in WebKit with the cache enabled. In a short
-viewport, follow **Install guide**, go back and immediately follow **Verify
-downloads** with Enter. The verification heading should be visible. Scroll
+viewport, follow **Guide**, go back and immediately follow **Verify** with Enter. The verification heading should be visible. Scroll
 down, navigate away and go back to check that history restores your place.
 
 For an approved production update, select the Cloudflare account that owns
