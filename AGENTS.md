@@ -5,7 +5,9 @@
 [Alchemi](README.md) is a local verification engine for developers, coding agents and CI.
 The first milestone scans web source files and produces JSON or SARIF without uploading source.
 The project lives at [amiriteorg/alchemi](https://github.com/amiriteorg/alchemi) and uses
-MIT OR Apache-2.0. Reviewers, work tracker, supported platform matrix and privacy policy are TBD.
+MIT OR Apache-2.0. Amiriteorg's maintainer @wckdboy reviews changes and owns release evidence.
+Use GitHub issues for public work and [private reporting](SECURITY.md) for security.
+See the [0.1.0 packet](docs/release-0.1.0.md) for platform scope and data handling.
 
 ## Repository map and invariants
 
@@ -815,15 +817,15 @@ with the same dependencies as scaling. Never evaluate Markdown snippets.
 on Ubuntu. The latter builds and smoke-tests a temporary unsigned CLI package with Python 3.
 Run `actionlint`, `zizmor --offline .github/workflows/check.yml` and
 `./.agents/bin/eng audit-actions` for workflow changes. Keep PR jobs read-only.
-Broader performance budgets, localization and design system are TBD.
+The 0.1.0 CLI makes no broader performance, localization or design system commitments.
 
 ## Security and operations
 
-Before shipping, a person must review and approve the [draft threat model and trust
-boundaries](docs/decisions/0040-ci-and-trust-boundaries.md), assign data ownership and
-name release approvers. These decisions are pending. The [release plan](docs/release.md)
-describes the candidate archive, proposed channel, signing and rollback. Distribution,
-deployment, migration and backup policy remain subject to human approval.
+The [0.1.0 packet](docs/release-0.1.0.md) records the approved threat model,
+ownership and the remaining verification gates. Follow the [release plan](docs/release.md).
+Require explicit human approval for the exact revision and final digests before
+tagging or publishing. A rehearsal and a merged packet grant no signing authority.
+Distribution, deployment, migration and backup policy remain subject to human approval.
 
 - Never commit credentials, tokens or private keys. Use runtime injection.
 - Privileged, destructive or production operations require explicit human approval.

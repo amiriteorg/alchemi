@@ -1,6 +1,6 @@
 # CLI release plan
 
-**Draft for human review.** The workspace version in [Cargo.toml](../Cargo.toml)
+See the [0.1.0 owner packet](release-0.1.0.md) and [CLI notes](0.1.0.md). The workspace version in [Cargo.toml](../Cargo.toml)
 is a development version. A successful PR job produces no public download.
 This repository currently builds from source.
 
