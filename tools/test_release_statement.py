@@ -3,6 +3,7 @@ import base64
 import hashlib
 import json
 from pathlib import Path
+import shlex
 import sys
 import unittest
 
@@ -43,6 +44,23 @@ def prepare(data, target="linux", head=HEAD):
 
 
 class StatementTests(unittest.TestCase):
+    def test_signing_job_pins_the_full_github_certificate_identity(self):
+        # The runner supplies owner/repo/path@ref without a URL scheme or host.
+        workflow = Path(__file__).resolve().parents[1] / ".github/workflows/release-sign.yml"
+        ref = "amiriteorg/alchemi/.github/workflows/release-sign.yml@refs/heads/main"
+        expected = "https://github.com/" + ref
+        lines = workflow.read_text().replace("\\\n", " ").splitlines()
+        commands = [shlex.split(line) for line in lines if line.strip().startswith("./cosign verify-blob ")]
+        self.assertEqual(len(commands), 1)
+        args = commands[0]
+        self.assertEqual(args.count("--certificate-identity"), 1)
+        self.assertNotIn("--certificate-identity-regexp", args)
+        identity = args[args.index("--certificate-identity") + 1]
+        self.assertEqual(identity.replace("$GITHUB_WORKFLOW_REF", ref), expected)
+        self.assertEqual(args[args.index("--certificate-oidc-issuer") + 1],
+                         "https://token.actions.githubusercontent.com")
+        self.assertEqual(args[args.index("--certificate-github-workflow-sha") + 1], "$GITHUB_SHA")
+
     def test_rehearsal_never_accepts_a_payload_or_claims_provenance(self):
         data = signing.prepare(HEAD, "rehearsal")
         doc = json.loads(data)
