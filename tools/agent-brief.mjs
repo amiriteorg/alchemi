@@ -7,6 +7,7 @@ const advice = new Map([
   ["alchemi.quality.debugger",["Remove the debugger statement from shipped code.","Repeat the scenario and scan the edited file."]],
   ["alchemi.accessibility.img-alt",["Describe the image's purpose or add empty alt text for decoration.","Check the accessible name in a browser."]],
   ["testing.no-import",["Trace indirect imports before deciding coverage is missing. Add a public behavior test for an uncovered case.","Show the test fails on a deliberately incorrect result and passes after the fix."]],
+  ["testing.early-success",["Check whether a prerequisite is optional. Fail explicitly when required, or report the skip separately.","Exercise both paths in isolation. Confirm a deliberately wrong result fails when the prerequisite is available."]],
   ["testing.zero-fallback",["Require both readings to succeed before computing the decrease. Propagate missing values instead of using zero.","Make the second read fail and check that the test rejects it. Keep a passing example and an insufficient decrease."]],
   ["testing.unchecked-snapshot",["Validate both snapshots against the expected document format before accepting equality.","Reject two missing, empty or identically malformed snapshots. Keep valid unchanged and updated examples passing."]],
   ["testing.skipped",["Find why this test is skipped and restore its prerequisites.","Run the test twice and check the executed test count."]],

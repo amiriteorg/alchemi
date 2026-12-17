@@ -52,10 +52,11 @@ fn run(args: &[&str]) -> std::process::Output {
 }
 
 #[test]
-fn observed_locations_are_opt_in_and_match_the_two_static_corpora() {
+fn observed_locations_are_opt_in_and_match_each_static_corpus() {
     for (flags, count) in [
         (vec!["--observations"], 13),
         (vec!["--specialists", "--observations"], 8),
+        (vec!["--rust", "--observations"], 5),
     ] {
         let out = run(&flags);
         assert!(out.status.success());
@@ -74,6 +75,42 @@ fn observed_locations_are_opt_in_and_match_the_two_static_corpora() {
 }
 
 #[test]
+fn rust_arena_pins_both_review_rules_and_their_controls() {
+    let output = run(&["--rust", "--observations"]);
+    assert!(output.status.success());
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let baseline: Value =
+        serde_json::from_str(include_str!("../../../docs/arena-rust.json")).unwrap();
+    for field in [
+        "corpus",
+        "corpusId",
+        "files",
+        "lines",
+        "observations",
+        "summary",
+        "rules",
+        "differences",
+        "falsePositivesPerKloc",
+    ] {
+        assert_eq!(report[field], baseline[field], "{field}");
+    }
+    assert_eq!(report["corpus"], "rust-tests-v1");
+    assert_eq!(
+        report["corpusId"],
+        "1de0277328c329cb596a2cf539f700ebdec195d072995b875b662fb4046cfb81"
+    );
+    assert_eq!(report["rules"]["testing.early-success"]["matched"], 3);
+    assert_eq!(report["rules"]["testing.zero-fallback"]["matched"], 2);
+    assert_eq!(report["falsePositivesPerKloc"], 0.0);
+    assert_eq!(report["latencyUs"]["runs"], 21);
+    let plain: Value = serde_json::from_slice(&run(&["--rust"]).stdout).unwrap();
+    assert!(plain.get("observations").is_none());
+    let both = run(&["--rust", "--specialists"]);
+    assert_eq!(both.status.code(), Some(2));
+    assert!(both.stdout.is_empty());
+}
+
+#[test]
 fn incomplete_runner_settings_and_mixed_modes_cannot_produce_a_score() {
     let image = format!("sha256:{}", "a".repeat(64));
     let flags = [
@@ -85,7 +122,7 @@ fn incomplete_runner_settings_and_mixed_modes_cannot_produce_a_score() {
         "--docker-socket",
         "/missing/docker.sock",
     ];
-    for invalid in ["--specialists", "--observations"] {
+    for invalid in ["--specialists", "--observations", "--rust"] {
         let mut both = flags.to_vec();
         both.push(invalid);
         let result = run(&both);

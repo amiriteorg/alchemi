@@ -2,6 +2,10 @@
 
 ## 0.1.0 (unreleased)
 
+- Find Rust tests that can return success before checking a result.
+  Review the guard with `testing.early-success` and run
+  `alchemi arena run --rust` to measure both Rust test advisories.
+
 - Compare two Python test bundles at one commit with `--test-baseline`
   and `alchemi_test_changes`. Agents can spot new failures and lost
   coverage even when the total failure count falls.

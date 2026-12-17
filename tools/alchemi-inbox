@@ -88,6 +88,9 @@ PR_GUIDANCE = {
     "quality.stub": (
         "Check for an intentional abstract method. Implement missing behavior in the concrete class.",
         "Exercise a concrete implementation through its public interface."),
+    "testing.early-success": (
+        "Check whether a prerequisite is optional. Fail explicitly when required, or report the skip separately.",
+        "Exercise both paths in isolation. Confirm a deliberately wrong result fails when the prerequisite is available."),
     "testing.zero-fallback": (
         "Require both readings to succeed before computing the decrease. Propagate missing values instead of using zero.",
         "Make the second read fail and check that the test rejects it. Keep a passing example and an insufficient decrease."),

@@ -1,0 +1,59 @@
+#[test]
+fn renders() -> Result<(), Error> {
+    let Some(device) = device()? else { return Ok(()) };
+    for pixel in render(device) {
+        assert_eq!(pixel, WHITE);
+    }
+    Ok(())
+}
+
+#[test]
+fn compare() -> Result<(), Error> {
+    let Some(device) = device()? else { return Ok(()) };
+    if render(device) != expected() {
+        return Err(mismatch());
+    }
+    Ok(())
+}
+
+#[test]
+fn round_trip() {
+    if !ready() { return; }
+    assert!(matches_input());
+}
+
+#[test]
+fn handles_missing_device() -> Result<(), Error> {
+    let Some(device) = device()? else { return Err(missing()) };
+    assert_ne!(render(device), EMPTY);
+    Ok(())
+}
+
+#[test]
+#[ignore]
+fn explicitly_optional() {
+    if !ready() { return; }
+    assert!(matches_input());
+}
+
+fn helper() {
+    if !ready() { return; }
+    assert!(matches_input());
+}
+
+#[test]
+fn separate_scope() {
+    if !ready() { return; }
+    let _later = || assert!(matches_input());
+}
+
+#[test]
+fn alternative() {
+    if !ready() { return; } else { assert!(matches_input()); }
+}
+
+#[test]
+fn no_check() {
+    if !ready() { return; }
+    log("assert!(matches_input())");
+}

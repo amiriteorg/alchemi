@@ -182,25 +182,7 @@ fn bound<'a>(mut node: Node, src: &'a str, locals: &Locals<'a>) -> Option<Readin
     }
 }
 
-pub(super) fn check(function: Node, file: &str, src: &str, issues: &mut Vec<Issue>) {
-    let Some(body) = crate::rust_returns::test_body(function, src) else {
-        return;
-    };
-    let Some(name) = function.child_by_field_name("name") else {
-        return;
-    };
-    // Bind to the test and enclosing modules, independent of line shifts.
-    let mut path = vec![&src[name.byte_range()]];
-    let mut parent = function.parent();
-    while let Some(node) = parent {
-        if node.kind() == "mod_item"
-            && let Some(id) = node.child_by_field_name("name")
-        {
-            path.push(&src[id.byte_range()]);
-        }
-        parent = node.parent();
-    }
-    let test_id = fingerprint(path);
+pub(super) fn check(body: Node, test_id: &str, file: &str, src: &str, issues: &mut Vec<Issue>) {
     let mut locals = Locals::new();
     let mut seen = BTreeSet::new();
     for statement in body
@@ -216,7 +198,7 @@ pub(super) fn check(function: Node, file: &str, src: &str, issues: &mut Vec<Issu
             && let Some(line) = read.fallback
             && seen.insert(line)
         {
-            let site = fingerprint(["testing.zero-fallback", &test_id, read.expression]);
+            let site = fingerprint(["testing.zero-fallback", test_id, read.expression]);
             issues.push(Issue {
                 dependency: None,
                 end_line: None,

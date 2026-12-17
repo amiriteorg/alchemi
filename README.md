@@ -2061,6 +2061,19 @@ case and one with too little improvement. The rule follows simple
 paired readings in a single test block. It cannot tell whether an
 actual read failed. Static behavior remains unverified.
 
+**Did the test reach its checks?** A Rust test can report success on
+a machine without the hardware it needs. For example, an opening
+`let Some(device) = device()? else { return Ok(()) };` can skip every
+assertion about the rendered image. Static Git review points to the
+return with [`testing.early-success`](docs/decisions/0206-rust-early-success.md).
+A new finding can produce exit 1. It cannot tell which path ran.
+
+If the device is required, fail explicitly when it is missing. For
+optional hardware, report the skipped work separately. Use the
+[isolated return probe](#detect-a-test-that-silently-returns-success)
+to observe the guard. With the device present, confirm that a deliberately
+wrong result fails the test.
+
 Both `review` and `ci` read [Hatch package roots](docs/decisions/0087-python-roots.md)
 from each revision's `pyproject.toml`, including when you supply `--spec`.
 Removing a package declaration can break a static test link even when
@@ -6455,6 +6468,12 @@ eight graph labels. Both modes keep the default output unchanged when
 you omit `--observations`. The [reference run](docs/arena.json) on an
 Apple silicon Mac matched 13 web and 8 graph labels with no extra findings.
 It also verified all three seeded repairs described below.
+
+Run `alchemi arena run --rust --observations` to check Rust test
+guards and missing measurement fallbacks without a compiler or Docker.
+The [Rust reference run](docs/arena-rust.json) matched five labeled
+sites across 90 lines with no extra findings. The timing covers parsing
+and static review of these two embedded files. No tests run in this mode.
 
 ## Benchmark verified repairs
 

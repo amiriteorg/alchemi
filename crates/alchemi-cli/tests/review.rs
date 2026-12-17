@@ -2304,3 +2304,73 @@ fn inventory_target_uses_the_merge_base_and_never_takes_working_inputs() {
     commit(root);
     run(&oid(root, "HEAD"), &target, &[], 2);
 }
+
+#[test]
+fn rust_early_success_is_a_private_advisory_not_execution_evidence() {
+    let checked = r#"#[test]
+fn PRIVATE_probe() -> Result<(), Error> {
+    let Some(value) = PRIVATE_device()? else {
+        return Err(missing());
+    };
+    for sample in readings(value) {
+        assert_eq!(sample, expected(), "PRIVATE_message");
+    }
+    Ok(())
+}
+"#;
+    let risky = checked.replace("Err(missing())", "Ok(())");
+    let dir = project(&[("tests/device.rs", checked)]);
+    let root = dir.path();
+    let file = root.join("tests/device.rs");
+    fs::write(&file, &risky).unwrap();
+    let report = review(root, &[], 1);
+    assert_eq!(report["verdict"], "review");
+    assert_eq!(report["behavior"], "unverified");
+    assert_eq!(report["findings"].as_array().unwrap().len(), 1);
+    let issue = &report["findings"][0];
+    assert_eq!(issue["rule"], "testing.early-success");
+    assert_eq!(issue["line"], 4);
+    assert_eq!(issue["priority"], "review");
+    assert!(!report.to_string().contains("PRIVATE_"));
+    commit(root);
+    fs::write(&file, format!("// moved\n{risky}")).unwrap();
+    assert_eq!(review(root, &[], 0)["existing"], 1);
+    fs::write(&file, risky.replace("PRIVATE_probe", "other")).unwrap();
+    assert_eq!(review(root, &[], 1)["resolved"], 1);
+    fs::write(&file, checked).unwrap();
+    assert_eq!(review(root, &[], 0)["resolved"], 1);
+}
+
+#[test]
+fn rust_early_success_requires_a_later_check_in_the_same_test() {
+    let dir = project(&[("src/lib.rs", "")]);
+    let root = dir.path();
+    let controls = r#"
+fn helper() { if missing() { return; } assert!(ok()); }
+#[test] #[ignore] fn disabled() { if missing() { return; } assert!(ok()); }
+#[should_panic] #[test] fn panic_case() { if missing() { return; } assert!(ok()); }
+#[test] fn unreachable() { if false { return; } assert!(ok()); }
+#[test] fn empty() { if missing() { return; } }
+#[test] fn else_case() { if missing() { return; } else { assert!(ok()); } }
+#[test] fn indirect() {
+    if missing() { return; }
+    let _ = "assert!(false)";
+    fn nested() { assert!(false); }
+    let _ = || assert!(false);
+    let _ = async { assert!(false); };
+    trace!(assert!(false));
+}
+"#;
+    let file = root.join("src/lib.rs");
+    fs::write(&file, controls).unwrap();
+    assert_eq!(review(root, &[], 0)["findings"], serde_json::json!([]));
+    let risk = "#[test] fn same() { if missing() { return (); } assert_ne!(value(), 0); }";
+    fs::write(&file, risk).unwrap();
+    assert_eq!(
+        review(root, &[], 1)["findings"][0]["rule"],
+        "testing.early-success"
+    );
+    commit(root);
+    fs::write(&file, risk.replace("missing()", "disabled()")).unwrap();
+    assert_eq!(review(root, &[], 1)["resolved"], 1);
+}
