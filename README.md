@@ -2002,6 +2002,37 @@ paths and rule IDs. Source and raw evidence stay local. Set
 for token permissions, review budgets, races and live Forgejo testing.
 Use a [separate fix job](#optional-gitlab-and-forgejo-delivery) to propose a verified repair.
 
+### Schedule Forgejo reviews
+
+Run one poll per repository from a trusted host with Node 22+, Git and a
+trusted Alchemi clone built with `make build`. Set `ALCHEMI_HOME` to that
+clone. Inject `ALCHEMI_FORGE_TOKEN` through the scheduler's secret store.
+Start with a bot that can read its own profile, the repository, open pulls,
+branch tips and Git history. Get the two numeric IDs from the installation's
+`/api/v1/repos/team/shop` and `/api/v1/user` as that bot.
+
+```sh
+state="$HOME/.local/state/alchemi/shop"
+install -d -m 700 "$state"
+node "$ALCHEMI_HOME/tools/forgejo-poll.mjs" \
+  --server https://forge.example.org --repo team/shop \
+  --repo-id 17 --bot-id 24 --state "$state"
+```
+
+Run it once, then schedule the same command every 20 minutes. Keep the
+same private local directory outside all checkouts. Each run prints a JSON
+summary and saves it in `$state/poll-*/report.json`. Open the numbered
+subdirectory for a PR's `digest.md`, JSON and SARIF. Exit 1 flags a review
+or block. Exit 2 means the poll or a review was incomplete. Check skipped
+pulls even on exit 0. Forks, drafts, the bot's own pulls and `alchemi/`
+branches are excluded. Behavior stays unverified.
+
+Add `--publish` and grant the [review bot permissions](docs/decisions/0061-self-hosted-forge-reviews.md)
+to update a comment and set a commit status. Use one writer per repository.
+Set `ALCHEMI_PAUSED=true` to stop new polls before any network access.
+See [ADR 0210](docs/decisions/0210-forgejo-poll.md) for the 100-open-pull
+limit, storage, interrupted runs and recovery.
+
 ### Catch a regression despite passing tests
 
 Use the [local Node sandbox](#run-examples) to set the image ID and socket. Run this example from the Alchemi clone. It creates a temporary repository and compares two versions against the same [independent pricing requirements](fixtures/combined-reviews/alchemi.audit.json).

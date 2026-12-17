@@ -8,6 +8,7 @@ import {join,resolve} from "node:path";
 import {test} from "node:test";
 import {fix} from "./forge-fix.mjs";
 import {review} from "./forge-review.mjs";
+import {poll} from "./forgejo-poll.mjs";
 
 const image = process.env.ALCHEMI_FORGEJO_IMAGE;
 const delivery = process.env.ALCHEMI_FORGE_FIX_LIVE==="1";
@@ -37,13 +38,18 @@ test(delivery?"real Forgejo receives a proven Git pack and opens a stacked PR":"
 
   const path = "/repos/reviewer/fixture";
   const api = (suffix,method,body,account="review")=>{
-    const args = ["curl","-sS","--max-time","15","-H","@/tmp/"+account,
+    const args = ["curl","-sS","-D","/tmp/headers","--max-time","15","-H","@/tmp/"+account,
       "-H","Content-Type: application/json","-X",method,"-w","\n%{http_code}"];
     if (body) args.push("--data-binary",body);
     const raw = inside(...args,"http://127.0.0.1:3000/api/v1"+suffix).toString();
     const status = Number(raw.slice(-3));
     assert.ok(status>=200 && status<300,method+" "+suffix+" returned "+status);
-    return new Response(raw.slice(0,-4),{status});
+    const headers={};
+    if (suffix.startsWith(path+"/pulls?")) {
+      const total=inside("sh","-ec","grep -i '^x-total-count:' /tmp/headers | cut -d: -f2").toString().trim();
+      if (total) headers["x-total-count"]=total;
+    }
+    return new Response(raw.slice(0,-4),{status,headers});
   };
   const writes = [];
   const request = (url,options)=>{
@@ -70,6 +76,48 @@ test(delivery?"real Forgejo receives a proven Git pack and opens a stacked PR":"
       {PATH:process.env.PATH,ALCHEMI_FORGE_TOKEN:"placeholder"},request);
   }
   api("/user/repos","POST",JSON.stringify({name:"fixture",auto_init:true,default_branch:"main"}),"provisioning");
+  const stateDir=join(dir,"polls");
+  async function cycle(publish=false) {
+    return poll(["--server","https://forge.invalid","--repo","reviewer/fixture","--repo-id","1",
+      "--bot-id","1","--state",stateDir,...(publish?["--publish"]:[])],
+      {PATH:process.env.PATH,ALCHEMI_FORGE_TOKEN:"placeholder"},request,
+      async (command,args,{cwd,env})=>{
+        assert.equal(command,"git");
+        if (args.includes("init")) git("-C",cwd,...args);
+        else {
+          // Fetch the selected commits over container loopback. Keep the token
+          // there and move only the fetched Git objects back to the reviewer.
+          const index=args.indexOf("https://forge.invalid/reviewer/fixture.git");
+          assert.ok(index>0);
+          assert.equal(env.GIT_CONFIG_VALUE_0,"Authorization: Basic "+Buffer.from("reviewer:placeholder").toString("base64"));
+          const commits=args.slice(index+1);
+          assert.ok(commits.every(sha=>/^[a-f0-9]{40}$/.test(sha)));
+          const bundle=join(dir,"snapshot.bundle");
+          writeFileSync(bundle,inside("sh","-ec",[
+            "tmp=$(mktemp -d); cd \"$tmp\"",
+            "git init -q --template=",
+            "token=$(cut -d' ' -f3 /tmp/review)",
+            "export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraHeader",
+            "export GIT_CONFIG_VALUE_0=\"Authorization: Basic $(printf 'reviewer:%s' \"$token\" | base64 | tr -d '\\n')\"",
+            "git \"$@\"",
+            ...commits.map((sha,i)=>"git update-ref refs/heads/c"+i+" "+sha),
+            "git bundle create - --branches",
+          ].join("\n"),"fetch",...args.slice(0,index),"http://127.0.0.1:3000/reviewer/fixture.git",...commits));
+          git("-C",cwd,"bundle","unbundle",bundle);
+        }
+        return 0;
+      });
+  }
+  if (!delivery) {
+    mkdirSync(stateDir,{mode:0o700});
+    assert.deepEqual((await cycle()).pulls,[]);
+    inside("sh","-ec",[
+      "umask 077",
+      "forgejo admin user create --username author --email author@example.invalid --random-password --must-change-password=false >/dev/null",
+      "token=$(forgejo admin user generate-access-token --username author --token-name author --scopes write:repository,write:issue --raw)",
+      "printf 'Authorization: token %s\\n' \"$token\" > /tmp/author",
+    ].join("\n"));
+  }
   const content = s=>Buffer.from(s).toString("base64");
   const file = path+"/contents/price.mjs";
   const source = "feature/pricing";
@@ -82,7 +130,7 @@ test(delivery?"real Forgejo receives a proven Git pack and opens a stacked PR":"
   const base = await api(file,"POST",JSON.stringify({branch:"main",content:price("base","export const price=1;\n"),message:"Initial"})).json();
   const first = await api(file,"PUT",JSON.stringify({branch:"main",new_branch:source,sha:base.content.sha,
     content:price("change","export const price=2;\n"),message:"Candidate"})).json();
-  const pr = await api(path+"/pulls","POST",JSON.stringify({head:source,base:"main",title:"Fixture"})).json();
+  const pr = await api(path+"/pulls","POST",JSON.stringify({head:source,base:"main",title:"Fixture"}),delivery?"review":"author").json();
   if (delivery) {
     loadHistory();
     const state = join(dir,"state");
@@ -121,6 +169,11 @@ test(delivery?"real Forgejo receives a proven Git pack and opens a stacked PR":"
     assert.deepEqual(writes,[["POST",path+"/pulls"]]);
     return;
   }
+  assert.equal((await cycle()).pulls[0].publication,"off");
+  assert.deepEqual(writes,[]);
+  const published=await cycle(true);
+  assert.equal(published.code,0);
+  assert.equal(published.pulls[0].publication,"confirmed");
   assert.equal((await run(pr,1)).code,0);
   assert.equal((await run(pr,2)).code,0);
   assert.deepEqual(writes,[["POST",path+"/issues/1/comments"],["POST",path+"/statuses/"+pr.head.sha]]);
@@ -128,6 +181,10 @@ test(delivery?"real Forgejo receives a proven Git pack and opens a stacked PR":"
     content:content("export const other=2;\n"),message:"Drop export"}));
   const updated = await api(path+"/pulls/1","GET").json();
   assert.notEqual(pr.head.sha,updated.head.sha);
+  const changed=await cycle(true);
+  assert.equal(changed.code,1);
+  assert.equal(changed.pulls[0].head,updated.head.sha);
+  assert.equal(changed.pulls[0].publication,"confirmed");
   assert.equal((await run(updated,3)).code,1);
   const comments = await api(path+"/issues/1/comments","GET").json();
   assert.equal(comments.length,1);
