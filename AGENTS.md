@@ -10,6 +10,9 @@ MIT OR Apache-2.0. Reviewers, work tracker, supported platform matrix and privac
 ## Repository map and invariants
 
 - `crates/alchemi-core` owns the report types, fingerprinting and configuration.
+- [ADR 0207](docs/decisions/0207-github-code-scanning.md) covers
+  opt-in SARIF delivery. Run the 0050 suites. Preserve offline defaults,
+  PR isolation, complete inventories and independent delivery status.
 - [ADR 0206](docs/decisions/0206-rust-early-success.md) covers Rust
   tests that return before later checks. Run the 0170 suites, the CLI
   Arena tests and `make check-arena`. Preserve probe selection, static

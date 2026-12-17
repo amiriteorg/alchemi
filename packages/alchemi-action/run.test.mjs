@@ -4,6 +4,8 @@ import { symlinkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { gunzipSync } from "node:zlib";
+import { prepareSarif } from "./code-scanning.mjs";
 import { fileURLToPath } from "node:url";
 import { annotations, run } from "./run.mjs";
 
@@ -348,4 +350,219 @@ process.exitCode=result.status;
     assert.deepEqual(p.writes, []);
     assert.deepEqual(p.logs, []);
   }
+});
+
+function inventory(t, file = "test #1.js", edit = "debugger; debugger;") {
+  const p = fixture(t, "inventory", file, "export const x=1;", edit);
+  Object.assign(p.env, {
+    ALCHEMI_PUBLISH: "false",
+    ALCHEMI_CODE_SCANNING: "true",
+    GITHUB_EVENT_NAME: "schedule",
+    GITHUB_REPOSITORY_ID: "42",
+    GITHUB_REF: "refs/heads/main",
+    GITHUB_SHA: p.pull.head.sha,
+  });
+  const api = "https://api.github.com/repos/test/inventory";
+  const uploads = [];
+  const id = "47177e22-5596-11eb-80a1-c1e54ef945c6";
+  const request = async (url, options) => {
+    assert.equal(options.headers.Authorization, "Bearer test-only");
+    assert.equal(options.redirect, "error");
+    assert.ok(options.signal instanceof AbortSignal);
+    if (url === api && options.method === "GET")
+      return Response.json({ id: 42, full_name: "test/inventory", default_branch: "main" });
+    if (url === api + "/git/ref/heads/main" && options.method === "GET")
+      return Response.json({ ref: p.env.GITHUB_REF, object: { type: "commit", sha: p.pull.head.sha } });
+    if (url === api + "/code-scanning/sarifs" && options.method === "POST") {
+      uploads.push(JSON.parse(options.body));
+      return Response.json({ id, url: "https://invalid.example/" }, { status: 202 });
+    }
+    assert.equal(options.method, "GET");
+    assert.equal(url, api + "/code-scanning/sarifs/" + id);
+    return Response.json({ processing_status: "complete" });
+  };
+  return { ...p, api, uploads, request };
+}
+
+test("opt-in code scanning preserves a finding exit and sends only the pinned full inventory", async (t) => {
+  const p = inventory(t);
+  assert.equal(await p.act(p.request), 1);
+  assert.equal(p.uploads.length, 1);
+  const [{ commit_sha, ref, sarif }] = p.uploads;
+  assert.equal(commit_sha, p.pull.head.sha);
+  assert.equal(ref, p.env.GITHUB_REF);
+  const text = gunzipSync(Buffer.from(sarif, "base64")).toString();
+  assert.doesNotMatch(text, /test-only|PRIVATE_|debugger;|evidence":/);
+  const [run] = JSON.parse(text).runs;
+  assert.equal(run.automationDetails.id, "alchemi/static/");
+  assert.equal(run.properties.headCommit, commit_sha);
+  const dir = read(p.env.GITHUB_OUTPUT).split("\n")[0].slice("directory=".length);
+  const local = JSON.parse(read(join(dir, "review.sarif"))).runs[0];
+  assert.deepEqual(
+    run.tool.driver.rules.map((r) => r.id),
+    [...new Set(local.results.map((r) => r.ruleId))],
+  );
+  const ids = new Set();
+  for (const item of run.results) {
+    const site = item.partialFingerprints["alchemi/ci/v1"];
+    assert.equal(item.partialFingerprints.primaryLocationLineHash, site);
+    ids.add(site);
+    delete item.partialFingerprints.primaryLocationLineHash;
+  }
+  assert.equal(ids.size, run.results.length);
+  assert.deepEqual(run.results, local.results);
+  assert.ok(run.results.length >= 2);
+  assert.equal(run.results[0].locations[0].physicalLocation.artifactLocation.uri, "test%20%231.js");
+  assert.match(read(p.env.GITHUB_OUTPUT), /code-scanning=complete/);
+  assert.match(read(p.env.GITHUB_OUTPUT), /verdict=review/);
+});
+
+test("clean manual inventory confirms processing before reporting success", async (t) => {
+  const p = inventory(t, "lib.rs", "pub fn answer() -> i32 { 42 }");
+  p.env.GITHUB_EVENT_NAME = "workflow_dispatch";
+  let polls = 0;
+  assert.equal(
+    await p.act(async (url, opts) => {
+      if (url.includes("/sarifs/") && !polls++) return Response.json({ processing_status: "pending" });
+      return p.request(url, opts);
+    }),
+    0,
+  );
+  assert.equal(polls, 2);
+  assert.equal(p.uploads.length, 1);
+  assert.match(read(p.env.GITHUB_OUTPUT), /verdict=no-new-findings\ncode-scanning=complete/);
+});
+
+test("incomplete coverage preserves local evidence and withholds the upload", async (t) => {
+  const p = inventory(t, "broken.py", "def oops(:");
+  let calls = 0;
+  await assert.rejects(
+    p.act(() => {
+      calls++;
+    }),
+    /withheld/,
+  );
+  assert.equal(calls, 0);
+  assert.match(read(p.env.GITHUB_OUTPUT), /verdict=incomplete\ncode-scanning=withheld/);
+  assert.match(read(p.env.GITHUB_STEP_SUMMARY), /Incomplete evidence/);
+});
+
+test("PRs, tags, mixed modes, other hosts and missing tokens cannot enable code scanning", async (t) => {
+  const p = inventory(t);
+  for (const change of [
+    { GITHUB_EVENT_NAME: "pull_request" },
+    { GITHUB_REF: "refs/tags/v1" },
+    { GITHUB_SERVER_URL: "https://other.invalid" },
+    { ALCHEMI_CODE_SCANNING: "yes" },
+    { ALCHEMI_PUBLISH: "true" },
+    { ALCHEMI_TOKEN: "" },
+    { ALCHEMI_SPEC: "/tmp/contract" },
+  ]) {
+    await assert.rejects(run({ ...p.env, ...change }, offline), /code scanning/i);
+  }
+  p.pull.head.repo.full_name = "someone/fork";
+  p.event();
+  await assert.rejects(run({ ...p.env, GITHUB_EVENT_NAME: "pull_request" }, offline), /code scanning/i);
+});
+
+test("wrong repository, non-default branch and moved tip cannot write an inventory", async (t) => {
+  const p = inventory(t);
+  for (const change of [
+    { GITHUB_REPOSITORY_ID: "43" },
+    { GITHUB_REF: "refs/heads/topic" },
+    { GITHUB_REPOSITORY: "test/.." },
+    { GITHUB_REF: "refs/heads/../main" },
+  ]) {
+    await assert.rejects(
+      run({ ...p.env, ...change }, p.request, () => {}),
+      /unconfirmed/,
+    );
+  }
+  await assert.rejects(
+    p.act((url, opts) =>
+      url.includes("/git/ref/")
+        ? Response.json({ ref: p.env.GITHUB_REF, object: { type: "commit", sha: p.pull.base.sha } })
+        : p.request(url, opts),
+    ),
+    /unconfirmed/,
+  );
+  assert.equal(p.uploads.length, 0);
+});
+
+test("an accepted request is not a processed analysis and errors never echo the response", async (t) => {
+  const p = inventory(t);
+  for (const bad of [
+    () => new Response("PRIVATE_failure", { status: 403 }),
+    () => Response.json({ id: "../PRIVATE_id" }, { status: 202 }),
+    () => Response.json({ id: "123" }, { status: 200 }),
+    () => Response.json({ id: "123" }, { status: 202 }),
+  ]) {
+    const calls = [];
+    await assert.rejects(
+      p.act((url, opts) => {
+        calls.push(url);
+        if (url === p.api + "/code-scanning/sarifs") return bad();
+        if (url === p.api + "/code-scanning/sarifs/123")
+          return Response.json({ processing_status: "failed", errors: ["PRIVATE_detail"] });
+        return p.request(url, opts);
+      }),
+      (error) => /unconfirmed/.test(error.message) && !/PRIVATE_/.test(error.message),
+    );
+    assert.deepEqual(calls.slice(0, 3), [
+      p.api,
+      p.api + "/git/ref/heads/main",
+      p.api + "/code-scanning/sarifs",
+    ]);
+    assert.ok(calls.every((url) => url.startsWith(p.api) && !url.includes("PRIVATE_")));
+    assert.equal(calls.filter((url) => url === p.api + "/code-scanning/sarifs").length, 1);
+  }
+  assert.match(read(p.env.GITHUB_OUTPUT), /verdict=review\ncode-scanning=unconfirmed/);
+  assert.doesNotMatch(read(p.env.GITHUB_STEP_SUMMARY), /PRIVATE_|test-only/);
+});
+
+test("mismatched and extra SARIF data cannot ride along with a trusted inventory", async (t) => {
+  const p = inventory(t, "dir!'() %.js", "debugger; debugger;");
+  assert.equal(await p.act(p.request), 1);
+  const dir = read(p.env.GITHUB_OUTPUT).split("\n")[0].slice("directory=".length);
+  const report = JSON.parse(read(join(dir, "review.json")));
+  const data = JSON.parse(read(join(dir, "review.sarif")));
+  for (const change of [
+    (r) => (r.invocations[0].executionSuccessful = false),
+    (r) => (r.properties.headCommit = p.pull.base.sha),
+    (r) => (r.properties.scope = "Review"),
+    (r) => r.results.pop(),
+    (r) => r.results[0].locations[0].physicalLocation.region.startLine++,
+    (r) => (r.results[0].message.text = "PRIVATE_other"),
+    (r) => (r.results[0].partialFingerprints["alchemi/ci/v1"] = "0".repeat(64)),
+    (r) => (r.results[0].properties = { source: "PRIVATE_extra" }),
+    (r) => r.results.push(r.results[0]),
+  ]) {
+    const copy = structuredClone(data);
+    change(copy.runs[0]);
+    assert.throws(() => prepareSarif(report, Buffer.from(JSON.stringify(copy))));
+  }
+  const bytes = Buffer.from(JSON.stringify(data));
+  assert.throws(() => prepareSarif({ ...report, findings: Array(5001).fill(report.findings[0]) }, bytes));
+  assert.throws(() => prepareSarif({ ...report, unparsed: ["other.rs"] }, bytes));
+  assert.throws(() => prepareSarif({ ...report, impact: { changed: [] } }, bytes));
+  assert.throws(() => prepareSarif({ ...report, baselineId: "1".repeat(64) }, bytes));
+  assert.throws(() => prepareSarif(report, Buffer.alloc(16 * 1024 * 1024 + 1)));
+});
+
+test("uploaded Rust findings include the guard location without the test or device name", async (t) => {
+  const p = inventory(
+    t,
+    "device.rs",
+    `#[test] fn PRIVATE_test() {
+    if !PRIVATE_device() { return; }
+    assert!(matches_output());
+  }`,
+  );
+  assert.equal(await p.act(p.request), 1);
+  const bytes = gunzipSync(Buffer.from(p.uploads[0].sarif, "base64"));
+  assert.doesNotMatch(bytes.toString(), /PRIVATE_|matches_output/);
+  const { results } = JSON.parse(bytes).runs[0];
+  assert.equal(results.length, 1);
+  assert.equal(results[0].ruleId, "testing.early-success");
+  assert.equal(results[0].locations[0].physicalLocation.region.startLine, 2);
 });

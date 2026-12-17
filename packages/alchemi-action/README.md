@@ -3,7 +3,8 @@
 Review a proposed Git commit against the unique merge base or inspect a
 full snapshot on a schedule. The job reports up to ten annotations, a
 Markdown summary, a verdict and a directory of local CI artifacts. The
-reviewer can update one PR discussion comment. It has no code-writing
+reviewer can update one PR discussion comment or send a complete
+[default-branch inventory](#github-code-scanning) to GitHub code scanning. It has no code-writing
 operation, model or paid service requirement.
 
 ## Install
@@ -35,6 +36,7 @@ serialization per PR are required for predictable publication.
 | `binary` | Build from pinned source | Absolute executable outside the project |
 | `paused` | `false` | `true` stops before review or publication and fails the check |
 | `publish` | `false` | Update one marked GitHub Actions bot comment for a same-repo PR |
+| `code-scanning` | `false` | Upload a complete static default-branch inventory on GitHub.com |
 | `token` | Empty | Supply the job token only for publication on GitHub.com |
 | `max-reviews` | 20 | Allow 1–100 published summaries per PR, counted in the owned comment |
 | `max-minutes` | 15 | Allow 1–30 minutes for the build, review and API calls |
@@ -48,7 +50,7 @@ Start with `contents: read`. To enable comments, grant the job
 [`pull-requests: write`](https://docs.github.com/en/rest/issues/comments#create-an-issue-comment),
 set `publish` to `true` and supply `token` from `github.token`. Keep write
 access off for untrusted workflows. Forks, schedules and manual runs never
-publish. Workflow attempts above three, bot triggers, duplicate ownership
+publish comments. Workflow attempts above three, bot triggers, duplicate ownership
 markers, exhausted budgets and stale tips fail closed. Use a protected
 repository or organization variable to control `paused`. Cancel running
 jobs separately. Removing the marked comment resets its counter.
@@ -88,6 +90,47 @@ and line numbers. The summary and optional comment show a sample.
 Inspect the assertions and run the tests separately. The search
 leaves the verdict and limits unchanged.
 
-Only supported web and Python inputs are reviewed. Behavior is unverified
-without an external contract. See [ADR 0050](../../docs/decisions/0050-suggest-only-ci.md)
+Coverage depends on the review mode. Static review includes Rust test
+advisories. Behavior is unverified without an external contract. See [ADR 0050](../../docs/decisions/0050-suggest-only-ci.md)
 for coverage and the difference between nightly and PR runs.
+
+## GitHub code scanning
+
+To see findings in GitHub code scanning, use a **separate trusted job**
+for scheduled or manual default-branch inventories. Leave the PR workflow
+read-only. Use a repository with GitHub code scanning enabled.
+
+1. Copy the review job from [example.yml](example.yml) into a workflow
+   triggered only by `schedule` or `workflow_dispatch`. Pin the Action to
+   a reviewed full commit containing [ADR 0207](../../docs/decisions/0207-github-code-scanning.md).
+   The older example pin predates this input. Keep the checkout at the
+   workflow SHA and serialize runs for the same branch.
+2. Add these fields to the dedicated job.
+
+```yaml
+if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+permissions:
+  contents: read
+  security-events: write
+```
+
+3. Add these entries under the Alchemi step's `with` block.
+
+```yaml
+code-scanning: 'true'
+token: ${{ github.token }}
+```
+
+Leave comments and sandbox inputs off. The Action submits the full static
+inventory to the `alchemi/static/` category, including clean inventories
+that can clear prior alerts. Paths, messages, rules, commit IDs and
+fingerprints leave the runner. Review custom rule messages before opting
+in. No source files or evidence strings are attached.
+
+The `code-scanning` output is `complete` only after GitHub confirms
+processing. An incomplete or inconsistent report is `withheld`. If
+delivery is `unconfirmed`, check the branch, token permissions and
+GitHub processing status before retrying. Either failure exits 2.
+The original `verdict` and report directory remain available. A
+successful upload with findings still exits 1. See the
+[API and size limits](../../docs/decisions/0207-github-code-scanning.md#transport-and-failure).
