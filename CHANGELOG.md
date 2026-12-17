@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- [Schedule organization checks](docs/checker.md) and give agents stable
+  identifiers for test problems across commits without logging paths.
+
 - [Check committed files for secrets](docs/quality.md#check-committed-files-for-secrets)
   with a pinned local Gitleaks image. See locations without matched values
   and distinguish a clean report from an unavailable scan.

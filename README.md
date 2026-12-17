@@ -220,6 +220,11 @@ These [optional references](docs/decisions/0186-growth-test-hints.md) leave
 the growth budget and review verdict unchanged. Missing references do
 not establish a test gap.
 
+### Scheduled issue and PR triage
+
+[Run the checker from cron](docs/checker.md) to collect private reports
+and give an authorized agent a short list of test problems to reproduce.
+
 ### Install Autopilot
 
 On Linux with Git, Python 3.9+ and local Docker Engine, use a regular

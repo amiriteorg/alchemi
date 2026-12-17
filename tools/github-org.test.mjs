@@ -4713,3 +4713,37 @@ test("watch telemetry rejects malformed acknowledgments and tolerates a stopped 
   await c.stop();
   assert.deepEqual(await startPoll(Number(c.port)).finish(),expected);
 });
+
+test("cron checker identifies repeat work without emitting arbitrary findings or promoting a stale head",async t=>{
+  const {check,proposals}=await import("./alchemi-checker.mjs");
+  const f=setup(t,[repo,metadata(2,"empty")]);
+  f.commit(1);
+  f.change(1,"index.test.js","test.only('PRIVATE_CASE',()=>{});");
+  const args=["--org","sample","--output",f.output];
+  const result=await check(args,env,f.request,f.analyze);
+  assert.equal(result.code,2);
+  const queue=json(join(f.output,"queue.json"));
+  assert.equal(queue.repositories.length,2);
+  const row=queue.repositories.find(r=>r.id===1);
+  assert.equal(row.head,f.commits.get(1));
+  assert.equal(row.candidates.length,1);
+  assert.equal(row.candidates[0].rule,"alchemi.quality.focused-test");
+  assert.equal(row.candidates[0].file,"index.test.js");
+  assert.equal(row.candidates[0].line,1);
+  assert(!JSON.stringify(queue).includes("PRIVATE_"));
+  assert.equal(queue.repositories.find(r=>r.id===2).candidates.length,0);
+  assert(!result.text.includes("store"));
+  const source=json(join(f.output,"repo-1/review.json"));
+  const finding=source.findings.find(i=>i.rule==="alchemi.quality.focused-test");
+  const repeat=[{...finding,line:5},{...finding,file:"fixtures/seed.js"},
+    {...finding,rule:"alchemi.security.credential-literal"},{...finding,file:"../bad"},
+    {...finding,rule:"unknown"},{...finding,file:"vendor/tool.js"}];
+  const moved=proposals(row,{...source,findings:repeat});
+  assert.equal(moved.length,1);
+  assert.equal(moved[0].key,row.candidates[0].key);
+  assert.notEqual(proposals({...row,id:7},source)[0].key,moved[0].key);
+  assert.throws(()=>proposals(row,{...source,headCommit:"a".repeat(40)}));
+  assert.throws(()=>proposals(row,{...source,behavior:"passed"}));
+  assert.deepEqual(proposals({...row,verdict:"incomplete"},source),[]);
+  await assert.rejects(check(args,env,f.request,f.analyze));
+});
