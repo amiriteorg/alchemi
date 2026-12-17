@@ -316,6 +316,27 @@ test("Rust measurement warnings reach inventory and change briefs without test s
   assert.doesNotMatch(JSON.stringify({brief,text}),/PRIVATE_|unwrap_or/);
 });
 
+test("focused Jest aliases block both reviews and provide private agent guidance",async t=>{
+  const f=setup(t);
+  f.commit(1);
+  await f.first("--repo","store");
+  f.change(1,"prices.test.js",`import { fit as PRIVATE_run } from "@jest/globals";
+PRIVATE_run.each([1])("PRIVATE_price", run);`);
+  const {code,text}=await f.call("--repo","store",...f.since);
+  const brief=json(join(f.output,"agents/store.json"));
+  assert.equal(code,1,text);
+  assert.equal(brief.verdict,"blocked");
+  assert.equal(brief.comparison,"blocked");
+  assert.equal(brief.blockers,1);
+  assert.equal(brief.newFindings,1);
+  assert.equal(brief.behavior,"unverified");
+  assert.equal(brief.verifiedPatch,false);
+  assert.deepEqual(brief.tasks,[item({rule:"alchemi.quality.focused-test",priority:"blocker",file:"prices.test.js",line:2},"new")]);
+  assert.match(brief.tasks[0].suggestion,/fit and fdescribe/);
+  assert.match(brief.tasks[0].verify,/complete suite/);
+  assert.doesNotMatch(JSON.stringify({brief,text}),/PRIVATE_|@jest/);
+});
+
 test("web snapshot shortcuts reach both reviews with fixed agent guidance",async t=>{
   const f=setup(t);
   f.commit(1);

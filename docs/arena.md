@@ -1,15 +1,17 @@
 # Arena · 0.1.0 development benchmarks
 
-**Alchemi found 4 of 26 focused Jest test sites.** It caught direct calls
-like `test.only()`. It missed bracket access, parameterized suites, focused
-shorthands and aliases. The [Jest cases](../fixtures/arena/jest/cases.json)
-show exactly which patterns to check by hand before trusting a passing suite.
+**Alchemi found 25 of 26 focused Jest test sites.** The
+[previous run](https://github.com/amiriteorg/alchemi/blob/669c23c4a0ceaf52513d3bdf5285fda88f4ffca7/docs/arena-jest.json)
+found four on the same corpus. The scanner now recognizes bracket access,
+parameterized tests, focused shorthands and explicit Jest aliases. The
+remaining miss is `context.only()` with a custom alias configured outside
+the [source snippet](../fixtures/arena/jest/cases.json).
 
 ## Static review
 
 | Corpus | Lines | Matched | Missed | Extra | FP/KLoC | p50 (µs) | p95 (µs) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| [Jest focus](arena-jest.json) | 54 | 4 | 22 | 0 | 0 | 342 | 503 |
+| [Jest focus](arena-jest.json) | 54 | 25 | 1 | 0 | 0 | 267 | 289 |
 | [Web](arena.json) | 43 | 13 | 0 | 0 | 0 | 174 | 398 |
 | [Specialists](arena.json) | 88 | 8 | 0 | 0 | 0 | 256 | 351 |
 | [Rust tests](arena-rust.json) | 90 | 5 | 0 | 0 | 0 | 212 | 225 |
@@ -33,9 +35,10 @@ The [upstream focused-test suite](https://github.com/jest-community/eslint-plugi
 from eslint-plugin-jest 29.0.1 provides 14 valid snippets and 25 invalid
 snippets. One has two errors. Alchemi scored all 39, including a repeated
 example and a configured alias that Alchemi cannot resolve. It reads syntax
-without loading Jest settings or running tests. The 22 misses count against
-recall even when the upstream rule has a wider scope. The other three
-corpora use Alchemi's own labels. Their results are kept separate.
+without loading Jest settings or running tests. The unresolved alias counts
+against recall. The other three corpora use Alchemi's own labels. Their
+results are kept separate. [ADR 0212](decisions/0212-focused-tests.md)
+records the additional time spent recognizing focused calls.
 
 ## Verified repairs
 

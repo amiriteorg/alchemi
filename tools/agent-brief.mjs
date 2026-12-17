@@ -3,7 +3,7 @@ import {mkdirSync,writeFileSync} from "node:fs";
 import {join} from "node:path";
 
 const advice = new Map([
-  ["alchemi.quality.focused-test",["Check whether the focused test is an intentional fixture. Otherwise remove .only.","Run the complete suite and confirm neighboring tests execute."]],
+  ["alchemi.quality.focused-test",["Check for an intentional fixture. Otherwise remove .only or replace fit and fdescribe with it and describe, checking aliases.","Run the complete suite and confirm neighboring tests execute."]],
   ["alchemi.quality.debugger",["Remove the debugger statement from shipped code.","Repeat the scenario and scan the edited file."]],
   ["alchemi.accessibility.img-alt",["Describe the image's purpose or add empty alt text for decoration.","Check the accessible name in a browser."]],
   ["testing.no-import",["Trace indirect imports before deciding coverage is missing. Add a public behavior test for an uncovered case.","Show the test fails on a deliberately incorrect result and passes after the fix."]],

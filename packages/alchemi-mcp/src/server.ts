@@ -1697,7 +1697,7 @@ server.registerTool("alchemi_check_diff", {
 
 const guidance = new Map([
   ["alchemi.quality.debugger", "Remove the debugger statement and run the affected workflow."],
-  ["alchemi.quality.focused-test", "Remove .only from the test or suite and run the whole test file."],
+  ["alchemi.quality.focused-test", "Remove .only or switch fit and fdescribe to it and describe. Check import aliases and run the full suite."],
   ["alchemi.accessibility.img-alt", "Describe the image's purpose in alt text. Use an empty alt only for decorative images."],
 ]);
 

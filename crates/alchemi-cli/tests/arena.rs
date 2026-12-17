@@ -194,10 +194,15 @@ fn jest_labels_include_every_upstream_suite_and_keep_misses_visible() {
     assert_eq!(report["corpus"], "jest-focus-v1");
     assert_eq!(report["files"], 39);
     assert_eq!(report["lines"], 54);
-    assert_eq!(report["summary"]["matched"], 4);
-    assert_eq!(report["summary"]["falseNegatives"], 22);
+    assert_eq!(report["summary"]["matched"], 25);
+    assert_eq!(report["summary"]["falseNegatives"], 1);
     assert_eq!(report["summary"]["falsePositives"], 0);
-    assert_eq!(report["differences"].as_array().unwrap().len(), 22);
+    assert_eq!(
+        report["differences"],
+        serde_json::json!([{"missing":{
+            "file":"globals-invalid-02.test.js", "line":1, "rule":"alchemi.quality.focused-test"
+        }}])
+    );
     assert_eq!(report["latencyUs"]["runs"], 21);
     assert!(
         report["attribution"]["license"]

@@ -2,6 +2,7 @@
 pub mod challenge;
 mod distinct;
 pub mod examples;
+mod focused;
 mod import_query;
 pub mod index;
 pub mod openapi;
@@ -77,7 +78,7 @@ fn callee(node: Node<'_>) -> Option<Node<'_>> {
     Some(name)
 }
 
-fn check(node: Node, source: &str) -> Option<Rule> {
+fn check(node: Node, source: &str, bindings: Option<&focused::Bindings<'_>>) -> Option<Rule> {
     let text = |n: Node| &source[n.byte_range()];
     match node.kind() {
         "debugger_statement" => Some(Rule {
@@ -89,22 +90,32 @@ fn check(node: Node, source: &str) -> Option<Rule> {
             impact: "Execution can pause when a debugger is attached.",
         }),
         "call_expression" => {
-            let callee = callee(node)?;
-            if callee.kind() != "member_expression"
-                || !matches!(
-                    text(callee.child_by_field_name("object")?),
+            let target = callee(node)?;
+            // Preserve existing findings for direct calls, including custom fixtures.
+            let (title, evidence) = if target.kind() == "member_expression"
+                && matches!(
+                    text(target.child_by_field_name("object")?),
                     "test" | "it" | "describe"
                 )
-                || text(callee.child_by_field_name("property")?) != "only"
+                && text(target.child_by_field_name("property")?) == "only"
             {
-                return None;
-            }
+                (
+                    "Remove .only from the test selection",
+                    "A direct test, it or describe call uses .only.",
+                )
+            } else {
+                bindings?.focused(target)?;
+                (
+                    "Remove the focused test selection",
+                    "The call matches a focused test or suite pattern.",
+                )
+            };
             Some(Rule {
                 id: ONLY,
                 category: Category::Quality,
                 severity: Severity::High,
-                title: "Remove .only from the test selection",
-                evidence: "A direct test, it or describe call uses .only.",
+                title,
+                evidence,
                 impact: "The test runner may skip other tests in this suite.",
             })
         }
@@ -135,7 +146,7 @@ fn check(node: Node, source: &str) -> Option<Rule> {
 }
 
 // Iterative preorder traversal also handles deeply nested user input.
-fn visit(root: Node, mut f: impl FnMut(Node)) {
+fn visit<'t>(root: Node<'t>, mut f: impl FnMut(Node<'t>)) {
     let mut cursor = root.walk();
     loop {
         f(cursor.node());
@@ -257,11 +268,13 @@ impl WebSyntax {
         let language = grammar(file).context("unsupported file type")?;
         self.parser.set_language(&language)?;
         let tree = parse_source(&mut self.parser, file, source)?;
+        let bindings = focused::Bindings::collect(tree.root_node(), file, source);
         let mut findings = Vec::new();
         let mut counts = HashMap::<String, usize>::new();
         visit(tree.root_node(), |node| {
             observe(node);
-            let Some(rule) = check(node, source).or_else(|| policy::check(node, source, config))
+            let Some(rule) = check(node, source, bindings.as_ref())
+                .or_else(|| policy::check(node, source, config))
             else {
                 return;
             };

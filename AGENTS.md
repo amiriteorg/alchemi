@@ -10,6 +10,10 @@ MIT OR Apache-2.0. Reviewers, work tracker, supported platform matrix and privac
 ## Repository map and invariants
 
 - `crates/alchemi-core` owns the report types, fingerprinting and configuration.
+- [ADR 0212](docs/decisions/0212-focused-tests.md) covers focused web
+  tests. Run the 0211 suites, adapter and CLI scan tests and
+  `make check-ci check-github-review check-github-org`. Preserve the
+  legacy direct calls and keep aliases local to the reviewed file.
 - [ADR 0211](docs/decisions/0211-independent-arena.md) covers the public
   Arena report and independent Jest labels. Run the 0065 suites and CLI
   Arena tests. Keep all upstream controls, license, misses and repeated
