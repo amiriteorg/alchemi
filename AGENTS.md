@@ -10,6 +10,10 @@ MIT OR Apache-2.0. Reviewers, work tracker, supported platform matrix and privac
 ## Repository map and invariants
 
 - `crates/alchemi-core` owns the report types, fingerprinting and configuration.
+- [ADR 0210](docs/decisions/0210-forgejo-poll.md) covers scheduled Forgejo
+  review. Run the 0061 suites and `make check-forgejo-fix-live`. Require
+  stable discovery and private per-repository state. Recheck the pull
+  identity before each write and keep publication opt-in.
 - [ADR 0209](docs/decisions/0209-challenge-examples.md) covers MCP challenge
   evidence. Run the 0008 and 0014 suites and `make check-mcp check-review-challenge`.
   Preserve the collector's ordering and bind both measurements to the original audit.

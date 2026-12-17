@@ -50,8 +50,10 @@ function options(args,env) {
 function analyze(v,env,deadline) {
   const args = ["ci",v.root,"--base",v.base,"--head",v.head,"--merge-base","--output",v.output];
   if (v.spec) args.push("--spec",v.spec,"--sandbox-image",v["sandbox-image"],"--docker-socket",v["docker-socket"]);
+  const timeout=deadline-Date.now();
+  check(timeout>0,"Review deadline reached.");
   const child = spawnSync(cli,args,{cwd:dirname(v.output),env:{PATH:env.PATH},
-    stdio:"ignore",timeout:deadline-Date.now(),killSignal:"SIGKILL"});
+    stdio:"ignore",timeout,killSignal:"SIGKILL"});
   check(!child.error && [0,1,2].includes(child.status),"CI failed to finish.");
   const read = name => readFileSync(join(v.output,name),"utf8");
   const r = JSON.parse(read("review.json"));
@@ -176,9 +178,9 @@ async function publish(v,r,text,send) {
   await api.current(refs);
 }
 
-export async function review(args,env,request=fetch) {
+export async function review(args,env,request=fetch,until=Infinity) {
   const v = options(args,env);
-  const deadline = Date.now()+15*60*1000;
+  const deadline = Math.min(until,Date.now()+15*60*1000);
   const r = analyze(v,env,deadline);
   const body = summary(r);
   if (v.publish) await publish(v,r,body,client(v,env.ALCHEMI_FORGE_TOKEN,request,deadline));

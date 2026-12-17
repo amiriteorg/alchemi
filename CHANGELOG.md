@@ -2,6 +2,10 @@
 
 ## 0.1.0 (unreleased)
 
+- Schedule static reviews of open Forgejo pull requests from a trusted host.
+  Keep reports private by default or opt in to one updated comment and a
+  commit status per review.
+
 - Agents now reject test gaps that cite missing or duplicated contract
   examples. The same check applies before and after generating regression tests.
 
