@@ -11,6 +11,9 @@ See the [0.1.0 packet](docs/release-0.1.0.md) for platform scope and data handli
 
 ## Repository map and invariants
 
+- [ADR 0218](docs/decisions/0218-scheduled-checker.md) covers the cron
+  queue. Run `make check-github-org` and the full profile. Keep scanner
+  access read-only and reproduce findings separately before publication.
 - [ADR 0217](docs/decisions/0217-quality-secrets.md) covers opt-in secret
   scanning at a Git commit. Run the 0216 suites and `make check-analyzers`
   with the fixture image. Keep the scanner policy pinned outside the project,
