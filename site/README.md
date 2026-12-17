@@ -15,8 +15,12 @@ npx --yes wrangler@4.173.1 deploy --config site/wrangler.jsonc --dry-run
 ```
 
 The check compares each example with the current CLI and fixtures. It also
-checks local links and the list of public files. Only files under
-`site/public` are published. To reproduce the shipping walkthrough use the
+checks local links, versioned download URLs, guide commands and the list of
+public files. Before changing versions, compare the filenames with the published
+GitHub Release and update both pages and the assertions in `check.mjs`.
+
+Only files under `site/public` are published. To reproduce the shipping
+walkthrough use the
 [Docker setup](../README.md#run-examples) and the [repair steps](../README.md#verify-a-repair).
 
 For an approved production update, select the Cloudflare account that owns

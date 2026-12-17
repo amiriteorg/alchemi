@@ -4,35 +4,54 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#101215">
-  <title>Alchemi · Self-hosted code review for AI projects</title>
-  <meta name="description" content="Review AI-generated code, test requirements in a local sandbox and verify repairs before opening a pull request. Open source and self-hosted.">
+  <title>Alchemi · Offline code review for AI-generated projects</title>
+  <meta name="description" content="Download Alchemi for Apple silicon or Linux x86-64. Review code offline, challenge passing tests and verify repairs on your own machine.">
   <link rel="canonical" href="https://alchemi.sh/">
   <link rel="icon" href="/mark.webp">
   <link rel="stylesheet" href="/style.css">
   <script defer src="/site.js"></script>
 </head>
-<body>
+<body class="home">
   <a class="skip" href="#main">Skip to content</a>
-  <main id="main" class="wrap">
+  <header class="wrap">
+    <div class="identity">
+      <a class="brand" href="/" aria-label="Alchemi home"><img src="/mark.webp" width="48" height="48" alt="">alchemi</a>
+      <a class="version" href="https://github.com/amiriteorg/alchemi/releases/tag/v0.1.0" aria-label="Release notes for v0.1.0">v0.1.0</a>
+    </div>
+    <nav aria-label="Main">
+      <a href="/guide">Guide</a>
+      <a class="setup" href="/guide#github">GitHub setup</a>
+      <a class="repo" href="https://github.com/amiriteorg/alchemi">GitHub <svg aria-hidden="true" viewBox="0 0 16 16" width="15" height="15"><path d="M3 13 13 3M4 3h9v9"/></svg></a>
+    </nav>
+  </header>
+  <main id="main">
     <section class="intro" id="start" aria-labelledby="headline">
-      <img alt="" src="/alchemi.webp" width="1200" height="1200" fetchpriority="high">
-      <h1 id="headline">alchemi</h1>
-      <p class="lead">Review AI-generated code, run tests and verify patches on your own machine.</p>
-      <div class="shell">
-        <div class="file"><span>First scan</span></div>
-        <pre><code>git clone https://github.com/<wbr>amiriteorg/alchemi.git
-cd alchemi
-cargo build --locked --release
-./target/release/alchemi scan fixtures/checkout</code></pre>
+      <div class="emblem">
+        <img alt="" src="/alchemi.webp" width="1200" height="1200" fetchpriority="high">
       </div>
-      <p class="note">Git, rustup and a C compiler required. This example exits 1 on <code>test.only</code>.</p>
-      <nav aria-label="Main">
-        <a href="/guide">Guide</a>
-        <a href="/guide#github">GitHub setup</a>
-        <a href="https://github.com/amiriteorg/alchemi">Source ↗</a>
+      <h1 id="headline">alchemi</h1>
+      <p class="lead">Offline code review for AI-generated projects.</p>
+      <p class="privacy">No account, no model, no upload.</p>
+      <div class="downloads">
+        <a href="https://github.com/amiriteorg/alchemi/releases/download/v0.1.0/alchemi-0.1.0-aarch64-apple-darwin.dmg" aria-label="Download for macOS, Apple silicon, DMG">
+          <svg aria-hidden="true" viewBox="0 0 24 24" width="22" height="22"><path d="M12 3v12m-5-5 5 5 5-5M4 15v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4"/></svg>
+          <span>macOS <small>Apple silicon</small></span>
+        </a>
+        <a href="https://github.com/amiriteorg/alchemi/releases/download/v0.1.0/alchemi-0.1.0-x86_64-unknown-linux-gnu.tar.gz" aria-label="Download for Linux, x86-64, tar.gz">
+          <svg aria-hidden="true" viewBox="0 0 24 24" width="22" height="22"><path d="M12 3v12m-5-5 5 5 5-5M4 15v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4"/></svg>
+          <span>Linux <small>x86-64</small></span>
+        </a>
+      </div>
+      <nav class="release-links" aria-label="Installation">
+        <a href="/guide#install">Install guide</a>
+        <a href="/guide#verify">Verify downloads</a>
       </nav>
+      <div class="shell quick">
+        <div class="file"><span aria-hidden="true">$</span></div>
+        <pre><code>alchemi review . --base HEAD</code></pre>
+      </div>
     </section>
-    <details id="examples">
+    <details class="wrap" id="examples">
       <summary>Example findings</summary>
       <div class="viewer">
         <div class="options" role="group" aria-label="Sample project" hidden>
@@ -44,23 +63,23 @@ cargo build --locked --release
           <article id="checkout">
             <div class="file"><code>checkout.test.js:1</code><b>High</b></div>
             <pre><code>test<mark>.only</mark>("checkout", () =&gt; expect(total([])).toBe(0));</code></pre>
-            <h3>Remove .only from the test selection</h3>
+            <h2>Remove .only from the test selection</h2>
             <p>The test runner may skip other tests in this suite.</p>
-            <a href="https://github.com/amiriteorg/alchemi/tree/main/fixtures/checkout">View fixture ↗</a>
+            <a href="https://github.com/amiriteorg/alchemi/tree/v0.1.0/fixtures/checkout">View fixture ↗</a>
           </article>
           <article id="profile">
             <div class="file"><code>avatar.tsx:3</code><b>Medium</b></div>
             <pre><code><mark>&lt;img</mark> src="/avatar.png" /&gt;</code></pre>
-            <h3>Add an alt attribute to the image</h3>
+            <h2>Add an alt attribute to the image</h2>
             <p>A screen reader may announce the image filename instead of its purpose.</p>
-            <a href="https://github.com/amiriteorg/alchemi/tree/main/fixtures/profile">View fixture ↗</a>
+            <a href="https://github.com/amiriteorg/alchemi/tree/v0.1.0/fixtures/profile">View fixture ↗</a>
           </article>
           <article id="math">
             <div class="file"><code>sum.ts:3</code><b>Low</b></div>
             <pre><code><mark>debugger;</mark></code></pre>
-            <h3>Remove the debugger statement</h3>
+            <h2>Remove the debugger statement</h2>
             <p>Execution can pause when a debugger is attached.</p>
-            <a href="https://github.com/amiriteorg/alchemi/tree/main/fixtures/math">View fixture ↗</a>
+            <a href="https://github.com/amiriteorg/alchemi/tree/v0.1.0/fixtures/math">View fixture ↗</a>
           </article>
         </div>
       </div>

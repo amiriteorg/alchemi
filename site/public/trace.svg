@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1440 360" preserveAspectRatio="none">
+  <defs>
+    <linearGradient id="silver">
+      <stop stop-color="#aac4dc" stop-opacity=".42"/>
+      <stop offset=".26" stop-color="#c5e1fa" stop-opacity=".28"/>
+      <stop offset=".46" stop-color="#f0f7ff" stop-opacity="0"/>
+      <stop offset=".54" stop-color="#f0f7ff" stop-opacity="0"/>
+      <stop offset=".77" stop-color="#c5e1fa" stop-opacity=".28"/>
+      <stop offset="1" stop-color="#aac4dc" stop-opacity=".42"/>
+    </linearGradient>
+    <g id="strands" fill="none" stroke="url(#silver)" stroke-width=".8">
+      <path d="M-20 214 C240 -33 308 315 552 206 S920 151 1100 148 S1340 289 1460 128"/>
+      <path d="M-20 217 C240 -24 311 310 552 205 S920 155 1102 152 S1340 280 1460 130"/>
+      <path d="M-20 220 C240 -15 314 305 552 204 S920 159 1104 156 S1340 271 1460 132"/>
+      <path d="M-20 223 C240 -6 317 300 552 203 S920 163 1106 160 S1340 262 1460 134"/>
+      <path d="M-20 226 C240 3 320 295 552 202 S920 167 1108 164 S1340 253 1460 136"/>
+    </g>
+  </defs>
+  <use href="#strands" opacity=".5"/>
+  <use href="#strands" transform="translate(0 21) skewY(-.1)" opacity=".42"/>
+  <use href="#strands" transform="translate(0 45) skewY(-.3)" opacity=".3"/>
+  <use href="#strands" transform="translate(0 68) skewY(-.45)" opacity=".2"/>
+</svg>
