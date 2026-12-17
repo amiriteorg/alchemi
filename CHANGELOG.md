@@ -2,6 +2,10 @@
 
 ## 0.1.0 (unreleased)
 
+- See which tools your agent requested in the current MCP session.
+  Enable `--session-usage` and call `alchemi_session_usage`. Counts include
+  refused requests and reset when the server restarts.
+
 - Send complete default-branch inventories to GitHub code scanning with
   the Action's optional `code-scanning` input. Delivery status is separate
   from the review verdict.

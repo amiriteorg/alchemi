@@ -30,7 +30,7 @@ test("challenge a passing audit and confirm a missed requirement without disclos
     command:process.execPath, stderr:"pipe",
     args:[fileURLToPath(new URL("../dist/server.js",import.meta.url)),"--root",root,
       "--audit-spec",spec,"--sandbox-image",image,"--docker-socket",process.env.ALCHEMI_DOCKER_SOCKET,
-      "--enable-challenges","--enable-repairs"],
+      "--enable-challenges","--enable-repairs","--session-usage"],
   });
   const client = new Client({name:"challenge-test",version:"1.0.0"});
   t.after(() => client.close());
@@ -66,4 +66,11 @@ test("challenge a passing audit and confirm a missed requirement without disclos
   assert.equal((await audit()).structuredContent.verdict,"failed");
   writeFileSync(file,original);
   assert.equal((await challenge(id)).isError,true);
+  const usage = await client.callTool({name:"alchemi_session_usage",arguments:{}});
+  assert.deepEqual(usage.structuredContent.tools.filter(t=>t.requests),[
+    {name:"alchemi_audit",requests:2},
+    {name:"alchemi_challenge_tests",requests:4},
+    {name:"alchemi_verify_repair",requests:1},
+  ]);
+  assert.doesNotMatch(JSON.stringify(usage),/PRIVATE_|price\.mjs|BULK/);
 });

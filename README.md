@@ -6554,6 +6554,27 @@ command from the project's Git root using the absolute path to the
 trusted tool. On systems without a POSIX shell, use
 `node /opt/alchemi/packages/alchemi-mcp/dist/setup.js`.
 
+#### Check which tools an agent requested
+
+To count requests in one session, add `--session-usage` when generating
+the client configuration or starting the stdio server.
+
+```sh
+./tools/alchemi-agent --root /work/shop --session-usage --format codex
+```
+
+Ask the agent to call `alchemi_session_usage` with `{}` before it finishes.
+Each enabled tool has a row with its name and request count. For example,
+if `alchemi_challenge_tests` has zero requests, the agent never asked this
+server to challenge a passing suite. If the row is absent, that tool
+was unavailable. Enabling counts grants no test or repair permissions.
+
+Refused calls count too. Ask for the challenge or repair report to see
+what actually ran and what it proved. Unknown and disabled tools share
+one `unavailable` count. Reading the report leaves counts unchanged.
+Alchemi keeps only the counts in memory until the server exits. See
+[ADR 0208](docs/decisions/0208-mcp-session-usage.md) for privacy limits.
+
 #### Attach test results during setup
 
 Give the agent reviewed [test reports](#give-an-agent-several-test-reports-without-execution-access)

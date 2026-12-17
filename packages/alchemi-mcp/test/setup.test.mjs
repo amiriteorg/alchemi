@@ -1108,3 +1108,17 @@ test("hourly Cargo evidence follows origin and commit checks across rotation",as
   assert.ok(inbox.warnings.includes("rust-check-unavailable"));
   failed(run(...flags));
 });
+
+test("opt-in usage survives setup and starts empty in the actual agent session",async t=>{
+  const {root}=setup(t);
+  const output=run(root,"--session-usage");
+  assert.equal(output.status,0,output.stderr);
+  const options=JSON.parse(output.stdout).mcpServers.alchemi;
+  assert.deepEqual(options.args,[server,"--root",realpathSync(root),"--session-usage"]);
+  const call=await connect(t,options);
+  const read=async()=> (await call("alchemi_session_usage")).structuredContent;
+  assert.ok((await read()).tools.every(t=>t.requests===0));
+  await call("alchemi_check_diff");
+  assert.deepEqual((await read()).tools.filter(t=>t.requests),[{name:"alchemi_check_diff",requests:1}]);
+  failed(run(root,"--session-usage","--session-usage"));
+});
