@@ -52,6 +52,15 @@ configuration, contract and image. Text and offline HTML present the same
 decision. Exit 0 means no new findings in scope, 1 means blocked or needs
 review, and 2 means incomplete or invalid. No automatic patch is produced.
 
+A changed JavaScript file may migrate from a generated template. In the base
+revision only, the first statement after blank lines and line comments may
+declare a single value as `const data = @@KEY@@;`. The uppercase key may
+contain digits and underscores after its initial letter. Static syntax and
+export analysis treat that value as an opaque identifier of the same byte
+length. Original bytes still determine snapshot IDs and local rules. A second
+placeholder or other invalid syntax keeps the review incomplete. The head
+must parse normally. This does not verify generated data or execute a renderer.
+
 The optional MCP tool accepts no arguments. The operator sets the base and
 any execution inputs at startup. The server validates the report, snapshot
 relationships, check transitions and exit code. This tool uses no prior

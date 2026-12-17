@@ -245,6 +245,38 @@ struct StaticOptions<'a> {
     growth: Option<&'a mut ci::Growth>,
 }
 
+// A generator may store its first JS declaration as "const id = @@KEY@@;".
+// For a migration to JS, parse that single base value as an opaque identifier.
+// Never render input, recover the head, or change the source used for hashes,
+// local policy, budgets or executed checks.
+fn template_base(source: &str) -> Option<String> {
+    let mut body = source.trim_start();
+    while body.starts_with("//") {
+        body = body.split_once('\n')?.1.trim_start();
+    }
+    let line = body.lines().next()?.trim_end();
+    let (binding, marker) = line
+        .strip_prefix("const ")?
+        .strip_suffix(';')?
+        .split_once(" = ")?;
+    let key = marker.strip_prefix("@@")?.strip_suffix("@@")?;
+    if binding.is_empty()
+        || !binding
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        || !key.starts_with(|c: char| c.is_ascii_uppercase())
+        || !key
+            .bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+    {
+        return None;
+    }
+    let start = source.len() - body.len() + line.len() - marker.len() - 1;
+    let mut parsed = source.to_owned();
+    parsed.replace_range(start..start + marker.len(), &marker.replace('@', "_"));
+    Some(parsed)
+}
+
 fn compare(
     base_commit: String,
     before: &Files,
@@ -269,8 +301,17 @@ fn compare(
     let base::Policy { rules, config } = policy;
     let mut prior = Imports::new(before, build, None)?;
     let mut imports = Imports::new(after, build, workspace)?;
+    let mut syntax_base = std::borrow::Cow::Borrowed(before);
+    for path in &changed {
+        if path.ends_with(".js")
+            && after.contains_key(path)
+            && let Some(parsed) = before.get(path).and_then(|text| template_base(text))
+        {
+            syntax_base.to_mut().insert(path.clone(), parsed);
+        }
+    }
     let (modules, left) = review(
-        before,
+        &syntax_base,
         config,
         budgets,
         true,
@@ -337,7 +378,7 @@ fn compare(
             });
         }
     }
-    removed_exports(before, after, &impact.changed, &mut new);
+    removed_exports(&syntax_base, after, &impact.changed, &mut new);
     let (mut findings, existing, resolved) = additions(old, new);
     findings.sort_by(|a, b| {
         (&a.priority, &a.file, a.line, &a.rule).cmp(&(&b.priority, &b.file, b.line, &b.rule))
