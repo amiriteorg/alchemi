@@ -1,5 +1,5 @@
 use serde::{Deserialize, Deserializer, Serialize, de::DeserializeOwned};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
@@ -19,6 +19,7 @@ pub struct Config {
     pub disabled_rules: Vec<String>,
     pub stacks: BTreeSet<Stack>,
     pub required_route_guard: Option<String>,
+    pub jest_globals: BTreeMap<String, String>,
 }
 
 // Keep the legacy spelling distinguishable from an explicitly empty v2 project.
@@ -47,6 +48,7 @@ fn section<'de, D: Deserializer<'de>, T: DeserializeOwned>(d: D) -> Result<Optio
 #[serde(default, deny_unknown_fields)]
 struct Project {
     stacks: Vec<String>,
+    jest_globals: BTreeMap<String, String>,
     required_route_guard: Option<String>,
     disabled_rules: Vec<String>,
 }
@@ -93,6 +95,17 @@ impl TryFrom<Document> for Config {
         {
             return Err("required_route_guard must be a simple ASCII middleware name");
         }
+        const GLOBALS: [&str; 5] = ["describe", "test", "it", "fit", "fdescribe"];
+        if project.jest_globals.len() > 32
+            || project.jest_globals.iter().any(|(alias, target)| {
+                !Self::valid_identifier(alias)
+                    || alias == "require"
+                    || GLOBALS.contains(&alias.as_str())
+                    || !GLOBALS.contains(&target.as_str())
+            })
+        {
+            return Err("invalid project.jest_globals alias, target or count");
+        }
         let mut stacks = BTreeSet::new();
         for name in project.stacks {
             let stack = toml::Value::String(name)
@@ -105,6 +118,7 @@ impl TryFrom<Document> for Config {
         Ok(Self {
             disabled_rules: project.disabled_rules,
             required_route_guard: project.required_route_guard,
+            jest_globals: project.jest_globals,
             stacks,
         })
     }
@@ -112,8 +126,12 @@ impl TryFrom<Document> for Config {
 
 impl Config {
     pub fn valid_route_guard(guard: &str) -> bool {
-        (1..=128).contains(&guard.len())
-            && guard.bytes().enumerate().all(|(i, c)| {
+        Self::valid_identifier(guard)
+    }
+
+    fn valid_identifier(name: &str) -> bool {
+        (1..=128).contains(&name.len())
+            && name.bytes().enumerate().all(|(i, c)| {
                 c.is_ascii_alphabetic() || matches!(c, b'_' | b'$') || (i > 0 && c.is_ascii_digit())
             })
     }
@@ -121,6 +139,19 @@ impl Config {
     pub fn same_policy(&self, other: &Self) -> bool {
         self.disabled_rules == other.disabled_rules
             && self.required_route_guard == other.required_route_guard
+            && self.jest_globals == other.jest_globals
+    }
+
+    pub fn jest_identity(&self) -> Option<String> {
+        // Sorted identifiers cannot contain either separator. Keep legacy IDs unchanged.
+        (!self.jest_globals.is_empty()).then(|| {
+            let entries = self
+                .jest_globals
+                .iter()
+                .map(|(alias, name)| format!("{alias}:{name}"))
+                .collect::<Vec<_>>();
+            format!("jest_globals={}", entries.join(","))
+        })
     }
 
     pub fn guard_identity(&self) -> Option<String> {

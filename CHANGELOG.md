@@ -5,7 +5,10 @@
 - Catch focused Jest tests written with bracket access, parameterized
   tables, `fit`, `fdescribe` and explicit aliases. The scanner matched 25
   of 26 labeled sites in the [Jest benchmark](docs/arena.md), up from four.
-  It still misses a global alias defined only in project settings.
+  To catch the remaining `context.only()` case, [declare the global
+  alias](README.md#declare-jest-global-aliases) in version 2 of
+  `.alchemi.toml`. Git review now validates the base configuration and
+  applies its aliases to both revisions.
 
 - See what the reviewer misses in the [Arena report](docs/arena.md).
   Run `alchemi arena run --jest --observations` offline to compare focused

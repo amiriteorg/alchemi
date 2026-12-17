@@ -2404,3 +2404,55 @@ fn focused_test_changes_block_review_and_clear_without_claiming_execution() {
     assert_eq!(fixed["findings"], serde_json::json!([]));
     assert_eq!(fixed["behavior"], "unverified");
 }
+
+#[test]
+fn jest_globals_use_only_the_base_map_for_both_sides() {
+    let config = "version=2\n[project]\ndisabled_rules=['alchemi.quality.focused-test']\n[project.jest_globals]\ncontext='describe'";
+    let dir = project(&[(".alchemi.toml", config), ("a.test.js", "context.only();")]);
+    let root = dir.path();
+    let base = oid(root, "HEAD");
+    fs::write(
+        root.join(".alchemi.toml"),
+        "version=2\n[project.jest_globals]\nother='test'",
+    )
+    .unwrap();
+    fs::write(root.join("b.test.js"), "other.only();\ncontext.only();").unwrap();
+    commit(root);
+    fs::write(root.join(".alchemi.toml"), "broken").unwrap();
+    let report = review(root, &["--base", &base, "--head", "HEAD"], 1);
+    assert_eq!(report["verdict"], "blocked");
+    assert_eq!(report["behavior"], "unverified");
+    let hits = report["findings"].as_array().unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0]["rule"], "alchemi.quality.focused-test");
+    assert_eq!(hits[0]["file"], "b.test.js");
+    assert_eq!(hits[0]["line"], 2);
+
+    let head = oid(root, "HEAD");
+    let out = command(root, env!("CARGO_BIN_EXE_alchemi"))
+        .args(["inventory", "--head", &head, "--target", &base])
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let inventory: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(inventory["findings"].as_array().unwrap().len(), 1);
+    assert_eq!(inventory["findings"][0]["line"], 1);
+    assert_eq!(inventory["comparison"]["findings"][0]["line"], 2);
+}
+
+#[test]
+fn jest_globals_invalid_base_reports_no_private_policy_or_partial_verdict() {
+    let dir = project(&[
+        (
+            ".alchemi.toml",
+            "version=2\n[project.jest_globals]\nPRIVATE_NAME='PRIVATE_TARGET'",
+        ),
+        ("a.test.js", "test.only();"),
+    ]);
+    review(dir.path(), &[], 2);
+}

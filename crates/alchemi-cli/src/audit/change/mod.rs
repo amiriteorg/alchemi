@@ -249,7 +249,7 @@ fn compare(
     before: &Files,
     after: &Files,
     budgets: &Budgets,
-    rules: &mut alchemi_compiler::Scanner,
+    policy: &mut base::Policy,
     options: StaticOptions<'_>,
 ) -> Result<Report> {
     let StaticOptions {
@@ -265,13 +265,12 @@ fn compare(
         .collect();
     let mut old = vec![];
     let mut new = vec![];
-    // Always use the built-in policy. A candidate cannot silence its own review.
-    let config = Config::default();
+    let base::Policy { rules, config } = policy;
     let mut prior = Imports::new(before, build, None)?;
     let mut imports = Imports::new(after, build, workspace)?;
     let (modules, left) = review(
         before,
-        &config,
+        config,
         budgets,
         true,
         &None,
@@ -280,7 +279,7 @@ fn compare(
     );
     let (candidate, right) = review(
         after,
-        &config,
+        config,
         budgets,
         true,
         &None,
@@ -564,8 +563,8 @@ fn evaluate(
             .context("missing runner")?
             .capture_failure_ids = true;
     }
-    let mut rules = base::policy(&root, &id)?;
-    let selection = review_selection(project.as_ref(), &rules);
+    let mut policy = base::policy(&root, &id)?;
+    let selection = review_selection(project.as_ref(), &policy.rules);
     let mut before = base::load(&root, &id, selection)?;
     let mut after = match &head {
         Some(sha) => base::load(&root, sha, selection)?,
@@ -584,7 +583,7 @@ fn evaluate(
             &Files::new(),
             &after,
             budgets,
-            &mut rules,
+            &mut policy,
             StaticOptions {
                 build: selection.build,
                 workspace: project
@@ -601,7 +600,7 @@ fn evaluate(
             &before,
             &after,
             budgets,
-            &mut rules,
+            &mut policy,
             StaticOptions {
                 build: selection.build,
                 growth,

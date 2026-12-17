@@ -520,3 +520,28 @@ fn node_imports_resolve_staged_sources_and_keep_missing_targets_unverified() {
     assert_eq!(absent["requirements"][0]["status"], "unverified");
     assert!(!root.join("node_modules").exists());
 }
+
+#[test]
+fn jest_globals_bind_audit_snapshots_even_when_findings_do_not_change() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    fs::write(root.join("a.test.js"), "context.only();").unwrap();
+    fs::write(
+        root.join("alchemi.audit.json"),
+        r#"{"version":1,"requirements":[]}"#,
+    )
+    .unwrap();
+    let configured = |name| {
+        fs::write(
+            root.join(".alchemi.toml"),
+            format!("version=2\n[project.jest_globals]\ncontext='{name}'"),
+        )
+        .unwrap();
+        audit(root, &[], 1)
+    };
+    let suite = configured("describe");
+    let case = configured("test");
+    assert_eq!(suite["issues"][0]["rule"], "alchemi.quality.focused-test");
+    assert_eq!(suite["issues"], case["issues"]);
+    assert_ne!(suite["snapshotId"], case["snapshotId"]);
+}

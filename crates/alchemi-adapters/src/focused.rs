@@ -1,5 +1,6 @@
 //! Recognize focused calls without loading a test runner or resolving project modules.
 use super::{HashMap, Node, callee, visit};
+use alchemi_core::Config;
 use alchemi_graph::imports::test_candidate;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -81,20 +82,31 @@ pub(super) struct Bindings<'a> {
     source: &'a str,
     names: HashMap<&'a str, HashMap<usize, Binding>>,
     test_file: bool,
+    config: &'a Config,
 }
 
 impl<'a> Bindings<'a> {
-    pub fn collect(root: Node, file: &str, source: &'a str) -> Option<Self> {
-        if !["only", "fit", "fdescribe"]
+    pub fn collect(root: Node, file: &str, source: &'a str, config: &'a Config) -> Option<Self> {
+        let marker = ["only", "fit", "fdescribe"]
             .iter()
-            .any(|token| source.contains(token))
-        {
+            .any(|token| source.contains(token));
+        if !marker && config.jest_globals.is_empty() {
+            return None;
+        }
+        let test_file = test_candidate(file);
+        let shorthand = test_file
+            && config
+                .jest_globals
+                .values()
+                .any(|name| exported(name) == Binding::Focused);
+        if !marker && !shorthand {
             return None;
         }
         let mut table = Self {
             source,
             names: HashMap::new(),
-            test_file: test_candidate(file),
+            test_file,
+            config,
         };
         let mut requires = Vec::new();
         // Collect before matching so declarations after a call also shadow globals.
@@ -280,7 +292,13 @@ impl<'a> Bindings<'a> {
                 exported(head)
             }
             Some(binding) => binding,
-            None if !self.test_file && matches!(name, "fit" | "fdescribe") => return None,
+            None if self.test_file => exported(
+                self.config
+                    .jest_globals
+                    .get(name)
+                    .map_or(name, String::as_str),
+            ),
+            None if matches!(name, "fit" | "fdescribe") => return None,
             None => exported(name),
         };
         match (binding, path) {
