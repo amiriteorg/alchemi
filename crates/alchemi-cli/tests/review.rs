@@ -2682,3 +2682,37 @@ fn quality_secret_scan_does_not_pass_a_partial_tree() {
     assert_eq!(report["secretScan"]["gap"], "snapshot");
     assert!(report["secretScan"].get("submittedFiles").is_none());
 }
+
+#[test]
+fn template_value_migration_reviews_both_sides_and_requires_valid_head() {
+    let path = "page.js";
+    let old = "// generated\r\nconst DATA = @@STATE@@;\r\ntry { save(DATA); } catch {}\r\n";
+    let dir = project(&[(path, old), ("test/page.js", "import '../page.js';")]);
+    let p = dir.path();
+    // A standalone template, including an unchanged head, still needs rendering.
+    assert_eq!(review(p, &[], 2)["unparsed"][0], path);
+    let valid = old.replace("@@STATE@@", "/*@@STATE@@*/ null");
+    fs::write(p.join(path), &valid).unwrap();
+    let r = review(p, &[], 0);
+    assert_eq!(r["existing"], 1);
+    assert_eq!(r["behavior"], "unverified");
+    assert_eq!(r["impact"]["changed"][0], path);
+    fs::write(p.join(path), format!("{valid}debugger;")).unwrap();
+    let r = review(p, &[], 1);
+    assert_eq!(r["findings"][0]["line"], 4);
+    assert_eq!(r["findings"][0]["rule"], "alchemi.quality.debugger");
+}
+
+#[test]
+fn template_value_migration_never_masks_other_parse_errors() {
+    for old in [
+        "const data = @@STATE@@;\nconst broken = ;",
+        "const data = @@A+B@@;",
+        "const data = @@STATE@@ + 1;",
+        "const data = @@STATE@@;\nconst other = @@OTHER@@;",
+    ] {
+        let dir = project(&[("page.js", old)]);
+        fs::write(dir.path().join("page.js"), "const data = null;").unwrap();
+        assert_eq!(review(dir.path(), &[], 2)["unparsed"][0], "page.js");
+    }
+}
