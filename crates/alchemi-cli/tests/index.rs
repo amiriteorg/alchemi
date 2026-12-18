@@ -746,3 +746,39 @@ fn swift_static_cached_receivers_relink_after_type_and_method_changes() {
         assert_eq!(restored["files"], linked["files"]);
     }
 }
+
+#[test]
+fn refresh_only_tsx_rows_when_jsx_text_recovery_changes() {
+    let dir = tempdir().unwrap();
+    let cache = tempdir().unwrap();
+    let root = dir.path();
+    let file = "label.test.tsx";
+    let source = "import './shared'; const label = <p>Tea & honey</p>;";
+    fs::write(root.join(file), source).unwrap();
+    fs::write(root.join("shared.ts"), "export const x = 1;").unwrap();
+    let index = || run(root, cache.path(), &["--focus", "shared.ts"], true);
+    let cold = index();
+    assert_eq!(cold["impact"]["tests"], json!([file]));
+    assert_eq!(index()["parsed"], 0);
+    let conn = Connection::open(db(cache.path())).unwrap();
+    let digest = format!(
+        "ts-query-v1:{}",
+        alchemi_core::source_sha256(source.as_bytes())
+    );
+    let mut stale = cold["files"][file].clone();
+    stale["imports"] = json!([]);
+    let facts = stale.to_string();
+    let checksum = alchemi_core::fingerprint([file, &digest, &facts]);
+    conn.execute(
+        "UPDATE files SET digest=?1,facts=?2,checksum=?3 WHERE path=?4",
+        rusqlite::params![digest, facts, checksum, file],
+    )
+    .unwrap();
+    drop(conn);
+    let upgraded = index();
+    assert_eq!(upgraded["parsed"], 1);
+    assert_eq!(upgraded["reused"], 1);
+    assert_eq!(upgraded["files"], cold["files"]);
+    assert_eq!(upgraded["snapshotId"], cold["snapshotId"]);
+    assert_eq!(index()["parsed"], 0);
+}

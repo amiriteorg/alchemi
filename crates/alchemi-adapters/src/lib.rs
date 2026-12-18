@@ -201,19 +201,34 @@ fn parse_source(parser: &mut Parser, file: &str, source: &str) -> Result<Tree> {
         return swift_names::recover(parser, tree, source);
     }
     ensure!(typescript, INVALID);
-    // Retry once, only when every error is this exact grammar artifact.
+    // Retry once, only when every error is a recognized grammar artifact.
     // Preserve byte positions and line endings for consumers of the original source.
     let mut ranges = Vec::new();
+    let mut ampersands = Vec::new();
     let mut invalid = false;
     visit(tree.root_node(), |node| {
         if node.is_error() || node.is_missing() {
-            match tag_types(node) {
-                Some(range) => ranges.push(range),
-                None => invalid = true,
+            if let Some(range) = tag_types(node) {
+                ranges.push(range);
+            } else if file.ends_with(".tsx")
+                && node.is_error()
+                && node
+                    .parent()
+                    .is_some_and(|parent| parent.kind() == "jsx_element")
+                && source.as_bytes()[node.byte_range()].starts_with(b"& ")
+            {
+                // TSX can mistake ordinary text for an unfinished entity.
+                // Change only the ampersand and prove it was text after retry.
+                ampersands.push(node.start_byte());
+            } else {
+                invalid = true;
             }
         }
     });
-    ensure!(!invalid && !ranges.is_empty(), INVALID);
+    ensure!(
+        !invalid && (!ranges.is_empty() || !ampersands.is_empty()),
+        INVALID
+    );
     // Keep any disambiguated import queries on this second retry.
     let mut bytes = recovered.unwrap_or_else(|| source.as_bytes().to_vec());
     for range in ranges {
@@ -223,8 +238,25 @@ fn parse_source(parser: &mut Parser, file: &str, source: &str) -> Result<Tree> {
             }
         }
     }
+    for &offset in &ampersands {
+        bytes[offset] = b'_';
+    }
     let retry = parser.parse(&bytes, None).context("parse cancelled")?;
     ensure!(!retry.root_node().has_error(), INVALID);
+    if !ampersands.is_empty() {
+        // Both traversals are in source order. Never accept a replacement
+        // inside an attribute, a JavaScript expression or a tag.
+        let mut pending = ampersands.into_iter().peekable();
+        visit(retry.root_node(), |node| {
+            if node.kind() == "jsx_text" {
+                while pending
+                    .next_if(|offset| node.byte_range().contains(offset))
+                    .is_some()
+                {}
+            }
+        });
+        ensure!(pending.next().is_none(), INVALID);
+    }
     Ok(retry)
 }
 

@@ -15,7 +15,8 @@ fn extractor_tag(path: &str) -> &'static str {
     match path.rsplit_once('.').map(|(_, ext)| ext) {
         Some("swift") => "swift-scope-v2:",
         Some("py") => "py-load-v2:",
-        Some("ts" | "tsx" | "cts" | "mts") => "ts-query-v1:",
+        Some("tsx") => "tsx-text-v2:",
+        Some("ts" | "cts" | "mts") => "ts-query-v1:",
         _ => "",
     }
 }

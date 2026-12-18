@@ -863,3 +863,46 @@ check.concurrent.only();
     .unwrap();
     assert_eq!(scan(root, &[], 0), serde_json::json!([]));
 }
+
+#[test]
+fn tsx_ampersand_text_preserves_checks_links_and_offsets() {
+    use alchemi_adapters::{WebSyntax, index::Indexer};
+    let root = tempdir().unwrap();
+    let src = concat!(
+        "import './shared';\r\n",
+        "const name = <p>Tea & honey</p>;\r\n",
+        "const other = <section><p>Æ & kaffe</p><img src='x'/></section>;\r\n",
+        "test.only('rate', () => expect(1 + 1).toBe(2));\r\n",
+    );
+    let file = "label.test.tsx";
+    fs::write(root.path().join(file), src).unwrap();
+    let findings = scan(root.path(), &[], 1);
+    assert_eq!(findings[0]["ruleId"], "alchemi.accessibility.img-alt");
+    assert_eq!(findings[0]["location"]["startLine"], 3);
+    assert_eq!(findings[1]["ruleId"], "alchemi.quality.focused-test");
+    assert_eq!(findings[1]["location"]["startLine"], 4);
+    let facts = Indexer::default().extract(file, src).unwrap();
+    assert_eq!(facts.imports[0].name, "./shared");
+    let (count, sites) = WebSyntax::default().mutations(file, src, 16).unwrap();
+    assert_eq!(count, 1);
+    assert_eq!(&src[sites[0].span.clone()], "+");
+    assert_eq!(sites[0].line, 4);
+}
+
+#[test]
+fn tsx_ampersand_text_cannot_hide_broken_expressions_or_tags() {
+    use alchemi_adapters::index::Indexer;
+    let mut index = Indexer::default();
+    for input in [
+        "const a = <p>A & B</p>; const x = ;",
+        "const a = <p>A & B {name + }</p>;",
+        "const a = <p>A & B",
+        "const a = <p>{x & }</p>;",
+        "const a = <p title={ & value }>A & B</p>;",
+        "const a = <p>A & B</p>; const x = a & ;",
+    ] {
+        assert!(index.extract("label.tsx", input).is_err(), "{input}");
+    }
+    let valid = "const a = <p>Tea &amp; coffee {a && b} {mask & 3}</p>;";
+    index.extract("label.tsx", valid).unwrap();
+}

@@ -10,6 +10,9 @@
   on multicore machines. Up to four workers analyze files before Alchemi
   links imports and selects affected tests.
 
+- Keep reviewing TSX files containing [plain text such as `Tea & honey`](docs/decisions/0224-tsx-text.md).
+  Unrelated syntax errors still leave the review incomplete.
+
 - [Review findings across repositories](docs/triage.md) offline. Compare
   two scans, find security flags, gate CI on increases and copy a focused
   agent task without sharing the full report.
