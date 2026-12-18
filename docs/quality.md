@@ -138,24 +138,9 @@ check alone cannot tell you whether the tests would catch the next bug.
 
 ## Growing this into a platform
 
-The CLI is the first consumer of the [core policy](../crates/alchemi-core/src/quality.rs).
-The following are proposed integrations, in order.
-
-1. **Expand security coverage.** Add separate offline checks for dependency
-   advisories with database freshness
-   and language-specific policies. Track unsupported files. Require labeled
-   positive and negative examples and [Arena measurements](arena.md) before
-   enabling each rule by default.
-2. **Publish a read-only summary.** Have the existing GitHub Action and
-   self-hosted worker run the same policy with the operator's approved
-   inputs. Keep reports private per repository. Show exact revisions,
-   evidence gaps and links to the failing checks in the PR and MCP inbox.
-   Never give a PR job a privileged runner or authority to approve a fix.
-3. **Prove improvements over time.** Compare like-for-like contracts, images
-   and test collections across commits. Track reopened failures, missed
-   mutations and latency regressions. Use independent review of both hits
-   and false alarms to [compile recurring patterns into local rules](../README.md#compile-a-local-rule).
-   A changed policy starts a new baseline.
+The CLI uses the [core policy](../crates/alchemi-core/src/quality.rs).
+The [roadmap](../ROADMAP.md) tracks required coverage, offline dependency
+advisories, private delivery to agents and independent checks for repairs.
 
 See [ADR 0216](decisions/0216-project-quality.md) and [ADR 0217](decisions/0217-quality-secrets.md) for ownership, checks
 and rollback.

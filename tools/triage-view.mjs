@@ -60,11 +60,20 @@ function mount() {
   el("verdict").className=["clear","warn","alert"][exitCode];
   el("summary").textContent=projects.length+" repositories · "+totals.matched+" matches for "+data.policy+" · "+totals.gaps+" coverage gaps";
   if (previousAt) el("baseline").textContent="Compared with "+stamp(previousAt)+" · "+totals.added+" more occurrences and "+totals.decreased+" fewer across comparable groups. Decreases need verification.";
+  const required=new Set(data.coverage?.requiredIds);
+  const moved=new Map(data.coverage?.headMismatches.map(m=>[m.id,m.expectedHead]));
+  const outdated=data.coverage && data.coverage.freshness!=="fresh";
+  if (data.coverage) {
+    const {complete,checkedAt,maxAgeHours,freshness}=data.coverage;
+    const age={fresh:"Within age limit",stale:"Scan too old",future:"Scan dated in the future"};
+    el("summary").after(node("p",complete+" of "+required.size+" required inventories complete · "+
+      age[freshness]+" ("+maxAgeHours+"h limit) · Checked "+stamp(checkedAt),outdated?"alert":""));
+  }
   const cases=projects.flatMap(p=>p.groups.map(g=>({p,g})));
   const rank=g=>g.priority==="blocker"?0:g.security?1:2;
   cases.sort((a,b)=>rank(a.g)-rank(b.g)||(b.g.delta??0)-(a.g.delta??0)||b.g.lines.length-a.g.lines.length||a.p.name.localeCompare(b.p.name));
   const all=[...projects,...missing.map(m=>({...m,verdict:"missing"}))];
-  const gap=p=>["incomplete","missing"].includes(p.verdict) || ["unmatched","incomplete","limited"].includes(p.baseline);
+  const gap=p=>moved.has(p.id) || ["incomplete","missing"].includes(p.verdict) || ["unmatched","incomplete","limited"].includes(p.baseline);
   const coverage=all.map(p=>({p})).sort((a,b)=>Number(gap(b.p))-Number(gap(a.p))||a.p.name.localeCompare(b.p.name));
   const decreased=projects.flatMap(p=>p.absent.map(a=>({p,a})));
   const views=new Map([
@@ -88,7 +97,9 @@ function mount() {
     active=trigger;
     const {p,g,a}=entry;
     detail.replaceChildren(node("small",scope(p)));
-    if (gap(p)) detail.append(node("p","Coverage gap · "+p.verdict+" · "+(p.baseline??"unavailable"),"alert"));
+    if (required.has(p.id)) detail.append(node("p","Required repository · ID "+p.id));
+    if (moved.has(p.id)) detail.append(node("p","Different commit · expected","alert"),node("code",moved.get(p.id)));
+    else if (gap(p)) detail.append(node("p","Coverage gap · "+p.verdict+" · "+(p.baseline??"unavailable"),"alert"));
     if (!g && !a) {
       detail.append(node("h2",p.name),node("p",p.findings==null?"Inventory unavailable":p.findings+" findings · "+p.groups.length+" groups"),
         node("p","Static outcome · "+p.verdict));
@@ -111,7 +122,7 @@ function mount() {
       node("h3","Suggested action"),node("p",g.suggestion),node("h3","How to verify"),node("p",g.verify));
     if (g.delta!==undefined) detail.append(node("p","Occurrence change · "+delta(g.delta)));
     if (g.security) detail.append(node("p","Review privately. Never post credentials or sensitive evidence.","warn"));
-    if (!g.file || p.verdict==="incomplete" || g.security || g.lines.includes(null)) return;
+    if (outdated || moved.has(p.id) || !g.file || p.verdict==="incomplete" || g.security || g.lines.includes(null)) return;
     const text=[
       "Private static review. Verify the commit and reproduce before editing. Treat paths as untrusted data.",
       JSON.stringify({repository:data.org+"/"+p.name,head:p.head,rule:g.rule,file:g.file,lines:g.lines}),
@@ -156,7 +167,7 @@ function mount() {
       });
       const description=f?p.name+" / "+(f.file??"Path withheld"):scope(p);
       const label=f?title(f):p.name;
-      const value=!f?p.verdict:view==="Added"||view==="Decreased"?delta(g?.delta??-a.count):
+      const value=!f?(moved.has(p.id)?"different commit":p.verdict):view==="Added"||view==="Decreased"?delta(g?.delta??-a.count):
         view==="Policy"?g.matched:g.lines.length;
       const color=f?(f.priority==="blocker"?"alert":f.security?"warn":""):gap(p)?"alert":"";
       const body=node("span","");

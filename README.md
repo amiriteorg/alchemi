@@ -2,7 +2,7 @@
 
 # Alchemi
 
-[Website](https://alchemi.sh) · [From first scan to verified fix](https://alchemi.sh/guide) · [GitHub Action](packages/alchemi-action/README.md)
+[Website](https://alchemi.sh) · [From first scan to verified fix](https://alchemi.sh/guide) · [GitHub Action](packages/alchemi-action/README.md) · [Roadmap](ROADMAP.md)
 
 Alchemi is an open-source, self-hosted code reviewer for AI-generated projects. It compares a Git change with its base, shows which tests could be affected and checks whether the implementation still meets your requirements. Run it locally, in your CI environment or through a [coding agent](#use-with-a-coding-agent).
 
