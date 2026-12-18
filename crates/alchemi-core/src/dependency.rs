@@ -2,7 +2,7 @@
 use crate::Severity;
 use serde::Serialize;
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Dependency {
     pub package: String,

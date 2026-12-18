@@ -327,7 +327,7 @@ pub enum Priority {
     Review,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 pub struct Issue {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dependency: Option<crate::dependency::Dependency>,
