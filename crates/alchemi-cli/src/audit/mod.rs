@@ -18,6 +18,7 @@ mod spec;
 pub mod strengthen;
 mod suggestions;
 mod suite;
+mod syntax;
 mod table;
 
 use crate::{analyzers::Analyzers, sandbox::Runner, sources};
@@ -169,206 +170,6 @@ fn diagnostic(f: Finding) -> Issue {
     }
 }
 
-fn review(
-    files: &Files,
-    config: &Config,
-    budgets: &Budgets,
-    python: bool,
-    changed: &Option<BTreeSet<String>>,
-    mut unresolved: Option<&mut change::Imports>,
-    issues: &mut Vec<Issue>,
-) -> (Vec<Module>, graph::Graph) {
-    let adapter = WebSyntax::default();
-    let mut modules = vec![];
-    let known = files
-        .keys()
-        .chain(changed.iter().flatten())
-        .filter(|p| {
-            adapter.supports(p)
-                || (python && p.ends_with(".py"))
-                || (unresolved.is_some() && p.ends_with(".rs"))
-        })
-        .cloned()
-        .collect();
-    for file in &config.disabled_rules {
-        issues.push(Issue {
-            dependency: None,
-            end_line: None,
-            priority: Priority::Review,
-            file: ".alchemi.toml".into(),
-            line: 1,
-            rule: "policy.disabled".into(),
-            title: "A scan rule is disabled".into(),
-            evidence: file.clone(),
-            action: "Confirm this exception with the project owner.".into(),
-        });
-    }
-    let files: Vec<_> = files.iter().collect();
-    let build = unresolved.as_deref().map(|imports| &imports.build);
-    let batches = parallel::ordered(&files, parallel::workers(&files), |chunk| {
-        review_chunk(chunk, config, budgets, python, &known, build)
-    });
-    for (batch, findings, missing) in batches {
-        modules.extend(batch);
-        issues.extend(findings);
-        if let Some(imports) = unresolved.as_deref_mut() {
-            imports.missing.merge(missing);
-        }
-    }
-    let graph = graph::Graph::new(&mut modules, python);
-    for module in &modules {
-        if module.reached_by_test == Some(false) {
-            issues.push(Issue {
-                dependency: None,
-                end_line: None,
-                priority: Priority::Review,
-                file: module.file.clone(),
-                line: 1,
-                rule: "testing.no-import".into(),
-                title: "No test import path found".into(),
-                evidence: "No recognized test reaches this module through resolved local imports."
-                    .into(),
-                action: "Check for indirect coverage or add a test of the public interface.".into(),
-            });
-        }
-    }
-    (modules, graph)
-}
-
-fn review_chunk(
-    files: &[(&String, &String)],
-    config: &Config,
-    budgets: &Budgets,
-    python: bool,
-    known: &BTreeSet<String>,
-    build: Option<&alchemi_graph::build::Build>,
-) -> (Vec<Module>, Vec<Issue>, change::Missing) {
-    let mut adapter = WebSyntax::default();
-    let mut py = alchemi_adapters::python::PythonSyntax::default();
-    let mut rust = alchemi_adapters::index::Indexer::default();
-    let mut modules = Vec::with_capacity(files.len());
-    let mut issues = Vec::new();
-    let mut missing = change::Missing::default();
-    for &(file, text) in files {
-        if file.ends_with(".json")
-            || file.ends_with(".swift")
-            || alchemi_graph::build::metadata(file)
-            || browser::asset(file)
-        {
-            continue;
-        }
-        // Static test hints cannot grant a new size or complexity exception.
-        let test = graph::test_path(file);
-        let mut module = Module {
-            file: file.clone(),
-            test: graph::test_candidate(file),
-            bytes: text.len(),
-            functions: 0,
-            imports: vec![],
-            reached_by_test: None,
-        };
-        if file.ends_with(".rs") {
-            if let Some(build) = build {
-                match rust.review_rust(file, text) {
-                    Ok((facts, warnings)) => {
-                        issues.extend(warnings);
-                        for i in facts.imports {
-                            if let Some(target) =
-                                missing.resolve(build, file, &i.name, i.line, known)
-                            {
-                                module.imports.push(target);
-                            }
-                        }
-                        module.imports.sort();
-                        module.imports.dedup();
-                    }
-                    Err(_) => issues.push(Issue {
-                        dependency: None,
-                        end_line: None,
-                        priority: Priority::Blocker,
-                        file: file.clone(),
-                        line: 1,
-                        rule: "syntax.parse".into(),
-                        title: "Rust dependencies could not be parsed".into(),
-                        evidence: "Invalid or unsupported Rust syntax.".into(),
-                        action: "Check this file with the project compiler.".into(),
-                    }),
-                }
-            }
-            modules.push(module);
-            continue;
-        }
-        if !test
-            && let Some(max) = budgets.max_module_bytes
-            && text.len() > max
-        {
-            issues.push(Issue {
-                dependency: None,
-                end_line: None,
-                priority: Priority::Blocker,
-                file: file.clone(),
-                line: 1,
-                rule: "budget.module-bytes".into(),
-                title: "Module exceeds the source size budget".into(),
-                evidence: format!("{} bytes against a limit of {max}.", text.len()),
-                action: "Split independent responsibilities or remove unused code.".into(),
-            });
-        }
-        let python_file = python && file.ends_with(".py");
-        if adapter.supports(file) || python_file {
-            let limit = if test {
-                None
-            } else {
-                budgets.max_function_lines
-            };
-            let result = if python_file {
-                py.review(file, text, limit)
-            } else {
-                adapter.review_with_build(file, text, config, limit, build)
-            };
-            match result {
-                Ok(result) => {
-                    module.functions = result.functions;
-                    for (import, line) in result.imports.iter().zip(result.import_lines) {
-                        let target = if let Some(build) = build {
-                            missing.resolve(build, file, import, line, known)
-                        } else if python_file {
-                            graph::resolve_python(file, import, known)
-                        } else {
-                            graph::resolve(file, import, known)
-                        };
-                        if let Some(target) = target {
-                            module.imports.push(target);
-                        }
-                    }
-                    module.imports.sort();
-                    module.imports.dedup();
-                    issues.extend(result.issues);
-                    issues.extend(result.findings.into_iter().map(diagnostic));
-                }
-                Err(_) => issues.push(Issue {
-                    dependency: None,
-                    end_line: None,
-                    priority: Priority::Blocker,
-                    file: file.clone(),
-                    line: 1,
-                    rule: "syntax.parse".into(),
-                    title: "Source could not be parsed".into(),
-                    evidence: if python_file {
-                        "Invalid or unsupported Python syntax."
-                    } else {
-                        "Invalid or unsupported web syntax."
-                    }
-                    .into(),
-                    action: "Check this file with the project compiler.".into(),
-                }),
-            }
-        }
-        modules.push(module);
-    }
-    (modules, issues, missing)
-}
-
 struct Project {
     root: PathBuf,
     spec: spec::Contract,
@@ -492,7 +293,7 @@ impl Project {
             .as_ref()
             .and_then(|r| r.workspace.as_ref())
             .map(change::Imports::pinned);
-        let (modules, graph) = review(
+        let (modules, graph) = syntax::review(
             files,
             &self.config,
             &spec.budgets,

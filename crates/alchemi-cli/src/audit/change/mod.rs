@@ -17,7 +17,7 @@ pub mod triage;
 pub(super) mod trial;
 pub mod workspace;
 
-use super::{Files, Format, Project, Selection, graph, render, review, spec, validate_spec_path};
+use super::{Files, Format, Project, Selection, graph, render, spec, syntax, validate_spec_path};
 use crate::{sandbox::Runner, sources};
 use alchemi_adapters::{AnalyzerAdapter, WebSyntax};
 use alchemi_core::{
@@ -322,23 +322,24 @@ fn compare(
             syntax_base.to_mut().insert(path.clone(), parsed);
         }
     }
-    let (modules, left) = review(
-        &syntax_base,
+    let shared_workspace = workspace.is_none()
+        && !changed
+            .iter()
+            .any(|path| path.rsplit('/').next() == Some("package.json"));
+    let ((modules, left), (candidate, right)) = syntax::paired(
+        syntax::Side {
+            files: &syntax_base,
+            imports: &mut prior,
+            issues: &mut old,
+        },
+        syntax::Side {
+            files: after,
+            imports: &mut imports,
+            issues: &mut new,
+        },
         config,
         budgets,
-        true,
-        &None,
-        Some(&mut prior),
-        &mut old,
-    );
-    let (candidate, right) = review(
-        after,
-        config,
-        budgets,
-        true,
-        &None,
-        Some(&mut imports),
-        &mut new,
+        shared_workspace,
     );
     if let Some(growth) = growth {
         growth.measure_reach(&modules, &candidate);

@@ -2824,3 +2824,29 @@ fn large_review_preserves_cross_range_links_duplicate_sites_and_parse_gaps() {
     assert_eq!(incomplete["unparsed"], serde_json::json!(["module75.py"]));
     assert_eq!(incomplete["behavior"], "unverified");
 }
+
+#[test]
+fn a_new_workspace_dependency_links_an_unchanged_test() {
+    let dir = project(&[
+        ("package.json", r#"{"workspaces":["packages/*"]}"#),
+        ("packages/app/package.json", r#"{"name":"app"}"#),
+        ("packages/app/main.test.ts", "import 'price';"),
+        (
+            "packages/price/package.json",
+            r#"{"name":"price","exports":"./index.ts"}"#,
+        ),
+        ("packages/price/index.ts", "export const x = 1;"),
+    ]);
+    fs::write(
+        dir.path().join("packages/app/package.json"),
+        r#"{"name":"app","dependencies":{"price":"workspace:*"}}"#,
+    )
+    .unwrap();
+    let result = review(dir.path(), &[], 0);
+    assert_eq!(
+        result["impact"]["tests"],
+        serde_json::json!(["packages/app/main.test.ts"])
+    );
+    assert_eq!(result["resolved"], 1);
+    assert_eq!(result["behavior"], "unverified");
+}

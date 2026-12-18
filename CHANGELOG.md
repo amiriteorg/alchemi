@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- [Review small changes in large projects](docs/decisions/0223-paired-syntax.md)
+  faster by parsing unchanged files once. Alchemi still checks dependencies
+  and affected tests against both revisions.
+
 - Speed up [larger source reviews](docs/decisions/0222-parallel-review.md)
   on multicore machines. Up to four workers analyze files before Alchemi
   links imports and selects affected tests.
