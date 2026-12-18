@@ -4775,6 +4775,20 @@ test("organization triage reads a real checker bundle without exposing diagnosti
   writeFileSync(join(old,"queue.json"),JSON.stringify({...queue,generatedAt:"2020-01-01T00:00:00.000Z"}));
   assert.equal(runTriage(["--run",f.output,"--previous",old,"--fail-on","new-blocker",
     "--output",output+"-compared"]).code,0);
+  const expect=f.output+"-scope.json";
+  const scope={version:1,org:"sample",maxAgeHours:24,repositories:[{id:9999,name:"private-missing"}]};
+  writeFileSync(expect,JSON.stringify(scope));
+  const scoped=runTriage(["--run",f.output,"--expect",expect,"--output",output+"-scoped"]);
+  assert.equal(scoped.code,2);
+  assert.doesNotMatch(scoped.text,/private-missing|store|index.test/);
+  const actual=json(join(output+"-scoped","triage.json"));
+  assert.equal(actual.totals.matched,1);
+  assert.equal(actual.totals.gaps,1);
+  assert.deepEqual(actual.missing,scope.repositories);
+  assert.deepEqual(actual.projects,report.projects);
+  writeFileSync(expect,JSON.stringify({...scope,org:"other"}));
+  assert.throws(()=>runTriage(["--run",f.output,"--expect",expect,"--output",output+"-invalid"]));
+  assert(!existsSync(output+"-invalid"));
   queue.repositories[0].head="f".repeat(40);
   writeFileSync(join(f.output,"queue.json"),JSON.stringify(queue));
   assert.throws(()=>runTriage([...args.slice(0,3),output+"-bad"]));
@@ -4833,5 +4847,58 @@ test("organization triage compares multiplicities and never treats gaps as fixes
     const bad=project([flag]);
     Object.assign(bad.report,patch);
     assert.throws(()=>triage(run(bad)));
+  }
+});
+
+test("organization triage catches required repositories absent from both runs",async()=>{
+  const {triage}=await import("./triage.mjs");
+  const head="a".repeat(40),verdict="no-new-findings";
+  const project={name:"renamed",id:1,head,verdict,report:{version:1,headCommit:head,baseCommit:head,
+    verdict,behavior:"unverified",findings:[],unparsed:[]}};
+  const current={org:"sample",generatedAt:new Date().toISOString(),repositories:[project]};
+  const old={...current,generatedAt:"2020-01-01T00:00:00.000Z"};
+  const first={id:1,name:"original"},second={id:2,name:"renamed"};
+  const expected={version:1,org:"SAMPLE",maxAgeHours:24,repositories:[first,second]};
+  const legacy=triage(current,old,"new-any");
+  assert.equal(legacy.exitCode,0);
+  assert.ok(!("coverage" in legacy));
+  const report=triage(current,old,"new-any",expected);
+  assert.equal(report.exitCode,2);
+  assert.equal(report.totals.gaps,1);
+  assert.deepEqual(report.missing,[second]);
+  assert.deepEqual(report.coverage.requiredIds,[1,2]);
+  assert.equal(report.coverage.complete,1);
+  assert.equal(report.coverage.freshness,"fresh");
+  assert.equal(triage(current,undefined,"any",expected).exitCode,2);
+  const enough={...expected,repositories:[first]};
+  assert.equal(triage(current,undefined,"any",enough).exitCode,0);
+  const pinned=revision=>({...enough,repositories:[{...first,head:revision}]});
+  assert.equal(triage(current,undefined,"any",pinned(head)).exitCode,0);
+  const expectedHead="b".repeat(40);
+  const moved=triage(current,old,"new-any",pinned(expectedHead));
+  assert.equal(moved.exitCode,2);
+  assert.equal(moved.totals.gaps,1);
+  assert.equal(moved.coverage.complete,0);
+  assert.deepEqual(moved.coverage.headMismatches,[{id:1,expectedHead}]);
+  assert.deepEqual(moved.projects,legacy.projects);
+  const prior={...old,repositories:[{...project,id:2,name:"old-name"}]};
+  assert.equal(triage(current,prior,"any",expected).totals.gaps,1);
+  const partial={...current,repositories:[{name:"renamed",id:1,verdict:"incomplete"}]};
+  const gap=triage(partial,undefined,"any",enough);
+  assert.equal(gap.coverage.complete,0);
+  assert.equal(gap.totals.gaps,1);
+  assert.deepEqual(gap.missing,[]);
+  for (const [run,status] of [[old,"stale"],[{...current,generatedAt:"2099-01-01T00:00:00.000Z"},"future"]]) {
+    const bad=triage(run,undefined,"any",enough);
+    assert.equal(bad.exitCode,2);
+    assert.equal(bad.totals.gaps,1);
+    assert.equal(bad.coverage.freshness,status);
+    assert.equal(bad.behavior,"unverified");
+  }
+  for (const invalid of [null,{version:2},{org:"another"},{maxAgeHours:0},{maxAgeHours:1.5},
+    {repositories:[]},{repositories:[first,first]},{repositories:[first,{...second,name:"ORIGINAL"}]},
+    {repositories:[{id:0,name:"bad"}]},{repositories:[{id:2,name:"../bad"}]},
+    pinned("0".repeat(40)),pinned("bad"),{repositories:[{...first,extra:true}]},{repositories:Array.from({length:51},(_,i)=>({id:i+1,name:"r"+i}))}]) {
+    assert.throws(()=>triage(current,undefined,"any",invalid && {...expected,...invalid}));
   }
 });

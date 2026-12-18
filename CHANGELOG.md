@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- [Require specific repositories and a fresh scan](docs/triage.md#require-repositories-and-a-fresh-run)
+  in the offline inbox. Catch missing projects even when they were absent
+  from the previous scan too.
+
 - [Review small changes in large projects](docs/decisions/0223-paired-syntax.md)
   faster by parsing unchanged files once. Alchemi still checks dependencies
   and affected tests against both revisions.

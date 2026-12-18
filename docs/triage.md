@@ -66,6 +66,56 @@ invisible. Treat decreases as review leads. Confirm fixes independently.
 Collection order does not establish Git ancestry or comparable scanner
 versions. Pin the checker, rules and selection outside reviewed projects.
 
+## Require repositories and a fresh run
+
+A comparison cannot detect a project left out of **both** scans. Keep a
+private file outside the reviewed projects with your independently checked
+GitHub repository IDs. Use the repository API's numeric `id`, not the node
+ID or an array position. Replace these examples with your own values.
+
+```json
+{
+  "version": 1,
+  "org": "example",
+  "maxAgeHours": 26,
+  "repositories": [
+    {"id": 101, "name": "api"},
+    {"id": 102, "name": "web"}
+  ]
+}
+```
+
+```sh
+node tools/triage.mjs --run "$root/current" --expect "$root/required.json" \
+  --output "$root/checked"
+```
+
+This works on the first scan and with any previous run or policy.
+Supply 1–50 unique positive integer IDs and distinct names, ignoring
+case. The organization must match. A rename keeps its ID. A new project
+at an old name cannot replace a required ID. Other scanned projects
+remain subject to the gate. Optionally add a `head` field to any entry
+with the expected full lowercase Git commit (40 hex digits). Obtain it
+independently when evaluating a particular revision. A different commit
+adds a project gap, disables copying that project's tasks and appears
+in `coverage.headMismatches` with the ID and expected head. Findings
+remain available for the actual scanned commit. An invalid scope
+exits 2 without creating the inbox.
+
+Set an integer age limit from 1 through 8,760 hours. The gate checks
+`queue.json` generation time against the local clock when triage runs.
+Missing required IDs appear in `missing` once, including losses already
+detected by comparison. Incomplete inventories retain their original
+gap. A future timestamp or age above the limit adds one gap for the
+whole run, disables task copying and forces exit 2 even with matches.
+
+With `--expect`, the private JSON adds `coverage.requiredIds`, `complete`
+(complete inventories at the requested revisions), `maxAgeHours`, `checkedAt` and
+`freshness` (`fresh`, `stale` or `future`). Re-run triage for each decision.
+Saved HTML records the decision at that time. A fresh bundle cannot
+prove the latest GitHub head was scanned or detect a scheduler that
+never runs. Monitor the schedule separately.
+
 ## Use the report from another tool
 
 The new directory contains a self-contained `index.html` and a private

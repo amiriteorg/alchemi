@@ -11,6 +11,10 @@ See the [0.1.0 packet](docs/release-0.1.0.md) for platform scope and data handli
 
 ## Repository map and invariants
 
+- [ADR 0225](docs/decisions/0225-required-coverage.md) covers required
+  repository IDs and run age in offline triage. Run the 0219 suites.
+  Keep scope independent of discovery and preserve history-only callers.
+
 - [ADR 0223](docs/decisions/0223-paired-syntax.md) covers syntax reuse within
   one comparison. Run the 0222 suites and the paired inventory tests. Preserve
   independent import resolution and reparse after workspace manifest changes.
