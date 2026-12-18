@@ -2718,6 +2718,55 @@ fn template_value_migration_never_masks_other_parse_errors() {
 }
 
 #[test]
+fn large_static_ci_reviews_both_commits_without_raising_the_file_limit() {
+    let dir = project(&[("a.js", "const a = 1;")]);
+    let root = dir.path();
+    // Exactly 64 MiB before counting paths. Git stores the repeated blob once.
+    let source = format!("//{}", "x".repeat(2 * 1024 * 1024 - 2));
+    for n in 0..32 {
+        fs::write(root.join(format!("module{n}.rs")), &source).unwrap();
+    }
+    commit(root);
+    fs::write(root.join("a.js"), "debugger;").unwrap();
+    commit(root);
+    let output = tempfile::tempdir().unwrap();
+    let run = |name: &str, flags: &[&str]| {
+        command(root, env!("CARGO_BIN_EXE_alchemi"))
+            .args(["ci", ".", "--output"])
+            .arg(output.path().join(name))
+            .args(flags)
+            .output()
+            .unwrap()
+    };
+    let default = run("default", &["--base", "HEAD^"]);
+    assert_eq!(default.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&default.stderr).contains("64 MiB"));
+    let flags = ["--base", "HEAD^", "--large-snapshot"];
+    let result = run("large", &flags);
+    assert_eq!(
+        result.status.code(),
+        Some(1),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let report: Value =
+        serde_json::from_slice(&fs::read(output.path().join("large/review.json")).unwrap())
+            .unwrap();
+    assert_eq!(report["findings"][0]["file"], "a.js");
+    assert_eq!(
+        run("nightly", &["--nightly", "--large-snapshot"])
+            .status
+            .code(),
+        Some(2)
+    );
+    fs::write(root.join("module0.rs"), source + "x").unwrap();
+    commit(root);
+    let oversized = run("oversized", &flags);
+    assert_eq!(oversized.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&oversized.stderr).contains("2097152 byte limit"));
+}
+
+#[test]
 fn large_review_preserves_cross_range_links_duplicate_sites_and_parse_gaps() {
     let dir = project(&[
         ("a.test.ts", "import './z';\nimport './z';"),

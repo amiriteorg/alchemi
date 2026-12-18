@@ -1,4 +1,4 @@
-# ADR 0220 — Bounded parallel source review
+# ADR 0222 — Bounded parallel source review
 
 A small change still requires both source inventories. Unchanged
 callers can lose dependencies, build configuration can redirect imports

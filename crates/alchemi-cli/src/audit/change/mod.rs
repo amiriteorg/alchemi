@@ -511,7 +511,7 @@ fn print(r: &Report, format: Format) -> Result<()> {
 
 pub fn run(args: Args) -> Result<ExitCode> {
     let format = args.format;
-    let (report, code, _) = evaluate(args, false, None, None, None)?;
+    let (report, code, _) = evaluate(args, false, None, None, None, base::SnapshotLimit::Standard)?;
     print(&report, format)?;
     Ok(ExitCode::from(code))
 }
@@ -576,6 +576,7 @@ fn evaluate(
     workspace: Option<&std::path::Path>,
     gate: Option<&mut quarantine::Gate>,
     growth: Option<&mut ci::Growth>,
+    snapshot: base::SnapshotLimit,
 ) -> Result<(Report, u8, Files)> {
     let root = args
         .path
@@ -619,9 +620,9 @@ fn evaluate(
     }
     let mut policy = base::policy(&root, &id)?;
     let selection = review_selection(project.as_ref(), &policy.rules);
-    let mut before = base::load(&root, &id, selection)?;
+    let mut before = base::load_with_limit(&root, &id, selection, snapshot)?;
     let mut after = match &head {
-        Some(sha) => base::load(&root, sha, selection)?,
+        Some(sha) => base::load_with_limit(&root, sha, selection, snapshot)?,
         None => base::working_tree(&root, &before, selection)?,
     };
     ensure!(

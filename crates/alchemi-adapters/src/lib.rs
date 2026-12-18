@@ -14,6 +14,7 @@ pub mod review;
 mod rust_links;
 mod rust_measurements;
 pub mod rust_returns;
+mod rust_syntax;
 pub mod schema;
 pub mod specialists;
 mod swift_names;

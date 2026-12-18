@@ -38,6 +38,7 @@ serialization per PR are required for predictable publication.
 | `publish` | `false` | Update one marked GitHub Actions bot comment for a same-repo PR |
 | `code-scanning` | `false` | Upload a complete static default-branch inventory on GitHub.com |
 | `token` | Empty | Supply the job token only for publication on GitHub.com |
+| `large-snapshot` | `false` | For static PRs only, allow 320 MiB per revision. The default is 64 MiB. |
 | `max-reviews` | 20 | Allow 1–100 published summaries per PR, counted in the owned comment |
 | `max-minutes` | 15 | Allow 1–30 minutes for the build, review and API calls |
 | `max-annotations` | 10 | Show 1–10 findings on the current revision |

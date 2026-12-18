@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Speed up [larger source reviews](docs/decisions/0220-parallel-review.md)
+- Speed up [larger source reviews](docs/decisions/0222-parallel-review.md)
   on multicore machines. Up to four workers analyze files before Alchemi
   links imports and selects affected tests.
 

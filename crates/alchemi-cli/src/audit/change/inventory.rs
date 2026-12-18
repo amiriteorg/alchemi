@@ -79,6 +79,7 @@ pub fn run(args: Args) -> Result<ExitCode> {
         None,
         None,
         None,
+        super::base::SnapshotLimit::Standard,
     )?;
     ensure!(
         code < 2 && report.base_commit == head && report.head_commit.as_ref() == Some(&head),
@@ -106,6 +107,7 @@ pub fn run(args: Args) -> Result<ExitCode> {
             None,
             None,
             Some(&mut growth),
+            super::base::SnapshotLimit::Standard,
         )?;
         ensure!(
             status < 2

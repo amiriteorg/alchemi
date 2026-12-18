@@ -1,7 +1,7 @@
 //! Narrow Cargo dependency sites. Never expand a macro or interpret arbitrary strings.
 use crate::visit;
 use alchemi_graph::{Facts, Import};
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
 use tree_sitter::{Node, Parser};
 
 fn literal<'a>(node: Node, source: &'a str) -> Option<&'a str> {
@@ -118,8 +118,7 @@ pub fn extract(parser: &mut Parser, source: &str) -> Result<Facts> {
 
 pub fn observe(parser: &mut Parser, source: &str, mut function: impl FnMut(Node)) -> Result<Facts> {
     parser.set_language(&tree_sitter_rust::LANGUAGE.into())?;
-    let tree = parser.parse(source, None).context("Rust parse cancelled")?;
-    ensure!(!tree.root_node().has_error(), "unsupported Rust syntax");
+    let tree = crate::rust_syntax::parse(parser, source)?;
     let mut facts = Facts::default();
     visit(tree.root_node(), |node| {
         if node.kind() == "function_item" {
@@ -184,5 +183,30 @@ mod tests {
             ]
         );
         assert!(extract(&mut Parser::new(), "mod broken {").is_err());
+    }
+}
+
+#[test]
+fn rust_grammar_gaps_keep_dependencies_and_test_findings() {
+    let mut index = crate::index::Indexer::default();
+    for syntax in [
+        "type Hook<'a> = Box<dyn 'a + Fn()>;",
+        "fn f(s: S) { let S { #[cfg(feature = \"abc\")] x, y } = s; }",
+        "fn f() { let low = |axis: fn(&_) -> f64| axis(&0); }",
+        "fn f() { for i in 0..[1, 2][n] {} }",
+    ] {
+        let source = format!(
+            "{syntax}\nmod sibling;\n#[test] fn probe() {{ if !ready() {{ return; }} assert!(ok()); }}"
+        );
+        let (facts, issues) = index.review_rust("src/lib.rs", &source).unwrap();
+        assert_eq!(facts.imports.len(), 1);
+        assert_eq!(facts.imports[0].line, 2);
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0].line, 3);
+        assert!(
+            index
+                .review_rust("src/lib.rs", &format!("{source}\nfn bad( {{"))
+                .is_err()
+        );
     }
 }

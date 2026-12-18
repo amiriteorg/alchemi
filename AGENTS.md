@@ -11,7 +11,7 @@ See the [0.1.0 packet](docs/release-0.1.0.md) for platform scope and data handli
 
 ## Repository map and invariants
 
-- [ADR 0220](docs/decisions/0220-parallel-review.md) covers bounded parallel
+- [ADR 0222](docs/decisions/0222-parallel-review.md) covers bounded parallel
   source review. Run its unit tests, the audit and Git review suites below
   and the full profile. Preserve file order, duplicate import locations and
   complete graph construction before computing test reachability.

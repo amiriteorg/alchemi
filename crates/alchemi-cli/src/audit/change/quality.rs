@@ -79,6 +79,7 @@ pub fn run(args: Args) -> Result<ExitCode> {
             None,
             None,
             None,
+            super::base::SnapshotLimit::Standard,
         )
     };
     let (inventory, _, files) = observe(Runtime::default())?;
