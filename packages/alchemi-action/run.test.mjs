@@ -566,3 +566,12 @@ test("uploaded Rust findings include the guard location without the test or devi
   assert.equal(results[0].ruleId, "testing.early-success");
   assert.equal(results[0].locations[0].physicalLocation.region.startLine, 2);
 });
+
+test("large static PR snapshots require an explicit bounded setting", async (t) => {
+  const p = fixture(t, "large", "a.js", "const a=1;", "debugger;");
+  for (const value of ["", "yes", "321", "TRUE"]) {
+    await assert.rejects(run({ ...p.env, ALCHEMI_LARGE_SNAPSHOT: value }, offline), /Invalid large snapshot/);
+  }
+  p.env.ALCHEMI_LARGE_SNAPSHOT = "true";
+  assert.equal(await p.act(), 1);
+});

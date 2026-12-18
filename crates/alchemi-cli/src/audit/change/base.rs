@@ -114,6 +114,35 @@ pub(super) fn working_tree(root: &Path, before: &Files, selection: Selection) ->
 }
 
 pub(super) fn load(root: &Path, id: &str, selection: Selection) -> Result<Files> {
+    load_with_limit(root, id, selection, SnapshotLimit::Standard)
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum SnapshotLimit {
+    Standard,
+    Large,
+}
+
+impl SnapshotLimit {
+    fn check(self, total: usize) -> Result<()> {
+        let mib = match self {
+            Self::Standard => 64,
+            Self::Large => 320,
+        };
+        ensure!(
+            total <= mib * 1024 * 1024,
+            "base snapshot exceeds {mib} MiB"
+        );
+        Ok(())
+    }
+}
+
+pub(super) fn load_with_limit(
+    root: &Path,
+    id: &str,
+    selection: Selection,
+    snapshot: SnapshotLimit,
+) -> Result<Files> {
     let adapter = WebSyntax::default();
     let tree = listing(root, &["ls-tree", "-rz", id])?;
     let mut blobs = Vec::new();
@@ -132,7 +161,7 @@ pub(super) fn load(root: &Path, id: &str, selection: Selection) -> Result<Files>
         ensure!(blobs.len() < 20000, "review exceeds 20000 base files");
         blobs.push((path, oid));
     }
-    read_blobs(root, blobs, 2 * 1024 * 1024)
+    read_snapshot(root, blobs, 2 * 1024 * 1024, snapshot, browser::decode)
 }
 
 pub(super) struct Policy {
@@ -214,6 +243,16 @@ pub(super) fn read_blobs_with(
     limit: usize,
     decode: impl Fn(Vec<u8>, &str) -> Result<String>,
 ) -> Result<Files> {
+    read_snapshot(root, blobs, limit, SnapshotLimit::Standard, decode)
+}
+
+fn read_snapshot(
+    root: &Path,
+    blobs: Vec<(&str, &str)>,
+    limit: usize,
+    snapshot: SnapshotLimit,
+    decode: impl Fn(Vec<u8>, &str) -> Result<String>,
+) -> Result<Files> {
     let mut child = git(root)
         .args(["cat-file", "--batch"])
         .stdin(Stdio::piped())
@@ -239,7 +278,7 @@ pub(super) fn read_blobs_with(
             ensure!(data.pop() == Some(b'\n'), "invalid Git blob framing");
             let value = decode(data, path)?;
             total += path.len() + value.len().max(n);
-            ensure!(total <= 64 * 1024 * 1024, "base snapshot exceeds 64 MiB");
+            snapshot.check(total)?;
             files.insert(path.to_owned(), value);
         }
         Ok(files)
@@ -312,4 +351,13 @@ pub(super) fn fix_scope(
         "invalid or empty fix scope"
     );
     Ok(changed)
+}
+
+#[test]
+fn snapshot_caps_are_inclusive_and_bounded() {
+    for (limit, mib) in [(SnapshotLimit::Standard, 64), (SnapshotLimit::Large, 320)] {
+        let bytes = mib * 1024 * 1024;
+        assert!(limit.check(bytes).is_ok());
+        assert!(limit.check(bytes + 1).is_err());
+    }
 }

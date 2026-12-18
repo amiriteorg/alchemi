@@ -16,6 +16,9 @@ inputs:
   paused:
     description: Stop before building, reviewing or contacting GitHub
     default: 'false'
+  large-snapshot:
+    description: Allow 320 MiB per committed static PR snapshot instead of 64 MiB
+    default: 'false'
   max-reviews:
     description: Maximum published revisions per PR, from 1 to 100
     default: '20'
@@ -67,6 +70,7 @@ runs:
         ALCHEMI_PUBLISH: ${{ inputs.publish }}
         ALCHEMI_TOKEN: ${{ inputs.token }}
         ALCHEMI_PAUSED: ${{ inputs.paused }}
+        ALCHEMI_LARGE_SNAPSHOT: ${{ inputs.large-snapshot }}
         ALCHEMI_MAX_REVIEWS: ${{ inputs.max-reviews }}
         ALCHEMI_MAX_MINUTES: ${{ inputs.max-minutes }}
         ALCHEMI_MAX_ANNOTATIONS: ${{ inputs.max-annotations }}

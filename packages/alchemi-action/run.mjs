@@ -204,6 +204,9 @@ export async function run(env, request = fetch, log = console.log) {
       "Code scanning requires a separate static default-branch inventory and GitHub.com token.",
     );
   }
+  const large = env.ALCHEMI_LARGE_SNAPSHOT ?? "false";
+  check(["true", "false"].includes(large), "Invalid large snapshot setting.");
+  check(large !== "true" || (job.base && !env.ALCHEMI_SPEC), "Large snapshots require a static PR review.");
   const limits = {
     maxSourceGrowthBytes: byteLimit(env.ALCHEMI_MAX_SOURCE_GROWTH_BYTES),
     maxUnreachedGrowthBytes: byteLimit(env.ALCHEMI_MAX_UNREACHED_GROWTH_BYTES),
@@ -249,6 +252,7 @@ export async function run(env, request = fetch, log = console.log) {
 
   const dir = join(mkdtempSync(join(scratch, "alchemi-")), "artifacts");
   const args = ["ci", root, "--output", dir, "--head", job.head];
+  if (large === "true") args.push("--large-snapshot");
   if (job.base) args.push("--base", job.base, "--merge-base");
   else args.push("--nightly");
   if (budgeted) {

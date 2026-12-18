@@ -25,6 +25,9 @@ pub struct Args {
     base: Option<String>,
     #[command(flatten)]
     limits: growth::Limits,
+    /// Allow 320 MiB per committed static review snapshot instead of 64 MiB.
+    #[arg(long, requires = "base", conflicts_with_all = ["nightly", "spec"])]
+    large_snapshot: bool,
     /// Full inventory of the head commit, including existing findings.
     #[arg(long)]
     nightly: bool,
@@ -234,6 +237,11 @@ pub fn run(args: Args) -> Result<ExitCode> {
         args.workspace.as_deref(),
         gate.as_mut(),
         growth.as_mut(),
+        if args.large_snapshot {
+            super::base::SnapshotLimit::Large
+        } else {
+            super::base::SnapshotLimit::Standard
+        },
     )
     .inspect_err(|err| {
         if args.workspace_diagnostics
