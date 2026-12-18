@@ -10,6 +10,7 @@ mod execute;
 pub mod explore;
 use alchemi_graph::imports as graph;
 mod invariant;
+mod parallel;
 mod render;
 pub mod repair;
 mod scaling;
@@ -177,9 +178,7 @@ fn review(
     mut unresolved: Option<&mut change::Imports>,
     issues: &mut Vec<Issue>,
 ) -> (Vec<Module>, graph::Graph) {
-    let mut adapter = WebSyntax::default();
-    let mut py = alchemi_adapters::python::PythonSyntax::default();
-    let mut rust = alchemi_adapters::index::Indexer::default();
+    let adapter = WebSyntax::default();
     let mut modules = vec![];
     let known = files
         .keys()
@@ -204,7 +203,53 @@ fn review(
             action: "Confirm this exception with the project owner.".into(),
         });
     }
-    for (file, text) in files {
+    let files: Vec<_> = files.iter().collect();
+    let build = unresolved.as_deref().map(|imports| &imports.build);
+    let batches = parallel::ordered(&files, parallel::workers(&files), |chunk| {
+        review_chunk(chunk, config, budgets, python, &known, build)
+    });
+    for (batch, findings, missing) in batches {
+        modules.extend(batch);
+        issues.extend(findings);
+        if let Some(imports) = unresolved.as_deref_mut() {
+            imports.missing.merge(missing);
+        }
+    }
+    let graph = graph::Graph::new(&mut modules, python);
+    for module in &modules {
+        if module.reached_by_test == Some(false) {
+            issues.push(Issue {
+                dependency: None,
+                end_line: None,
+                priority: Priority::Review,
+                file: module.file.clone(),
+                line: 1,
+                rule: "testing.no-import".into(),
+                title: "No test import path found".into(),
+                evidence: "No recognized test reaches this module through resolved local imports."
+                    .into(),
+                action: "Check for indirect coverage or add a test of the public interface.".into(),
+            });
+        }
+    }
+    (modules, graph)
+}
+
+fn review_chunk(
+    files: &[(&String, &String)],
+    config: &Config,
+    budgets: &Budgets,
+    python: bool,
+    known: &BTreeSet<String>,
+    build: Option<&alchemi_graph::build::Build>,
+) -> (Vec<Module>, Vec<Issue>, change::Missing) {
+    let mut adapter = WebSyntax::default();
+    let mut py = alchemi_adapters::python::PythonSyntax::default();
+    let mut rust = alchemi_adapters::index::Indexer::default();
+    let mut modules = Vec::with_capacity(files.len());
+    let mut issues = Vec::new();
+    let mut missing = change::Missing::default();
+    for &(file, text) in files {
         if file.ends_with(".json")
             || file.ends_with(".swift")
             || alchemi_graph::build::metadata(file)
@@ -223,12 +268,14 @@ fn review(
             reached_by_test: None,
         };
         if file.ends_with(".rs") {
-            if let Some(imports) = unresolved.as_deref_mut() {
+            if let Some(build) = build {
                 match rust.review_rust(file, text) {
                     Ok((facts, warnings)) => {
                         issues.extend(warnings);
                         for i in facts.imports {
-                            if let Some(target) = imports.resolve(file, &i.name, i.line, &known) {
+                            if let Some(target) =
+                                missing.resolve(build, file, &i.name, i.line, known)
+                            {
                                 module.imports.push(target);
                             }
                         }
@@ -277,24 +324,18 @@ fn review(
             let result = if python_file {
                 py.review(file, text, limit)
             } else {
-                adapter.review_with_build(
-                    file,
-                    text,
-                    config,
-                    limit,
-                    unresolved.as_deref().map(|u| &u.build),
-                )
+                adapter.review_with_build(file, text, config, limit, build)
             };
             match result {
                 Ok(result) => {
                     module.functions = result.functions;
                     for (import, line) in result.imports.iter().zip(result.import_lines) {
-                        let target = if let Some(imports) = unresolved.as_deref_mut() {
-                            imports.resolve(file, import, line, &known)
+                        let target = if let Some(build) = build {
+                            missing.resolve(build, file, import, line, known)
                         } else if python_file {
-                            graph::resolve_python(file, import, &known)
+                            graph::resolve_python(file, import, known)
                         } else {
-                            graph::resolve(file, import, &known)
+                            graph::resolve(file, import, known)
                         };
                         if let Some(target) = target {
                             module.imports.push(target);
@@ -325,24 +366,7 @@ fn review(
         }
         modules.push(module);
     }
-    let graph = graph::Graph::new(&mut modules, python);
-    for module in &modules {
-        if module.reached_by_test == Some(false) {
-            issues.push(Issue {
-                dependency: None,
-                end_line: None,
-                priority: Priority::Review,
-                file: module.file.clone(),
-                line: 1,
-                rule: "testing.no-import".into(),
-                title: "No test import path found".into(),
-                evidence: "No recognized test reaches this module through resolved local imports."
-                    .into(),
-                action: "Check for indirect coverage or add a test of the public interface.".into(),
-            });
-        }
-    }
-    (modules, graph)
+    (modules, issues, missing)
 }
 
 struct Project {

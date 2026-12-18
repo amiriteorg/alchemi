@@ -11,6 +11,10 @@ See the [0.1.0 packet](docs/release-0.1.0.md) for platform scope and data handli
 
 ## Repository map and invariants
 
+- [ADR 0220](docs/decisions/0220-parallel-review.md) covers bounded parallel
+  source review. Run its unit tests, the audit and Git review suites below
+  and the full profile. Preserve file order, duplicate import locations and
+  complete graph construction before computing test reachability.
 - [ADR 0219](docs/decisions/0219-organization-triage.md) covers the offline
   review inbox. Run the 0218 suites and dashboard checks in the triage guide.
   Keep incomplete scans separate from decreases and never embed raw diagnostics.
