@@ -224,6 +224,7 @@ check-bisect: build-mcp
 
 .PHONY: check-review
 check-review: build-mcp
+	python3 -IB tools/test_benchmark_review.py
 	"$(CARGO)" test --locked -p alchemi-cli --test review -- --include-ignored --test-threads=1
 	node --test packages/alchemi-mcp/test/review.mjs
 

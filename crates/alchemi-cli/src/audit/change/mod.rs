@@ -72,7 +72,7 @@ pub(crate) struct Runtime {
 // before emitting generic diagnostics, so two different typos cannot cancel.
 #[derive(Default)]
 pub(super) struct Imports {
-    missing: BTreeMap<(String, String), Vec<usize>>,
+    pub(super) missing: Missing,
     pub(super) build: alchemi_graph::build::Build,
 }
 
@@ -96,27 +96,10 @@ impl Imports {
         })
     }
 
-    pub fn resolve(
-        &mut self,
-        file: &str,
-        import: &str,
-        line: usize,
-        known: &BTreeSet<String>,
-    ) -> Option<String> {
-        let target = self.build.resolve(file, import, known);
-        if target.is_none() {
-            self.missing
-                .entry((file.into(), import.into()))
-                .or_default()
-                .push(line);
-        }
-        target
-    }
-
     fn introduced(self, prior: &Imports, known: &BTreeSet<String>, findings: &mut Vec<Issue>) {
         let web = WebSyntax::default();
-        for (key, lines) in self.missing {
-            let count = prior.missing.get(&key).map_or(0, Vec::len);
+        for (key, lines) in self.missing.0 {
+            let count = prior.missing.0.get(&key).map_or(0, Vec::len);
             let (file, import) = key;
             let old = prior.build.resolve(&file, &import, known);
             for line in lines.into_iter().skip(count) {
@@ -142,6 +125,35 @@ impl Imports {
                 }
             }
         }
+    }
+}
+
+#[derive(Default)]
+#[cfg_attr(test, derive(Debug, PartialEq))]
+pub(super) struct Missing(BTreeMap<(String, String), Vec<usize>>);
+
+impl Missing {
+    pub(super) fn merge(&mut self, batch: Self) {
+        // Each importer belongs to exactly one path range.
+        self.0.extend(batch.0);
+    }
+
+    pub(super) fn resolve(
+        &mut self,
+        build: &alchemi_graph::build::Build,
+        file: &str,
+        import: &str,
+        line: usize,
+        known: &BTreeSet<String>,
+    ) -> Option<String> {
+        let target = build.resolve(file, import, known);
+        if target.is_none() {
+            self.0
+                .entry((file.into(), import.into()))
+                .or_default()
+                .push(line);
+        }
+        target
     }
 }
 

@@ -2765,3 +2765,62 @@ fn large_static_ci_reviews_both_commits_without_raising_the_file_limit() {
     assert_eq!(oversized.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&oversized.stderr).contains("2097152 byte limit"));
 }
+
+#[test]
+fn large_review_preserves_cross_range_links_duplicate_sites_and_parse_gaps() {
+    let dir = project(&[
+        ("a.test.ts", "import './z';\nimport './z';"),
+        ("b.test.ts", "import './missing';"),
+        ("z.ts", "export const total = 3;"),
+    ]);
+    let p = dir.path();
+    // Put the importer and its dependency in opposite ranges of both snapshots.
+    for i in 0..130 {
+        fs::write(p.join(format!("module{i}.py")), "def value(): return 1").unwrap();
+    }
+    git(p, &["add", "."]);
+    git(
+        p,
+        &[
+            "-c",
+            "user.name=Tests",
+            "-c",
+            "user.email=test@example.invalid",
+            "-c",
+            "commit.gpgSign=false",
+            "commit",
+            "-qm",
+            "fill",
+        ],
+    );
+    fs::remove_file(p.join("z.ts")).unwrap();
+    fs::write(
+        p.join("b.test.ts"),
+        "import './missing';\nimport './missing';",
+    )
+    .unwrap();
+    fs::write(p.join("y.ts"), "import './absent';").unwrap();
+    let result = review(p, &[], 1);
+    let count = |rule| {
+        result["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|f| f["rule"] == rule)
+            .count()
+    };
+    assert_eq!(count("change.missing-module"), 2);
+    assert_eq!(count("change.unresolved-import"), 2);
+    assert!(
+        result["impact"]["tests"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t == "a.test.ts")
+    );
+    assert_eq!(result, review(p, &[], 1));
+    fs::write(p.join("module75.py"), "def invalid(:").unwrap();
+    let incomplete = review(p, &[], 2);
+    assert_eq!(incomplete["unparsed"], serde_json::json!(["module75.py"]));
+    assert_eq!(incomplete["behavior"], "unverified");
+}

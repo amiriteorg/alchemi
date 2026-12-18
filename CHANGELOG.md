@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Speed up [larger source reviews](docs/decisions/0222-parallel-review.md)
+  on multicore machines. Up to four workers analyze files before Alchemi
+  links imports and selects affected tests.
+
 - [Review findings across repositories](docs/triage.md) offline. Compare
   two scans, find security flags, gate CI on increases and copy a focused
   agent task without sharing the full report.
