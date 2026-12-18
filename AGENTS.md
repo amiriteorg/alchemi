@@ -577,6 +577,9 @@ See the [0.1.0 packet](docs/release-0.1.0.md) for platform scope and data handli
   `make check-github-review check-challenge check-sandbox` and the CLI
   workspace tests. Require explicit local links. Keep pinned manifests
   out of independent acceptance inputs and source selection.
+- [ADR 0224](docs/decisions/0224-tsx-text.md) covers literal ampersands in
+  TSX. Run the 0084 suites and index tests. Require every changed byte to
+  land in JSX text after a clean parse. Never change the project source.
 - [ADR 0084](docs/decisions/0084-typescript-import-queries.md) covers
   TypeScript import queries in generic calls. Run the 0055 suites, CLI
   scan and policy tests and `make check-typescript`. Keep source positions
