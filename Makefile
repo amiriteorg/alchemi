@@ -287,8 +287,11 @@ check-forgejo-live: build
 	@test -n "$$ALCHEMI_FORGEJO_IMAGE" || { echo "Set the local rootless Forgejo image ID"; exit 2; }
 	node --test tools/forgejo-live.test.mjs
 
-.PHONY: check-ci
-check-ci: check-forge-review
+.PHONY: check-agent-flow check-ci
+check-agent-flow: build
+	node --test tools/alchemi-flow.test.mjs
+
+check-ci: check-forge-review check-agent-flow
 	ALCHEMI_CONTROLLED_FIX_TEST=1 node --test tools/forge-fix.test.mjs
 	node --test packages/alchemi-action/run.test.mjs
 

@@ -12,7 +12,7 @@ The built-in reviewer works offline with JavaScript, TypeScript, JSX, TSX and Py
 | --- | --- |
 | A team managing several repositories | [Open the private review inbox](docs/triage.md) to compare scans, filter security findings, set a CI gate and hand a task to an agent. |
 | A project you want to ship | [Check one commit](docs/quality.md) for source and web security findings, independent requirements and repeatable project tests. Optionally [scan committed files for secrets](docs/quality.md#check-committed-files-for-secrets). |
-| A coding agent | [Generate a tested MCP configuration](#generate-a-tested-agent-configuration) or [connect it to recurring reviews](#keep-agents-connected-across-reviews). |
+| A coding agent | [Onboard a project and check each PR](docs/agent-flow.md), [generate a tested MCP configuration](#generate-a-tested-agent-configuration) or [connect it to recurring reviews](#keep-agents-connected-across-reviews). |
 | A pull request or local changes | [Review a Git change](#review-a-git-change) to find new problems, affected tests and regressions. |
 | A GitLab merge request or Forgejo pull request | [Review on your own forge](#review-on-gitlab-or-forgejo) with one comment, a commit status and private SARIF. |
 | A private GitHub App | [Set up read-only reviews](docs/github-app.md) for selected repositories and open PRs. [Connect project agents](docs/github-app.md#keep-project-agents-up-to-date) to private inboxes. |

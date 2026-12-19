@@ -11,6 +11,10 @@ See the [0.1.0 packet](docs/release-0.1.0.md) for platform scope and data handli
 
 ## Repository map and invariants
 
+- [ADR 0228](docs/decisions/0228-agent-onboarding.md) covers project
+  onboarding. Run `make check-agent-flow check-ci` and the full profile.
+  Preserve local policy, owner-controlled routes and fresh commit checks.
+
 - [ADR 0227](docs/decisions/0227-github-app-inboxes.md) covers private
   GitHub App inboxes. Run the 0226 suites with the runtime MCP probe.
   Keep App and batch writers separate and withdraw unavailable briefs.
