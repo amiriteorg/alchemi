@@ -1,4 +1,5 @@
 import test from "node:test";
+import {instructions} from "./alchemi-flow.mjs";
 import assert from "node:assert/strict";
 import {execFileSync,spawnSync} from "node:child_process";
 import {existsSync,linkSync,mkdtempSync,mkdirSync,readFileSync,rmSync,statSync,symlinkSync,writeFileSync} from "node:fs";
@@ -41,6 +42,16 @@ function fixture(t) {
   };
   return {parent,cwd,git,file,write,read,commit,target,options,invoke,check};
 }
+
+test("agent instructions identify the correct project and require evidence before a PR",()=>{
+  const text=instructions("org/tool","release/stable");
+  assert.match(text,/Alchemi review for org\/tool/);
+  assert.match(text,/alchemi-flow pre-pr --base release\/stable/);
+  assert.match(text,/regression test/);
+  assert.match(text,/Stop on a missing tool/);
+  assert.match(text,/Static review alone cannot verify runtime behavior/);
+  assert(!text.includes("origin/main"));
+});
 
 test("onboarding previews and writes a portable block and pinned read-only workflow once",t=>{
   const f=fixture(t),args=["onboard","--workflow"];

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Run from a trusted Alchemi installation. The project supplies no commands.
 import {spawnSync} from "node:child_process";
-import {lstatSync,mkdirSync,mkdtempSync,readFileSync,renameSync,rmSync,writeFileSync} from "node:fs";
+import {lstatSync,mkdirSync,mkdtempSync,readFileSync,realpathSync,renameSync,rmSync,writeFileSync} from "node:fs";
 import {homedir,tmpdir} from "node:os";
 import {isAbsolute,join} from "node:path";
 import {fileURLToPath} from "node:url";
@@ -60,7 +60,7 @@ function revision(ref) {
   return id;
 }
 
-function instructions(repo,base) {
+export function instructions(repo,base) {
   return `<!-- alchemi:begin -->
 ## Alchemi review for ${repo}
 
@@ -257,14 +257,16 @@ function main([command,...args]) {
   return review(repo,branch(v.base),{expected:v.target});
 }
 
-try {
-  if (process.argv.length===3 && process.argv[2]==="--help") console.log(help);
-  else {
-    const {code,data}=main(process.argv.slice(2));
-    console.log(JSON.stringify(data));
-    process.exitCode=code;
+if (process.argv[1] && realpathSync(process.argv[1])===script) {
+  try {
+    if (process.argv.length===3 && process.argv[2]==="--help") console.log(help);
+    else {
+      const {code,data}=main(process.argv.slice(2));
+      console.log(JSON.stringify(data));
+      process.exitCode=code;
+    }
+  } catch (error) {
+    console.error(error instanceof Stop?error.message:"Alchemi unavailable. Check arguments, local files and review evidence.");
+    process.exitCode=2;
   }
-} catch (error) {
-  console.error(error instanceof Stop?error.message:"Alchemi unavailable. Check arguments, local files and review evidence.");
-  process.exitCode=2;
 }
