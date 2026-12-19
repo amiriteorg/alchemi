@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- [Keep an agent's inbox current](docs/github-app.md#keep-project-agents-up-to-date)
+  across GitHub App scans. Give each project a private path for its own
+  branch and PR reviews. Closed PRs disappear on the next completed scan.
+
 - [Run a private GitHub App](docs/github-app.md) on your own host.
   Review selected repositories and open PRs with short-lived read access.
   Get a local inbox and a separate brief for each reviewed PR.

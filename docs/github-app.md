@@ -90,6 +90,53 @@ output directory each time. Monitor exit codes and missed runs independently.
 Use [offline triage](triage.md) on the `review` directories for comparisons
 and to recheck age. A saved dashboard does not update itself.
 
+## Keep project agents up to date
+
+Add one stable, absolute directory to the recurring job. Use a new or
+empty private directory outside Git checkouts, separate from run output.
+
+```sh
+out="$state/run-$(date -u +%Y%m%dT%H%M%SZ)"
+run_alchemi_app --scope "$state/required.json" --output "$out" \
+  --pull-repo web --agent-directory "$state/projects"
+```
+
+If the repository ID for `web` is 123, mount only `$state/projects/123`
+read-only at `/reviews` for that project. Keep the parent, run output and
+key private. Mounting the resolved target of `current` would freeze the
+agent on one review. Agents with unrestricted access to the worker account
+can read other projects.
+
+From the project's Git root, use the installed reader and optionally print
+a [client configuration](../README.md#install-autopilot) for a trusted MCP server.
+
+```sh
+alchemi-inbox --directory /reviews/current --json
+/opt/alchemi/tools/alchemi-agent --autopilot --directory /reviews/current --format codex
+```
+
+For a PR add `--pr 4 --target FULL_TARGET_SHA` to either command. Substitute
+the PR number and independently checked target commit. The reader and MCP
+server pull reports on demand. They do not interrupt a running agent.
+Add this instruction to the project's agent workflow once connected.
+
+> At task start and before opening a PR, call `alchemi_next` with
+> `{"focus":"reviewed"}` and check `alchemi_inbox` for freshness and commit
+> warnings. Reproduce the finding locally, make the smallest fix, then
+> run `alchemi_check_diff` and the relevant tests. Report any gaps.
+
+Run hourly to stay inside the reader's two-hour window. A completed scan
+replaces each project's view, even on exit 2. A missing branch review or
+head mismatch withholds that branch's brief. Only successfully reviewed
+open PRs appear. A failed token revocation leaves the previous links in
+place without refreshing timestamps. Monitor failed and missed runs
+separately. Do not treat an absent or stale review as a pass.
+
+Use a new delivery root when changing the App, installation, owner or
+repository IDs and names. Follow the [retention and lock recovery steps](decisions/0148-agent-delivery.md#operations-and-rollback)
+after interruption. Each project switches independently. To stop delivery,
+disconnect clients and omit `--agent-directory`. Existing files remain private.
+
 ## Recovery
 
 Set `ALCHEMI_PAUSED=true` to prevent new authenticated runs. On a failure
