@@ -95,14 +95,13 @@ function normalize(run) {
 
 // The operator chooses the denominator independently of both runs. Names are
 // display labels only. A replacement at the same name must not satisfy an ID.
-function checkCoverage(expected,org,generatedAt,projects,missing) {
+export function validateScope(expected,org) {
   const {version,org:owner,maxAgeHours,repositories}=expected;
   requireValid(version===1 && Object.keys(expected).length===4 &&
     typeof owner==="string" && owner.toLowerCase()===org.toLowerCase() &&
     Number.isSafeInteger(maxAgeHours) && maxAgeHours>=1 && maxAgeHours<=24*365 &&
     Array.isArray(repositories) && repositories.length>0 && repositories.length<=50);
-  const names=new Set(),ids=new Set(),headMismatches=[];
-  let complete=0;
+  const names=new Set(),ids=new Set();
   for (const entry of repositories) {
     const {id,name,head}=entry;
     requireValid(Object.keys(entry).length===(head===undefined?2:3) &&
@@ -110,6 +109,16 @@ function checkCoverage(expected,org,generatedAt,projects,missing) {
       validName(name) && !ids.has(id) && !names.has(name.toLowerCase()));
     names.add(name.toLowerCase());
     ids.add(id);
+  }
+  return [...ids];
+}
+
+function checkCoverage(expected,org,generatedAt,projects,missing) {
+  const requiredIds=validateScope(expected,org);
+  const {repositories,maxAgeHours}=expected;
+  const headMismatches=[];
+  let complete=0;
+  for (const {id,name,head} of repositories) {
     const found=projects.find(p=>p.id===id);
     if (found) {
       if (head && found.head && head!==found.head) headMismatches.push({id,expectedHead:head});
@@ -121,7 +130,7 @@ function checkCoverage(expected,org,generatedAt,projects,missing) {
   const now=new Date();
   const age=now.getTime()-Date.parse(generatedAt);
   const freshness=age<0?"future":age>maxAgeHours*3600000?"stale":"fresh";
-  return {requiredIds:[...ids],complete,headMismatches,checkedAt:now.toISOString(),maxAgeHours,freshness};
+  return {requiredIds,complete,headMismatches,checkedAt:now.toISOString(),maxAgeHours,freshness};
 }
 
 export function triage(current,previous,policy="blocker",expected) {

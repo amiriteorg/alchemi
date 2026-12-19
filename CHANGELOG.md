@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- [Run a private GitHub App](docs/github-app.md) on your own host.
+  Review selected repositories and open PRs with short-lived read access.
+  Get a local inbox and a separate brief for each reviewed PR.
+
 - [Require specific repositories and a fresh scan](docs/triage.md#require-repositories-and-a-fresh-run)
   in the offline inbox. Catch missing projects even when they were absent
   from the previous scan too.
