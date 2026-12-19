@@ -122,8 +122,9 @@ footer { color: var(--muted) }
   .version { font-size: .68rem }
   .identity .brand { font-size: 1.12rem }
   .identity .brand img { width: 40px; height: 40px }
-  .quick pre { font-size: clamp(.72rem, 3.5vw, .83rem) }
+  .quick pre { font-size: clamp(.72rem, 3.15vw, .83rem) }
   .intro .quick { grid-template-columns: 26px minmax(0,1fr) 44px }
+  .quick .file > span:first-child { align-self: start; padding-top: 14px; font-size: .75rem }
   .intro .downloads { gap: 8vw }
   .downloads small { display: block; font-size: .73rem }
   .options button { font-size: .76rem; padding-inline: 6px }

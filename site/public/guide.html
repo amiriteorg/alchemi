@@ -43,12 +43,13 @@
       <div class="guide-body">
         <section id="install">
           <h2>Install Alchemi</h2>
-          <p>Choose your build of Alchemi 0.1.0 and <a href="#verify">verify the download</a> before you open it. The CLI runs locally. You only need Docker for the sandbox examples.</p>
-          <h3>macOS · Apple silicon</h3>
-          <p>Open the <a href="https://github.com/amiriteorg/alchemi/releases/download/v0.1.0/alchemi-0.1.0-aarch64-apple-darwin.dmg">notarized disk image</a>. Copy <code>alchemi</code> to a directory on your <code>PATH</code>.</p>
-          <h3>Linux · x86-64</h3>
-          <p>Extract the <a href="https://github.com/amiriteorg/alchemi/releases/download/v0.1.0/alchemi-0.1.0-x86_64-unknown-linux-gnu.tar.gz">Linux archive</a> in an empty directory. Copy <code>alchemi</code> to a directory on your <code>PATH</code>.</p>
-          <p>On either platform, if you copied the binary to <code>~/.local/bin</code>, check the install in your current terminal.</p>
+          <p>On Apple silicon Macs and x86-64 Linux, install the CLI with Homebrew.</p>
+          <pre><code>brew install amiriteorg/tap/alchemi</code></pre>
+          <p>Run <code>alchemi --version</code>, then <a href="#scan">review a change</a>. Only the sandbox examples need Docker.</p>
+          <h3>Manual downloads</h3>
+          <p>Choose a build below and <a href="#verify">verify the download</a> before opening it.</p>
+          <p>On macOS, open the <a href="https://github.com/amiriteorg/alchemi/releases/download/v0.1.0/alchemi-0.1.0-aarch64-apple-darwin.dmg">notarized disk image</a>. On Linux, extract the <a href="https://github.com/amiriteorg/alchemi/releases/download/v0.1.0/alchemi-0.1.0-x86_64-unknown-linux-gnu.tar.gz">Linux archive</a> in an empty directory.</p>
+          <p>Copy <code>alchemi</code> to <code>~/.local/bin</code>, then run these commands in your terminal.</p>
           <pre><code>export PATH="$HOME/.local/bin:$PATH"
 alchemi --version</code></pre>
           <details>
