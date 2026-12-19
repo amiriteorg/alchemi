@@ -15,6 +15,7 @@ The built-in reviewer works offline with JavaScript, TypeScript, JSX, TSX and Py
 | A coding agent | [Generate a tested MCP configuration](#generate-a-tested-agent-configuration) or [connect it to recurring reviews](#keep-agents-connected-across-reviews). |
 | A pull request or local changes | [Review a Git change](#review-a-git-change) to find new problems, affected tests and regressions. |
 | A GitLab merge request or Forgejo pull request | [Review on your own forge](#review-on-gitlab-or-forgejo) with one comment, a commit status and private SARIF. |
+| A private GitHub App | [Set up read-only reviews](docs/github-app.md) for selected repositories and open PRs without a personal token. |
 | A GitHub account or organization | [Install Autopilot](#install-autopilot) for hourly scans or [monitor approved projects](#monitor-approved-projects) for isolated tests and agent updates. |
 | A self-hosted GitHub review job | [Preview a PR summary](#review-a-pull-request) or update one comment with links to the reviewed lines. |
 | A call that needs closer review | [Inspect linked functions](#inspect-linked-functions) and see evidence at both ends of a call. |

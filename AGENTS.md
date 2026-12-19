@@ -11,6 +11,11 @@ See the [0.1.0 packet](docs/release-0.1.0.md) for platform scope and data handli
 
 ## Repository map and invariants
 
+- [ADR 0226](docs/decisions/0226-github-app.md) covers read-only GitHub
+  App reviews. Run its organization, PR, CI, review, MCP and full suites.
+  Keep scope operator-owned, require confirmed revocation before delivery
+  and preserve independent inventory and PR verdicts.
+
 - [ADR 0225](docs/decisions/0225-required-coverage.md) covers required
   repository IDs and run age in offline triage. Run the 0219 suites.
   Keep scope independent of discovery and preserve history-only callers.

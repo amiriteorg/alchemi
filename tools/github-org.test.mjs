@@ -4902,3 +4902,261 @@ test("organization triage catches required repositories absent from both runs",a
     assert.throws(()=>triage(current,undefined,"any",invalid && {...expected,...invalid}));
   }
 });
+
+async function appFixture(t) {
+  const {generateKeyPairSync,verify}=await import("node:crypto");
+  const {appReview}=await import("./github-app.mjs");
+  const f=pullFixture(t);
+  const {publicKey,privateKey}=generateKeyPairSync("rsa",{modulusLength:2048});
+  const key=f.output+".pem",scope=f.output+".json";
+  writeFileSync(key,privateKey.export({type:"pkcs8",format:"pem"}),{mode:0o600});
+  const args=["--owner","sample","--app-id","88","--installation","99","--key-file",key];
+  const scanArgs=["--scope",scope,"--output",f.output];
+  const installation={id:99,app_id:88,account:{login:"Sample",id:12,type:"Organization"},suspended_at:null};
+  const calls=[];
+  let grants,reads=0;
+  const request=async(url,options)=>{
+    const u=new URL(url);
+    assert.equal(u.origin,"https://api.github.com");
+    assert.equal(options.redirect,"error");
+    const route=options.method+" "+u.pathname;
+    calls.push(route);
+    const auth=options.headers.Authorization;
+    if (u.pathname.startsWith("/app/")) {
+      const [header,data,sig]=auth.slice(7).split(".");
+      assert.ok(verify("RSA-SHA256",Buffer.from(header+"."+data),publicKey,Buffer.from(sig,"base64url")));
+      const claims=JSON.parse(Buffer.from(data,"base64url"));
+      assert.equal(claims.iss,88);
+      assert.equal(claims.exp-claims.iat,600);
+      assert.ok(claims.iat<Date.now()/1000 && claims.exp>Date.now()/1000);
+      if (route==="GET /app/installations/99") return Response.json(installation);
+      assert.equal(route,"POST /app/installations/99/access_tokens");
+      grants=JSON.parse(options.body);
+      const token={permissions:grants.permissions,expires_at:new Date(Date.now()+3500000).toISOString(),
+        token:"fixture-only",...f.token};
+      return Response.json(token,{status:201});
+    }
+    assert.equal(auth,"Bearer fixture-only");
+    if (route==="DELETE /installation/token") return new Response(null,{status:f.revoke??204});
+    if (route==="GET /installation/repositories") {
+      const rows=f.rows?.(++reads)??[{...repo,owner:installation.account}];
+      return Response.json({total_count:f.total??rows.length,repositories:rows});
+    }
+    return f.request(url,options);
+  };
+  function run(flags=scanArgs,send=request) {
+    return appReview([...args,...flags],{PATH:env.PATH},send,f.analyze);
+  }
+  function approve() {
+    writeFileSync(scope,JSON.stringify({version:1,org:"sample",maxAgeHours:26,repositories:[{id:1,name:"store"}]}));
+  }
+  return Object.assign(f,{key,scope,scanArgs,installation,calls,run,approve,grants:()=>grants});
+}
+
+test("GitHub App discovers metadata and reviews a scoped installation plus a real PR privately",async t=>{
+  const f=await appFixture(t);
+  assert.equal((await f.run(["--init",f.scope])).code,0);
+  assert.deepEqual(f.grants(),{permissions:{metadata:"read"}});
+  assert.equal(statSync(f.scope).mode&0o077,0);
+  assert.deepEqual(json(f.scope).repositories,[{id:1,name:"store"}]);
+  const result=await f.run([...f.scanArgs,"--pull-repo","store"]);
+  assert.deepEqual(f.grants(),{repository_ids:[1],permissions:{metadata:"read",contents:"read",pull_requests:"read"}});
+  assert.equal(result.code,1);
+  assert.equal(f.calls.filter(c=>c==="DELETE /installation/token").length,2);
+  assert.equal(f.calls.at(-1),"DELETE /installation/token");
+  const report=json(join(f.output,"result.json"));
+  assert.equal(report.exitCode,1);
+  assert.equal(report.behavior,"unverified");
+  assert.equal(report.pulls.exitCode,1);
+  const brief=json(join(f.output,"review/pulls/inbox/store/pr-4.json"));
+  assert.equal(brief.head,f.head);
+  assert.equal(brief.base,f.base);
+  assert.equal(brief.tasks[0].rule,"alchemi.quality.debugger");
+  assert.equal(brief.verifiedPatch,false);
+  const dashboard=json(join(f.output,"inbox/triage.json"));
+  assert.equal(dashboard.coverage.complete,1);
+  assert.equal(dashboard.projects[0].head,f.target);
+  for (const path of ["result.json","inbox/index.html","review/queue.json","review/summary.json","review/pulls.md"]) {
+    assert.equal(statSync(join(f.output,path)).mode&0o077,0);
+    assert.doesNotMatch(readFileSync(join(f.output,path),"utf8"),/fixture-only|PRIVATE|Bearer /);
+  }
+  assert.doesNotMatch(result.text,/store|PRIVATE|fixture-only/);
+});
+
+test("GitHub App limits personal installations to approved content and preserves a missing head gap",async t=>{
+  const f=await appFixture(t);
+  f.installation.account.type="User";
+  f.approve();
+  const scope=json(f.scope);
+  scope.repositories[0].head=f.head;
+  writeFileSync(f.scope,JSON.stringify(scope));
+  const result=await f.run();
+  assert.equal(result.code,2);
+  assert.deepEqual(f.grants(),{repository_ids:[1],permissions:{metadata:"read",contents:"read"}});
+  assert.ok(!f.calls.some(c=>c.includes("/pulls") || c.includes("/user/repos") || c.includes("/orgs/")));
+  const outcome=json(join(f.output,"result.json"));
+  assert.deepEqual(outcome.coverage.headMismatches,[{id:1,expectedHead:f.head}]);
+  assert.equal(outcome.pulls,undefined);
+  assert.equal(outcome.behavior,"unverified");
+  assert.equal(statSync(f.output).mode&0o077,0);
+  await assert.rejects(f.run());
+  assert.deepEqual(json(join(f.output,"result.json")),outcome);
+});
+
+test("GitHub App rejects invalid scope, shared key files and unsafe arguments before authentication",async t=>{
+  const f=await appFixture(t);
+  f.approve();
+  for (const extra of [["--publish"],["--installation","98"],["--app-id","-1"],["--key-file",f.scope],
+    ["--init",f.output+".draft"],["--pull-repo","../other"],["--docker-socket","/tmp/docker.sock"]]) {
+    await assert.rejects(f.run([...f.scanArgs,...extra]));
+  }
+  chmodSync(f.key,0o644);
+  await assert.rejects(f.run());
+  chmodSync(f.key,0o600);
+  const scope=json(f.scope);
+  for (const bad of [{org:"other"},{repositories:[]},{repositories:[...scope.repositories,...scope.repositories]},
+    {repositories:[{id:1,name:"../bad"}]},{maxAgeHours:0}]) {
+    writeFileSync(f.scope,JSON.stringify({...scope,...bad}));
+    await assert.rejects(f.run());
+  }
+  assert.deepEqual(f.calls,[]);
+  assert.ok(!existsSync(f.output));
+  const failure=spawnSync(process.execPath,["tools/github-app.mjs","--key-file",f.key,"--unexpected","PRIVATE"],
+    {encoding:"utf8",env:{PATH:env.PATH}});
+  assert.equal(failure.status,2);
+  assert.equal(failure.stdout,"");
+  assert.doesNotMatch(failure.stderr,/PRIVATE|org-test-|\.pem/);
+});
+
+test("GitHub App refuses suspended, unrelated and mismatched installations before minting",async t=>{
+  const f=await appFixture(t);
+  f.approve();
+  const valid={...f.installation};
+  for (const bad of [{id:1},{app_id:87},{suspended_at:new Date().toISOString()},
+    {account:{...valid.account,login:"unrelated"}},{account:{...valid.account,type:"Enterprise"}}]) {
+    Object.assign(f.installation,valid,bad);
+    await assert.rejects(f.run());
+    assert.ok(!existsSync(f.output));
+  }
+  assert.ok(f.calls.every(c=>c==="GET /app/installations/99"));
+});
+
+test("GitHub App revokes overprivileged and expired grants without delivering evidence",async t=>{
+  const f=await appFixture(t);
+  f.approve();
+  for (const token of [{permissions:{metadata:"read",contents:"write"}},
+    {permissions:{metadata:"read",contents:"read",issues:"read"}},
+    {permissions:{metadata:"read"}},{expires_at:"invalid"},{expires_at:"2001-01-01T00:00:00Z"}]) {
+    f.token=token;
+    await assert.rejects(f.run());
+    assert.equal(f.calls.at(-1),"DELETE /installation/token");
+    assert.ok(!existsSync(f.output));
+  }
+  assert.equal(f.calls.filter(c=>c==="DELETE /installation/token").length,5);
+  assert.ok(!f.calls.some(c=>c==="GET /installation/repositories"));
+});
+
+test("GitHub App fails closed on partial, substituted or drifting repository selections and failed revocation",async t=>{
+  const f=await appFixture(t);
+  f.approve();
+  const row={...repo,owner:f.installation.account};
+  for (const batch of [[],[row,row],[{...row,id:2}],[{...row,owner:{...row.owner,id:3}}],
+    [{...row,full_name:"other/store"}],[row,{...row,id:2,name:"second",full_name:"sample/second"}]]) {
+    f.rows=()=>batch;
+    await assert.rejects(f.run());
+    assert.ok(!existsSync(f.output));
+    assert.equal(f.calls.at(-1),"DELETE /installation/token");
+  }
+  f.total=2;
+  f.rows=()=>[row];
+  await assert.rejects(f.run());
+  f.total=1;
+  assert.ok(!f.calls.some(c=>c.includes("/commits")));
+  let count=0;
+  f.rows=()=>[{...row,private:++count===1}];
+  await assert.rejects(f.run());
+  assert.equal(count,2);
+  assert.equal(f.calls.at(-1),"DELETE /installation/token");
+  assert.ok(!existsSync(f.output));
+  f.rows=()=>[row];
+  f.revoke=500;
+  await assert.rejects(f.run());
+  assert.equal(f.calls.at(-1),"DELETE /installation/token");
+  assert.ok(!existsSync(f.output));
+});
+
+test("GitHub App keeps unavailable PRs separate from the default inventory",async t=>{
+  const f=await appFixture(t);
+  f.approve();
+  f.pull.base.repo={...repo,id:2};
+  const result=await f.run([...f.scanArgs,"--pull-repo","store"]);
+  const run=json(join(f.output,"result.json"));
+  assert.equal(result.code,2);
+  assert.equal(run.pulls.exitCode,2);
+  assert.equal(run.pulls.projects[0].error,"discovery");
+  assert.equal(run.coverage.complete,1);
+  assert.ok(!existsSync(join(f.output,"review/pulls/inbox/store/pr-4.json")));
+});
+
+test("GitHub App setup links request a private read-only registration without any network operation",async()=>{
+  const {appReview}=await import("./github-app.mjs");
+  const noNetwork=()=>assert.fail("Unexpected network access");
+  for (const org of [undefined,"test-team"]) {
+    const result=await appReview(["--setup-url",...org?["--org",org]:[]],{},noNetwork);
+    const url=new URL(result.text);
+    assert.equal(url.origin,"https://github.com");
+    assert.equal(url.pathname,(org?"/organizations/test-team":"")+"/settings/apps/new");
+    assert.deepEqual(Object.fromEntries(url.searchParams),{url:"https://alchemi.sh",public:"false",
+      webhook_active:"false",contents:"read",pull_requests:"read"});
+  }
+  await assert.rejects(appReview(["--setup-url","--org","other?public=true"],{},noNetwork));
+});
+
+test("GitHub App discards a default branch review when the repository moves",async t=>{
+  const f=await appFixture(t);
+  f.approve();
+  const run=f.analyze;
+  f.analyze=async input=>{
+    const result=await run(input);
+    f.commits.set(1,f.base);
+    return result;
+  };
+  await assert.rejects(f.run());
+  assert.equal(f.calls.at(-1),"DELETE /installation/token");
+  assert.ok(!existsSync(f.output));
+});
+
+test("GitHub App never follows a PR name onto a different approved repository",async t=>{
+  const f=await appFixture(t);
+  f.approve();
+  const scope=json(f.scope);
+  scope.repositories=[{name:"store",id:2},{name:"other",id:1}];
+  writeFileSync(f.scope,JSON.stringify(scope));
+  f.rows=()=>[repo,metadata(2,"other")].map(r=>({...r,owner:f.installation.account}));
+  await assert.rejects(f.run([...f.scanArgs,"--pull-repo","store"]));
+  assert.equal(f.calls.at(-1),"DELETE /installation/token");
+  assert.ok(!f.calls.some(c=>c.includes("/commits") || c.includes("/pulls")));
+});
+
+test("GitHub App can report a clean default inventory without pull access",async t=>{
+  const f=await appFixture(t);
+  f.approve();
+  f.commits.set(1,f.base);
+  const result=await f.run();
+  assert.equal(result.code,0);
+  assert.equal(json(join(f.output,"result.json")).exitCode,0);
+  assert.equal(json(join(f.output,"review/summary.json")).repositories[0].head,f.base);
+  assert.equal(f.grants().permissions.pull_requests,undefined);
+  assert.equal(f.calls.at(-1),"DELETE /installation/token");
+});
+
+test("GitHub App keeps approved scope intact and rejects out-of-scope pulls before authentication",async t=>{
+  const f=await appFixture(t);
+  f.approve();
+  const original=json(f.scope);
+  await assert.rejects(f.run(["--init",f.scope]));
+  assert.deepEqual(json(f.scope),original);
+  await assert.rejects(f.run([...f.scanArgs,"--pull-repo","other"]));
+  assert.deepEqual(f.calls,[]);
+  assert.ok(!existsSync(f.output));
+});

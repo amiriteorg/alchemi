@@ -86,6 +86,19 @@ function github(request, token) {
   };
 }
 
+function addRepositories(owner,batch,repos,ids) {
+  for (const repo of batch) {
+    check(name(repo.name) && repo.full_name?.toLowerCase() === (owner+"/"+repo.name).toLowerCase() &&
+      Number.isSafeInteger(repo.id) && repo.id>0 && !ids.has(repo.id) &&
+      !repos.has(repo.name.toLowerCase()) &&
+      [repo.fork,repo.archived,repo.disabled,repo.private].every(b=>typeof b==="boolean"),
+      "Unexpected or duplicate GitHub repository. Retry discovery.");
+    ids.add(repo.id);
+    const excluded = ["disabled","archived","fork"].find(key=>repo[key]);
+    repos.set(repo.name.toLowerCase(), {name:repo.name, id:repo.id, private:repo.private, excluded});
+  }
+}
+
 async function inventory(v, get, authenticated) {
   const endpoint = v.org ? "/orgs/"+v.org+"/repos?type=all" :
     authenticated ? "/user/repos?affiliation=owner" : "/users/"+v.user+"/repos?type=owner";
@@ -94,16 +107,7 @@ async function inventory(v, get, authenticated) {
     const {data:batch,next} = await get(endpoint+"&sort=full_name&direction=asc&per_page=100&page="+page);
     check(Array.isArray(batch) && batch.length<=100 && repos.size+batch.length<=1000,
       "Cannot establish inventory within 1,000 visible repositories.");
-    for (const repo of batch) {
-      check(name(repo.name) && repo.full_name?.toLowerCase() === (v.owner+"/"+repo.name).toLowerCase() &&
-        Number.isSafeInteger(repo.id) && repo.id>0 && !ids.has(repo.id) &&
-        !repos.has(repo.name.toLowerCase()) &&
-        [repo.fork,repo.archived,repo.disabled,repo.private].every(b=>typeof b==="boolean"),
-        "Unexpected or duplicate GitHub repository. Retry discovery.");
-      ids.add(repo.id);
-      const excluded = ["disabled","archived","fork"].find(key=>repo[key]);
-      repos.set(repo.name.toLowerCase(), {name:repo.name, id:repo.id, private:repo.private, excluded});
-    }
+    addRepositories(v.owner,batch,repos,ids);
     if (!next && batch.length < 100) return repos;
   }
   throw new Stop("Incomplete GitHub inventory.");
@@ -288,7 +292,6 @@ export async function organization(args,env,request=fetch,analyze=inspect,public
     "Expected a nonempty GitHub credential or an unset variable for anonymous access.");
   const pins = v.since ? previous(v) : undefined;
   const get = github(request, env.ALCHEMI_GITHUB_TOKEN);
-  const owner = v.org ? {org:v.org} : {user:v.user};
   const known = await inventory(v, get, !!env.ALCHEMI_GITHUB_TOKEN);
   if (publicBatch) {
     check(!v.all && !v.list && !v["pull-repo"].length && !v.contracts && !env.ALCHEMI_GITHUB_TOKEN,
@@ -298,6 +301,37 @@ export async function organization(args,env,request=fetch,analyze=inspect,public
       if (repo.private || publicBatch.ids.get(key)!==repo.id) known.delete(key);
     }
   }
+  return collect(v,env,get,analyze,known,pins);
+}
+
+// Installation tokens enumerate their own repositories. Never fall back to
+// owner discovery, which can include unrelated public repositories.
+export async function reviewInstallation(owner,batch,pulls,output,env,request,analyze=inspect) {
+  const known=new Map();
+  addRepositories(owner,batch,known,new Set());
+  const v=options(["--org",owner,"--output",output,...batch.map(r=>"--repo="+r.name)]);
+  check(validPullScope(pulls,v.repo),"Outside installation scope.");
+  const get=github(request,env.ALCHEMI_GITHUB_TOKEN);
+  const inventory=await collect(v,env,get,analyze,known);
+  // Keep the checker bundle's exit code independent of open pull requests.
+  const result={inventory:inventory.code};
+  if (pulls.length) {
+    result.pulls=await openPulls(v,env,get,analyze,known,undefined,pulls,output);
+    writeFileSync(join(output,"pulls.md"),pullDigest(result.pulls).join("\n"),{flag:"wx",mode:0o600});
+  }
+  // A later push must not turn a previous inventory into a clean current run.
+  const summary=JSON.parse(readFileSync(join(output,"summary.json"),"utf8"));
+  for (const row of summary.repositories) {
+    if (!row.head) continue;
+    const {data}=await get("/repositories/"+row.id+"/commits?per_page=1");
+    check(Array.isArray(data) && data.length===1 && data[0].sha===row.head,
+      "Default branch moved during installation review.");
+  }
+  return result;
+}
+
+async function collect(v,env,get,analyze,known,pins) {
+  const owner = v.org ? {org:v.org} : {user:v.user};
   const visible = [...known.values()];
   if (v.list) return {code:0,text:JSON.stringify({version:1,...owner,visible},null,2)};
   const targets = v.all ? visible.filter(r=>!r.excluded) :
@@ -324,12 +358,7 @@ export async function organization(args,env,request=fetch,analyze=inspect,public
     code = summary.exitCode = Math.max(code,exitCode);
   }
   if (v["pull-repo"].length) {
-    summary.pulls=await reviewPulls(root,v.owner,v["pull-repo"],known,pins,get,async(repo,dir,head,base)=>{
-      const reports={};
-      const row=await review(v,repo,dir,get,analyze,env,{id:repo.id,head:base},reports,head);
-      if (reports.delta) writeBrief(dir,v.owner,row,reports.full,reports.delta);
-      return row;
-    });
+    summary.pulls=await openPulls(v,env,get,analyze,known,pins,v["pull-repo"],root);
     code=summary.exitCode=Math.max(code,summary.pulls.exitCode);
   }
   const text = markdown(summary);
@@ -337,6 +366,15 @@ export async function organization(args,env,request=fetch,analyze=inspect,public
   writeFileSync(join(root,"digest.md"),text,opts);
   writeFileSync(join(root,"summary.json"),JSON.stringify(summary,null,2)+"\n",opts);
   return {code,text};
+}
+
+function openPulls(v,env,get,analyze,known,pins,names,root) {
+  return reviewPulls(root,v.owner,names,known,pins,get,async(repo,dir,head,base)=>{
+    const reports={};
+    const row=await review(v,repo,dir,get,analyze,env,{id:repo.id,head:base},reports,head);
+    if (reports.delta) writeBrief(dir,v.owner,row,reports.full,reports.delta);
+    return row;
+  });
 }
 
 if (process.argv[1] && resolve(process.argv[1])===fileURLToPath(import.meta.url)) {

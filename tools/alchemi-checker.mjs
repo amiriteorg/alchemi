@@ -39,15 +39,19 @@ export async function check(args,env,request,analyze) {
   if (!v.org || !v.output) throw Error("Missing org or output");
   const selection=v.repo.length?v.repo.flatMap(name=>["--repo",name]):["--all"];
   const {code}=await organization(["--org",v.org,"--output",v.output,...selection],env,request,analyze);
-  const read=file=>JSON.parse(readFileSync(join(v.output,file),"utf8"));
+  return writeQueue(v.org,v.output,code);
+}
+
+export function writeQueue(org,output,code) {
+  const read=file=>JSON.parse(readFileSync(join(output,file),"utf8"));
   const summary=read("summary.json");
   const repositories=summary.repositories.map(row=>{
     const {id,name,head,verdict,findings,blockers,error}=row;
     const candidates=verdict==="incomplete"?[]:proposals(row,read("repo-"+id+"/review.json"));
     return {id,name,head,verdict,findings,blockers,error,candidates};
   });
-  const queue={version:1,org:v.org,generatedAt:new Date().toISOString(),exitCode:code,repositories};
-  writeFileSync(join(v.output,"queue.json"),JSON.stringify(queue,null,2)+"\n",{flag:"wx",mode:0o600});
+  const queue={version:1,org,generatedAt:new Date().toISOString(),exitCode:code,repositories};
+  writeFileSync(join(output,"queue.json"),JSON.stringify(queue,null,2)+"\n",{flag:"wx",mode:0o600});
   const pending=repositories.reduce((n,r)=>n+r.candidates.length,0);
   const gaps=repositories.filter(r=>r.verdict==="incomplete").length;
   return {code,text:`Alchemi checked ${repositories.length} repositories. ${gaps} incomplete. ${pending} test findings to reproduce. See private queue.json and digest.md.`};
