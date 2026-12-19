@@ -27,6 +27,10 @@ Keep the local reviewer usable without any of those services, an account, a mode
 
 ## P0 · Trust the result
 
+[Agent onboarding](docs/agent-flow.md) now connects task-start evidence
+to a separate pre-PR review. Measure adoption per project and verify which
+target branches actually require the independent PR check.
+
 | Area and current limit | Next deliverable | Done when |
 | --- | --- | --- |
 | Organization coverage. [Triage](docs/triage.md) compares observed inventories. | Check an operator-owned list of numeric IDs, optional revisions and a time limit independently of history. | First-run omissions, same-name replacements, repeated omissions, revision mismatches and stale or future runs exit 2. Renames retain identity. |

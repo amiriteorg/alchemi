@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- [Onboard coding agents](docs/agent-flow.md) with project instructions,
+  a fresh local review before each PR and optional push and GitHub checks.
+  Agents can use private project inboxes or scan the current commit offline.
+
 - [Keep an agent's inbox current](docs/github-app.md#keep-project-agents-up-to-date)
   across GitHub App scans. Give each project a private path for its own
   branch and PR reviews. Closed PRs disappear on the next completed scan.
