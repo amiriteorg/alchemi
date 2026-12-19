@@ -33,8 +33,8 @@ if (navigator.clipboard?.writeText) {
     copy.type = 'button';
     const quick = pre.closest('.quick');
     if (quick) {
-      copy.setAttribute('aria-label', 'Copy review command');
-      copy.title = 'Copy review command';
+      copy.title = 'Copy install command';
+      copy.setAttribute('aria-label', copy.title);
     } else {
       copy.textContent = 'Copy commands';
     }

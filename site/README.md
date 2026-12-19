@@ -18,6 +18,10 @@ The check compares each example with the current CLI and fixtures. It also
 checks local links, versioned download URLs, guide commands and the list of
 public files. Before changing versions, compare the filenames with the published
 GitHub Release and update both pages and the assertions in `check.mjs`.
+Verify both archives against their signed statements before updating the
+[Homebrew formula](https://github.com/amiriteorg/homebrew-tap/blob/main/Formula/alchemi.rb).
+Test `brew install amiriteorg/tap/alchemi` and `brew test amiriteorg/tap/alchemi`
+in a fresh Homebrew installation before advertising the new version.
 
 Only files under `site/public` are published. To reproduce the shipping
 walkthrough use the

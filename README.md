@@ -8,6 +8,14 @@ Alchemi is an open-source, self-hosted code reviewer for AI-generated projects. 
 
 The built-in reviewer works offline with JavaScript, TypeScript, JSX, TSX and Python. It needs Git and the Alchemi binary. No reviewer account, API key, model or external report is required. Project code stays idle until you explicitly configure a local sandbox.
 
+Install the CLI on Apple silicon Macs or x86-64 Linux with [Homebrew](https://github.com/amiriteorg/homebrew-tap).
+
+```sh
+brew install amiriteorg/tap/alchemi
+```
+
+Run `alchemi review . --base HEAD` in your Git checkout. See the [installation guide](https://alchemi.sh/guide#install) for direct downloads and source builds.
+
 | What you have | Where to start |
 | --- | --- |
 | A team managing several repositories | [Open the private review inbox](docs/triage.md) to compare scans, filter security findings, set a CI gate and hand a task to an agent. |

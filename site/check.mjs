@@ -10,6 +10,7 @@ const home = page('index.html');
 const guide = page('guide.html');
 const release = 'https://github.com/amiriteorg/alchemi/releases';
 const version = 'v0.1.0';
+const install = 'brew install amiriteorg/tap/alchemi';
 const packages = [
   'alchemi-0.1.0-aarch64-apple-darwin.dmg',
   'alchemi-0.1.0-x86_64-unknown-linux-gnu.tar.gz',
@@ -20,9 +21,14 @@ for (const html of [home, guide]) {
     assert(links.includes(`${release}/download/${version}/${asset}`), asset);
   }
   assert(links.includes(`${release}/tag/${version}`), 'release and signature instructions');
-  assert(html.includes('<pre><code>alchemi review . --base HEAD</code></pre>'));
+  assert(html.includes(`<pre><code>${install}</code></pre>`), 'copyable Homebrew install');
   assert(!html.includes('./target/release/alchemi'), 'commands should work with the installed CLI');
 }
+assert(home.split('<div class="shell quick">')[1].split('</pre>')[0].includes(install));
+assert(page('site.js').includes('Copy install command'));
+assert(guide.split('<section id="install">')[1].split('</section>')[0].includes(install));
+assert(guide.includes('<pre><code>alchemi review . --base HEAD</code></pre>'));
+assert(read('README.md').includes(install));
 assert(guide.includes(`${release}/download/${version}/SHA256SUMS`));
 assert(guide.includes('git clone --depth 1 --branch ' + version + ' '));
 assert(guide.includes('alchemi scan fixtures/checkout'));
