@@ -6,6 +6,7 @@ import {isAbsolute,join,resolve} from "node:path";
 import {fileURLToPath} from "node:url";
 import {isDeepStrictEqual,parseArgs} from "node:util";
 import {writeQueue} from "./alchemi-checker.mjs";
+import {startDelivery} from "./agent-delivery.mjs";
 import {bounded} from "./forge-api.mjs";
 import {reviewInstallation} from "./github-org.mjs";
 import {validPullScope} from "./github-pulls.mjs";
@@ -17,6 +18,7 @@ const help=`Alchemi · self-hosted GitHub App
   node tools/github-app.mjs --owner OWNER --app-id ID --installation ID --key-file /private/key.pem
     --init /private/scope.json
     OR --scope /private/scope.json --output /private/new-run [--pull-repo NAME ...]
+       [--agent-directory /private/projects]
 
 Use a trusted checkout. Read docs/github-app.md before scanning.
 Exit 0 clear, 1 findings, 2 incomplete or unavailable. No public feedback.`;
@@ -63,12 +65,15 @@ function options(args) {
   const string={type:"string"};
   const {values:v,tokens}=parseArgs({args,tokens:true,options:{
     owner:string,"app-id":string,installation:string,"key-file":string,
-    init:string,scope:string,output:string,"pull-repo":{...string,multiple:true,default:[]},
+    init:string,scope:string,output:string,"agent-directory":string,"pull-repo":{...string,multiple:true,default:[]},
   }});
   const flags=tokens.filter(t=>t.kind==="option" && t.name!=="pull-repo").map(t=>t.name);
   check(new Set(flags).size===flags.length && v.owner && /^[a-z0-9][a-z0-9-]{0,38}$/i.test(v.owner));
   for (const key of ["app-id","installation"]) check(/^[1-9]\d*$/.test(v[key]) && id(Number(v[key])));
   const pulls=v["pull-repo"];
+  if (v["agent-directory"]!==undefined) {
+    check(v.init===undefined && isAbsolute(v["agent-directory"]));
+  }
   if (v.init!==undefined) {
     check(isAbsolute(v.init) && v.scope===undefined && v.output===undefined && !pulls.length);
     check(!lstatSync(v.init,{throwIfNoEntry:false}));
@@ -133,7 +138,8 @@ async function withInstallation(v,request,work) {
     check(isDeepStrictEqual(issued.permissions,permissions) && Date.parse(issued.expires_at)>Date.now());
     const live=await repositories(request,token,account,v.ids);
     if (v.init) return live.scope;
-    for (const name of v["pull-repo"]) {
+    const names=v["agent-directory"]?v.expected.repositories.map(r=>r.name):v["pull-repo"];
+    for (const name of names) {
       const expected=v.expected.repositories.find(r=>r.name.toLowerCase()===name.toLowerCase());
       check(expected && live.batch.some(r=>r.id===expected.id && r.name.toLowerCase()===name.toLowerCase()));
     }
@@ -143,6 +149,34 @@ async function withInstallation(v,request,work) {
     return result;
   } finally {
     await send(request,token,"/installation/token","DELETE");
+  }
+}
+
+// Only copy the generated static JSON briefs. A new generation with no
+// matching file withdraws a closed PR, missing inventory or mismatched pin.
+function stageInboxes(delivery,root,dashboard,pulls) {
+  for (const project of dashboard.projects) {
+    const {id,name,head,verdict}=project;
+    const dir=delivery.generation(id),key=name.toLowerCase();
+    mkdirSync(dir,{mode:0o700});
+    const copy=(folder,file,revision,pr)=>{
+      const bytes=read(join(root,folder,file));
+      const brief=JSON.parse(bytes);
+      check(brief.repository===dashboard.org+"/"+name && brief.head===revision &&
+        brief.behavior==="unverified" && brief.verifiedPatch===false &&
+        (pr ? brief.pull?.repositoryId===id && brief.pull.id===pr.id &&
+          brief.pull.number===pr.number && brief.base===pr.base && brief.pull.target===pr.target
+          : !brief.pull));
+      mkdirSync(join(dir,folder),{mode:0o700,recursive:true});
+      writeFileSync(join(dir,folder,file),bytes,privateFile);
+    };
+    if (verdict!=="incomplete" && !dashboard.coverage.headMismatches.some(m=>m.id===id)) {
+      copy("agents",key+".json",head);
+    }
+    const selection=pulls?.projects.find(p=>p.id===id);
+    for (const pr of selection?.requests??[]) {
+      if (pr.inbox) copy(join("pulls/inbox",key),"pr-"+pr.number+".json",pr.head,pr);
+    }
   }
 }
 
@@ -159,7 +193,12 @@ export async function appReview(args,env,request=fetch,analyze) {
   const output=resolve(v.output);
   mkdirSync(output,{mode:0o700});
   const created=lstatSync(output);
+  let delivery;
   try {
+    if (v["agent-directory"]) {
+      delivery=startDelivery({agentDirectory:resolve(v["agent-directory"]),dir:output,
+        owner:v.owner,projects:v.expected.repositories,app:[v["app-id"],v.installation]});
+    }
     const root=join(output,"review");
     const result=await withInstallation(v,request,(token,batch)=>
       reviewInstallation(v.owner,batch,v["pull-repo"],root,
@@ -170,7 +209,12 @@ export async function appReview(args,env,request=fetch,analyze) {
     const exitCode=Math.max(result.inventory,dashboard.exitCode,result.pulls?.exitCode??0);
     const run={version:1,behavior:"unverified",exitCode,inventory:result.inventory,
       coverage:dashboard.coverage,pulls:result.pulls};
+    if (delivery) {
+      stageInboxes(delivery,root,dashboard,result.pulls);
+      check(isDeepStrictEqual(v.expected,JSON.parse(read(v.scope))));
+    }
     writeFileSync(join(output,"result.json"),JSON.stringify(run,null,2)+"\n",privateFile);
+    delivery?.publish(v.ids);
     const requests=result.pulls?.projects.flatMap(p=>p.requests)??[];
     return {code:exitCode,text:"Alchemi · "+dashboard.coverage.complete+"/"+v.ids.length+
       " complete inventories · "+dashboard.totals.findings+" static findings · "+requests.length+
@@ -179,7 +223,7 @@ export async function appReview(args,env,request=fetch,analyze) {
     const current=lstatSync(output,{throwIfNoEntry:false});
     if (current?.dev===created.dev && current.ino===created.ino) rmSync(output,{recursive:true,force:true});
     throw error;
-  }
+  } finally { delivery?.close(); }
 }
 
 if (process.argv[1] && resolve(process.argv[1])===fileURLToPath(import.meta.url)) {

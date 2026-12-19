@@ -4942,6 +4942,7 @@ async function appFixture(t) {
       const rows=f.rows?.(++reads)??[{...repo,owner:installation.account}];
       return Response.json({total_count:f.total??rows.length,repositories:rows});
     }
+    if (f.closed && route==="GET /repos/sample/store/pulls") return Response.json([]);
     return f.request(url,options);
   };
   function run(flags=scanArgs,send=request) {
@@ -5159,4 +5160,131 @@ test("GitHub App keeps approved scope intact and rejects out-of-scope pulls befo
   await assert.rejects(f.run([...f.scanArgs,"--pull-repo","other"]));
   assert.deepEqual(f.calls,[]);
   assert.ok(!existsSync(f.output));
+});
+
+test("GitHub App rotates private repository inboxes after revocation and withdraws closed PRs",async t=>{
+  const f=await appFixture(t);
+  f.approve();
+  const folder=join(f.parent,"delivery"),current=join(folder,"1/current");
+  const args=["--agent-directory",folder,"--pull-repo","store"];
+  const scan=run=>f.run(["--scope",f.scope,"--output",join(f.parent,run),...args]);
+  const cwd=join(f.parent,"1");
+  execFileSync("git",["remote","add","origin","https://github.com/sample/store"],{cwd});
+  rmSync(join(cwd,"uncommitted.js"));
+  const inbox=(...flags)=>spawnSync(resolve("tools/alchemi-inbox"),["--directory",current,"--json",...flags],
+    {cwd,encoding:"utf8"});
+  const result=await scan("first");
+  assert.equal(result.code,1);
+  const old=realpathSync(current);
+  assert.match(readlinkSync(current),/^review-[a-f0-9-]+$/);
+  const branch="agents/store.json",pr="pulls/inbox/store/pr-4.json";
+  for (const file of [branch,pr]) {
+    const delivered=join(current,file),source=join(f.parent,"first/review",file);
+    assert.deepEqual(readFileSync(delivered),readFileSync(source));
+    assert.equal(statSync(delivered).mode&0o077,0);
+    assert.notEqual(statSync(delivered).ino,statSync(source).ino);
+  }
+  assert.equal(inbox().status,0);
+  assert.equal(json(join(current,pr)).pull.id,123);
+  if (process.env.ALCHEMI_ORG_RUNTIME==="1") {
+    const config=execFileSync(resolve("tools/alchemi-agent"),
+      ["--autopilot","--directory",current],{cwd,encoding:"utf8"});
+    assert(JSON.parse(config).mcpServers.alchemi.args.includes(join(current,branch)));
+    assert.doesNotMatch(config,/fixture-only|\.pem|--handoff|--docker-socket/);
+  }
+  for (const file of ["summary.json","queue.json","agents/store.md","pulls/repo-1","inbox","repo-1"]) {
+    assert(!existsSync(join(current,file)));
+  }
+  f.revoke=500;
+  await assert.rejects(scan("failed"));
+  assert.equal(realpathSync(current),old);
+  assert(!existsSync(join(f.parent,"failed")));
+  f.revoke=204;
+  f.closed=true;
+  await scan("next");
+  assert.notEqual(realpathSync(current),old);
+  assert(!existsSync(join(current,pr)));
+  assert(existsSync(join(old,pr)));
+  assert.equal(inbox("--pr","4").status,1);
+  assert.equal(inbox().status,0);
+});
+
+test("GitHub App keeps agent briefs separate across repositories, partial results and pin changes",async t=>{
+  const f=await appFixture(t);
+  f.approve();
+  const folder=join(f.parent,"delivery"),first=join(folder,"1/current"),second=join(folder,"2/current");
+  const expected=json(f.scope);
+  expected.repositories.push({id:2,name:"second"});
+  writeFileSync(f.scope,JSON.stringify(expected));
+  f.rows=()=>[repo,metadata(2,"second")].map(r=>({...r,owner:f.installation.account}));
+  const scan=run=>f.run(["--scope",f.scope,"--output",join(f.parent,run),"--agent-directory",folder,"--pull-repo","store"]);
+  assert.equal((await scan("one")).code,2);
+  assert.equal(json(join(first,"agents/store.json")).head,f.target);
+  assert(!existsSync(join(first,"agents/second.json")));
+  assert(!existsSync(join(second,"agents/store.json")));
+  assert(!existsSync(join(second,"agents/second.json")));
+  assert(!existsSync(join(second,"pulls")));
+  expected.repositories[0].head=f.base;
+  writeFileSync(f.scope,JSON.stringify(expected));
+  assert.equal((await scan("mismatch")).code,2);
+  assert(!existsSync(join(first,"agents/store.json")));
+  assert.equal(json(join(first,"pulls/inbox/store/pr-4.json")).head,f.head);
+  delete expected.repositories[0].head;
+  writeFileSync(f.scope,JSON.stringify(expected));
+  f.pull.base.repo={...repo,id:2};
+  assert.equal((await scan("bad-pull")).code,2);
+  assert(!existsSync(join(first,"pulls")));
+  assert.equal(json(join(first,"agents/store.json")).head,f.target);
+});
+
+test("GitHub App binds the delivery directory and refuses overlapping writers before requesting a token",async t=>{
+  const f=await appFixture(t);
+  f.approve();
+  const folder=join(f.parent,"delivery"),flags=["--agent-directory",folder];
+  for (const path of ["relative",f.output,join(f.output,"inside"),join(f.parent,"1/agents")]) {
+    await assert.rejects(f.run([...f.scanArgs,"--agent-directory",path]));
+  }
+  await assert.rejects(f.run(["--init",join(f.parent,"draft"),...flags]));
+  assert.deepEqual(f.calls,[]);
+  await f.run([...f.scanArgs,...flags]);
+  const prior=realpathSync(join(folder,"1/current")),count=f.calls.length;
+  const again=()=>f.run(["--scope",f.scope,"--output",join(f.parent,"later"),...flags]);
+  mkdirSync(join(folder,".delivery-lock"));
+  await assert.rejects(again());
+  rmSync(join(folder,".delivery-lock"),{recursive:true});
+  const scope=json(f.scope);
+  scope.repositories[0].id=2;
+  writeFileSync(f.scope,JSON.stringify(scope));
+  await assert.rejects(again());
+  assert.equal(f.calls.length,count);
+  assert.equal(realpathSync(join(folder,"1/current")),prior);
+});
+
+test("GitHub App does not publish an approval edited during a scan",async t=>{
+  const f=await appFixture(t);
+  f.approve();
+  const folder=join(f.parent,"delivery");
+  const analyze=f.analyze;
+  f.analyze=async input=>{
+    const report=await analyze(input);
+    const changed=json(f.scope);
+    changed.repositories[0].head=f.base;
+    writeFileSync(f.scope,JSON.stringify(changed));
+    return report;
+  };
+  await assert.rejects(f.run([...f.scanArgs,"--agent-directory",folder]));
+  assert.equal(f.calls.at(-1),"DELETE /installation/token");
+  assert(!existsSync(join(folder,"1/current")));
+  assert(!existsSync(f.output));
+});
+
+test("GitHub App refuses renamed agent destinations even without PR discovery",async t=>{
+  const f=await appFixture(t);
+  f.approve();
+  const scope=json(f.scope),folder=join(f.parent,"delivery");
+  scope.repositories[0].name="old-store";
+  writeFileSync(f.scope,JSON.stringify(scope));
+  await assert.rejects(f.run([...f.scanArgs,"--agent-directory",folder]));
+  assert.equal(f.calls.at(-1),"DELETE /installation/token");
+  assert(!existsSync(join(folder,"1/current")));
 });

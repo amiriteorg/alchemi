@@ -11,6 +11,10 @@ See the [0.1.0 packet](docs/release-0.1.0.md) for platform scope and data handli
 
 ## Repository map and invariants
 
+- [ADR 0227](docs/decisions/0227-github-app-inboxes.md) covers private
+  GitHub App inboxes. Run the 0226 suites with the runtime MCP probe.
+  Keep App and batch writers separate and withdraw unavailable briefs.
+
 - [ADR 0226](docs/decisions/0226-github-app.md) covers read-only GitHub
   App reviews. Run its organization, PR, CI, review, MCP and full suites.
   Keep scope operator-owned, require confirmed revocation before delivery

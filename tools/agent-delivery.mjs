@@ -48,7 +48,11 @@ function bind(root,identity) {
 
 function scope(root,config,output) {
   const projects=config.projects.map(p=>[p.id,p.name]).sort(([a],[b])=>a-b);
-  bind(root,["agent-delivery/v1",output,config.owner,projects]);
+  // App runs use fresh output directories. Bind their stable installation
+  // instead, keeping the original batch marker byte-for-byte compatible.
+  bind(root,config.app
+    ? ["app-delivery/v1",config.app,config.owner,projects]
+    : ["agent-delivery/v1",output,config.owner,projects]);
   return new Map(config.projects.map(({id,name})=>{
     const folder=directory(join(root,String(id)));
     bind(folder,["project/v1",config.owner,name,id]);
