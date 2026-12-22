@@ -906,3 +906,60 @@ fn tsx_ampersand_text_cannot_hide_broken_expressions_or_tags() {
     let valid = "const a = <p>Tea &amp; coffee {a && b} {mask & 3}</p>;";
     index.extract("label.tsx", valid).unwrap();
 }
+
+#[test]
+fn yielded_template_tags_with_object_types_are_scanned() {
+    let source = concat!(
+        "function* rows() {\n",
+        "  const a = yield* sql<{ readonly id: string }>`select`.pipe(run);\n",
+        "  const b = yield sql<{\n    id: string;\n  }>`select`;\n",
+        "  const c = a ? b : yield* sql<{ id: string }>`select`;\n",
+        "  debugger;\n}\n",
+    );
+    for name in ["a.ts", "a.tsx"] {
+        let dir = tempdir().unwrap();
+        fs::write(dir.path().join(name), source).unwrap();
+        let hits = scan(dir.path(), &[], 1);
+        assert_eq!(hits.as_array().unwrap().len(), 1);
+        assert_eq!(hits[0]["location"]["startLine"], 7);
+    }
+    // The missing token is only a grammar artifact next to a tag.
+    for broken in [
+        "function* a() { yield* sql<{ id: string }> 1; }",
+        "function* a() { yield* sql<{ id: }>`select`; }",
+        "function* a() { yield* sql<{ id: string }>`select`; const b = ; }",
+    ] {
+        let dir = tempdir().unwrap();
+        fs::write(dir.path().join("a.ts"), broken).unwrap();
+        run(dir.path(), &[], 2);
+    }
+}
+
+#[test]
+fn tagged_templates_may_hold_invalid_escapes() {
+    let source = concat!(
+        "const a = String.raw`C:\\repo\\x.ts and \\user`;\n",
+        "const b = String.raw`{\\rtf1 \\uc2\\u20320 ${a} \\u{zz}}`;\n",
+        "// a path such as C:\\x\\user is only text\n",
+        "debugger;\n",
+    );
+    for name in ["a.ts", "a.tsx", "a.js"] {
+        let dir = tempdir().unwrap();
+        fs::write(dir.path().join(name), source).unwrap();
+        let hits = scan(dir.path(), &[], 1);
+        assert_eq!(hits.as_array().unwrap().len(), 1, "{name}");
+        assert_eq!(hits[0]["location"]["startLine"], 4);
+    }
+    // Only a tagged template may keep them, and other errors still count.
+    for broken in [
+        "const a = `C:\\x.ts`;",
+        "const a = \"C:\\x.ts\";",
+        "const a = String.raw`C:\\x.ts`; const b = `C:\\x.ts`;",
+        "const a = String.raw`C:\\x.ts`; const b = ;",
+        "const a = String.raw`${`C:\\x.ts`}`;",
+    ] {
+        let dir = tempdir().unwrap();
+        fs::write(dir.path().join("a.ts"), broken).unwrap();
+        run(dir.path(), &[], 2);
+    }
+}

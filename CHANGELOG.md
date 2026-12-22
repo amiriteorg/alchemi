@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Read [Effect SQL queries and `String.raw` text](docs/decisions/0229-tagged-templates.md)
+  that used to leave whole TypeScript and JavaScript files unreviewed.
+
 - [Onboard coding agents](docs/agent-flow.md) with project instructions,
   a fresh local review before each PR and optional push and GitHub checks.
   Agents can use private project inboxes or scan the current commit offline.
