@@ -597,6 +597,9 @@ See the [0.1.0 packet](docs/release-0.1.0.md) for platform scope and data handli
   `make check-github-review check-challenge check-sandbox` and the CLI
   workspace tests. Require explicit local links. Keep pinned manifests
   out of independent acceptance inputs and source selection.
+- [ADR 0230](docs/decisions/0230-operator-scope.md) covers `--exclude` and
+  larger reviews. Run the CLI scan, review and rules suites. Take
+  exclusions only from the command line and list each one in the report.
 - [ADR 0229](docs/decisions/0229-tagged-templates.md) covers tagged
   templates. Run the 0084 suites and index tests. Require a clean parse and
   prove that every masked escape was raw template text or a comment.

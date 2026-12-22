@@ -123,6 +123,7 @@ if(r.unparsed.length){
   get("reason").textContent="Syntax analysis could not finish for every file. Check the listed paths in both versions.";
   for(const file of r.unparsed)get("findings").append(el("code","Incomplete syntax analysis · "+file));
 }
+for(const skipped of r.excluded||[])get("findings").append(el("code","Not reviewed · "+skipped.path+" · excluded by the operator, supported files: "+skipped.files));
 for(const f of r.findings){
   const card=el("article"),head=el("div",undefined,"row");
   const side=f.rule.startsWith("change.removed-")?"Base":"Current";

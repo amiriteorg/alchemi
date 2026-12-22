@@ -963,3 +963,17 @@ fn tagged_templates_may_hold_invalid_escapes() {
         run(dir.path(), &[], 2);
     }
 }
+
+#[test]
+fn one_scan_names_every_unreadable_file() {
+    let dir = tempdir().unwrap();
+    for n in 0..22 {
+        fs::write(dir.path().join(format!("bad{n:02}.ts")), "const a = ;").unwrap();
+    }
+    fs::write(dir.path().join("a.ts"), "debugger;").unwrap();
+    let output = run(dir.path(), &[], 2);
+    assert!(output.stdout.is_empty());
+    let error = String::from_utf8(output.stderr).unwrap();
+    assert!(error.contains("bad00.ts") && error.contains("bad19.ts"));
+    assert!(!error.contains("bad20.ts") && error.contains("and 2 more files"));
+}

@@ -72,6 +72,7 @@ pub fn run(args: Args) -> Result<ExitCode> {
                 base: head.clone(),
                 head: Some(head.clone()),
                 merge_base: false,
+                scope: Default::default(),
                 runtime,
                 format: Format::Json,
             },
@@ -79,7 +80,6 @@ pub fn run(args: Args) -> Result<ExitCode> {
             None,
             None,
             None,
-            super::base::SnapshotLimit::Standard,
         )
     };
     let (inventory, _, files) = observe(Runtime::default())?;

@@ -261,6 +261,7 @@ fn scan(
     let config = sources::config(&root)?;
     let mut adapter = rules::scanner(&root)?;
     let mut findings = Vec::new();
+    let mut failures = Vec::new();
     let analyzers::Loaded {
         local,
         reports,
@@ -281,12 +282,19 @@ fn scan(
         if let Some(manifest) = &mut artifacts {
             manifest.add(&file, &source)?;
         }
-        findings.extend(
-            adapter
-                .analyze(&file, &source, &config)
-                .with_context(|| format!("cannot analyze {file:?}"))?,
-        );
+        match adapter.analyze(&file, &source, &config) {
+            Ok(list) => findings.extend(list),
+            Err(error) => failures.push(format!("cannot analyze {file:?}: {error:#}")),
+        }
     }
+    // Name every unreadable file at once. A partial scan still has no findings
+    // to report, since a caller could mistake them for the whole list.
+    let more = failures.len().saturating_sub(20);
+    failures.truncate(20);
+    if more > 0 {
+        failures.push(format!("and {more} more files"));
+    }
+    anyhow::ensure!(failures.is_empty(), "{}", failures.join("\n"));
     findings.sort_by(|a, b| {
         (&a.location.file, a.location.start_line).cmp(&(&b.location.file, b.location.start_line))
     });

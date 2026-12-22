@@ -2850,3 +2850,106 @@ fn a_new_workspace_dependency_links_an_unchanged_test() {
     assert_eq!(result["resolved"], 1);
     assert_eq!(result["behavior"], "unverified");
 }
+
+#[test]
+fn operator_exclusions_are_reported_and_never_look_like_missing_code() {
+    let dir = project(&[
+        ("src/a.ts", "export const a = 1;"),
+        ("vendor/lib/index.ts", "export const lib = ;"),
+        ("vendorized.ts", "export const kept = 1;"),
+    ]);
+    let p = dir.path();
+    // Vendored code may be unreadable or too large. Changes there stay unread.
+    fs::write(p.join("vendor/lib/index.ts"), "x".repeat(3 * 1024 * 1024)).unwrap();
+    fs::write(
+        p.join("src/a.ts"),
+        "import '../vendor/lib';\nexport const a = 2;",
+    )
+    .unwrap();
+    fs::write(p.join("vendorized.ts"), "debugger;\nexport const kept = 1;").unwrap();
+    assert_eq!(review(p, &[], 2), Value::Null);
+    let flags = ["--exclude", "vendor/"];
+    let r = review(p, &flags, 1);
+    assert_eq!(
+        r["excluded"],
+        serde_json::json!([{"path":"vendor/","files":1}])
+    );
+    assert_eq!(
+        r["impact"]["changed"],
+        serde_json::json!(["src/a.ts", "vendorized.ts"])
+    );
+    assert_eq!(r["findings"].as_array().unwrap().len(), 1);
+    assert_eq!(r["findings"][0]["file"], "vendorized.ts");
+    // An import with no file behind it is still a finding inside the exclusion.
+    fs::write(
+        p.join("src/a.ts"),
+        "import '../vendor/typo';\nexport const a = 2;",
+    )
+    .unwrap();
+    let r = review(p, &flags, 1);
+    assert!(
+        r["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["rule"] == "change.unresolved-import" && f["file"] == "src/a.ts")
+    );
+    commit(p);
+    let head = ["--base", "HEAD^", "--head", "HEAD", "--exclude", "vendor"];
+    assert_eq!(review(p, &head, 1)["excluded"][0]["files"], 1);
+    for bad in ["vendr", "../vendor", "/vendor", "", "vendor/lib/index"] {
+        review(p, &["--exclude", bad], 2);
+    }
+}
+
+#[test]
+fn inventory_names_unparsed_files_and_accepts_exclusions() {
+    let dir = project(&[
+        ("a.ts", "debugger;"),
+        ("app.ts", "import './vendor/bad';"),
+        ("vendor/bad.ts", "const a = ;"),
+    ]);
+    let p = dir.path();
+    let head = oid(p, "HEAD");
+    let run = |flags: &[&str], code| {
+        let out = command(p, env!("CARGO_BIN_EXE_alchemi"))
+            .args(["inventory", "--head", &head])
+            .args(flags)
+            .output()
+            .unwrap();
+        let error = String::from_utf8(out.stderr).unwrap();
+        assert_eq!(out.status.code(), Some(code), "{error}");
+        (out.stdout, error)
+    };
+    let (out, error) = run(&[], 2);
+    assert!(out.is_empty() && error.contains("cannot parse 1 file"));
+    assert!(error.contains("vendor/bad.ts"));
+    for flags in [
+        &["--exclude", "vendor"][..],
+        &["--exclude", "vendor", "--working"],
+    ] {
+        let report: Value = serde_json::from_slice(&run(flags, 1).0).unwrap();
+        assert_eq!(report["excluded"][0]["files"], 1);
+        // Each file lacks a test. The import into the exclusion is not missing.
+        assert_eq!(report["findings"].as_array().unwrap().len(), 3);
+        assert!(!report.to_string().contains("unresolved-import"));
+        if flags.len() > 2 {
+            assert_eq!(report["working"]["findings"], report["findings"]);
+        }
+    }
+    run(&["--exclude", "vendor", "--target", &head], 2);
+}
+
+#[test]
+fn larger_working_reviews_need_the_flag() {
+    let dir = project(&[("a.js", "const a = 1;")]);
+    let p = dir.path();
+    let source = format!("//{}", "x".repeat(2 * 1024 * 1024 - 2));
+    for n in 0..32 {
+        fs::write(p.join(format!("module{n}.rs")), &source).unwrap();
+    }
+    fs::write(p.join("a.js"), "debugger;").unwrap();
+    review(p, &[], 2);
+    let r = review(p, &["--large-snapshot"], 1);
+    assert_eq!(r["findings"][0]["file"], "a.js");
+}
