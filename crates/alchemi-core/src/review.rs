@@ -143,6 +143,13 @@ impl Comparison {
     }
 }
 
+/// An operator exclusion and the supported files it left unread.
+#[derive(Serialize)]
+pub struct Excluded {
+    pub path: String,
+    pub files: usize,
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Report {
@@ -159,6 +166,9 @@ pub struct Report {
     pub impact: Impact,
     pub findings: Vec<Issue>,
     pub unparsed: Vec<String>,
+    /// Paths a trusted operator left out of a static review.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub excluded: Vec<Excluded>,
     pub existing: usize,
     pub resolved: usize,
     /// Digest of the operator plan used only for nightly npm checks.

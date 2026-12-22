@@ -230,6 +230,7 @@ pub fn run(args: Args) -> Result<ExitCode> {
             base: args.base.unwrap_or_else(|| args.head.clone()),
             head: Some(args.head),
             merge_base: args.merge_base,
+            scope: super::base::Scope::large(args.large_snapshot),
             runtime: args.runtime,
             format: Format::Json,
         },
@@ -237,11 +238,6 @@ pub fn run(args: Args) -> Result<ExitCode> {
         args.workspace.as_deref(),
         gate.as_mut(),
         growth.as_mut(),
-        if args.large_snapshot {
-            super::base::SnapshotLimit::Large
-        } else {
-            super::base::SnapshotLimit::Standard
-        },
     )
     .inspect_err(|err| {
         if args.workspace_diagnostics

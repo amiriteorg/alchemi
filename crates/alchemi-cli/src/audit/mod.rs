@@ -124,10 +124,16 @@ fn snapshot(root: &Path, paths: &[String], browser: bool) -> Result<Files> {
             browser,
             ..Default::default()
         },
+        64,
     )
 }
 
-fn selected_snapshot(root: &Path, paths: &[String], selection: Selection) -> Result<Files> {
+fn selected_snapshot(
+    root: &Path,
+    paths: &[String],
+    selection: Selection,
+    mib: usize,
+) -> Result<Files> {
     let adapter = WebSyntax::default();
     let mut files = Files::new();
     let mut size = 0;
@@ -143,8 +149,8 @@ fn selected_snapshot(root: &Path, paths: &[String], selection: Selection) -> Res
             .with_context(|| format!("cannot read {path:?}"))?;
         size += text.len() + path.len();
         ensure!(
-            size <= 64 * 1024 * 1024 && files.len() < 20000,
-            "audit exceeds 64 MiB or 20000 source files"
+            size <= mib * 1024 * 1024 && files.len() < 20000,
+            "audit exceeds {mib} MiB or 20000 source files"
         );
         files.insert(path.clone(), text);
     }

@@ -2,8 +2,10 @@
 use super::super::{Files, Selection, browser};
 use crate::{rules, sources};
 use alchemi_adapters::WebSyntax;
+use alchemi_core::review::Excluded;
 use anyhow::{Context, Result, ensure};
 use std::{
+    collections::BTreeSet,
     io::{BufRead, BufReader, Read, Write},
     path::Path,
     process::{Command, Stdio},
@@ -88,14 +90,22 @@ fn included(adapter: &WebSyntax, path: &str, selection: Selection) -> bool {
 
 // The ordinary inventory respects ignore rules even for tracked files. A new
 // ignore rule must never turn a tracked edit into a clean comparison.
-pub(super) fn working_tree(root: &Path, before: &Files, selection: Selection) -> Result<Files> {
-    let after = super::super::selected_snapshot(root, &sources::inventory(root)?, selection)?;
+pub(super) fn working_tree(
+    root: &Path,
+    before: &Files,
+    selection: Selection,
+    scope: &Scope,
+) -> Result<Files> {
+    let mut paths = sources::inventory(root)?;
+    paths.retain(|path| !scope.excludes(path));
+    let mib = scope.limit().mib();
+    let after = super::super::selected_snapshot(root, &paths, selection, mib)?;
     let adapter = WebSyntax::default();
     let listing = listing(root, &["ls-files", "--stage", "-z"])?;
-    let mut tracked = std::collections::BTreeSet::new();
+    let mut tracked = BTreeSet::new();
     for record in listing.split_terminator('\0') {
         let (header, path) = record.split_once('\t').context("invalid index entry")?;
-        if included(&adapter, path, selection) {
+        if included(&adapter, path, selection) && !scope.excludes(path) {
             ensure!(
                 header.ends_with(" 0") && sources::valid_relative_path(path),
                 "unmerged or unsupported source path"
@@ -114,21 +124,119 @@ pub(super) fn working_tree(root: &Path, before: &Files, selection: Selection) ->
 }
 
 pub(super) fn load(root: &Path, id: &str, selection: Selection) -> Result<Files> {
-    load_with_limit(root, id, selection, SnapshotLimit::Standard)
+    load_scoped(root, id, selection, &Scope::default())
+}
+
+/// Operator limits on what a static review reads. Never load these from the
+/// reviewed repository, which could otherwise hide its own changes.
+#[derive(clap::Args, Clone, Default)]
+pub(crate) struct Scope {
+    /// Leave out this repository file or directory. Repeat for more. The report lists each one.
+    #[arg(long, value_name = "PATH")]
+    exclude: Vec<String>,
+    /// Allow 320 MiB per static review snapshot instead of 64 MiB.
+    #[arg(long)]
+    large_snapshot: bool,
+}
+
+impl Scope {
+    pub(super) fn large(large_snapshot: bool) -> Self {
+        Self {
+            large_snapshot,
+            ..Default::default()
+        }
+    }
+
+    pub(super) fn is_default(&self) -> bool {
+        self.exclude.is_empty() && !self.large_snapshot
+    }
+
+    fn limit(&self) -> SnapshotLimit {
+        if self.large_snapshot {
+            SnapshotLimit::Large
+        } else {
+            SnapshotLimit::Standard
+        }
+    }
+
+    fn excludes(&self, path: &str) -> bool {
+        self.exclude.iter().any(|prefix| covers(prefix, path))
+    }
+
+    /// List every supported file left out of either side. An exclusion that
+    /// matches nothing is an error, so a typo cannot pass for a smaller review.
+    pub(super) fn excluded(
+        &self,
+        root: &Path,
+        base: &str,
+        head: Option<&str>,
+        selection: Selection,
+    ) -> Result<(Vec<Excluded>, BTreeSet<String>)> {
+        if self.exclude.is_empty() {
+            return Ok(Default::default());
+        }
+        for path in &self.exclude {
+            ensure!(
+                sources::valid_relative_path(path.strip_suffix('/').unwrap_or(path)),
+                "--exclude requires a path relative to the repository root"
+            );
+        }
+        let adapter = WebSyntax::default();
+        let mut paths = BTreeSet::new();
+        let mut add = |list: String| {
+            paths.extend(
+                list.split_terminator('\0')
+                    .filter(|p| included(&adapter, p, selection) && self.excludes(p))
+                    .map(str::to_owned),
+            );
+        };
+        for id in [Some(base), head].into_iter().flatten() {
+            add(listing(root, &["ls-tree", "-rz", "--name-only", id])?);
+        }
+        if head.is_none() {
+            let args = [
+                "ls-files",
+                "-z",
+                "--cached",
+                "--others",
+                "--exclude-standard",
+            ];
+            add(listing(root, &args)?);
+        }
+        let mut list = Vec::new();
+        for path in &self.exclude {
+            let files = paths.iter().filter(|p| covers(path, p)).count();
+            ensure!(files > 0, "--exclude {path:?} matches no supported file");
+            list.push(Excluded {
+                path: path.clone(),
+                files,
+            });
+        }
+        Ok((list, paths))
+    }
+}
+
+fn covers(prefix: &str, path: &str) -> bool {
+    path.strip_prefix(prefix.strip_suffix('/').unwrap_or(prefix))
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
 
 #[derive(Clone, Copy)]
-pub(super) enum SnapshotLimit {
+enum SnapshotLimit {
     Standard,
     Large,
 }
 
 impl SnapshotLimit {
-    fn check(self, total: usize) -> Result<()> {
-        let mib = match self {
+    fn mib(self) -> usize {
+        match self {
             Self::Standard => 64,
             Self::Large => 320,
-        };
+        }
+    }
+
+    fn check(self, total: usize) -> Result<()> {
+        let mib = self.mib();
         ensure!(
             total <= mib * 1024 * 1024,
             "base snapshot exceeds {mib} MiB"
@@ -137,18 +245,18 @@ impl SnapshotLimit {
     }
 }
 
-pub(super) fn load_with_limit(
+pub(super) fn load_scoped(
     root: &Path,
     id: &str,
     selection: Selection,
-    snapshot: SnapshotLimit,
+    scope: &Scope,
 ) -> Result<Files> {
     let adapter = WebSyntax::default();
     let tree = listing(root, &["ls-tree", "-rz", id])?;
     let mut blobs = Vec::new();
     for record in tree.split_terminator('\0') {
         let (header, path) = record.split_once('\t').context("invalid base tree")?;
-        if !included(&adapter, path, selection) {
+        if !included(&adapter, path, selection) || scope.excludes(path) {
             continue;
         }
         let (mode, oid) = header
@@ -161,7 +269,7 @@ pub(super) fn load_with_limit(
         ensure!(blobs.len() < 20000, "review exceeds 20000 base files");
         blobs.push((path, oid));
     }
-    read_snapshot(root, blobs, 2 * 1024 * 1024, snapshot, browser::decode)
+    read_snapshot(root, blobs, 2 * 1024 * 1024, scope.limit(), browser::decode)
 }
 
 pub(super) struct Policy {
@@ -319,7 +427,7 @@ pub(super) fn fix_scope(
     root: &Path,
     original: &str,
     head: &str,
-    allowed: std::collections::BTreeSet<&str>,
+    allowed: BTreeSet<&str>,
 ) -> Result<usize> {
     let before = listing(root, &["ls-tree", "-rtz", original])?;
     let after = listing(root, &["ls-tree", "-rtz", head])?;

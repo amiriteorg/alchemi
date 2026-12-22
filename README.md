@@ -117,6 +117,21 @@ The adapter preserves the review exit status. Invalid input, stale or closed PRs
 
 Alchemi compares built-in findings across both snapshots, flags removed exports and tests, and checks for broken local imports even in unchanged callers. It follows imports in both versions to find dependent files and affected tests. Import paths estimate reachability. They cannot establish which lines a test executes.
 
+### Leave out vendored code
+
+If a repository carries other projects' source, name it on the command line.
+
+```sh
+alchemi review . --base origin/main --exclude vendor --exclude src/schema.gen.ts
+```
+
+Repeat `--exclude` for each file or directory. The report lists every
+exclusion and how many supported files it left unread. A path that matches
+nothing gives exit 2. The reviewed repository can't set exclusions itself.
+Add `--large-snapshot` to raise the limit from 64 to 320 MiB per snapshot.
+Up to 20,000 files of 2 MiB each still apply. `alchemi inventory` takes the
+same flags, but not `--exclude` together with `--target`.
+
 ### List every static finding at a commit
 
 From the repository root, use a full local commit ID to reproduce the

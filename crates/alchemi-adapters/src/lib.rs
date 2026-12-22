@@ -8,6 +8,7 @@ pub mod index;
 pub mod openapi;
 mod policy;
 pub mod python;
+mod raw_escapes;
 pub mod repair;
 pub mod reports;
 pub mod review;
@@ -163,26 +164,69 @@ fn visit<'t>(root: Node<'t>, mut f: impl FnMut(Node<'t>)) {
 }
 
 // tree-sitter-typescript 0.23 can invent a missing "!" between a complete
-// instantiation and a tagged template, e.g. rows<Row[]>`...`.
-fn tag_types(missing: Node<'_>) -> Option<std::ops::Range<usize>> {
-    let wrapper = missing.parent()?;
-    let call = wrapper.parent()?;
-    let tag = wrapper.named_child(0)?;
+// instantiation and a tagged template, e.g. rows<Row[]>`...`. It can wrap the
+// yield, await or conditional that ends in the tag, e.g. yield* rows<Row>`...`.
+// A call after the template can turn everything before it into one error.
+fn tag_types(error: Node<'_>, source: &str) -> Option<std::ops::Range<usize>> {
+    let mut tag = if error.is_missing() {
+        let wrapper = error.parent()?;
+        let call = wrapper.parent()?;
+        if error.kind() != "!"
+            || wrapper.kind() != "non_null_expression"
+            || call.kind() != "call_expression"
+            || call.child_by_field_name("function")? != wrapper
+            || call.child_by_field_name("arguments")?.kind() != "template_string"
+        {
+            return None;
+        }
+        wrapper.named_child(0)?
+    } else {
+        if error.child_count() != 1 || !source[error.end_byte()..].starts_with('`') {
+            return None;
+        }
+        error.named_child(0)?
+    };
+    while matches!(
+        tag.kind(),
+        "yield_expression" | "await_expression" | "ternary_expression"
+    ) {
+        tag = tag.named_children(&mut tag.walk()).last()?;
+    }
     let types = tag.child_by_field_name("type_arguments")?;
-    (missing.is_missing()
-        && missing.kind() == "!"
-        && wrapper.kind() == "non_null_expression"
-        && call.kind() == "call_expression"
-        && call.child_by_field_name("function")? == wrapper
-        && call.child_by_field_name("arguments")?.kind() == "template_string"
-        && tag.kind() == "instantiation_expression"
+    let end = if error.is_missing() {
+        error.start_byte()
+    } else {
+        error.end_byte()
+    };
+    (tag.kind() == "instantiation_expression"
         && types.kind() == "type_arguments"
         && !types.has_error()
-        && types.end_byte() == missing.start_byte())
-    .then(|| types.byte_range())
+        && types.end_byte() == end)
+        .then(|| types.byte_range())
 }
 
 fn parse_source(parser: &mut Parser, file: &str, source: &str) -> Result<Tree> {
+    let error = match parse_recovered(parser, file, source) {
+        Ok(tree) => return Ok(tree),
+        Err(error) => error,
+    };
+    let script = matches!(
+        file.rsplit_once('.').map(|(_, ext)| ext),
+        Some("js" | "jsx" | "cjs" | "mjs" | "ts" | "tsx" | "cts" | "mts")
+    );
+    // Only after an ordinary parse fails. A masked copy must parse completely
+    // and prove each changed byte, so other errors still reject the file.
+    if script
+        && let Some((masked, sites)) = raw_escapes::mask(source)
+        && let Ok(tree) = parse_recovered(parser, file, &masked)
+        && raw_escapes::proven(&tree, sites)
+    {
+        return Ok(tree);
+    }
+    Err(error)
+}
+
+fn parse_recovered(parser: &mut Parser, file: &str, source: &str) -> Result<Tree> {
     const INVALID: &str = "syntax error or unsupported syntax";
     let tree = parser.parse(source, None).context("parse cancelled")?;
     let typescript = matches!(
@@ -208,7 +252,7 @@ fn parse_source(parser: &mut Parser, file: &str, source: &str) -> Result<Tree> {
     let mut invalid = false;
     visit(tree.root_node(), |node| {
         if node.is_error() || node.is_missing() {
-            if let Some(range) = tag_types(node) {
+            if let Some(range) = tag_types(node, source) {
                 ranges.push(range);
             } else if file.ends_with(".tsx")
                 && node.is_error()

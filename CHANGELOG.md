@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- [Leave vendored code out of a review](README.md#leave-out-vendored-code)
+  with `--exclude`, and review larger projects with `--large-snapshot`.
+  The report lists what was not read. Incomplete scans and inventories now
+  name the files they could not parse.
+
+- Read [Effect SQL queries and `String.raw` text](docs/decisions/0229-tagged-templates.md)
+  that used to leave whole TypeScript and JavaScript files unreviewed.
+
 - [Onboard coding agents](docs/agent-flow.md) with project instructions,
   a fresh local review before each PR and optional push and GitHub checks.
   Agents can use private project inboxes or scan the current commit offline.

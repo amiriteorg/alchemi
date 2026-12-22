@@ -15,8 +15,10 @@ pub struct Args {
     #[arg(long)]
     working: bool,
     /// Also compare the head against its unique merge base with this full target commit ID.
-    #[arg(long, conflicts_with = "working")]
+    #[arg(long, conflicts_with_all = ["working", "exclude"])]
     target: Option<String>,
+    #[command(flatten)]
+    scope: base::Scope,
 }
 
 #[derive(Serialize)]
@@ -72,6 +74,7 @@ pub fn run(args: Args) -> Result<ExitCode> {
             base: head.clone(),
             head: Some(head.clone()),
             merge_base: false,
+            scope: args.scope.clone(),
             runtime: Default::default(),
             format: Format::Json,
         },
@@ -79,13 +82,16 @@ pub fn run(args: Args) -> Result<ExitCode> {
         None,
         None,
         None,
-        super::base::SnapshotLimit::Standard,
     )?;
+    super::parsed(&report)?;
     ensure!(
         code < 2 && report.base_commit == head && report.head_commit.as_ref() == Some(&head),
         "incomplete static inventory"
     );
     let mut output = snapshot(&report)?;
+    if !report.excluded.is_empty() {
+        output["excluded"] = serde_json::to_value(&report.excluded)?;
+    }
     output["version"] = 1.into();
     output["headCommit"] = head.clone().into();
     let code = if let Some(target) = args.target {
@@ -100,6 +106,7 @@ pub fn run(args: Args) -> Result<ExitCode> {
                 base: target.clone(),
                 head: Some(head.clone()),
                 merge_base: true,
+                scope: args.scope,
                 runtime: Default::default(),
                 format: Format::Json,
             },
@@ -107,8 +114,8 @@ pub fn run(args: Args) -> Result<ExitCode> {
             None,
             None,
             Some(&mut growth),
-            super::base::SnapshotLimit::Standard,
         )?;
+        super::parsed(&delta)?;
         ensure!(
             status < 2
                 && delta.target_commit.as_ref() == Some(&target)
@@ -126,8 +133,9 @@ pub fn run(args: Args) -> Result<ExitCode> {
     } else if args.working {
         let mut policy = base::policy(&root, &head)?;
         let selection = super::review_selection(None, &policy.rules);
-        let after = base::working_tree(&root, &before, selection)?;
+        let after = base::working_tree(&root, &before, selection, &args.scope)?;
         ensure!(!after.is_empty(), "no supported working inputs");
+        let (_, excluded) = args.scope.excluded(&root, &head, None, selection)?;
         // Compare with an empty baseline just as nightly does. Delta-only
         // issues, such as a removed export, belong to the separate review.
         let mut current = super::compare(
@@ -138,10 +146,12 @@ pub fn run(args: Args) -> Result<ExitCode> {
             &mut policy,
             super::StaticOptions {
                 build: selection.build,
+                excluded,
                 ..Default::default()
             },
         )?;
         let status = current.decide();
+        super::parsed(&current)?;
         ensure!(status < 2, "incomplete working inventory");
         let removed: BTreeSet<_> = report
             .findings
@@ -153,7 +163,7 @@ pub fn run(args: Args) -> Result<ExitCode> {
         output["working"]["removedFiles"] = serde_json::to_value(removed)?;
         ensure!(
             base::resolve(&root, &head)? == head
-                && base::working_tree(&root, &before, selection)? == after,
+                && base::working_tree(&root, &before, selection, &args.scope)? == after,
             "inventory inputs changed, rerun on a stable checkout"
         );
         status

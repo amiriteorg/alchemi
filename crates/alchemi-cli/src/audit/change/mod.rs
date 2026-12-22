@@ -49,6 +49,8 @@ pub struct Args {
     #[arg(long, requires = "head")]
     merge_base: bool,
     #[command(flatten)]
+    scope: base::Scope,
+    #[command(flatten)]
     runtime: Runtime,
     #[arg(long, value_enum, default_value = "text")]
     format: Format,
@@ -96,7 +98,13 @@ impl Imports {
         })
     }
 
-    fn introduced(self, prior: &Imports, known: &BTreeSet<String>, findings: &mut Vec<Issue>) {
+    fn introduced(
+        self,
+        prior: &Imports,
+        known: &BTreeSet<String>,
+        excluded: &BTreeSet<String>,
+        findings: &mut Vec<Issue>,
+    ) {
         let web = WebSyntax::default();
         for (key, lines) in self.missing.0 {
             let count = prior.missing.0.get(&key).map_or(0, Vec::len);
@@ -107,6 +115,7 @@ impl Imports {
                     findings.push(missing(&file, line, old));
                 } else if web.supports(&file)
                     && import.starts_with('.')
+                    && self.build.resolve(&file, &import, excluded).is_none()
                     && !import.contains(['?', '#', '\\'])
                     && (std::path::Path::new(&import).extension().is_none()
                         || web.supports(&import))
@@ -255,6 +264,8 @@ struct StaticOptions<'a> {
     build: bool,
     workspace: Option<&'a Files>,
     growth: Option<&'a mut ci::Growth>,
+    /// Supported files the operator left out. They exist but were not read.
+    excluded: BTreeSet<String>,
 }
 
 // A generator may store its first JS declaration as "const id = @@KEY@@;".
@@ -301,6 +312,7 @@ fn compare(
         build,
         workspace,
         growth,
+        excluded,
     } = options;
     let changed: BTreeSet<_> = before
         .keys()
@@ -368,7 +380,7 @@ fn compare(
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect();
-    imports.introduced(&prior, &known, &mut new);
+    imports.introduced(&prior, &known, &excluded, &mut new);
     let a = left.affected_with_relinks(&right, changed.clone());
     let b = right.affected_with_relinks(&left, changed);
     let impact = Impact {
@@ -407,6 +419,7 @@ fn compare(
         verdict: "incomplete",
         impact,
         unparsed,
+        excluded: vec![],
         findings,
         existing,
         resolved,
@@ -414,6 +427,17 @@ fn compare(
         workspace_sha256: None,
         comparison: None,
     })
+}
+
+// Name the files behind an incomplete inventory, so an agent can act on it.
+fn parsed(report: &Report) -> Result<()> {
+    let n = report.unparsed.len();
+    ensure!(
+        n == 0,
+        "incomplete static inventory, cannot parse {n} file(s), starting with {:?}",
+        &report.unparsed[..n.min(20)]
+    );
+    Ok(())
 }
 
 fn print(r: &Report, format: Format) -> Result<()> {
@@ -442,6 +466,13 @@ fn print(r: &Report, format: Format) -> Result<()> {
                 r.existing,
                 r.resolved
             )?;
+            for skipped in &r.excluded {
+                writeln!(
+                    out,
+                    "Not reviewed  {} (excluded by the operator, supported files: {})",
+                    skipped.path, skipped.files
+                )?;
+            }
             for file in &r.unparsed {
                 writeln!(out, "Incomplete syntax analysis  {file}")?;
             }
@@ -512,7 +543,7 @@ fn print(r: &Report, format: Format) -> Result<()> {
 
 pub fn run(args: Args) -> Result<ExitCode> {
     let format = args.format;
-    let (report, code, _) = evaluate(args, false, None, None, None, base::SnapshotLimit::Standard)?;
+    let (report, code, _) = evaluate(args, false, None, None, None)?;
     print(&report, format)?;
     Ok(ExitCode::from(code))
 }
@@ -577,8 +608,12 @@ fn evaluate(
     workspace: Option<&std::path::Path>,
     gate: Option<&mut quarantine::Gate>,
     growth: Option<&mut ci::Growth>,
-    snapshot: base::SnapshotLimit,
 ) -> Result<(Report, u8, Files)> {
+    let scope = &args.scope;
+    ensure!(
+        args.runtime.spec.is_none() || scope.is_default(),
+        "--exclude and --large-snapshot are for static reviews, remove --spec"
+    );
     let root = args
         .path
         .canonicalize()
@@ -621,10 +656,11 @@ fn evaluate(
     }
     let mut policy = base::policy(&root, &id)?;
     let selection = review_selection(project.as_ref(), &policy.rules);
-    let mut before = base::load_with_limit(&root, &id, selection, snapshot)?;
+    let (skipped, excluded) = scope.excluded(&root, &id, head.as_deref(), selection)?;
+    let mut before = base::load_scoped(&root, &id, selection, scope)?;
     let mut after = match &head {
-        Some(sha) => base::load_with_limit(&root, sha, selection, snapshot)?,
-        None => base::working_tree(&root, &before, selection)?,
+        Some(sha) => base::load_scoped(&root, sha, selection, scope)?,
+        None => base::working_tree(&root, &before, selection, scope)?,
     };
     ensure!(
         !before.is_empty() || !after.is_empty(),
@@ -645,6 +681,7 @@ fn evaluate(
                 workspace: project
                     .as_ref()
                     .and_then(|p| p.runner.as_ref()?.workspace.as_ref()),
+                excluded,
                 ..Default::default()
             },
         )?;
@@ -660,10 +697,12 @@ fn evaluate(
             StaticOptions {
                 build: selection.build,
                 growth,
+                excluded,
                 ..Default::default()
             },
         )?
     };
+    report.excluded = skipped;
     report.head_commit = head;
     report.target_commit = args.merge_base.then(|| target.clone());
     if let Some(p) = project {
@@ -741,7 +780,7 @@ fn evaluate(
         base::resolve(&root, &args.base)? == target
             && resolve_head()? == report.head_commit
             && (report.head_commit.is_some()
-                || base::working_tree(&root, &before, selection)? == after),
+                || base::working_tree(&root, &before, selection, scope)? == after),
         "review inputs changed, rerun on a stable checkout"
     );
     let code = report.decide();
