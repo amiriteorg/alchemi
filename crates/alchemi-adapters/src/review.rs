@@ -2,10 +2,17 @@
 use super::{Config, Finding, Node, Result, WebSyntax};
 use alchemi_core::audit::{Issue, Priority};
 
+pub struct Import {
+    pub name: String,
+    pub line: usize,
+    /// Only a type checker reads it. Nothing is loaded when the code runs.
+    pub types: bool,
+}
+alchemi_core::heap!(Import { name, line, types });
+
 #[derive(Default)]
 pub struct Review {
-    pub imports: Vec<String>,
-    pub import_lines: Vec<usize>,
+    pub imports: Vec<Import>,
     pub functions: usize,
     pub issues: Vec<Issue>,
     pub findings: Vec<Finding>,
@@ -60,8 +67,8 @@ fn stub(node: Node, source: &str) -> Option<bool> {
     )
 }
 
-// Explicitly type-only package references can inform the syntax index,
-// but cannot establish a test path to an implementation.
+// An explicitly type-only reference can inform the syntax index, but it
+// cannot establish a test path to an implementation.
 pub(super) fn type_only(node: Node) -> bool {
     if node.kind() == "call_expression" {
         let mut parent = node.parent();
@@ -149,8 +156,11 @@ impl WebSyntax {
                 && !name.starts_with('.')
                 && !type_only(node)
             {
-                review.imports.push(name.to_owned());
-                review.import_lines.push(node.start_position().row + 1);
+                review.imports.push(Import {
+                    name: name.to_owned(),
+                    line: node.start_position().row + 1,
+                    types: false,
+                });
             }
         })?;
         Ok(review)
@@ -165,11 +175,11 @@ impl Review {
         source: &str,
         max_lines: Option<usize>,
     ) {
-        if let Some(path) = import(node, source) {
-            self.imports.push(path);
-            self.import_lines.push(node.start_position().row + 1);
-        }
         let line = node.start_position().row + 1;
+        if let Some(name) = import(node, source) {
+            let types = type_only(node);
+            self.imports.push(Import { name, line, types });
+        }
         let mut add = |priority, rule: &str, title: &str, evidence: String, action: &str| {
             self.issues.push(Issue {
                 dependency: None,
@@ -375,9 +385,33 @@ try {} catch { report(); }
         let result = WebSyntax::default()
             .review("a.ts", src, &Config::default(), Some(2))
             .unwrap();
-        assert_eq!(result.imports, ["./cart.js", "../key", "./data"]);
+        let names: Vec<_> = result.imports.iter().map(|i| i.name.as_str()).collect();
+        assert_eq!(names, ["./cart.js", "../key", "./data"]);
         assert_eq!(result.functions, 1);
         assert_eq!(result.issues.len(), 1);
         assert_eq!(result.issues[0].rule, "budget.function-lines");
+    }
+
+    #[test]
+    fn an_import_that_only_the_compiler_reads_is_marked() {
+        for (source, types) in [
+            ("import type { A } from './a';", true),
+            ("import type A from './a';", true),
+            ("import { type A, type B } from './a';", true),
+            ("export type { A } from './a';", true),
+            ("let a: typeof import('./a');", true),
+            ("import { type A, b } from './a';", false),
+            ("import b, { type A } from './a';", false),
+            ("import {} from './a';", false),
+            ("import './a';", false),
+            ("export * from './a';", false),
+            ("const a = await import('./a');", false),
+        ] {
+            let result = WebSyntax::default()
+                .review("a.ts", source, &Config::default(), None)
+                .unwrap();
+            let found: Vec<_> = result.imports.iter().map(|i| i.types).collect();
+            assert_eq!(found, [types], "{source}");
+        }
     }
 }

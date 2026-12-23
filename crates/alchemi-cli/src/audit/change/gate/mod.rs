@@ -5,7 +5,11 @@ pub mod serve;
 mod tamper;
 mod trail;
 
-use super::{Baseline, Rules, base, identity, review_selection};
+use super::{
+    Baseline, Rules, base, identity,
+    parts::{self, About, Duty},
+    review_selection,
+};
 use alchemi_adapters::{AnalyzerAdapter, WebSyntax};
 use alchemi_core::{
     audit::{Budgets, Issue, Status},
@@ -58,6 +62,9 @@ pub struct Args {
     /// Like --origin, for a step that already passed. Its findings do not decide again.
     #[arg(long, value_name = "OWNER=COMMIT")]
     since: Option<Origin>,
+    /// What the parts agreed on, as JSON or a JSON file outside the project. Adds the rules about parts.
+    #[arg(long, value_name = "PLAN")]
+    plan: Option<String>,
     /// Follow the findings of this earlier JSON decision. Use - for standard input.
     #[arg(long, value_name = "FILE")]
     #[serde(skip)]
@@ -75,6 +82,7 @@ pub struct Args {
     #[arg(long, value_name = "RULE:FILE:LINE", requires = "from",
         conflicts_with_all = ["prior", "since", "origin", "advisory"])]
     recheck: Option<Spot>,
+    /// The commit whose line a --recheck names.
     #[arg(long, value_name = "COMMIT", requires = "recheck")]
     from: Option<String>,
     #[command(flatten)]
@@ -87,7 +95,7 @@ pub struct Args {
     format: Output,
 }
 
-fn owner(name: &str) -> Result<String> {
+pub(super) fn owner(name: &str) -> Result<String> {
     let plain = |b: u8| b.is_ascii_alphanumeric() || b"._/-".contains(&b);
     ensure!(
         name.starts_with(|c: char| c.is_ascii_alphanumeric())
@@ -204,6 +212,8 @@ struct Gate<'a> {
     prior: Option<&'a str>,
     reader: Reader<'a>,
     policy: String,
+    /// Digest of the plan.
+    plan: Option<String>,
     /// Commits between the base and the head.
     range: BTreeSet<String>,
 }
@@ -215,9 +225,16 @@ struct Answer {
     out: String,
 }
 
-pub fn run(args: Args) -> Result<ExitCode> {
+pub fn run(mut args: Args) -> Result<ExitCode> {
     let root = args.path.canonicalize().context("cannot open project")?;
-    let prior = args.prior.as_deref().map(read).transpose()?;
+    if let Some(plan) = &mut args.plan {
+        *plan = agreed(&root, plan)?;
+    }
+    let prior = args
+        .prior
+        .as_deref()
+        .map(|path| read(path, "the earlier decision", 32 * 1024))
+        .transpose()?;
     let prior = prior.as_deref();
     let asked = args
         .server
@@ -263,6 +280,7 @@ fn answer(
             "--accept expects the ID of a finding"
         );
     }
+    let plan = args.plan.as_deref().map(parts::parse).transpose()?;
     let history = base::descent(root, &base, &head)?;
     ensure!(
         base == head || history.last().is_some_and(|(id, _)| *id == head),
@@ -302,16 +320,22 @@ fn answer(
             selection,
             scope: &args.scope,
             excluded,
+            plan,
             commits: BTreeMap::new(),
             head: &head,
             graph: None,
         },
         policy: digest,
+        plan: args
+            .plan
+            .as_ref()
+            .map(|plan| fingerprint(["plan/v1", plan])),
         range: history.iter().map(|(id, _)| id.clone()).collect(),
         args,
         prior,
     };
-    let trail = gate.trail(&history)?;
+    let mut trail = gate.trail(&history)?;
+    gate.assign(&mut trail);
     gate.protected(&trail)?;
     let mut decision = gate.decide(&trail)?;
     decision.excluded = skipped;
@@ -360,6 +384,58 @@ impl<'a> Gate<'a> {
         Ok(Trail::new(history, nodes))
     }
 
+    /// Settle who answers for what the plan's own rules found, and leave out
+    /// what is no defect. A recheck asks its owner about one finding only.
+    fn assign(&self, trail: &mut Trail) {
+        let Some(plan) = &self.reader.plan else {
+            return;
+        };
+        if self.args.recheck.is_some() {
+            return;
+        }
+        let args = self.args;
+        let listed = |part: &str| {
+            let steps = args.origin.iter().chain(&args.since);
+            args.owner == part || steps.into_iter().any(|step| step.owner == part)
+        };
+        let base = self.reader.base.tree();
+        let head = trail.head().clone();
+        for (j, source) in std::mem::take(&mut trail.found) {
+            let Some(duty) = head.duties.get(&j) else {
+                trail.found.push((j, source));
+                continue;
+            };
+            let author = trail.author(source).to_owned();
+            let part = plan.part(&author).is_some();
+            // A part answers for its own code, and so does whoever joins them.
+            let own = part || trail.last(source) && listed(&duty.part);
+            let owner = match &duty.about {
+                // A common step before the parts can share a new file, and
+                // the one after them has to join them.
+                About::Import(file) => {
+                    let common = |node: &Node| {
+                        plan.part(&node.owner).is_none()
+                            && node.commit.files.contains_key(file)
+                            && !base.contains_key(file)
+                    };
+                    let steps = &trail.nodes[..trail.nodes.len() - 1];
+                    (part && author != duty.part && !steps.iter().any(common)).then_some(author)
+                }
+                About::Failure if own => None,
+                _ if own => Some(author),
+                _ if listed(&duty.part) => Some(duty.part.clone()),
+                _ => {
+                    *trail.waiting.entry(duty.part.clone()).or_default() += 1;
+                    None
+                }
+            };
+            if let Some(owner) = owner {
+                trail.answers.insert(source, owner);
+                trail.found.push((j, source));
+            }
+        }
+    }
+
     /// A protected path that never existed is a typo, not a protection.
     fn protected(&self, trail: &Trail) -> Result<()> {
         if self.args.protect.is_empty() {
@@ -405,11 +481,13 @@ impl<'a> Gate<'a> {
         let owners: BTreeSet<_> = trail.nodes.iter().map(|n| n.owner.as_str()).collect();
         let mut taken = [BTreeSet::new(), BTreeSet::new()];
         let (mut list, mut stale) = (vec![], vec![]);
+        let replanned = prior.plan != self.plan;
         for item in prior.tasks.into_iter().chain(prior.accepted) {
             if !owners.contains(item.owner.as_str()) {
                 continue;
             }
-            match self.earlier(&item, &prior.head_commit, &mut paths, &mut taken)? {
+            let head = &prior.head_commit;
+            match self.earlier(&item, head, replanned, &mut paths, &mut taken)? {
                 Ok(followed) => list.push(followed),
                 Err(why) => stale.push(Stale {
                     id: item.id,
@@ -468,6 +546,7 @@ impl<'a> Gate<'a> {
         &mut self,
         item: &Earlier,
         head: &str,
+        replanned: bool,
         paths: &mut Paths,
         taken: &mut [BTreeSet<(String, usize)>; 2],
     ) -> Result<Result<Followed, &'static str>> {
@@ -501,6 +580,9 @@ impl<'a> Gate<'a> {
                 if self.args.scope.excludes(&place.file) {
                     return Ok(Err("its file is excluded"));
                 }
+                if replanned && parts::planned(&item.rule) {
+                    return Ok(Err("the plan changed"));
+                }
                 bail!(
                     "the earlier decision does not match its commit: no {} finding at {}:{}",
                     item.rule,
@@ -525,7 +607,13 @@ impl<'a> Gate<'a> {
         }))
     }
 
-    fn check(&self, owner: &str, rule: &str, place: &Place) -> Vec<String> {
+    fn check(
+        &self,
+        owner: &str,
+        rule: &str,
+        place: &Place,
+        duty: Option<&Duty>,
+    ) -> Result<Vec<String>> {
         let spot = format!("{rule}:{}:{}", place.file, place.line);
         let mut command: Vec<String> = [
             "alchemi",
@@ -548,7 +636,10 @@ impl<'a> Gate<'a> {
             command.extend(["--protect".into(), path.clone()]);
         }
         command.extend(self.args.scope.flags());
-        command
+        if let Some(duty) = duty {
+            command.extend(["--plan".into(), serde_json::to_string(&duty.plan)?]);
+        }
+        Ok(command)
     }
 
     fn decide(&mut self, trail: &Trail) -> Result<Decision> {
@@ -566,6 +657,7 @@ impl<'a> Gate<'a> {
             head_commit: head.id.clone(),
             scanner: SCANNER.into(),
             policy: self.policy.clone(),
+            plan: self.plan.clone(),
             owner: self.args.owner.clone(),
             behavior: Status::Unverified,
             owners: self
@@ -577,6 +669,7 @@ impl<'a> Gate<'a> {
                 .chain([&self.args.owner])
                 .map(|owner| (owner.clone(), 0))
                 .collect(),
+            waiting: trail.waiting.clone(),
             tasks: vec![],
             closed: vec![],
             changed: vec![],
@@ -584,7 +677,7 @@ impl<'a> Gate<'a> {
             advisories: vec![],
             stale,
             weakened: vec![],
-            existing: head.existing + head.fresh.len() - trail.found.len(),
+            existing: head.existing + trail.inherited,
             coverage: self.coverage(&head, edits.iter().map(|(path, _)| path.as_str())),
             unchecked: vec![],
             excluded: vec![],
@@ -610,7 +703,11 @@ impl<'a> Gate<'a> {
                 Some(finding) => finding.id.clone(),
                 None => names.next(trail.owner(source), &sites[&source]),
             };
-            if let Some(change) = known.get(&j) {
+            // The step that passed never answered for what it left to a part.
+            let owner = trail.owner(source);
+            let told = owner == trail.author(source)
+                || self.args.since.as_ref().is_some_and(|s| s.owner == owner);
+            if let Some(change) = known.get(&j).filter(|_| told) {
                 if *change != identity::Change::Same {
                     let place = head.place(j);
                     decision.changed.push(Known {
@@ -628,7 +725,7 @@ impl<'a> Gate<'a> {
                 }
                 continue;
             }
-            tasks.push(self.open(trail, j, source, id, &sites[&source], earlier));
+            tasks.push(self.open(trail, j, source, id, &sites[&source], earlier)?);
         }
         let settings = self.repairs(&followed, &head, &mut tasks, &mut decision)?;
         for task in &mut tasks {
@@ -710,7 +807,7 @@ impl<'a> Gate<'a> {
         id: String,
         site: &str,
         earlier: Option<&Followed>,
-    ) -> Task {
+    ) -> Result<Task> {
         let head = trail.head();
         let place = head.place(j);
         let owner = trail.owner(source);
@@ -725,10 +822,12 @@ impl<'a> Gate<'a> {
         let changed = BTreeSet::from([place.file.clone()]);
         let mut affected = graph.map_or_else(Vec::new, |graph| graph.affected(changed).dependents);
         affected.truncate(20);
-        Task {
+        let from = origin.as_ref().unwrap_or(&seen);
+        let duty = head.duties.get(&j);
+        Ok(Task {
             id,
             site: site.into(),
-            check: self.check(owner, &issue.rule, origin.as_ref().unwrap_or(&seen)),
+            check: self.check(owner, &issue.rule, from, duty)?,
             owner: owner.into(),
             state: State::Open,
             scope,
@@ -736,7 +835,7 @@ impl<'a> Gate<'a> {
             seen,
             origin,
             ..self.describe(issue, place)
-        }
+        })
     }
 
     fn describe(&self, issue: &Issue, place: Place) -> Task {
@@ -806,6 +905,12 @@ impl<'a> Gate<'a> {
                 let before = self.reader.base.tree();
                 tampered.extend(tamper::restored(&place.file, &before, &head.files));
             }
+            let plan = self.reader.plan.as_ref();
+            if finding.rule == parts::STUB
+                && plan.is_some_and(|p| p.contract(&place.file).is_some())
+            {
+                tampered.extend(tamper::dropped(&place.file, &seen.files, &head.files));
+            }
             if tamper::about_tests(&finding.rule, &place.file) {
                 tampered.extend(changes.tests.iter().cloned());
             } else {
@@ -834,12 +939,13 @@ impl<'a> Gate<'a> {
             scope.extend(tampered.iter().map(|t| t.file.clone()));
             scope.dedup();
             scope.truncate(20);
+            let duty = seen.duties.get(&finding.issue);
             tasks.push(Task {
                 id: finding.id.clone(),
                 site: finding.site.clone(),
                 owner: finding.owner.clone(),
-                action: "Restore the named checks, then repair the finding itself.".into(),
-                check: self.check(&finding.owner, &finding.rule, place),
+                action: "Restore what the refusal names, then repair the finding itself.".into(),
+                check: self.check(&finding.owner, &finding.rule, place, duty)?,
                 scope,
                 tampered,
                 ..self.describe(&seen.issues[finding.issue], place.clone())
@@ -850,22 +956,40 @@ impl<'a> Gate<'a> {
     }
 }
 
-fn read(path: &Path) -> Result<String> {
-    const LIMIT: u64 = 32 * 1024 * 1024;
+fn read(path: &Path, what: &str, kib: u64) -> Result<String> {
     let mut bytes = Vec::new();
-    if path == Path::new("-") {
-        io::stdin().lock().take(LIMIT + 1).read_to_end(&mut bytes)?;
+    let input: Box<dyn Read> = if path == Path::new("-") {
+        Box::new(io::stdin().lock())
     } else {
-        std::fs::File::open(path)
-            .context("cannot open the earlier decision")?
-            .take(LIMIT + 1)
-            .read_to_end(&mut bytes)?;
-    }
-    ensure!(
-        bytes.len() as u64 <= LIMIT,
-        "the earlier decision exceeds 32 MiB"
-    );
-    String::from_utf8(bytes).context("the earlier decision is not a gate decision")
+        Box::new(std::fs::File::open(path).with_context(|| format!("cannot open {what}"))?)
+    };
+    input.take(kib * 1024 + 1).read_to_end(&mut bytes)?;
+    ensure!(bytes.len() as u64 <= kib * 1024, "{what} exceeds {kib} KiB");
+    String::from_utf8(bytes).with_context(|| format!("{what} is not UTF-8 text"))
+}
+
+/// The plan as short text. A file inside the project is refused, because the
+/// work that the plan judges could edit it.
+fn agreed(root: &Path, source: &str) -> Result<String> {
+    // Linux takes no longer argument than this.
+    const KIB: u64 = 128;
+    let plan = if source.trim_start().starts_with('{') {
+        ensure!(
+            source.len() as u64 <= KIB * 1024,
+            "the plan exceeds {KIB} KiB"
+        );
+        parts::parse(source)?
+    } else {
+        let path = Path::new(source)
+            .canonicalize()
+            .context("cannot open the plan")?;
+        ensure!(
+            !path.starts_with(root),
+            "the plan is inside the project, where the change can edit it"
+        );
+        parts::parse(&read(&path, "the plan", KIB)?)?
+    };
+    Ok(serde_json::to_string(&plan)?)
 }
 
 fn earlier(text: &str) -> Result<Prior> {
@@ -928,6 +1052,9 @@ fn text(out: &mut impl Write, d: &Decision) -> Result<()> {
             "Already known  {}  {}:{}  {}  {}",
             item.owner, item.file, item.line, item.rule, item.change
         )?;
+    }
+    for (part, count) in &d.waiting {
+        writeln!(out, "Left to  {part}  {count}")?;
     }
     for (name, list) in [("Accepted", &d.accepted), ("Advisory", &d.advisories)] {
         for task in list {
@@ -1021,6 +1148,18 @@ mod tests {
         // The first number that nobody holds, whatever happened before.
         let mut later = Names([second].into());
         assert_eq!(later.next("a", "site"), first);
+    }
+
+    #[test]
+    fn a_plan_has_a_limit() {
+        let plan = |padding: usize| {
+            let padding = " ".repeat(padding);
+            format!(r#"{{"parts":[{{"id":"a","scope":["x/"]}}]{padding}}}"#)
+        };
+        let short = agreed(Path::new("/"), &plan(0)).unwrap();
+        assert_eq!(agreed(Path::new("/"), &plan(1000)).unwrap(), short);
+        let error = agreed(Path::new("/"), &plan(128 * 1024)).unwrap_err();
+        assert_eq!(error.to_string(), "the plan exceeds 128 KiB");
     }
 
     #[test]

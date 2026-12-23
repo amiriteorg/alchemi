@@ -2,10 +2,12 @@
 use super::super::{
     Baseline, Rules, Selection, StaticOptions, Tree, base, delta, graph,
     identity::{self, Change},
+    parts::Duty,
 };
 use alchemi_core::{
     audit::{Budgets, Issue},
     gate::Place,
+    plan::Plan,
 };
 use anyhow::Result;
 use std::{
@@ -40,6 +42,8 @@ pub(super) struct Commit<'a> {
     /// Positions of the findings that the base does not have.
     pub fresh: BTreeSet<usize>,
     pub existing: usize,
+    /// What the findings of the plan's rules are about, by position.
+    pub duties: BTreeMap<usize, Duty>,
 }
 
 impl Commit<'_> {
@@ -107,6 +111,7 @@ pub(super) struct Reader<'a> {
     pub selection: Selection,
     pub scope: &'a base::Scope,
     pub excluded: BTreeSet<String>,
+    pub plan: Option<Plan>,
     pub commits: BTreeMap<String, Rc<Commit<'a>>>,
     /// The commit to decide on and its imports, once it was read. No other
     /// commit keeps them.
@@ -128,6 +133,7 @@ impl<'a> Reader<'a> {
         };
         let options = StaticOptions {
             excluded: self.excluded.clone(),
+            plan: self.plan.as_ref(),
             ..Default::default()
         };
         let base = &self.base.baseline;
@@ -138,6 +144,7 @@ impl<'a> Reader<'a> {
             issues: result.issues,
             fresh: result.fresh.into_iter().collect(),
             existing: result.existing,
+            duties: result.duties,
         });
         if id == self.head {
             self.graph = Some(result.graph);
@@ -168,6 +175,12 @@ pub(super) struct Trail<'a> {
     pub nodes: Vec<Node<'a>>,
     /// Every new finding at the head with its source.
     pub found: Vec<(usize, Source)>,
+    /// How many the base already had, seen in small steps.
+    pub inherited: usize,
+    /// Who answers for a finding instead of the owner of its commit.
+    pub answers: BTreeMap<Source, String>,
+    /// Findings of parts that this run does not list.
+    pub waiting: BTreeMap<String, usize>,
 }
 
 impl<'a> Trail<'a> {
@@ -216,8 +229,15 @@ impl<'a> Trail<'a> {
                 sources[n].insert(issue, source);
             }
         }
-        let found = sources.pop().unwrap_or_default().into_iter().collect();
-        Self { nodes, found }
+        let found: Vec<_> = sources.pop().unwrap_or_default().into_iter().collect();
+        let head = nodes.last().map_or(0, |node| node.commit.fresh.len());
+        Self {
+            inherited: head - found.len(),
+            nodes,
+            found,
+            answers: BTreeMap::new(),
+            waiting: BTreeMap::new(),
+        }
     }
 
     pub fn head(&self) -> &Rc<Commit<'a>> {
@@ -225,13 +245,22 @@ impl<'a> Trail<'a> {
     }
 
     pub fn owner(&self, source: Source) -> &str {
+        let answers = self.answers.get(&source);
+        answers.map_or_else(|| self.author(source), String::as_str)
+    }
+
+    /// Who delivered the commit that introduced this finding.
+    pub fn author(&self, source: Source) -> &str {
         &self.nodes[source.node].owner
+    }
+
+    pub fn last(&self, source: Source) -> bool {
+        source.node + 1 == self.nodes.len()
     }
 
     /// Where another commit than the head introduced this finding.
     pub fn origin(&self, source: Source) -> Option<Place> {
-        (source.node + 1 < self.nodes.len())
-            .then(|| self.nodes[source.node].commit.place(source.issue))
+        (!self.last(source)).then(|| self.nodes[source.node].commit.place(source.issue))
     }
 
     /// The exportable site of every finding, read where it was introduced.
@@ -284,6 +313,7 @@ mod tests {
                 .collect(),
             issues,
             existing: 0,
+            duties: BTreeMap::new(),
         })
     }
 

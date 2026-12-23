@@ -12,6 +12,7 @@ pub mod gate;
 pub mod heap;
 pub mod invariant;
 pub mod journey;
+pub mod plan;
 pub mod quality;
 pub mod quarantine;
 pub mod repair;

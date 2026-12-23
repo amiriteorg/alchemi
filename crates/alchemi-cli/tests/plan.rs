@@ -1,0 +1,1267 @@
+//! With the plan of a team, the gate also checks what its parts agreed on.
+mod parts;
+
+use parts::Repo;
+use serde_json::{Value, json};
+use std::fs;
+
+const PRIVATE: &str = "parts.private-import";
+const STUB: &str = "parts.open-stub";
+const UNTESTED: &str = "parts.untested-contract";
+
+const ROUTES: &str = "import type { Item } from '../item';\n\nexport function listRoutes(): Item[] {\n  throw new Error('listRoutes: not implemented, part api does this');\n}\n";
+const ROUTES_DONE: &str = "import type { Item } from '../item';\nimport { save } from '../db/store';\n\nexport function listRoutes(): Item[] {\n  save({ id: 'a' });\n  return [{ id: 'a' }];\n}\n";
+const ROUTES_TEST: &str = "import { listRoutes } from './routes';\n\ntest('lists', () => {\n  expect(listRoutes()).toHaveLength(1);\n});\n";
+const STORE: &str = "import type { Item } from '../item';\n\nexport function save(item: Item): void {\n  throw new Error('Not implemented');\n}\n";
+const STORE_DONE: &str = "import type { Item } from '../item';\nimport { pool } from './pool';\n\nexport function save(item: Item): void {\n  pool().push(item);\n}\n";
+const STORE_TEST: &str = "import { save } from './store';\n\ntest('saves', () => {\n  expect(save({ id: 'a' })).toBe(undefined);\n});\n";
+
+/// What a planner returns. The gate reads only what it needs from it.
+fn plan() -> Value {
+    json!({
+        "split": true,
+        "reason": "The parts share two functions and a type.",
+        "contracts": [
+            {"name": "Routes", "kind": "api", "files": ["src/api/routes.ts"], "shape": "listRoutes(): Item[]", "owner": "api"},
+            {"name": "Store", "kind": "api", "files": ["src/db/store.ts"], "shape": "save(item: Item): void", "owner": "db"},
+            {"name": "Item", "kind": "type", "files": ["src/item.ts"], "shape": "{ id: string }", "owner": "scaffold"}
+        ],
+        "parts": [
+            {"id": "api", "title": "Routes", "scope": ["src/api/"], "provides": ["Routes"], "uses": ["Store", "Item"],
+             "acceptance": ["It lists every route."], "tests": {"files": ["src/api/routes.test.ts"], "command": "npm test"}},
+            {"id": "db", "title": "Store", "scope": ["src/db/"], "provides": ["Store"], "uses": ["Item"],
+             "acceptance": ["It keeps an item."], "tests": {"files": ["src/db/store.test.ts"]}}
+        ]
+    })
+}
+
+struct Team {
+    repo: Repo,
+    base: String,
+    scaffold: String,
+}
+
+impl Team {
+    /// A base and what a scaffold adds to it.
+    fn with(base: &[(&str, &str)], scaffold: &[(&str, &str)]) -> Self {
+        let repo = Repo::new(base);
+        let base = repo.git(&["rev-parse", "HEAD"]);
+        repo.git(&["checkout", "-q", "-b", "scaffold"]);
+        let scaffold = repo.commit(scaffold);
+        Self {
+            repo,
+            base,
+            scaffold,
+        }
+    }
+
+    fn new() -> Self {
+        let base = [
+            (
+                "src/db/pool.ts",
+                "export function pool(): unknown[] {\n  return [];\n}\n",
+            ),
+            (
+                "src/db/index.ts",
+                "import { pool } from './pool';\n\nexport function open() {\n  return pool();\n}\n",
+            ),
+            ("src/db/index.test.ts", "import './index';\n"),
+            (
+                "src/app.ts",
+                "import { open } from './db/index';\n\nexport function start() {\n  return open();\n}\n",
+            ),
+            ("src/app.test.ts", "import './app';\n"),
+        ];
+        let scaffold = [
+            ("src/item.ts", "export interface Item {\n  id: string;\n}\n"),
+            ("src/api/routes.ts", ROUTES),
+            ("src/db/store.ts", STORE),
+        ];
+        Self::with(&base, &scaffold)
+    }
+
+    /// Put a part's work on its own branch, on top of what is there.
+    fn deliver(&self, id: &str, files: &[(&str, &str)]) -> String {
+        let list = self.repo.git(&["branch", "--list", id]);
+        if list.is_empty() {
+            self.repo.git(&["checkout", "-q", "-b", id, &self.scaffold]);
+        } else {
+            self.repo.git(&["checkout", "-q", id]);
+        }
+        self.repo.commit(files)
+    }
+
+    /// The question about one part.
+    fn part(&self, id: &str, plan: &Value, prior: Option<&Value>) -> Value {
+        let since = format!("scaffold={}", self.scaffold);
+        let plan = plan.to_string();
+        let mut args = vec!["--base", &self.base, "--head", id, "--owner", id];
+        args.extend(["--since", &since, "--plan", &plan]);
+        self.repo.follow(&args, prior)
+    }
+
+    /// Merge the parts and ask about the result.
+    fn whole(&self, parts: &[&str], plan: &Value) -> Value {
+        self.repo
+            .git(&["checkout", "-q", "-B", "whole", &self.scaffold]);
+        for part in parts {
+            self.repo
+                .git(&["merge", "-q", "--no-ff", "-m", "merge", part]);
+        }
+        self.ask(parts, plan)
+    }
+
+    fn ask(&self, parts: &[&str], plan: &Value) -> Value {
+        let mut origins = vec![format!("scaffold={}", self.scaffold)];
+        origins.extend(parts.iter().map(|part| format!("{part}={part}")));
+        let plan = plan.to_string();
+        let mut args = vec!["--base", &self.base, "--head", "whole"];
+        args.extend(["--owner", "integration", "--plan", &plan]);
+        args.extend(origins.iter().flat_map(|origin| ["--origin", origin]));
+        self.repo.gate(&args)
+    }
+}
+
+fn tasks(report: &Value) -> Vec<(&str, &str, &str, u64)> {
+    let list = report["tasks"].as_array().unwrap().iter();
+    list.map(|task| {
+        let text = |key: &str| task[key].as_str().unwrap();
+        let line = task["line"].as_u64().unwrap();
+        (text("owner"), text("rule"), text("file"), line)
+    })
+    .collect()
+}
+
+/// Run the command that a task names. It starts with "alchemi gate .".
+fn check(team: &Team, task: &Value) -> i32 {
+    let words: Vec<_> = task["check"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|word| word.as_str().unwrap())
+        .collect();
+    assert_eq!(&words[..3], ["alchemi", "gate", "."]);
+    team.repo.raw(&words[3..], None).0
+}
+
+#[test]
+fn a_team_that_keeps_to_its_plan_passes() {
+    let team = Team::new();
+    let plan = plan();
+    team.deliver(
+        "api",
+        &[
+            ("src/api/routes.ts", ROUTES_DONE),
+            ("src/api/routes.test.ts", ROUTES_TEST),
+        ],
+    );
+    team.deliver(
+        "db",
+        &[
+            ("src/db/store.ts", STORE_DONE),
+            ("src/db/store.test.ts", STORE_TEST),
+        ],
+    );
+    for id in ["api", "db"] {
+        let report = team.part(id, &plan, None);
+        assert_eq!(tasks(&report), [], "{report:#}");
+    }
+    let whole = team.whole(&["api", "db"], &plan);
+    assert_eq!(whole["decision"], "passed", "{whole:#}");
+    assert_eq!(whole["plan"].as_str().unwrap().len(), 64);
+}
+
+#[test]
+fn a_part_that_reaches_into_another_one_is_told_so() {
+    let team = Team::new();
+    let plan = plan();
+    // pool.ts is a file that only the other part ever used.
+    let reaches = ROUTES_DONE.replace("{ save } from '../db/store'", "{ pool } from '../db/pool'");
+    team.deliver(
+        "api",
+        &[
+            ("src/api/routes.ts", &reaches),
+            ("src/api/routes.test.ts", ROUTES_TEST),
+        ],
+    );
+    let report = team.part("api", &plan, None);
+    assert_eq!(tasks(&report), [("api", PRIVATE, "src/api/routes.ts", 2)]);
+    let task = &report["tasks"][0];
+    let evidence = task["evidence"].as_str().unwrap();
+    assert!(evidence.contains("src/db/pool.ts"), "{evidence}");
+    assert!(evidence.contains("`db`"), "{evidence}");
+    assert_eq!(check(&team, task), 1);
+
+    // The whole shows the same finding, still as the part's own.
+    team.deliver(
+        "db",
+        &[
+            ("src/db/store.ts", STORE_DONE),
+            ("src/db/store.test.ts", STORE_TEST),
+        ],
+    );
+    let whole = team.whole(&["api", "db"], &plan);
+    assert_eq!(tasks(&whole), [("api", PRIVATE, "src/api/routes.ts", 2)]);
+    assert_eq!(whole["tasks"][0]["id"], task["id"]);
+
+    // The contract is the way in, and the evidence is kept.
+    team.deliver("api", &[("src/api/routes.ts", ROUTES_DONE)]);
+    let repaired = team.part("api", &plan, Some(&report));
+    assert_eq!(repaired["decision"], "passed", "{repaired:#}");
+    assert_eq!(repaired["closed"][0]["id"], task["id"]);
+    assert_eq!(check(&team, task), 0);
+}
+
+#[test]
+fn only_a_private_file_and_a_new_import_count() {
+    let team = Team::new();
+    let plan = plan();
+    let import = |line: &str| format!("{line}\n{ROUTES_DONE}");
+    for allowed in [
+        // Others already used it before this change.
+        "import { open } from '../db/index';",
+        // Only a compiler reads this one, and it checks it.
+        "import type { pool } from '../db/pool';",
+        // Its own files and those that belong to nobody.
+        "import { start } from '../app';",
+    ] {
+        team.deliver(
+            "api",
+            &[
+                ("src/api/routes.ts", &import(allowed)),
+                ("src/api/routes.test.ts", ROUTES_TEST),
+            ],
+        );
+        let report = team.part("api", &plan, None);
+        assert_eq!(tasks(&report), [], "{allowed}");
+    }
+    // A test may read what a test read before. Other code may not.
+    let pool = "import { pool } from '../db/pool';";
+    let base = [
+        (
+            "src/db/pool.ts",
+            "export function pool() {\n  return [];\n}\n",
+        ),
+        ("src/db/store.ts", "export function save() {}\n"),
+        ("test/pool.test.ts", "import '../src/db/pool';\n"),
+    ];
+    let old = Team::with(
+        &base,
+        &[
+            ("src/item.ts", "export interface Item {}\n"),
+            ("src/api/routes.ts", ROUTES),
+        ],
+    );
+    old.deliver(
+        "api",
+        &[
+            ("src/api/routes.ts", &import(pool)),
+            ("src/api/routes.test.ts", &format!("{pool}\n{ROUTES_TEST}")),
+        ],
+    );
+    // The base has the contract, so no scaffold made it common.
+    let report = old.part("api", &plan, None);
+    assert_eq!(tasks(&report), [("api", PRIVATE, "src/api/routes.ts", 1)]);
+    let mut open = plan.clone();
+    open["contracts"].as_array_mut().unwrap().remove(1);
+    let report = old.part("api", &open, None);
+    assert_eq!(tasks(&report).len(), 2, "{report:#}");
+
+    // The same import of the owner itself, and the one the base already has.
+    team.deliver(
+        "db",
+        &[
+            ("src/db/store.ts", STORE_DONE),
+            ("src/db/store.test.ts", STORE_TEST),
+            ("src/db/index.ts", "import { pool } from './pool';\n\nexport function open() {\n  return pool().length;\n}\n"),
+        ],
+    );
+    assert_eq!(tasks(&team.part("db", &plan, None)), []);
+}
+
+#[test]
+fn a_name_that_is_only_a_type_calls_nothing() {
+    let rows = "export interface Row {\n  id: string;\n}\ntype Key = string;\nexport type { Key };\nexport class Table {}\nexport interface Table {}\nexport const first = 1;\nexport default interface Main {}\n";
+    let team = Team::with(
+        &[("src/db/rows.ts", rows)],
+        &[
+            ("src/item.ts", "export interface Item {}\n"),
+            ("src/api/routes.ts", ROUTES),
+        ],
+    );
+    let flagged = [("api", PRIVATE, "src/api/routes.ts", 1)];
+    for (import, found) in [
+        ("import { Row, Key as K } from '../db/rows';", &[][..]),
+        ("export { Row } from '../db/rows';", &[]),
+        ("import { Row, first } from '../db/rows';", &flagged),
+        ("import { Table } from '../db/rows';", &flagged),
+        ("import { gone } from '../db/rows';", &flagged),
+        ("import * as rows from '../db/rows';", &flagged),
+        ("import rows, { Row } from '../db/rows';", &flagged),
+        ("export * from '../db/rows';", &flagged),
+        ("import '../db/rows';", &flagged),
+        ("import {} from '../db/rows';", &flagged),
+        ("const rows = await import('../db/rows');", &flagged),
+    ] {
+        team.deliver(
+            "api",
+            &[
+                (
+                    "src/api/routes.ts",
+                    &format!("{import}\nexport function listRoutes() {{\n  return [1];\n}}\n"),
+                ),
+                ("src/api/routes.test.ts", ROUTES_TEST),
+            ],
+        );
+        assert_eq!(tasks(&team.part("api", &plan(), None)), found, "{import}");
+    }
+}
+
+#[test]
+fn tests_may_share_a_test_kit() {
+    let kit = "export function store() {\n  return [];\n}\n";
+    let team = Team::with(
+        &[
+            ("src/db/testkit/store.ts", kit),
+            ("src/db/store.ts", "export function save() {}\n"),
+        ],
+        &[("src/item.ts", "export interface Item {}\n")],
+    );
+    let import = "import { store } from '../db/testkit/store';\n";
+    team.deliver(
+        "api",
+        &[
+            (
+                "src/api/routes.ts",
+                "export function listRoutes() {\n  return [1];\n}\n",
+            ),
+            ("src/api/routes.test.ts", &format!("{import}{ROUTES_TEST}")),
+            ("src/api/fakeRoutes.ts", import),
+        ],
+    );
+    let report = team.part("api", &plan(), None);
+    assert!(
+        tasks(&report).iter().all(|task| task.1 != PRIVATE),
+        "{report:#}"
+    );
+    // The application has no business there.
+    team.deliver(
+        "api",
+        &[(
+            "src/api/routes.ts",
+            &format!("{import}\nexport const listRoutes = () => store();\n"),
+        )],
+    );
+    let report = team.part("api", &plan(), None);
+    assert!(
+        tasks(&report).contains(&("api", PRIVATE, "src/api/routes.ts", 1)),
+        "{report:#}"
+    );
+}
+
+#[test]
+fn what_a_package_exports_is_not_private() {
+    let store = "export function save() {\n  return 1;\n}\n";
+    let team = Team::with(
+        &[
+            ("package.json", r#"{"workspaces":["packages/*"]}"#),
+            (
+                "packages/api/package.json",
+                r#"{"name":"@s/api","dependencies":{"@s/db":"workspace:*"}}"#,
+            ),
+            (
+                "packages/db/package.json",
+                r#"{"name":"@s/db","exports":{".":"./src/store.ts","./pool":"./src/pool.ts"}}"#,
+            ),
+            (
+                "packages/db/src/pool.ts",
+                "export function pool() {\n  return [];\n}\n",
+            ),
+        ],
+        &[("docs/a.ts", "export const a = 1;\n")],
+    );
+    let plan = json!({
+        "contracts": [{"files": ["packages/db/src/store.ts"], "owner": "db"}],
+        "parts": [
+            {"id": "api", "scope": ["packages/api/"]},
+            {"id": "db", "scope": ["packages/db/"], "tests": {"files": ["packages/db/test/store.test.ts"]}}
+        ]
+    });
+    // The name of the package leads to the contract, so this test runs it.
+    team.deliver("db", &[
+        ("packages/db/src/store.ts", store),
+        ("packages/db/package.json", r#"{"name":"@s/db","exports":{".":"./src/store.ts","./pool":"./src/pool.ts"},"devDependencies":{"@s/db":"workspace:*"}}"#),
+        ("packages/db/test/store.test.ts", "import { save } from '@s/db';\n\ntest('saves', () => {\n  expect(save()).toBe(1);\n});\n"),
+    ]);
+    assert_eq!(tasks(&team.part("db", &plan, None)), []);
+    let test = ("packages/api/src/a.test.ts", "import './a';\n");
+    for (import, found) in [
+        ("@s/db/pool", vec![]),
+        (
+            "../../db/src/pool",
+            vec![("api", PRIVATE, "packages/api/src/a.ts", 1)],
+        ),
+    ] {
+        let code =
+            format!("import {{ pool }} from '{import}';\n\nexport const a = () => pool();\n");
+        team.deliver("api", &[("packages/api/src/a.ts", &code), test]);
+        assert_eq!(tasks(&team.part("api", &plan, None)), found, "{import}");
+    }
+}
+
+#[test]
+fn the_integration_may_join_the_parts() {
+    let team = Team::new();
+    let plan = plan();
+    team.deliver(
+        "api",
+        &[
+            ("src/api/routes.ts", ROUTES_DONE),
+            ("src/api/routes.test.ts", ROUTES_TEST),
+        ],
+    );
+    team.deliver(
+        "db",
+        &[
+            ("src/db/store.ts", STORE_DONE),
+            ("src/db/store.test.ts", STORE_TEST),
+            (
+                "src/db/metrics.ts",
+                "export function measure() {\n  return 1;\n}\n",
+            ),
+            ("src/db/metrics.test.ts", "import './metrics';\n"),
+        ],
+    );
+    team.whole(&["api", "db"], &plan);
+    team.repo.commit(&[(
+        "src/api/routes.ts",
+        &format!("import {{ measure }} from '../db/metrics';\n{ROUTES_DONE}\nmeasure();\n"),
+    )]);
+    let report = team.ask(&["api", "db"], &plan);
+    assert_eq!(tasks(&report), [], "{report:#}");
+}
+
+#[test]
+fn a_stub_belongs_to_the_part_that_promised_it() {
+    let team = Team::new();
+    let plan = plan();
+    // The scaffold is meant to hold stubs. Nobody has delivered yet.
+    let args = [
+        "--base", &team.base, "--head", "scaffold", "--owner", "scaffold",
+    ];
+    let plain = team.repo.gate(&args);
+    let stubs = |report: &Value| {
+        let rules = tasks(report).into_iter().map(|task| task.1.to_owned());
+        rules
+            .filter(|rule| rule.contains("stub"))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(stubs(&plain), ["quality.stub"]);
+    let text = plan.to_string();
+    let planned = [&args[..], &["--plan", &text]].concat();
+    let planned = team.repo.gate(&planned);
+    assert!(stubs(&planned).is_empty());
+    // It stays visible that this is not finished.
+    assert_eq!(planned["waiting"], json!({"api": 1, "db": 1}));
+    let reason = planned["reason"].as_str().unwrap();
+    assert!(reason.contains("2 left to other parts"), "{reason}");
+
+    // One part delivers its tests and forgets the function.
+    team.deliver("api", &[("src/api/routes.test.ts", ROUTES_TEST)]);
+    team.deliver(
+        "db",
+        &[
+            ("src/db/store.ts", STORE_DONE),
+            ("src/db/store.test.ts", STORE_TEST),
+        ],
+    );
+    let report = team.part("api", &plan, None);
+    assert_eq!(tasks(&report), [("api", STUB, "src/api/routes.ts", 4)]);
+    let task = &report["tasks"][0];
+    assert_eq!(check(&team, task), 1);
+    // It is not the other part's problem, though the file is on its branch.
+    let other = team.part("db", &plan, None);
+    assert_eq!(tasks(&other), []);
+    assert_eq!(other["waiting"], json!({"api": 1}));
+    // On the whole it still is the first part's, not the scaffold's.
+    let whole = team.whole(&["api", "db"], &plan);
+    assert_eq!(tasks(&whole), [("api", STUB, "src/api/routes.ts", 4)]);
+    assert_eq!(whole["tasks"][0]["id"], task["id"]);
+    assert_eq!(whole["owners"]["api"], 1);
+    assert_eq!(whole["owners"]["scaffold"], 0);
+
+    team.deliver("api", &[("src/api/routes.ts", ROUTES_DONE)]);
+    let repaired = team.part("api", &plan, Some(&whole));
+    assert_eq!(repaired["decision"], "passed", "{repaired:#}");
+    assert_eq!(repaired["closed"][0]["id"], task["id"]);
+    assert_eq!(check(&team, task), 0);
+}
+
+#[test]
+fn a_part_that_stands_in_for_its_own_contract_did_not_test_it() {
+    let team = Team::new();
+    let plan = plan();
+    let mocked = "import { page } from './page';\n\nvi.mock('./routes', () => ({ listRoutes: () => [] }));\n\ntest('shows a page', () => {\n  expect(page()).toBe(0);\n});\n";
+    team.deliver(
+        "api",
+        &[
+            ("src/api/routes.ts", ROUTES_DONE),
+            ("src/api/page.ts", "import { listRoutes } from './routes';\n\nexport function page() {\n  return listRoutes().length;\n}\n"),
+            ("src/api/routes.test.ts", mocked),
+        ],
+    );
+    let report = team.part("api", &plan, None);
+    assert_eq!(tasks(&report), [("api", UNTESTED, "src/api/routes.ts", 1)]);
+    let task = &report["tasks"][0];
+    assert_eq!(check(&team, task), 1);
+    // Another part that tests against a stand-in says nothing about this one.
+    team.deliver(
+        "db",
+        &[
+            ("src/db/store.ts", STORE_DONE),
+            ("src/db/store.test.ts", STORE_TEST),
+        ],
+    );
+    assert_eq!(tasks(&team.part("db", &plan, None)), []);
+    let whole = team.whole(&["api", "db"], &plan);
+    assert_eq!(tasks(&whole), [("api", UNTESTED, "src/api/routes.ts", 1)]);
+    assert_eq!(whole["tasks"][0]["id"], task["id"]);
+
+    // It is the same finding when the first line of the file changes.
+    team.deliver(
+        "api",
+        &[("src/api/routes.ts", &format!("// Routes\n{ROUTES_DONE}"))],
+    );
+    let moved = team.part("api", &plan, Some(&report));
+    assert_eq!(tasks(&moved), [("api", UNTESTED, "src/api/routes.ts", 1)]);
+    assert_eq!(moved["tasks"][0]["id"], task["id"]);
+    assert_eq!(moved["closed"], json!([]));
+
+    // Any test of the part will do, wherever it is in its scope.
+    team.deliver("api", &[("src/api/more.spec.ts", ROUTES_TEST)]);
+    let repaired = team.part("api", &plan, Some(&report));
+    assert_eq!(repaired["decision"], "passed", "{repaired:#}");
+    assert_eq!(repaired["closed"][0]["id"], task["id"]);
+}
+
+#[test]
+fn a_contract_without_any_test_is_one_finding() {
+    let app = [("src/app.ts", "export const app = 1;\n")];
+    let team = Team::with(&app, &[("docs/store.md", "How to store an item.\n")]);
+    team.deliver(
+        "db",
+        &[(
+            "src/db/store.ts",
+            "export function save() {\n  return 1;\n}\n",
+        )],
+    );
+    let args = ["--base", &team.base, "--head", "db", "--owner", "db"];
+    let plain = team.repo.gate(&args);
+    assert_eq!(
+        tasks(&plain),
+        [("db", "testing.no-import", "src/db/store.ts", 1)]
+    );
+    let report = team.part("db", &plan(), None);
+    assert_eq!(tasks(&report), [("db", UNTESTED, "src/db/store.ts", 1)]);
+
+    // Vitest can also run tests that are in the file itself.
+    let inside = "export function save() {\n  return 1;\n}\n\nif (import.meta.vitest) {\n  import.meta.vitest.test('saves', () => {});\n}\n";
+    team.deliver("db", &[("src/db/store.ts", inside)]);
+    let report = team.part("db", &plan(), None);
+    let rules: Vec<_> = tasks(&report).into_iter().map(|task| task.1).collect();
+    assert!(!rules.contains(&UNTESTED), "{rules:?}");
+    let alone = "export function save() {\n  return 1;\n}\n";
+    team.deliver("db", &[("src/db/store.ts", alone)]);
+
+    // A contract can have more than one file. It is still one contract.
+    let mut wide = plan();
+    wide["contracts"][1]["files"] = json!(["src/db/store.ts", "src/db/disk.ts"]);
+    let disk = "export function write() {\n  return 2;\n}\n";
+    team.deliver("db", &[("src/db/disk.ts", disk)]);
+    let report = team.part("db", &wide, None);
+    assert_eq!(tasks(&report), [("db", UNTESTED, "src/db/disk.ts", 1)]);
+    // A test of one half leaves the other to the ordinary rule.
+    team.deliver("db", &[("src/db/store.test.ts", STORE_TEST)]);
+    let report = team.part("db", &wide, None);
+    assert_eq!(
+        tasks(&report),
+        [("db", "testing.no-import", "src/db/disk.ts", 1)]
+    );
+}
+
+#[test]
+fn a_plan_changes_nothing_but_its_own_rules() {
+    let team = Team::new();
+    let other = json!({"parts": [{"id": "docs", "scope": ["docs/"]}]});
+    team.deliver("api", &[("src/api/routes.test.ts", ROUTES_TEST)]);
+    let since = format!("scaffold={}", team.scaffold);
+    let args = [
+        "--base", &team.base, "--head", "api", "--owner", "api", "--since", &since,
+    ];
+    let mut plain = team.repo.gate(&args);
+    let text = other.to_string();
+    let mut planned = team.repo.gate(&[&args[..], &["--plan", &text]].concat());
+    assert!(plain.get("plan").is_none());
+    let digest = planned.as_object_mut().unwrap().remove("plan");
+    assert!(digest.is_some());
+    assert_eq!(plain.take(), planned);
+}
+
+#[test]
+fn a_plan_can_be_a_file_that_nobody_can_change_from_inside() {
+    let team = Team::new();
+    let plan = plan();
+    team.deliver("api", &[("src/api/routes.test.ts", ROUTES_TEST)]);
+    let args = ["--base", &team.base, "--head", "api", "--owner", "api"];
+    let ask = |plan: &str| {
+        team.repo
+            .raw(&[&args[..], &["--plan", plan]].concat(), None)
+    };
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("plan.json");
+    fs::write(&file, format!("{plan:#}\n")).unwrap();
+    let inline = ask(&plan.to_string());
+    assert_eq!(inline.0, 1);
+    assert_eq!(ask(file.to_str().unwrap()), inline);
+
+    let inside = team.repo.path().join("plan.json");
+    fs::write(&inside, plan.to_string()).unwrap();
+    let refused = |plan: &str, why: &str| {
+        let (code, out, err) = ask(plan);
+        assert_eq!((code, out.as_str()), (2, ""), "{why}");
+        assert!(err.contains(why), "{why}: {err}");
+    };
+    refused(inside.to_str().unwrap(), "inside the project");
+    refused("missing.json", "cannot open the plan");
+    refused("{", "the plan is not valid");
+    for (change, why) in [
+        (json!({"parts": []}), "no parts"),
+        (json!({"parts": [{"id": "a"}]}), "scope"),
+        (json!({"parts": [{"id": "a b", "scope": ["x/"]}]}), "owner"),
+        (json!({"parts": [{"id": "a", "scope": ["../x"]}]}), "path"),
+        (json!({"parts": [{"id": "a", "scope": ["/x"]}]}), "path"),
+        (
+            json!({"parts": [{"id": "a", "scope": ["x/"]}], "contracts": [{"files": ["../y.ts"], "owner": "a"}]}),
+            "path",
+        ),
+        (
+            json!({"parts": [{"id": "a", "scope": ["x/"]}], "contracts": [{"files": ["y.ts"], "owner": "?"}]}),
+            "contract of",
+        ),
+        (
+            json!({"parts": [{"id": "a", "scope": ["x/"]}, {"id": "a", "scope": ["y/"]}]}),
+            "twice",
+        ),
+        (
+            json!({"parts": [{"id": "a", "scope": ["x/"]}, {"id": "b", "scope": ["x/y.ts"]}]}),
+            "both",
+        ),
+        (
+            json!({"parts": [{"id": "a", "scope": ["x/y/"]}, {"id": "b", "scope": ["x/"]}]}),
+            "both",
+        ),
+    ] {
+        refused(&change.to_string(), why);
+    }
+}
+
+#[test]
+fn an_earlier_finding_of_another_plan_is_not_followed() {
+    let team = Team::new();
+    let plan = plan();
+    team.deliver("api", &[("src/api/routes.test.ts", ROUTES_TEST)]);
+    let report = team.part("api", &plan, None);
+    assert_eq!(tasks(&report).len(), 1);
+    // Now nobody promised that file.
+    let mut other = plan.clone();
+    other["contracts"].as_array_mut().unwrap().remove(0);
+    other["parts"][0]["scope"] = json!(["src/web/"]);
+    let stale = |next: &Value, prior: &Value| {
+        assert_eq!(next["closed"], json!([]), "{next:#}");
+        assert_eq!(next["stale"][0]["id"], prior["tasks"][0]["id"]);
+        assert_eq!(next["stale"][0]["why"], "the plan changed");
+    };
+    stale(&team.part("api", &other, Some(&report)), &report);
+    // The same without any plan, and with the first one.
+    let args = ["--base", &team.base, "--head", "api", "--owner", "api"];
+    let plain = team.repo.follow(&args, Some(&report));
+    stale(&plain, &report);
+    let placeholder = plain["tasks"].as_array().unwrap().iter();
+    let ordinary = placeholder.filter(|task| task["rule"] == "quality.stub");
+    let prior = json!({"version": 1, "baseCommit": plain["baseCommit"], "headCommit": plain["headCommit"],
+        "tasks": ordinary.collect::<Vec<_>>(), "accepted": []});
+    stale(&team.part("api", &plan, Some(&prior)), &prior);
+    // Another plan explains nothing about any other rule.
+    team.deliver(
+        "api",
+        &[(
+            "src/api/log.ts",
+            "export function log() {\n  debugger;\n}\n",
+        )],
+    );
+    let mut prior = team.repo.gate(&args);
+    let mut list = prior["tasks"].as_array().unwrap().clone();
+    list.retain(|task| task["rule"] == "alchemi.quality.debugger");
+    assert_eq!(list.len(), 1);
+    list[0]["seen"]["line"] = json!(1);
+    list[0].as_object_mut().unwrap().remove("origin");
+    prior["tasks"] = json!(list);
+    let text = plan.to_string();
+    let words = [&args[..], &["--plan", &text, "--prior", "-"]].concat();
+    let (code, out, err) = team.repo.raw(&words, Some(&prior));
+    assert_eq!((code, out.as_str()), (2, ""));
+    assert!(err.contains("does not match its commit"), "{err}");
+}
+
+#[test]
+fn whoever_writes_a_placeholder_answers_for_it() {
+    let team = Team::new();
+    let plan = plan();
+    let stub = "\nexport function later() {\n  throw new Error('TODO: later');\n}\n";
+    // One part puts a placeholder into the contract of another one.
+    team.deliver(
+        "db",
+        &[
+            ("src/db/store.ts", STORE_DONE),
+            ("src/db/store.test.ts", STORE_TEST),
+            ("src/api/routes.ts", &format!("{ROUTES}{stub}")),
+        ],
+    );
+    let report = team.part("db", &plan, None);
+    assert_eq!(tasks(&report), [("db", STUB, "src/api/routes.ts", 8)]);
+    assert_eq!(check(&team, &report["tasks"][0]), 1);
+    // So does whoever joins them, but only for what is new there.
+    team.deliver("db", &[("src/api/routes.ts", ROUTES)]);
+    team.deliver(
+        "api",
+        &[
+            ("src/api/routes.ts", ROUTES_DONE),
+            ("src/api/routes.test.ts", ROUTES_TEST),
+        ],
+    );
+    let whole = team.whole(&["api", "db"], &plan);
+    assert_eq!(tasks(&whole), [], "{whole:#}");
+    team.repo
+        .commit(&[("src/api/routes.ts", &format!("{ROUTES_DONE}{stub}"))]);
+    let whole = team.ask(&["api", "db"], &plan);
+    assert_eq!(
+        tasks(&whole),
+        [("integration", STUB, "src/api/routes.ts", 10)]
+    );
+    assert_eq!(check(&team, &whole["tasks"][0]), 1);
+}
+
+#[test]
+fn a_function_that_only_fails_counts_as_long_as_the_scaffold_wrote_it() {
+    let quiet = ROUTES.replace(
+        "listRoutes: not implemented, part api does this",
+        "the api part writes this",
+    );
+    let team = Team::with(
+        &[("src/app.ts", "export const app = 1;\n")],
+        &[
+            ("src/item.ts", "export interface Item {\n  id: string;\n}\n"),
+            ("src/api/routes.ts", &quiet),
+        ],
+    );
+    let plan = plan();
+    let own = "import type { Item } from '../item';\n\nexport function listRoutes(): Item[] {\n  throw new Error('Routes are not part of this edition');\n}\n";
+    team.deliver("api", &[("src/api/routes.test.ts", ROUTES_TEST)]);
+    let report = team.part("api", &plan, None);
+    assert_eq!(tasks(&report), [("api", STUB, "src/api/routes.ts", 4)]);
+    let evidence = report["tasks"][0]["evidence"].as_str().unwrap();
+    assert!(evidence.contains("only fails"), "{evidence}");
+    assert_eq!(check(&team, &report["tasks"][0]), 1);
+    // The part decided that this is what it should do.
+    team.deliver("api", &[("src/api/routes.ts", own)]);
+    let decided = team.part("api", &plan, Some(&report));
+    assert_eq!(decided["decision"], "passed", "{decided:#}");
+    assert_eq!(decided["closed"][0]["id"], report["tasks"][0]["id"]);
+    assert_eq!(check(&team, &report["tasks"][0]), 0);
+}
+
+#[test]
+fn deleting_a_promised_function_does_not_finish_it() {
+    let team = Team::new();
+    let plan = plan();
+    team.deliver("api", &[("src/api/routes.test.ts", "import { all } from './routes';\n\ntest('all', () => {\n  expect(all()).toEqual([]);\n});\n")]);
+    let report = team.part("api", &plan, None);
+    assert_eq!(tasks(&report), [("api", STUB, "src/api/routes.ts", 4)]);
+    team.deliver(
+        "api",
+        &[(
+            "src/api/routes.ts",
+            "export function all() {\n  return [];\n}\n",
+        )],
+    );
+    let refused = team.part("api", &plan, Some(&report));
+    let task = &refused["tasks"][0];
+    assert_eq!(
+        (&task["id"], &task["state"]),
+        (&report["tasks"][0]["id"], &json!("refused"))
+    );
+    assert_eq!(
+        task["tampered"],
+        json!([{"file": "src/api/routes.ts", "line": 3, "what": "lost a name that other parts rely on"}])
+    );
+    assert_eq!(check(&team, task), 1);
+    // Another file can hold the code.
+    team.deliver("api", &[
+        ("src/api/list.ts", "export function listRoutes() {\n  return [{ id: 'a' }];\n}\n"),
+        ("src/api/routes.ts", "export { listRoutes } from './list';\n\nexport function all() {\n  return [];\n}\n"),
+    ]);
+    let closed = team.part("api", &plan, Some(&refused));
+    assert_eq!(closed["decision"], "passed", "{closed:#}");
+    assert_eq!(check(&team, task), 0);
+}
+
+#[test]
+fn a_part_may_delete_a_placeholder_that_nobody_was_promised() {
+    let team = Team::new();
+    let plan = plan();
+    let helper = "export function later() {\n  throw new Error('TODO');\n}\n";
+    team.deliver(
+        "db",
+        &[
+            ("src/db/store.ts", STORE_DONE),
+            ("src/db/store.test.ts", STORE_TEST),
+            ("src/db/helper.ts", helper),
+            ("src/db/helper.test.ts", "import './helper';\n"),
+        ],
+    );
+    let report = team.part("db", &plan, None);
+    assert_eq!(tasks(&report), [("db", STUB, "src/db/helper.ts", 2)]);
+    team.deliver("db", &[("src/db/helper.ts", "export const limit = 1;\n")]);
+    let closed = team.part("db", &plan, Some(&report));
+    assert_eq!(closed["decision"], "passed", "{closed:#}");
+}
+
+#[test]
+fn a_stand_in_inside_a_test_is_no_placeholder() {
+    let team = Team::new();
+    let fake = format!(
+        "{ROUTES_TEST}\nconst store = {{\n  save() {{\n    throw new Error('not implemented');\n  }},\n}};\n"
+    );
+    team.deliver(
+        "api",
+        &[
+            ("src/api/routes.ts", ROUTES_DONE),
+            ("src/api/routes.test.ts", &fake),
+        ],
+    );
+    let report = team.part("api", &plan(), None);
+    assert!(
+        tasks(&report).iter().all(|task| task.1 != STUB),
+        "{report:#}"
+    );
+}
+
+#[test]
+fn a_test_kit_can_hold_functions_that_nobody_wrote() {
+    let team = Team::new();
+    let fake = "export const store = {\n  save() {\n    throw new Error('not implemented in this fake');\n  },\n};\n";
+    let files = [
+        "src/db/testkit/store.ts",
+        "src/db/fakeStore.ts",
+        "src/db/store.mock.ts",
+    ];
+    let done = [
+        ("src/db/store.ts", STORE_DONE),
+        ("src/db/store.test.ts", STORE_TEST),
+    ];
+    team.deliver("db", &done);
+    for file in files {
+        team.deliver("db", &[(file, fake)]);
+    }
+    let report = team.part("db", &plan(), None);
+    assert!(
+        tasks(&report).iter().all(|task| !task.1.contains("stub")),
+        "{report:#}"
+    );
+    // Unless the others were promised this one.
+    let mut other = plan();
+    let promised = json!({"files": [files[1]], "owner": "db"});
+    other["contracts"].as_array_mut().unwrap().push(promised);
+    let report = team.part("db", &other, None);
+    let found = tasks(&report);
+    assert!(found.contains(&("db", STUB, files[1], 3)), "{found:?}");
+    // It needs no tests of its own when it is finished.
+    let done = "export const store = {\n  save() {\n    return 1;\n  },\n};\n";
+    team.deliver("db", &[(files[1], done)]);
+    let report = team.part("db", &other, None);
+    let rules: Vec<_> = tasks(&report).into_iter().map(|task| task.1).collect();
+    assert!(
+        !rules.contains(&STUB) && !rules.contains(&UNTESTED),
+        "{rules:?}"
+    );
+}
+
+#[test]
+fn an_abstract_class_is_a_contract_and_not_a_placeholder() {
+    let base =
+        "export class Store {\n  save(): void {\n    throw new Error('not implemented');\n  }\n}\n";
+    let team = Team::with(
+        &[("src/app.ts", "export const app = 1;\n")],
+        &[("src/db/store.ts", base)],
+    );
+    let plan = plan();
+    // Nobody extends it yet, so it still waits for its part.
+    let args = [
+        "--base",
+        &team.base,
+        "--head",
+        "scaffold",
+        "--owner",
+        "scaffold",
+        "--plan",
+        &plan.to_string(),
+    ];
+    assert_eq!(team.repo.gate(&args)["waiting"], json!({"db": 1}));
+    team.deliver("db", &[
+        ("src/db/memory.ts", "import { Store } from './store';\n\nexport class Memory extends Store {\n  items = 0;\n  override save() {\n    this.items += 1;\n  }\n}\n"),
+        ("src/db/store.test.ts", "import { Memory } from './memory';\n\ntest('saves', () => {\n  const store = new Memory();\n  store.save();\n  expect(store.items).toBe(1);\n});\n"),
+    ]);
+    let report = team.part("db", &plan, None);
+    assert_eq!(tasks(&report), [], "{report:#}");
+    // One that says so itself needs no other class.
+    let team = Team::with(
+        &[("src/app.ts", "export const app = 1;\n")],
+        &[(
+            "src/db/store.ts",
+            &base.replace("export class", "export abstract class"),
+        )],
+    );
+    let args = [
+        "--base",
+        &team.base,
+        "--head",
+        "scaffold",
+        "--owner",
+        "scaffold",
+        "--plan",
+        &plan.to_string(),
+    ];
+    let report = team.repo.gate(&args);
+    assert!(report.get("waiting").is_none(), "{report:#}");
+    assert!(
+        tasks(&report).iter().all(|task| !task.1.contains("stub")),
+        "{report:#}"
+    );
+}
+
+#[test]
+fn an_old_placeholder_is_not_new_because_there_is_a_plan() {
+    let old = [
+        ("src/item.ts", "export interface Item {\n  id: string;\n}\n"),
+        ("src/api/routes.ts", ROUTES),
+    ];
+    let team = Team::with(&old, &[("src/other.ts", "export const other = 1;\n")]);
+    team.deliver(
+        "api",
+        &[
+            ("src/api/routes.ts", &format!("// Routes\n{ROUTES}")),
+            ("src/api/routes.test.ts", ROUTES_TEST),
+        ],
+    );
+    let report = team.part("api", &plan(), None);
+    assert_eq!(tasks(&report), [], "{report:#}");
+    assert_eq!(report["existing"], 1);
+}
+
+#[test]
+fn a_file_that_the_scaffold_adds_is_there_for_everybody() {
+    let team = Team::new();
+    let plan = plan();
+    // No contract names it, but every part finds it in its copy.
+    team.repo.git(&["checkout", "-q", "scaffold"]);
+    let scaffold = team
+        .repo
+        .commit(&[("src/db/limits.ts", "export const limit = 3;\n")]);
+    let team = Team { scaffold, ..team };
+    let uses = format!(
+        "import {{ limit }} from '../db/limits';\n{ROUTES_DONE}\nexport const size = limit;\n"
+    );
+    team.deliver(
+        "api",
+        &[
+            ("src/api/routes.ts", &uses),
+            ("src/api/routes.test.ts", ROUTES_TEST),
+        ],
+    );
+    let report = team.part("api", &plan, None);
+    assert_eq!(tasks(&report), [], "{report:#}");
+    // The scaffold itself may join files as it likes.
+    team.repo.git(&["checkout", "-q", "scaffold"]);
+    let scaffold = team.repo.commit(&[(
+        "src/start.ts",
+        "import { pool } from './db/pool';\n\npool();\n",
+    )]);
+    let team = Team { scaffold, ..team };
+    let args = [
+        "--base",
+        &team.base,
+        "--head",
+        "scaffold",
+        "--owner",
+        "scaffold",
+        "--plan",
+        &plan.to_string(),
+    ];
+    let report = team.repo.gate(&args);
+    assert!(
+        tasks(&report).iter().all(|task| task.1 != PRIVATE),
+        "{report:#}"
+    );
+}
+
+#[test]
+fn python_parts_follow_the_same_rules() {
+    let team = Team::with(
+        &[
+            ("app/__init__.py", "VERSION = 1\n"),
+            ("app/db/__init__.py", "LIMIT = 3\n"),
+            ("app/db/pool.py", "def pool():\n    return []\n"),
+            (
+                "tests/test_db.py",
+                "from app.db.pool import pool\n\n\ndef test_pool():\n    assert pool() == []\n",
+            ),
+        ],
+        &[
+            ("app/api/__init__.py", "ROUTES = 1\n"),
+            (
+                "app/api/routes.py",
+                "def routes():\n    raise NotImplementedError(\"part api\")\n",
+            ),
+            ("app/db/store.py", "def save(item):\n    ...\n"),
+        ],
+    );
+    let plan = json!({
+        "contracts": [
+            {"files": ["app/api/routes.py"], "owner": "api"},
+            {"files": ["app/db/store.py"], "owner": "db"}
+        ],
+        "parts": [
+            {"id": "api", "scope": ["app/api/", "tests/test_api.py"], "tests": {"files": ["tests/test_api.py"]}},
+            {"id": "db", "scope": ["app/db/", "tests/test_db.py"], "tests": {"files": ["tests/test_db.py"]}}
+        ]
+    });
+    let test =
+        "from app.api.routes import routes\n\n\ndef test_routes():\n    assert routes() == [1]\n";
+    let done = |import: &str| format!("{import}\n\n\ndef routes():\n    return [1]\n");
+    team.deliver("api", &[("tests/test_api.py", test)]);
+    assert_eq!(
+        tasks(&team.part("api", &plan, None)),
+        [("api", STUB, "app/api/routes.py", 2)]
+    );
+    // A package runs before its modules. That alone is no private import.
+    for (import, found) in [
+        ("from app.db import store", vec![]),
+        ("from app.db.store import save", vec![]),
+        (
+            "import typing\nif typing.TYPE_CHECKING:\n    from app.db.pool import pool",
+            vec![],
+        ),
+        (
+            "from app.db import LIMIT",
+            vec![("api", PRIVATE, "app/api/routes.py", 1)],
+        ),
+        (
+            "from ..db import store, pool",
+            vec![("api", PRIVATE, "app/api/routes.py", 1)],
+        ),
+    ] {
+        team.deliver("api", &[("app/api/routes.py", &done(import))]);
+        let report = team.part("api", &plan, None);
+        assert_eq!(tasks(&report), found, "{import}");
+        if let Some(task) = report["tasks"].get(0) {
+            assert_eq!(check(&team, task), 1);
+        }
+    }
+    let report = team.part("api", &plan, None);
+    team.deliver(
+        "api",
+        &[("app/api/routes.py", &done("from ..db import store"))],
+    );
+    assert_eq!(check(&team, &report["tasks"][0]), 0);
+
+    // The other part forgets both its function and a test of it.
+    let report = {
+        team.deliver("db", &[("tests/test_db.py", "from app.db.pool import pool\n\n\ndef test_pool():\n    assert pool() == [] and True\n")]);
+        team.part("db", &plan, None)
+    };
+    assert_eq!(tasks(&report), [("db", STUB, "app/db/store.py", 2)]);
+    team.deliver(
+        "db",
+        &[(
+            "app/db/store.py",
+            "from app.db.pool import pool\n\n\ndef save(item):\n    pool().append(item)\n",
+        )],
+    );
+    let report = team.part("db", &plan, Some(&report));
+    assert_eq!(tasks(&report), [("db", UNTESTED, "app/db/store.py", 1)]);
+    assert_eq!(report["closed"].as_array().unwrap().len(), 1);
+    // Pytest loads a conftest.py without an import.
+    team.deliver("db", &[("tests/conftest.py", "import app.db.store\n")]);
+    assert_eq!(tasks(&team.part("db", &plan, None)), []);
+}
+
+#[test]
+fn a_python_package_runs_before_its_modules() {
+    let team = Team::with(
+        &[("app/__init__.py", "VERSION = 1\n")],
+        &[("docs/a.md", "a\n")],
+    );
+    let plan = json!({
+        "contracts": [{"files": ["app/db/__init__.py"], "owner": "db"}, {"files": ["app/db/disk.py"], "owner": "db"}],
+        "parts": [{"id": "db", "scope": ["app/db/", "tests/test_db.py"], "tests": {"files": ["tests/test_db.py"]}}]
+    });
+    team.deliver(
+        "db",
+        &[
+            (
+                "app/db/__init__.py",
+                "from .disk import write\n\n\ndef save(item):\n    return write(item)\n",
+            ),
+            ("app/db/disk.py", "def write(item):\n    return [item]\n"),
+            ("app/db/size.py", "def size(item):\n    return len(item)\n"),
+            (
+                "tests/test_db.py",
+                "from app.db.size import size\n\n\ndef test_size():\n    assert size([1]) == 1\n",
+            ),
+        ],
+    );
+    // Python loads app/db/__init__.py for this test, and that loads disk.py.
+    assert_eq!(tasks(&team.part("db", &plan, None)), []);
+
+    // It runs every package on the way there, but only for Python.
+    let mut deep = plan.clone();
+    deep["parts"][0]["tests"]["files"] = json!(["app/db/web/size.test.ts"]);
+    let test = |import: &str| format!("{import}\n\ntest('size', () => {{}});\n");
+    team.deliver(
+        "db",
+        &[
+            ("tests/test_db.py", ""),
+            ("app/db/web/__init__.py", "NAME = 'web'\n"),
+            ("app/db/web/page.py", "def page():\n    return 1\n"),
+            ("app/db/web/size.ts", "export const size = () => 1;\n"),
+            (
+                "app/db/web/size.test.ts",
+                &test("import { size } from './size';"),
+            ),
+        ],
+    );
+    let report = team.part("db", &deep, None);
+    let missed = tasks(&report).into_iter().filter(|task| task.1 == UNTESTED);
+    assert_eq!(missed.count(), 2, "{report:#}");
+    deep["parts"][0]["tests"]["files"] = json!(["app/db/web/test_page.py"]);
+    let page = "from app.db.web.page import page\n\n\ndef test_page():\n    assert page() == 1\n";
+    team.deliver("db", &[("app/db/web/test_page.py", page)]);
+    let report = team.part("db", &deep, None);
+    let mut missed = tasks(&report).into_iter().filter(|task| task.1 == UNTESTED);
+    assert_eq!(missed.next(), None, "{report:#}");
+}
+
+#[test]
+fn a_test_that_may_run_the_contract_in_another_way_is_no_finding() {
+    let team = Team::new();
+    let test = |body: &str| format!("{body}\ntest('lists', () => {{\n  expect(1).toBe(1);\n}});\n");
+    let deliver = |body: &str| {
+        team.deliver(
+            "api",
+            &[
+                ("src/api/routes.ts", ROUTES_DONE),
+                ("src/api/routes.test.ts", &test(body)),
+            ],
+        );
+    };
+    let untested = [("api", UNTESTED, "src/api/routes.ts", 1)];
+    for (body, found) in [
+        // Nothing here leads to the contract.
+        ("import { start } from 'vitest';", &untested[..]),
+        ("import type { listRoutes } from './routes';", &untested),
+        ("describe('src/api/routes', () => {});", &untested),
+        (
+            "import * as routes from './routes';\nvi.mock('./routes');\n",
+            &untested,
+        ),
+        // It keeps some or all of the real module.
+        (
+            "import './routes';\nvi.mock('./routes', async (original) => ({ ...(await original()) }));",
+            &[],
+        ),
+        (
+            "const real = await vi.importActual('./routes');\nvi.mock('./routes');",
+            &[],
+        ),
+        // A program, a server or a name that this review can't follow.
+        ("import { execFile } from 'node:child_process';", &[]),
+        ("await fetch('http://localhost/routes');", &[]),
+        ("await fetch(address);", &[]),
+        ("import { list } from '@/api/routes';", &[]),
+        ("import { list } from 'src/app';", &[]),
+        (
+            "const program = new URL('./routes.ts', import.meta.url);",
+            &[],
+        ),
+    ] {
+        deliver(body);
+        let report = team.part("api", &plan(), None);
+        assert_eq!(tasks(&report), found, "{body}");
+    }
+    // A listed test that this review doesn't read may run anything.
+    deliver("import { start } from 'vitest';");
+    for file in ["src/api/routes.bats", "src/api/routes.go"] {
+        let mut other = plan();
+        other["parts"][0]["tests"]["files"] = json!([file]);
+        assert_eq!(tasks(&team.part("api", &other, None)), []);
+    }
+    let since = format!("scaffold={}", team.scaffold);
+    let text = plan().to_string();
+    let args = [
+        "--base", &team.base, "--head", "api", "--owner", "api", "--since", &since, "--plan", &text,
+    ];
+    let hidden = [&args[..], &["--exclude", "src/api/routes.test.ts"]].concat();
+    assert!(
+        tasks(&team.repo.gate(&hidden))
+            .iter()
+            .all(|task| task.1 != UNTESTED)
+    );
+    // One that nobody wrote runs nothing.
+    team.repo.git(&["rm", "-q", "src/api/routes.test.ts"]);
+    team.deliver("api", &[]);
+    assert_eq!(tasks(&team.part("api", &plan(), None)), untested);
+}
+
+#[test]
+fn a_mock_in_one_test_hides_nothing_from_another() {
+    let team = Team::new();
+    let page = "import { listRoutes } from './routes';\n\nexport function page() {\n  return listRoutes().length;\n}\n";
+    let test = |mock: &str| {
+        format!(
+            "import {{ page }} from './page';\n\n{mock}\n\ntest('shows', () => {{\n  expect(page()).toBe(1);\n}});\n"
+        )
+    };
+    // Both start from the same page. Only the first one replaces the contract.
+    team.deliver(
+        "api",
+        &[
+            ("src/api/routes.ts", ROUTES_DONE),
+            ("src/api/page.ts", page),
+            (
+                "src/api/a.test.ts",
+                &test("vi.mock('./routes', () => ({ listRoutes: () => [1] }));"),
+            ),
+            (
+                "src/api/b.test.ts",
+                &test("vi.mock('../item', () => ({}));"),
+            ),
+        ],
+    );
+    assert_eq!(tasks(&team.part("api", &plan(), None)), []);
+    team.deliver(
+        "api",
+        &[("src/api/b.test.ts", &test("vi.mock('./routes');"))],
+    );
+    let report = team.part("api", &plan(), None);
+    assert_eq!(tasks(&report), [("api", UNTESTED, "src/api/routes.ts", 1)]);
+}

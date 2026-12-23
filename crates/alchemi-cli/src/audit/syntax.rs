@@ -6,7 +6,7 @@ use super::{
     layer::{Layer, Tree},
     parallel,
 };
-use alchemi_adapters::{AnalyzerAdapter, WebSyntax};
+use alchemi_adapters::{AnalyzerAdapter, WebSyntax, review::Import};
 use alchemi_core::{
     Config,
     audit::{Budgets, Issue, Module, Priority},
@@ -27,10 +27,10 @@ pub(super) struct Settings<'a> {
 #[derive(Default)]
 pub(super) struct Facts {
     functions: usize,
-    /// Every import with its line. Other packages are included, because only
-    /// the manifests of a snapshot tell which of them are local there.
-    imports: Vec<(String, usize)>,
-    issues: Vec<Issue>,
+    /// Other packages are included, because only the manifests of a snapshot
+    /// tell which of them are local there.
+    pub imports: Vec<Import>,
+    pub issues: Vec<Issue>,
 }
 alchemi_core::heap!(Facts {
     functions,
@@ -179,7 +179,10 @@ impl Facts {
         };
         let known = &links.known;
         let web = !file.ends_with(".py") && !file.ends_with(".rs");
-        for (import, line) in &self.imports {
+        for Import {
+            name: import, line, ..
+        } in &self.imports
+        {
             let build = links.build;
             let local = || build.and_then(|build| build.workspace_target(file, import));
             if web && !import.starts_with('.') && local().is_none() {
@@ -233,8 +236,12 @@ impl Parsers {
                 match self.rust.review_rust(file, text) {
                     Ok((rust, warnings)) => {
                         issues.extend(warnings);
-                        facts.imports =
-                            rust.imports.into_iter().map(|i| (i.name, i.line)).collect();
+                        let imports = rust.imports.into_iter().map(|i| Import {
+                            name: i.name,
+                            line: i.line,
+                            types: false,
+                        });
+                        facts.imports = imports.collect();
                     }
                     Err(_) => issues.push(Issue {
                         dependency: None,
@@ -282,11 +289,7 @@ impl Parsers {
             match result {
                 Ok(result) => {
                     facts.functions = result.functions;
-                    facts.imports = result
-                        .imports
-                        .into_iter()
-                        .zip(result.import_lines)
-                        .collect();
+                    facts.imports = result.imports;
                     issues.extend(result.issues);
                     issues.extend(result.findings.into_iter().map(diagnostic));
                 }

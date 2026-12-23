@@ -4,7 +4,7 @@
 //! defect that replaces another. So two findings of one rule are the same when
 //! two of these three agree: the line survived the edit, the enclosing
 //! declaration kept its name, and the statement kept its text.
-use super::{Tree, lines};
+use super::{Tree, lines, parts};
 use alchemi_adapters::sites::{Anchor, Locator};
 use alchemi_core::{audit::Issue, fingerprint};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -25,7 +25,11 @@ pub(super) enum Change {
 fn whole(rule: &str) -> bool {
     matches!(
         rule,
-        "testing.no-import" | "syntax.parse" | "budget.module-bytes" | "policy.disabled"
+        "testing.no-import"
+            | "syntax.parse"
+            | "budget.module-bytes"
+            | "policy.disabled"
+            | parts::UNTESTED
     )
 }
 

@@ -67,6 +67,41 @@ alchemi gate . --base "$BASE" --head "$STEP_3" --owner step-3 \
 Only findings that are new since step 2 decide. `changed` lists earlier ones
 that this step moved or edited, with the step that introduced them.
 
+## Check what the parts agreed on
+
+If a plan says which part writes which files, pass it to every run with
+`--plan`. It takes JSON or the path of a file outside the project.
+
+```json
+{
+  "contracts": [{ "files": ["src/db/store.ts"], "owner": "db" }],
+  "parts": [
+    { "id": "api", "scope": ["src/api/"], "tests": { "files": ["src/api/routes.test.ts"] } },
+    { "id": "db", "scope": ["src/db/"], "tests": { "files": ["src/db/store.test.ts"] } }
+  ]
+}
+```
+
+An entry that ends in `/` is a folder, and any other is one file. A contract
+names files that several parts rely on and the part that writes them. The
+`id` of a part is its name in `--owner` and `--origin`. Other fields are
+ignored. Two parts can't share a file.
+
+| Rule | A part gets this task when |
+| --- | --- |
+| `parts.private-import` | it imports a file of another part that no contract names. |
+| `parts.open-stub` | code that it has to write still says that it is not implemented or, if somebody else wrote it, still only fails. |
+| `parts.untested-contract` | none of its tests runs a contract that it owns, or each of them replaces it. |
+
+Name the common step that wrote the types and placeholders with `--since`, for
+example `--since scaffold="$SCAFFOLD_COMMIT"`. What it left open goes to the
+part that has to write it. Until that part has a commit, `waiting` counts it
+and the others can pass. Whoever integrates the parts may use the files of all
+of them.
+
+Placeholders are found in JavaScript, TypeScript, Python and Rust. The other
+two rules don't read Rust. All three are opt-in, because a plan is.
+
 ## Check many parts at once
 
 Every run reads the whole base. When many parts start from one commit, let one
@@ -117,6 +152,7 @@ If the check was loosened instead, the task comes back with
 - For a finding about a test: a lost or skipped test, a removed or changed
   assertion, changed test data, scripts or test settings. A deleted test
   file has to come back with its tests.
+- For a placeholder in a contract: a name that other parts rely on is gone.
 
 A repair of other code may need new expectations in its tests. That does not
 refuse it, but `weakened` lists each changed assertion for a reviewer.
@@ -142,5 +178,6 @@ Reports hold paths, line numbers and fixed text. Neither they nor the IDs
 depend on a value in the source. Paths can still be private.
 
 See [how a decision is made](decisions/0232-commit-gate.md),
-[when a finding closes](decisions/0233-repair-evidence.md) and
+[when a finding closes](decisions/0233-repair-evidence.md),
+[what a plan adds](decisions/0237-part-rules.md) and
 [what a server keeps](decisions/0236-base-server.md).

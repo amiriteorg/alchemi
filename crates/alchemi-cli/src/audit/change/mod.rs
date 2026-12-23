@@ -9,6 +9,7 @@ mod identity;
 pub mod inventory;
 mod lines;
 pub mod page;
+mod parts;
 pub mod quality;
 pub mod quarantine;
 mod replay;
@@ -32,11 +33,13 @@ use alchemi_core::{
     audit::{Budgets, Impact, Issue, Module, Priority, Status},
     fingerprint,
     heap::Heap,
+    plan::Plan,
     repair::Run,
     review::{Comparison, Report},
 };
 use anyhow::{Context, Result, ensure};
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, BTreeSet},
     io::{self, Write},
     path::PathBuf,
@@ -276,6 +279,8 @@ struct StaticOptions<'a> {
     growth: Option<&'a mut ci::Growth>,
     /// Supported files the operator left out. They exist but were not read.
     excluded: BTreeSet<String>,
+    /// What the parts of a team agreed on. It adds the rules about parts.
+    plan: Option<&'a Plan>,
 }
 
 // A generator may store its first JS declaration as "const id = @@KEY@@;".
@@ -435,6 +440,8 @@ struct Delta {
     existing: usize,
     resolved: usize,
     graph: graph::Graph,
+    /// What the findings of the plan's rules are about, by position.
+    duties: BTreeMap<usize, parts::Duty>,
 }
 
 fn compare(
@@ -479,6 +486,7 @@ fn delta(
         workspace,
         growth,
         excluded,
+        plan,
     } = options;
     let unchanged = Tree::new(before);
     let changed = unchanged.changed(after);
@@ -522,6 +530,25 @@ fn delta(
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect();
+    let mut earlier = Cow::Borrowed(old.issues.as_slice());
+    let mut duties = BTreeMap::new();
+    if let Some(plan) = plan {
+        let sides = parts::Sides {
+            plan,
+            before: &unchanged,
+            after,
+            changed: &changed,
+            excluded: &excluded,
+            old,
+            facts: &facts,
+            known: &modules.iter().map(|m| m.file.clone()).collect(),
+            build: &imports.build,
+            graph: &graph,
+        };
+        let (found, prior) = sides.find();
+        duties = found.merge(&mut issues);
+        prior.merge(earlier.to_mut());
+    }
     let known = old.modules.iter().map(|m| m.file.clone()).collect();
     imports.introduced(&old.imports, &known, &excluded, &mut issues);
     let a = old.graph.affected_with_relinks(&graph, changed.clone());
@@ -547,7 +574,7 @@ fn delta(
         }
     }
     removed_exports(&parsed, after, &impact.changed, &mut issues);
-    let (mut fresh, existing, resolved) = additions(&old.issues, &issues, &unchanged, after);
+    let (mut fresh, existing, resolved) = additions(&earlier, &issues, &unchanged, after);
     fresh.sort_by(|&a, &b| {
         let (a, b) = (&issues[a], &issues[b]);
         (&a.priority, &a.file, a.line, &a.rule).cmp(&(&b.priority, &b.file, b.line, &b.rule))
@@ -560,6 +587,7 @@ fn delta(
         existing,
         resolved,
         graph,
+        duties,
     })
 }
 

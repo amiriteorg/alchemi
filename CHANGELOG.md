@@ -7,6 +7,10 @@
   introduced it, with a command that reproduces it. The ID stays the same on
   the integrated branch and in later steps.
 
+- [Check what the parts agreed on](docs/gate.md#check-what-the-parts-agreed-on).
+  With `--plan`, the gate also reports an import of another part's private file,
+  a placeholder that nobody replaced and a contract that its tests never run.
+
 - [Check many parts at once](docs/gate.md#check-many-parts-at-once).
   `alchemi serve` keeps the base in memory, so only the first part reads it.
   Its memory has a limit, and a run without a working server decides by itself.

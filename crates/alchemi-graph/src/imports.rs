@@ -143,6 +143,16 @@ impl Graph {
         Self { forward, reverse }
     }
 
+    /// The files that this one imports.
+    pub fn imports(&self, file: &str) -> &[String] {
+        self.forward.get(file).map_or(&[], Vec::as_slice)
+    }
+
+    /// The files that import this one.
+    pub fn importers(&self, file: &str) -> &[String] {
+        self.reverse.get(file).map_or(&[], Vec::as_slice)
+    }
+
     /// Tests with the shortest import path to this file.
     pub fn nearest_tests(&self, file: &str) -> Vec<String> {
         let mut seen = BTreeSet::from([file]);
@@ -283,6 +293,12 @@ mod tests {
             ],
             true,
         );
+        assert_eq!(graph.imports("near.test.ts"), ["b.ts"]);
+        assert_eq!(
+            graph.importers("b.ts"),
+            ["a.ts", "b.test.ts", "near.test.ts"]
+        );
+        assert!(graph.importers("far.test.ts").is_empty());
         assert_eq!(graph.nearest_tests("a.ts"), ["b.test.ts", "near.test.ts"]);
         assert!(graph.nearest_tests("alone.ts").is_empty());
         assert!(graph.nearest_tests("gone.ts").is_empty());

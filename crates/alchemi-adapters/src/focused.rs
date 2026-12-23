@@ -24,7 +24,7 @@ fn exported(name: &str) -> Binding {
     }
 }
 
-fn function(node: Node) -> bool {
+pub(super) fn function(node: Node) -> bool {
     matches!(
         node.kind(),
         "function_declaration"

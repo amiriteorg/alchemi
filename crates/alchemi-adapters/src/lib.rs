@@ -1,6 +1,7 @@
 //! Local syntax checks. No target code, packages or configuration scripts are run.
 pub mod cases;
 pub mod challenge;
+pub mod contracts;
 mod distinct;
 pub mod examples;
 mod focused;

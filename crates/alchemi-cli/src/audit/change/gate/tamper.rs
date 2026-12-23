@@ -5,11 +5,15 @@ use super::super::{
     graph,
 };
 use super::trail::Commit;
-use alchemi_adapters::cases::{Case, Loss, Reader, weakened};
+use alchemi_adapters::{
+    WebSyntax,
+    cases::{Case, Loss, Reader, weakened},
+    python::PythonSyntax,
+};
 use alchemi_core::gate::Tampered;
 use anyhow::Result;
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
     path::Path,
 };
 
@@ -234,9 +238,76 @@ pub(super) fn restored(file: &str, before: &Tree, head: &Tree) -> Vec<Tampered> 
     out
 }
 
+/// Public names of a contract that are gone. Whoever deletes a placeholder has
+/// not written what other parts rely on.
+pub(super) fn dropped(file: &str, seen: &Tree, head: &Tree) -> Vec<Tampered> {
+    let Some(now) = head.get(file) else {
+        return vec![note(file, None, "was removed")];
+    };
+    let python = file.ends_with(".py");
+    let names = seen.get(file).map(|text| {
+        if python {
+            PythonSyntax::default().surface(text)
+        } else {
+            WebSyntax::default().surface(file, text)
+        }
+    });
+    let Some(Ok(names)) = names else {
+        return vec![];
+    };
+    // A name can come from another file now. Then it is still in this one,
+    // unless this file passes on everything.
+    let word = if python { "import" } else { "export" };
+    let mut rest = now.split(word).skip(1);
+    if rest.any(|text| text.trim_start().starts_with('*')) {
+        return vec![];
+    }
+    let part = |c: char| c.is_alphanumeric() || matches!(c, '_' | '$');
+    let words: HashSet<_> = now.split(|c| !part(c)).collect();
+    let gone = names.0.into_iter();
+    gone.filter(|(name, _)| !words.contains(name.as_str()))
+        .map(|(_, line)| note(file, Some(line), "lost a name that other parts rely on"))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_contract_keeps_its_public_names() {
+        let lost = |file: &str, before: &str, after: &str| {
+            let list = dropped(
+                file,
+                &Tree::alone(&[(file, before)]),
+                &Tree::alone(&[(file, after)]),
+            );
+            list.iter().map(ToString::to_string).collect::<Vec<_>>()
+        };
+        let stub = "export type A = 1;\nexport function a() { throw new Error('TODO'); }\n";
+        for kept in [
+            "export type A = 1;\nexport const a = () => 1;\n",
+            "export type A = 1;\nexport { a } from './b';\n",
+            "export * from './b';\n",
+        ] {
+            assert!(lost("a.ts", stub, kept).is_empty(), "{kept}");
+        }
+        assert_eq!(
+            lost(
+                "a.ts",
+                stub,
+                "export type A = 1;\nexport const other = 1;\n"
+            ),
+            ["a.ts:2 lost a name that other parts rely on"]
+        );
+        let stub = "def save(item):\n    raise NotImplementedError\n";
+        assert!(lost("a.py", stub, "from .b import save\n").is_empty());
+        assert!(lost("a.py", stub, "from .b import *\n").is_empty());
+        assert_eq!(lost("a.py", stub, "import b\n").len(), 1);
+        let files = Tree::alone(&[("a.py", stub)]);
+        let gone = dropped("a.py", &files, &Tree::alone(&[]));
+        assert_eq!(gone[0].to_string(), "a.py was removed");
+    }
 
     #[test]
     fn known_test_settings_and_data() {

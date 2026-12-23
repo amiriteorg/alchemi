@@ -231,7 +231,7 @@ check-review: build-mcp
 .PHONY: check-gate
 check-gate: build
 	python3 -IB tools/test_benchmark_gate.py
-	"$(CARGO)" test --locked -p alchemi-cli --test gate --test serve
+	"$(CARGO)" test --locked -p alchemi-cli --test gate --test plan --test serve
 
 .PHONY: check-github-review
 check-github-review: build

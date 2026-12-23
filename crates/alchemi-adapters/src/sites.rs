@@ -105,7 +105,7 @@ fn declared<'a>(node: Node, source: &'a str) -> Option<&'a str> {
 
 // Two callbacks in one suite usually differ only by their title. A title is a
 // literal, so it may tell sites apart in memory but never reaches the shape.
-fn title<'a>(node: Node, source: &'a str) -> Option<&'a str> {
+pub(crate) fn title<'a>(node: Node, source: &'a str) -> Option<&'a str> {
     if node.kind() != "call_expression" {
         return None;
     }

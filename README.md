@@ -122,8 +122,9 @@ Alchemi compares built-in findings across both snapshots, flags removed exports 
 
 `alchemi gate` turns a review into one decision per commit for a workflow or
 script. It says who introduced each finding, follows it through repairs and
-refuses one that only loosens a test. See [the guide](docs/gate.md). `alchemi
-serve` lets many of these runs [share the base](docs/gate.md#check-many-parts-at-once)
+refuses one that only loosens a test. See [the guide](docs/gate.md). With the
+plan of a team it also checks [what the parts agreed on](docs/gate.md#check-what-the-parts-agreed-on).
+`alchemi serve` lets many of these runs [share the base](docs/gate.md#check-many-parts-at-once)
 that they compare with.
 
 ```sh

@@ -157,11 +157,17 @@ pub struct Decision {
     pub scanner: String,
     /// Digest of the rules committed at the base.
     pub policy: String,
+    /// Digest of what the parts agreed on, if the operator gave a plan.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plan: Option<String>,
     pub owner: String,
     /// Static rules never show how the code behaves.
     pub behavior: Status,
     /// Findings to repair per owner, including those with none.
     pub owners: BTreeMap<String, usize>,
+    /// What is left to parts of the plan that this run does not list.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub waiting: BTreeMap<String, usize>,
     pub tasks: Vec<Task>,
     pub closed: Vec<Closed>,
     pub changed: Vec<Known>,
@@ -233,6 +239,10 @@ impl Decision {
         if !self.closed.is_empty() {
             reason.push(format!("{} closed", self.closed.len()));
         }
+        let waiting: usize = self.waiting.values().sum();
+        if waiting > 0 {
+            reason.push(format!("{waiting} left to other parts"));
+        }
         let skipped = self.coverage.changed - self.coverage.reviewed;
         if skipped > 0 {
             reason.push(format!(
@@ -257,6 +267,7 @@ pub struct Prior {
     pub version: u8,
     pub base_commit: String,
     pub head_commit: String,
+    pub plan: Option<String>,
     pub tasks: Vec<Earlier>,
     pub accepted: Vec<Earlier>,
 }
@@ -320,9 +331,11 @@ mod tests {
             head_commit: "h".into(),
             scanner: String::new(),
             policy: String::new(),
+            plan: None,
             owner: "api".into(),
             behavior: Status::Unverified,
             owners: BTreeMap::from([("api".into(), 0), ("web".into(), 0)]),
+            waiting: BTreeMap::new(),
             tasks: vec![],
             closed: vec![],
             changed: vec![],
@@ -348,6 +361,10 @@ mod tests {
         assert_eq!((d.decide(), d.decision), (1, Verdict::Failed));
         assert_eq!(d.owners["api"], 1);
         assert_eq!(d.owners["web"], 0);
+        d.waiting = BTreeMap::from([("web".into(), 2), ("docs".into(), 1)]);
+        d.decide();
+        assert_eq!(d.reason, "1 new finding, 3 left to other parts");
+        d.waiting.clear();
         d.tasks.clear();
         assert_eq!((d.decide(), d.decision), (2, Verdict::Broken));
         assert!(d.reason.contains("odd.ts"));
