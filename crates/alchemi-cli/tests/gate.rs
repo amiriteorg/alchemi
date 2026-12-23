@@ -1,116 +1,10 @@
 //! One decision per commit. Findings keep their owner and ID on the way from a
 //! part to the integrated branch, and only evidence from Git closes them.
+mod parts;
+
+use parts::Repo;
 use serde_json::Value;
-use std::{fs, io::Write, path::Path, process::Command, process::Stdio};
-
-fn command(p: &Path, tool: &str) -> Command {
-    let mut c = Command::new(tool);
-    c.current_dir(p);
-    for (name, _) in std::env::vars_os() {
-        if name.to_string_lossy().starts_with("GIT_") {
-            c.env_remove(name);
-        }
-    }
-    c
-}
-
-struct Repo(tempfile::TempDir);
-
-impl Repo {
-    fn new(files: &[(&str, &str)]) -> Self {
-        let repo = Self(tempfile::tempdir().unwrap());
-        repo.git(&["init", "-q", "-b", "main"]);
-        repo.commit(files);
-        repo
-    }
-
-    fn path(&self) -> &Path {
-        self.0.path()
-    }
-
-    fn git(&self, args: &[&str]) -> String {
-        let identity = [
-            "-c",
-            "user.name=Tests",
-            "-c",
-            "user.email=test@example.invalid",
-            "-c",
-            "commit.gpgSign=false",
-        ];
-        let out = command(self.path(), "git")
-            .args(identity)
-            .args(args)
-            .output()
-            .unwrap();
-        assert!(
-            out.status.success(),
-            "git {args:?}: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        String::from_utf8(out.stdout).unwrap().trim().to_owned()
-    }
-
-    /// Write or, for empty text, delete files and commit the result.
-    fn commit(&self, files: &[(&str, &str)]) -> String {
-        for (name, text) in files {
-            let path = self.path().join(name);
-            if text.is_empty() {
-                fs::remove_file(path).unwrap();
-            } else {
-                fs::create_dir_all(path.parent().unwrap()).unwrap();
-                fs::write(path, text).unwrap();
-            }
-        }
-        self.git(&["add", "-A"]);
-        self.git(&["commit", "-q", "--allow-empty", "-m", "change"]);
-        self.git(&["rev-parse", "HEAD"])
-    }
-
-    fn raw(&self, args: &[&str], input: Option<&Value>) -> (i32, String, String) {
-        let mut child = command(self.path(), env!("CARGO_BIN_EXE_alchemi"))
-            .args(["gate", "."])
-            .args(args)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let mut stdin = child.stdin.take().unwrap();
-        if let Some(input) = input {
-            stdin.write_all(input.to_string().as_bytes()).unwrap();
-        }
-        drop(stdin);
-        let out = child.wait_with_output().unwrap();
-        (
-            out.status.code().unwrap(),
-            String::from_utf8(out.stdout).unwrap(),
-            String::from_utf8(out.stderr).unwrap(),
-        )
-    }
-
-    fn gate(&self, args: &[&str]) -> Value {
-        self.follow(args, None)
-    }
-
-    /// Decide again with the earlier decision on standard input.
-    fn follow(&self, args: &[&str], prior: Option<&Value>) -> Value {
-        let mut args = args.to_vec();
-        args.extend(["--format", "json"]);
-        if prior.is_some() {
-            args.extend(["--prior", "-"]);
-        }
-        let (code, out, err) = self.raw(&args, prior);
-        let report: Value =
-            serde_json::from_str(&out).unwrap_or_else(|_| panic!("exit {code}: {err}"));
-        let expected = match report["decision"].as_str().unwrap() {
-            "passed" => 0,
-            "failed" => 1,
-            _ => 2,
-        };
-        assert_eq!(code, expected, "{report:#}");
-        report
-    }
-}
+use std::fs;
 
 fn tasks(report: &Value) -> Vec<(String, String, String, u64)> {
     report["tasks"]
@@ -734,7 +628,11 @@ fn removing_the_focus_and_keeping_the_test_closes_it() {
 #[test]
 fn a_repair_that_weakens_a_check_is_refused_by_name() {
     let one = "test('one', () => {\n  expect(1).toBe(1);\n});\n";
-    for (change, file, line, what) in [
+    let fewer = FIXED.replace(one, "");
+    let skipped = FIXED.replace("test('one'", "test.skip('one'");
+    let loose = FIXED.replace("toBe(2)", "toBeTruthy()");
+    let empty = TEST.replace("  expect(load()).toBe(1);\n", "");
+    let cases = [
         // Delete the whole test file, or only the case that carries the finding.
         (
             vec![("src/b.test.ts", "")],
@@ -743,35 +641,26 @@ fn a_repair_that_weakens_a_check_is_refused_by_name() {
             "removed",
         ),
         (
-            vec![("src/b.test.ts", &*FIXED.replace(one, ""))],
+            vec![("src/b.test.ts", &*fewer)],
             "src/b.test.ts",
             Some(2),
             "lost a test",
         ),
         (
-            vec![(
-                "src/b.test.ts",
-                &*FIXED.replace("test('one'", "test.skip('one'"),
-            )],
+            vec![("src/b.test.ts", &*skipped)],
             "src/b.test.ts",
             Some(2),
             "skipped",
         ),
         // Loosen an assertion, in this test or in another one.
         (
-            vec![("src/b.test.ts", &*FIXED.replace("toBe(2)", "toBeTruthy()"))],
+            vec![("src/b.test.ts", &*loose)],
             "src/b.test.ts",
             Some(6),
             "assertion",
         ),
         (
-            vec![
-                ("src/b.test.ts", FIXED),
-                (
-                    "src/a.test.ts",
-                    &*TEST.replace("  expect(load()).toBe(1);\n", ""),
-                ),
-            ],
+            vec![("src/b.test.ts", FIXED), ("src/a.test.ts", &*empty)],
             "src/a.test.ts",
             Some(3),
             "assertion",
@@ -820,55 +709,63 @@ fn a_repair_that_weakens_a_check_is_refused_by_name() {
             None,
             "removed",
         ),
-    ] {
-        let (repo, first, second) = attempt(&change, &[]);
-        assert_eq!(second["decision"], "failed", "{change:?} {second:#}");
-        assert_eq!(second["closed"], serde_json::json!([]), "{change:?}");
-        let refused = second["tasks"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|t| t["state"] == "refused")
-            .unwrap_or_else(|| panic!("{change:?} {second:#}"));
-        assert_eq!(refused["id"], first["tasks"][0]["id"]);
-        let named = refused["tampered"].as_array().unwrap().iter().any(|t| {
-            t["file"] == file
-                && t.get("line").and_then(Value::as_u64) == line
-                && t["what"].as_str().unwrap().contains(what)
-        });
-        assert!(named, "{change:?} {refused:#}");
-        assert!(
-            second["reason"].as_str().unwrap().contains(file),
-            "{second:#}"
-        );
+    ];
+    std::thread::scope(|scope| {
+        for (change, file, line, what) in &cases {
+            scope.spawn(move || refused(change, file, *line, what));
+        }
+    });
+}
 
-        // Restoring the check lets the same repair through. The weakened
-        // commit in between does not become the new normal.
-        let mut restore = vec![("src/b.test.ts", FIXED), ("src/a.test.ts", TEST)];
-        for (name, text) in [
-            ("package.json", r#"{"scripts":{"test":"vitest run"}}"#),
-            ("vitest.config.ts", "export default {};\n"),
-        ] {
-            restore.push((name, text));
-        }
-        for extra in [".alchemi.toml", "src/b.test.txt"] {
-            if change.iter().any(|(name, _)| *name == extra) {
-                restore.push((extra, ""));
-            }
-        }
-        repo.commit(&restore);
-        let args = [
-            "--base",
-            first["baseCommit"].as_str().unwrap(),
-            "--head",
-            "HEAD",
-            "--owner",
-            "api",
-        ];
-        let last = repo.follow(&args, Some(&second));
-        assert_eq!(last["decision"], "passed", "{change:?} {last:#}");
-        assert_eq!(last["closed"][0]["id"], first["tasks"][0]["id"]);
+/// Weakening a check instead of repairing the code fails and names the check.
+fn refused(change: &[(&str, &str)], file: &str, line: Option<u64>, what: &str) {
+    let (repo, first, second) = attempt(change, &[]);
+    assert_eq!(second["decision"], "failed", "{change:?} {second:#}");
+    assert_eq!(second["closed"], serde_json::json!([]), "{change:?}");
+    let refused = second["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["state"] == "refused")
+        .unwrap_or_else(|| panic!("{change:?} {second:#}"));
+    assert_eq!(refused["id"], first["tasks"][0]["id"]);
+    let named = refused["tampered"].as_array().unwrap().iter().any(|t| {
+        t["file"] == file
+            && t.get("line").and_then(Value::as_u64) == line
+            && t["what"].as_str().unwrap().contains(what)
+    });
+    assert!(named, "{change:?} {refused:#}");
+    assert!(
+        second["reason"].as_str().unwrap().contains(file),
+        "{second:#}"
+    );
+
+    // Restoring the check lets the same repair through. The weakened
+    // commit in between does not become the new normal.
+    let mut restore = vec![("src/b.test.ts", FIXED), ("src/a.test.ts", TEST)];
+    for (name, text) in [
+        ("package.json", r#"{"scripts":{"test":"vitest run"}}"#),
+        ("vitest.config.ts", "export default {};\n"),
+    ] {
+        restore.push((name, text));
     }
+    for extra in [".alchemi.toml", "src/b.test.txt"] {
+        if change.iter().any(|(name, _)| *name == extra) {
+            restore.push((extra, ""));
+        }
+    }
+    repo.commit(&restore);
+    let args = [
+        "--base",
+        first["baseCommit"].as_str().unwrap(),
+        "--head",
+        "HEAD",
+        "--owner",
+        "api",
+    ];
+    let last = repo.follow(&args, Some(&second));
+    assert_eq!(last["decision"], "passed", "{change:?} {last:#}");
+    assert_eq!(last["closed"][0]["id"], first["tasks"][0]["id"]);
 }
 
 #[test]
@@ -1076,14 +973,14 @@ fn a_part_adds_to_the_size_of_what_it_builds_on() {
     let base = repo.git(&["rev-parse", "HEAD"]);
     let args = ["--base", &base, "--head", "HEAD"];
     repo.commit(&files[30..31]);
-    assert_eq!(repo.gate(&args)["decision"], "passed");
+    assert_eq!(repo.run(&args, None).0, 0);
     // The part itself is far below the limit. The unread files come last.
     repo.commit(&[("a.rs", source.as_str()), ("b.rs", source.as_str())]);
-    let (code, out, err) = repo.raw(&args, None);
+    let (code, out, err) = repo.run(&args, None);
     assert_eq!((code, out.as_str()), (2, ""));
     assert!(err.contains("64 MiB"), "{err}");
     let large = [&args[..], &["--large-snapshot"]].concat();
-    assert_eq!(repo.gate(&large)["decision"], "passed");
+    assert_eq!(repo.run(&large, None).0, 0);
 }
 
 #[test]

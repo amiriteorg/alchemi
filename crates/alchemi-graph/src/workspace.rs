@@ -9,11 +9,16 @@ pub(super) struct Workspace {
     consumers: BTreeMap<String, BTreeSet<String>>,
     packages: BTreeMap<String, Option<Package>>,
 }
+alchemi_core::heap!(Workspace {
+    consumers,
+    packages
+});
 
 struct Package {
     dir: String,
     exports: BTreeMap<String, String>,
 }
+alchemi_core::heap!(Package { dir, exports });
 
 const DEPENDENCIES: [&str; 3] = ["dependencies", "devDependencies", "optionalDependencies"];
 

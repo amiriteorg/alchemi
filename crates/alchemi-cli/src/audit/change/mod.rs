@@ -31,6 +31,7 @@ use alchemi_core::{
     Config,
     audit::{Budgets, Impact, Issue, Module, Priority, Status},
     fingerprint,
+    heap::Heap,
     repair::Run,
     review::{Comparison, Report},
 };
@@ -84,6 +85,7 @@ pub(super) struct Imports {
     pub(super) missing: Missing,
     pub(super) build: alchemi_graph::build::Build,
 }
+alchemi_core::heap!(Imports { missing, build });
 
 impl Imports {
     pub(super) fn pinned(files: &Files) -> Self {
@@ -153,6 +155,12 @@ impl Imports {
 #[derive(Default)]
 #[cfg_attr(test, derive(Debug, PartialEq))]
 pub(super) struct Missing(BTreeMap<(String, String), Vec<usize>>);
+
+impl Heap for Missing {
+    fn heap(&self) -> usize {
+        self.0.heap()
+    }
+}
 
 impl Missing {
     pub(super) fn merge(&mut self, batch: Self) {
@@ -321,6 +329,12 @@ struct Linked {
     modules: Vec<Module>,
     graph: graph::Graph,
 }
+alchemi_core::heap!(Linked {
+    issues,
+    imports,
+    modules,
+    graph
+});
 
 impl Rules<'_> {
     fn settings(&self) -> syntax::Settings<'_> {
@@ -390,6 +404,11 @@ struct Baseline {
     local: Local,
     linked: Linked,
 }
+alchemi_core::heap!(Baseline {
+    facts,
+    local,
+    linked
+});
 
 impl Baseline {
     fn new(files: &Files, rules: &mut Rules) -> Result<Self> {

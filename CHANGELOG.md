@@ -7,6 +7,10 @@
   introduced it, with a command that reproduces it. The ID stays the same on
   the integrated branch and in later steps.
 
+- [Check many parts at once](docs/gate.md#check-many-parts-at-once).
+  `alchemi serve` keeps the base in memory, so only the first part reads it.
+  Its memory has a limit, and a run without a working server decides by itself.
+
 - [Close a finding only with evidence](docs/decisions/0233-repair-evidence.md).
   The gate refuses a repair that deletes, skips or loosens a test, changes the
   review settings or hides the file, and names what to restore.

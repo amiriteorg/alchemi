@@ -139,6 +139,7 @@ pub(crate) struct Targets {
     members: BTreeMap<String, Vec<usize>>,
     count: usize,
 }
+alchemi_core::heap!(Targets { members, count });
 
 impl Targets {
     pub fn owners(&self, file: &str) -> &[usize] {

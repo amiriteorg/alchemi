@@ -1,18 +1,17 @@
 //! Digest the sources that decide what a finding is. A decision carries it, so
-//! a later one can tell a changed rule from a changed project. Unlike a hash of
-//! the binary it is the same on every platform.
+//! a later one can tell a changed rule from a changed project, and a server
+//! answers only clients with the same one. Unlike a hash of the binary it is
+//! the same on every platform. Whole crates, so that no new file is forgotten.
 use sha2::{Digest, Sha256};
 use std::{
     fs,
     path::{Path, PathBuf},
 };
 
-const SOURCES: [&str; 8] = [
+const SOURCES: [&str; 6] = [
     "Cargo.lock",
     "crates/alchemi-adapters/src",
-    "crates/alchemi-cli/src/audit/change",
-    "crates/alchemi-cli/src/audit/layer.rs",
-    "crates/alchemi-cli/src/audit/syntax.rs",
+    "crates/alchemi-cli/src",
     "crates/alchemi-compiler/src",
     "crates/alchemi-core/src",
     "crates/alchemi-graph/src",

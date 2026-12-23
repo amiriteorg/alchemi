@@ -1,5 +1,7 @@
 //! Decide on one commit. Everything is read from Git again on every run. An
 //! earlier decision only names the findings to follow, never their outcome.
+#[cfg(unix)]
+pub mod serve;
 mod tamper;
 mod trail;
 
@@ -14,6 +16,7 @@ use alchemi_core::{
     },
 };
 use anyhow::{Context, Result, bail, ensure};
+use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
     io::{self, Read, Write},
@@ -21,22 +24,24 @@ use std::{
     process::ExitCode,
     rc::Rc,
     str::FromStr,
+    sync::Arc,
 };
 use tamper::Changes;
 use trail::{Base, Commit, MAX_NODES, Node, Paths, Reader, Source, Trail};
 
 const SCANNER: &str = env!("ALCHEMI_SCANNER");
 
-#[derive(Clone, Copy, clap::ValueEnum)]
+#[derive(Clone, Copy, clap::ValueEnum, Serialize, Deserialize)]
 enum Output {
     Text,
     Json,
 }
 
-#[derive(clap::Args)]
+#[derive(clap::Args, Serialize, Deserialize)]
 pub struct Args {
     /// Repository root.
     #[arg(default_value = ".")]
+    #[serde(skip)]
     path: PathBuf,
     /// Commit this work started from. Its rules apply and its findings never count.
     #[arg(long)]
@@ -55,6 +60,7 @@ pub struct Args {
     since: Option<Origin>,
     /// Follow the findings of this earlier JSON decision. Use - for standard input.
     #[arg(long, value_name = "FILE")]
+    #[serde(skip)]
     prior: Option<PathBuf>,
     /// Let one finding through by ID. For a person, never for the author of the change.
     #[arg(long, value_name = "ID")]
@@ -73,6 +79,10 @@ pub struct Args {
     from: Option<String>,
     #[command(flatten)]
     scope: base::Scope,
+    /// Take the base from the server on this Unix socket. Without it, read the base here.
+    #[arg(long, value_name = "SOCKET")]
+    #[serde(skip)]
+    server: Option<PathBuf>,
     #[arg(long, value_enum, default_value = "text")]
     format: Output,
 }
@@ -88,7 +98,7 @@ fn owner(name: &str) -> Result<String> {
     Ok(name.into())
 }
 
-#[derive(Clone)]
+#[derive(Clone, Serialize, Deserialize)]
 struct Origin {
     owner: String,
     revision: String,
@@ -105,7 +115,7 @@ impl FromStr for Origin {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Serialize, Deserialize)]
 struct Spot {
     rule: String,
     file: String,
@@ -190,49 +200,103 @@ impl Names {
 /// The settings of this run that every reproduction needs again.
 struct Gate<'a> {
     args: &'a Args,
+    /// The earlier decision as text.
+    prior: Option<&'a str>,
     reader: Reader<'a>,
     policy: String,
     /// Commits between the base and the head.
     range: BTreeSet<String>,
 }
 
+/// What one run prints and its exit code.
+#[derive(Serialize, Deserialize)]
+struct Answer {
+    code: u8,
+    out: String,
+}
+
 pub fn run(args: Args) -> Result<ExitCode> {
     let root = args.path.canonicalize().context("cannot open project")?;
-    let base = base::resolve(&root, &args.base).context("--base")?;
-    let head = base::resolve(&root, &args.head).context("--head")?;
+    let prior = args.prior.as_deref().map(read).transpose()?;
+    let prior = prior.as_deref();
+    let asked = args
+        .server
+        .as_deref()
+        .map(|socket| ask(socket, &root, &args, prior));
+    let (answer, problem) = match asked {
+        Some(Ok(answer)) => (answer, None),
+        Some(Err(problem)) => (answer(&root, &args, prior, None)?, Some(problem)),
+        None => (answer(&root, &args, prior, None)?, None),
+    };
+    let mut out = io::stdout().lock();
+    out.write_all(answer.out.as_bytes())?;
+    out.flush()?;
+    if let Some(problem) = problem {
+        eprintln!("alchemi: this run did not use the server: {problem:#}");
+    }
+    Ok(ExitCode::from(answer.code))
+}
+
+#[cfg(unix)]
+use serve::{Shared, ask};
+
+#[cfg(not(unix))]
+enum Shared {}
+
+#[cfg(not(unix))]
+fn ask(_: &Path, _: &Path, _: &Args, _: Option<&str>) -> Result<Answer> {
+    bail!("this system has no Unix sockets")
+}
+
+/// Decide on one commit. The base comes from the server if one runs this.
+fn answer(
+    root: &Path,
+    args: &Args,
+    prior: Option<&str>,
+    shared: Option<&Shared>,
+) -> Result<Answer> {
+    let base = base::resolve(root, &args.base).context("--base")?;
+    let head = base::resolve(root, &args.head).context("--head")?;
     for id in &args.accept {
         ensure!(
             id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit()),
             "--accept expects the ID of a finding"
         );
     }
-    let history = base::descent(&root, &base, &head)?;
+    let history = base::descent(root, &base, &head)?;
     ensure!(
         base == head || history.last().is_some_and(|(id, _)| *id == head),
         "the head does not descend from the base"
     );
-    let mut policy = base::policy(&root, &base)?;
+    let mut policy = base::policy(root, &base)?;
     let digest = fingerprint([
         "policy/v1",
         policy.rules.policy.as_deref().unwrap_or_default(),
         &policy.config.jest_identity().unwrap_or_default(),
     ]);
     let selection = review_selection(None, &policy.rules);
-    let (skipped, excluded) = args.scope.excluded(&root, &base, Some(&head), selection)?;
-    let snapshot = base::Snapshot::load(&root, &base, selection, &args.scope)?;
-    let mut rules = Rules {
-        policy: &mut policy,
-        budgets: &Budgets::default(),
-        build: selection.build,
+    let (skipped, excluded) = args.scope.excluded(root, &base, Some(&head), selection)?;
+    let mut load = || {
+        let snapshot = base::Snapshot::load(root, &base, selection, &args.scope)?;
+        let mut rules = Rules {
+            policy: &mut policy,
+            budgets: &Budgets::default(),
+            build: selection.build,
+        };
+        Ok(Base {
+            baseline: Baseline::new(&snapshot.files, &mut rules)?,
+            id: base.clone(),
+            snapshot,
+        })
     };
-    let origin = Base {
-        baseline: Baseline::new(&snapshot.files, &mut rules)?,
-        id: base.clone(),
-        snapshot,
+    let origin = match shared {
+        Some(shared) => shared.base(root, &base, args.scope.flags(), load)?,
+        None => Arc::new(load()?),
     };
+    let _turn = shared.map(Shared::turn);
     let mut gate = Gate {
         reader: Reader {
-            root: &root,
+            root,
             base: &origin,
             policy,
             selection,
@@ -244,18 +308,19 @@ pub fn run(args: Args) -> Result<ExitCode> {
         },
         policy: digest,
         range: history.iter().map(|(id, _)| id.clone()).collect(),
-        args: &args,
+        args,
+        prior,
     };
     let trail = gate.trail(&history)?;
     gate.protected(&trail)?;
     let mut decision = gate.decide(&trail)?;
     decision.excluded = skipped;
     ensure!(
-        base::resolve(&root, &args.base)? == base && base::resolve(&root, &args.head)? == head,
+        base::resolve(root, &args.base)? == base && base::resolve(root, &args.head)? == head,
         "review inputs changed, run the gate again"
     );
     let code = decision.decide();
-    let mut out = io::stdout().lock();
+    let mut out = Vec::new();
     match args.format {
         Output::Json => {
             serde_json::to_writer_pretty(&mut out, &decision)?;
@@ -263,7 +328,8 @@ pub fn run(args: Args) -> Result<ExitCode> {
         }
         Output::Text => text(&mut out, &decision)?,
     }
-    Ok(ExitCode::from(code))
+    let out = String::from_utf8(out)?;
+    Ok(Answer { code, out })
 }
 
 impl<'a> Gate<'a> {
@@ -327,10 +393,10 @@ impl<'a> Gate<'a> {
             let id = base::resolve(self.reader.root, from).context("--from")?;
             return Ok((self.spot(spot, &id, &mut paths)?, vec![]));
         }
-        let Some(path) = &self.args.prior else {
+        let Some(prior) = self.prior else {
             return Ok(Default::default());
         };
-        let prior = read(path)?;
+        let prior = earlier(prior)?;
         ensure!(
             prior.base_commit == self.reader.base.id,
             "the earlier decision has another base"
@@ -784,7 +850,7 @@ impl<'a> Gate<'a> {
     }
 }
 
-fn read(path: &Path) -> Result<Prior> {
+fn read(path: &Path) -> Result<String> {
     const LIMIT: u64 = 32 * 1024 * 1024;
     let mut bytes = Vec::new();
     if path == Path::new("-") {
@@ -799,8 +865,12 @@ fn read(path: &Path) -> Result<Prior> {
         bytes.len() as u64 <= LIMIT,
         "the earlier decision exceeds 32 MiB"
     );
+    String::from_utf8(bytes).context("the earlier decision is not a gate decision")
+}
+
+fn earlier(text: &str) -> Result<Prior> {
     let prior: Prior =
-        serde_json::from_slice(&bytes).context("the earlier decision is not a gate decision")?;
+        serde_json::from_str(text).context("the earlier decision is not a gate decision")?;
     if prior.version != VERSION {
         bail!("the earlier decision has version {}", prior.version);
     }

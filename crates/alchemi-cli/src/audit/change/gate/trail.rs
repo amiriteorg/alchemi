@@ -20,6 +20,11 @@ pub(super) struct Base {
     pub snapshot: base::Snapshot,
     pub baseline: Baseline,
 }
+alchemi_core::heap!(Base {
+    id,
+    snapshot,
+    baseline
+});
 
 impl Base {
     pub fn tree(&self) -> Tree<'_> {

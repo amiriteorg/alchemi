@@ -341,6 +341,17 @@ pub struct Issue {
     pub evidence: String,
     pub action: String,
 }
+crate::heap!(Issue {
+    dependency,
+    end_line,
+    priority,
+    rule,
+    file,
+    line,
+    title,
+    evidence,
+    action
+});
 
 #[derive(Serialize, Default)]
 pub struct Impact {
@@ -359,6 +370,14 @@ pub struct Module {
     pub imports: Vec<String>,
     pub reached_by_test: Option<bool>,
 }
+crate::heap!(Module {
+    file,
+    test,
+    bytes,
+    functions,
+    imports,
+    reached_by_test
+});
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]

@@ -4,6 +4,7 @@ use crate::{rules, sources};
 use alchemi_adapters::WebSyntax;
 use alchemi_core::review::Excluded;
 use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
     io::{BufRead, BufReader, Read, Write},
@@ -202,7 +203,7 @@ pub(super) fn load(root: &Path, id: &str, selection: Selection) -> Result<Files>
 
 /// Operator limits on what a static review reads. Never load these from the
 /// reviewed repository, which could otherwise hide its own changes.
-#[derive(clap::Args, Clone, Default)]
+#[derive(clap::Args, Clone, Default, Serialize, Deserialize)]
 pub(crate) struct Scope {
     /// Leave out this repository file or directory. Repeat for more. The report lists each one.
     #[arg(long, value_name = "PATH")]
@@ -347,6 +348,7 @@ pub(super) struct Snapshot {
     /// Object ID and counted size by path.
     objects: BTreeMap<String, (String, usize)>,
 }
+alchemi_core::heap!(Snapshot { files, objects });
 
 impl Snapshot {
     pub fn load(root: &Path, id: &str, selection: Selection, scope: &Scope) -> Result<Self> {

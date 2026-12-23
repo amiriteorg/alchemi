@@ -9,6 +9,7 @@ pub mod compare;
 pub mod dependency;
 pub mod explore;
 pub mod gate;
+pub mod heap;
 pub mod invariant;
 pub mod journey;
 pub mod quality;

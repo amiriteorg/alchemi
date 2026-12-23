@@ -113,6 +113,7 @@ pub struct Graph {
     forward: Edges,
     reverse: Edges,
 }
+alchemi_core::heap!(Graph { forward, reverse });
 
 impl Graph {
     pub fn new(modules: &mut [Module], python: bool) -> Self {

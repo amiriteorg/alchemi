@@ -25,6 +25,8 @@ single-snapshot audits and nightly inventories independently.
 [ADR 0235](0235-read-the-base-once.md) later replaced this walk. The facts
 of a file now last for one gate run, and every import is linked again in each
 snapshot. A changed `package.json` needs no separate path anymore.
+[ADR 0236](0236-base-server.md) lets one process keep the facts of a base for
+several runs, in memory only.
 
 Rebuild each graph using its own paths and build metadata. A deleted
 module, a new import target or a compiler mapping can change the impact

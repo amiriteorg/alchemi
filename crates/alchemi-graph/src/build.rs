@@ -252,16 +252,19 @@ struct Cargo {
     #[serde(default)]
     bin: Vec<Binary>,
 }
+alchemi_core::heap!(Cargo { package, bin });
 #[derive(Deserialize)]
 struct Package {
     name: String,
     autobins: Option<bool>,
 }
+alchemi_core::heap!(Package { name, autobins });
 #[derive(Deserialize)]
 struct Binary {
     name: String,
     path: Option<String>,
 }
+alchemi_core::heap!(Binary { name, path });
 
 #[derive(Default)]
 pub struct Build {
@@ -272,6 +275,14 @@ pub struct Build {
     cargo: BTreeMap<String, Cargo>,
     bin_roots: BTreeSet<String>,
 }
+alchemi_core::heap!(Build {
+    swift,
+    python,
+    workspace,
+    outputs,
+    cargo,
+    bin_roots
+});
 
 impl Build {
     /// Use only manifest data from an already pinned npm workspace.

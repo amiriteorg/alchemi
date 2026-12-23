@@ -228,6 +228,11 @@ check-review: build-mcp
 	"$(CARGO)" test --locked -p alchemi-cli --test review -- --include-ignored --test-threads=1
 	node --test packages/alchemi-mcp/test/review.mjs
 
+.PHONY: check-gate
+check-gate: build
+	python3 -IB tools/test_benchmark_gate.py
+	"$(CARGO)" test --locked -p alchemi-cli --test gate --test serve
+
 .PHONY: check-github-review
 check-github-review: build
 	@test -n "$$ALCHEMI_SANDBOX_IMAGE" && test -n "$$ALCHEMI_DOCKER_SOCKET" || { echo "Set the Node image ID and local Docker socket"; exit 2; }

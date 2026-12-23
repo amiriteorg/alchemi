@@ -32,6 +32,11 @@ pub(super) struct Facts {
     imports: Vec<(String, usize)>,
     issues: Vec<Issue>,
 }
+alchemi_core::heap!(Facts {
+    functions,
+    imports,
+    issues
+});
 
 pub(super) type Inventory = (Vec<Module>, graph::Graph);
 

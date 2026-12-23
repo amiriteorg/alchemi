@@ -67,6 +67,33 @@ alchemi gate . --base "$BASE" --head "$STEP_3" --owner step-3 \
 Only findings that are new since step 2 decide. `changed` lists earlier ones
 that this step moved or edited, with the step that introduced them.
 
+## Check many parts at once
+
+Every run reads the whole base. When many parts start from one commit, let one
+process keep it.
+
+```sh
+alchemi serve --socket "$HOME/.alchemi/base/socket" &
+alchemi gate . --base "$BASE" --head HEAD --owner api \
+  --server "$HOME/.alchemi/base/socket" --format json
+```
+
+The decision is the same, byte for byte. The first run reads the base and all
+others share it, also from other worktrees of the repository. Everything about
+the change itself is read from Git for each run, and nothing is stored on disk.
+
+`serve` keeps up to 1,024 MiB of bases, or `--memory-mib`, and drops the longest
+unused one first. `alchemi serve --socket PATH --status` prints how much memory
+they take, the highest amount so far and how often one was reused.
+
+If the server is gone, stops answering or is another build of Alchemi, the run
+decides by itself and says so on standard error after the decision. So you can
+restart or update the server at any time.
+
+The folder of the socket has to be open to you alone. `serve` creates the last
+folder of the path if it is missing. Keep the socket away from the agents whose
+work is checked. A Unix socket path can have about 100 characters.
+
 ## Close a finding with evidence
 
 After a repair, pass the last decision along. Use `-` to read it from
@@ -114,5 +141,6 @@ project's own tests as a second gate. `behavior` is always `unverified`.
 Reports hold paths, line numbers and fixed text. Neither they nor the IDs
 depend on a value in the source. Paths can still be private.
 
-See [how a decision is made](decisions/0232-commit-gate.md) and
-[when a finding closes](decisions/0233-repair-evidence.md).
+See [how a decision is made](decisions/0232-commit-gate.md),
+[when a finding closes](decisions/0233-repair-evidence.md) and
+[what a server keeps](decisions/0236-base-server.md).
