@@ -11,6 +11,11 @@ See the [0.1.0 packet](docs/release-0.1.0.md) for platform scope and data handli
 
 ## Repository map and invariants
 
+- [ADR 0231](docs/decisions/0231-finding-identity.md) covers finding
+  identity in Git reviews. Run the CLI identity, review, rules and index
+  tests plus the adapter `sites` tests. Use each earlier finding once,
+  keep rule-owned sites authoritative and never export a literal's hash.
+
 - [ADR 0228](docs/decisions/0228-agent-onboarding.md) covers project
   onboarding. Run `make check-agent-flow check-ci` and the full profile.
   Preserve local policy, owner-controlled routes and fresh commit checks.

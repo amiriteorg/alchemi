@@ -4,7 +4,9 @@ pub mod bisect;
 pub mod ci;
 pub mod command_test;
 pub mod fix;
+mod identity;
 pub mod inventory;
+mod lines;
 pub mod page;
 pub mod quality;
 pub mod quarantine;
@@ -194,32 +196,26 @@ fn union(a: Vec<String>, b: Vec<String>) -> Vec<String> {
         .collect()
 }
 
-// A shifted diagnostic stays pre-existing. Consume each occurrence only once.
-fn additions(before: Vec<Issue>, after: Vec<Issue>) -> (Vec<Issue>, usize, usize) {
-    let mut counts = BTreeMap::new();
-    for issue in before {
-        *counts
-            .entry((issue.file, issue.rule, issue.evidence))
-            .or_insert(0usize) += 1;
-    }
-    let mut existing = 0;
-    let mut new = vec![];
-    for issue in after {
-        let key = (
-            issue.file.clone(),
-            issue.rule.clone(),
-            issue.evidence.clone(),
-        );
-        if let Some(n) = counts.get_mut(&key)
-            && *n > 0
-        {
-            *n -= 1;
-            existing += 1;
-        } else {
-            new.push(issue);
-        }
-    }
-    (new, existing, counts.values().sum())
+/// Split the current findings into new ones and a count that already existed.
+/// The last number counts earlier findings that are gone. An oversized module
+/// that grew counts as new, since this change made it worse.
+fn additions(
+    before: Vec<Issue>,
+    after: Vec<Issue>,
+    old: &Files,
+    new: &Files,
+) -> (Vec<Issue>, usize, usize) {
+    let pairs = identity::pair(&before, &after, old, new);
+    let resolved = before.len() - pairs.iter().flatten().count();
+    let total = after.len();
+    let new: Vec<_> = after
+        .into_iter()
+        .zip(pairs)
+        .filter(|(_, pair)| pair.is_none_or(|(_, change)| change == identity::Change::Grown))
+        .map(|(issue, _)| issue)
+        .collect();
+    let existing = total - new.len();
+    (new, existing, resolved)
 }
 
 fn removed_exports(before: &Files, after: &Files, changed: &[String], issues: &mut Vec<Issue>) {
@@ -404,7 +400,7 @@ fn compare(
         }
     }
     removed_exports(&syntax_base, after, &impact.changed, &mut new);
-    let (mut findings, existing, resolved) = additions(old, new);
+    let (mut findings, existing, resolved) = additions(old, new, before, after);
     findings.sort_by(|a, b| {
         (&a.priority, &a.file, a.line, &a.rule).cmp(&(&b.priority, &b.file, b.line, &b.rule))
     });

@@ -17,6 +17,7 @@ mod rust_measurements;
 pub mod rust_returns;
 mod rust_syntax;
 pub mod schema;
+pub mod sites;
 pub mod specialists;
 mod swift_names;
 mod web_snapshots;

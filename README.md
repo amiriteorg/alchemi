@@ -2106,6 +2106,8 @@ The example expects exit **1**. The project tests pass in both versions. Select 
 | 1 | `blocked` for a new blocker, a failing current check or a repeated original-test regression, or `review` for other new findings or changed test identities. |
 | 2 | Incomplete comparison, invalid input or execution error. Check stderr and any `incomplete` report. |
 
+A finding is new when no earlier finding matches it. Moving, renaming or reformatting code keeps its findings. Fixing one problem and adding another of the same kind reports the new one. See [how findings are matched](docs/decisions/0231-finding-identity.md).
+
 For your own project, pass a trusted `--spec` from outside the checkout with both runner flags. Alchemi audits each snapshot once in isolation and can repeat the original suite when tests change. Unparsed source, missing checks, skipped tests or unexecuted requirements prevent a clean comparison. Keep the contract under independent control and repeat timing-sensitive runs before drawing conclusions.
 
 Review covers the [supported web extensions](#scan-boundaries), Python source, root `package.json` and `tsconfig.json`, plus supported site assets for browser contracts. Static review also reads Rust dependency sites, Cargo manifests, nested package manifests and TypeScript configs for [test impact](docs/decisions/0055-build-links.md). Generated directories and ignored untracked files are excluded. Both snapshots must fit the [review limits](docs/decisions/0038-local-git-review.md). Reports include paths, check identifiers and hashes. Inspect them before sharing. The Rust CLI writes to stdout and leaves the checkout and PR conversation untouched.

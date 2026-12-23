@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- See [a new problem that replaces an old one](docs/decisions/0231-finding-identity.md)
+  in the same file. Reviews used to compare counts, so fixing one empty catch
+  block hid the next. Moved, renamed and reformatted code no longer counts as new.
+
 - [Leave vendored code out of a review](README.md#leave-out-vendored-code)
   with `--exclude`, and review larger projects with `--large-snapshot`.
   The report lists what was not read. Incomplete scans and inventories now

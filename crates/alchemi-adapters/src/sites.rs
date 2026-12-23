@@ -1,0 +1,312 @@
+//! Place a diagnostic by its declaration and statement, not by its line number.
+//! Names and statements are hashed for comparison in memory. Only `shape` may
+//! enter an exported fingerprint. It drops literals and comments, so nobody can
+//! use it to test a guess for a value in the source.
+use crate::{grammar, parse_source, rust_syntax, visit};
+use alchemi_core::fingerprint;
+use std::collections::{BTreeMap, BTreeSet};
+use tree_sitter::{Node, Parser, Tree};
+
+#[derive(Clone, Default, PartialEq, Eq, Debug)]
+pub struct Anchor {
+    /// Enclosing declarations and test titles. Compare locally, never export.
+    pub scope: String,
+    /// False at the top level of a file, where the scope tells sites apart poorly.
+    pub named: bool,
+    /// The whole statement on this line. Compare locally, never export.
+    pub statement: String,
+    /// Declared names and syntax without literals or comments.
+    pub shape: String,
+}
+
+#[derive(Default)]
+pub struct Locator(Parser);
+
+fn identifier(node: Node) -> bool {
+    matches!(
+        node.kind(),
+        "identifier"
+            | "type_identifier"
+            | "simple_identifier"
+            | "field_identifier"
+            | "property_identifier"
+            | "private_property_identifier"
+            | "shorthand_property_identifier"
+            | "shorthand_property_identifier_pattern"
+            | "shorthand_field_identifier"
+            | "statement_identifier"
+    )
+}
+
+// Several statements can share one line. Their common parent would then
+// describe a whole block, so describe the line itself instead.
+fn container(node: Node) -> bool {
+    matches!(
+        node.kind(),
+        "program"
+            | "module"
+            | "source_file"
+            | "statement_block"
+            | "block"
+            | "statements"
+            | "class_body"
+            | "function_body"
+            | "switch_body"
+            | "declaration_list"
+            | "enum_body"
+            | "object"
+    )
+}
+
+fn declared<'a>(node: Node, source: &'a str) -> Option<&'a str> {
+    let name = match node.kind() {
+        "function_declaration"
+        | "generator_function_declaration"
+        | "function_expression"
+        | "generator_function"
+        | "class_declaration"
+        | "abstract_class_declaration"
+        | "class"
+        | "method_definition"
+        | "interface_declaration"
+        | "enum_declaration"
+        | "type_alias_declaration"
+        | "internal_module"
+        | "variable_declarator"
+        | "public_field_definition"
+        | "function_definition"
+        | "class_definition"
+        | "protocol_declaration"
+        | "function_item"
+        | "mod_item"
+        | "trait_item"
+        | "struct_item"
+        | "enum_item"
+        | "const_item"
+        | "static_item"
+        | "macro_definition" => node.child_by_field_name("name")?,
+        "field_definition" => node.child_by_field_name("property")?,
+        "impl_item" => node.child_by_field_name("type")?,
+        "pair"
+            if matches!(
+                node.child_by_field_name("value")?.kind(),
+                "arrow_function" | "function_expression" | "object"
+            ) =>
+        {
+            node.child_by_field_name("key")?
+        }
+        _ => return None,
+    };
+    let text = &source[name.byte_range()];
+    (identifier(name) || node.kind() == "impl_item")
+        .then_some(text)
+        .filter(|text| text.len() <= 256)
+}
+
+// Two callbacks in one suite usually differ only by their title. A title is a
+// literal, so it may tell sites apart in memory but never reaches the shape.
+fn title<'a>(node: Node, source: &'a str) -> Option<&'a str> {
+    if node.kind() != "call_expression" {
+        return None;
+    }
+    let mut callee = crate::callee(node)?;
+    while matches!(callee.kind(), "member_expression" | "call_expression") {
+        callee = callee
+            .child_by_field_name("object")
+            .or_else(|| callee.child_by_field_name("function"))?;
+    }
+    if !matches!(
+        &source[callee.byte_range()],
+        "test" | "it" | "describe" | "suite" | "fit" | "fdescribe" | "xit" | "xdescribe"
+    ) {
+        return None;
+    }
+    let first = node.child_by_field_name("arguments")?.named_child(0)?;
+    matches!(first.kind(), "string" | "template_string").then(|| &source[first.byte_range()])
+}
+
+fn describe(tree: &Tree, source: &str, row: &Row) -> Anchor {
+    let mut anchor = Anchor::default();
+    let Some(found) = tree
+        .root_node()
+        .descendant_for_byte_range(row.start, row.end)
+    else {
+        return anchor;
+    };
+    let mut names = Vec::new();
+    let mut scope = Vec::new();
+    let mut node = Some(found);
+    while let Some(current) = node {
+        if let Some(name) = declared(current, source) {
+            names.push(name);
+            scope.push(name);
+        } else if let Some(name) = title(current, source) {
+            scope.push(name);
+        }
+        node = current.parent();
+    }
+    names.reverse();
+    // Compare tokens, so reformatting or commenting a statement keeps its identity.
+    let mut statement = Vec::new();
+    visit(found, |part| {
+        if part.child_count() == 0
+            && !part.is_extra()
+            && (!container(found) || row.start <= part.start_byte() && part.end_byte() <= row.end)
+        {
+            statement.push(&source[part.byte_range()]);
+        }
+    });
+    anchor.named = !scope.is_empty();
+    anchor.scope = fingerprint(scope);
+    anchor.statement = fingerprint(statement);
+    anchor.shape = fingerprint(
+        names
+            .into_iter()
+            .chain(["|"])
+            .chain(row.tokens.iter().map(String::as_str)),
+    );
+    anchor
+}
+
+#[derive(Default)]
+struct Row {
+    start: usize,
+    end: usize,
+    tokens: Vec<String>,
+}
+
+impl Locator {
+    fn parse(&mut self, file: &str, source: &str) -> Option<Tree> {
+        if file.ends_with(".rs") {
+            self.0
+                .set_language(&tree_sitter_rust::LANGUAGE.into())
+                .ok()?;
+            return rust_syntax::parse(&mut self.0, source).ok();
+        }
+        let language = if file.ends_with(".py") {
+            tree_sitter_python::LANGUAGE.into()
+        } else if file.ends_with(".swift") {
+            tree_sitter_swift::LANGUAGE.into()
+        } else {
+            grammar(file)?
+        };
+        self.0.set_language(&language).ok()?;
+        parse_source(&mut self.0, file, source).ok()
+    }
+
+    /// Describe the requested one-based lines. A line outside the file, a blank
+    /// line or an unreadable file yields no anchor rather than a guess.
+    pub fn anchors(
+        &mut self,
+        file: &str,
+        source: &str,
+        lines: &BTreeSet<usize>,
+    ) -> BTreeMap<usize, Anchor> {
+        let Some(tree) = self.parse(file, source) else {
+            return BTreeMap::new();
+        };
+        let mut rows = BTreeMap::<usize, Row>::new();
+        visit(tree.root_node(), |node| {
+            let line = node.start_position().row + 1;
+            if node.child_count() > 0 || node.is_extra() || !lines.contains(&line) {
+                return;
+            }
+            let row = rows.entry(line).or_insert_with(|| Row {
+                start: node.start_byte(),
+                ..Row::default()
+            });
+            row.end = row.end.max(node.end_byte());
+            // Keywords, punctuation and names only. Every other leaf can hold a value.
+            row.tokens.push(if identifier(node) || !node.is_named() {
+                source[node.byte_range()].to_owned()
+            } else {
+                format!("<{}>", node.kind())
+            });
+        });
+        rows.into_iter()
+            .map(|(line, row)| (line, describe(&tree, source, &row)))
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at(file: &str, source: &str, line: usize) -> Anchor {
+        Locator::default()
+            .anchors(file, source, &BTreeSet::from([line]))
+            .remove(&line)
+            .unwrap()
+    }
+
+    #[test]
+    fn literal_values_and_comments_never_change_an_exported_shape() {
+        for (file, source) in [
+            ("a.ts", "export const apiKey = 'VALUE'; // NOTE\n"),
+            ("a.js", "const password = `VALUE`;\n"),
+            ("a.tsx", "const x = <p title=\"VALUE\">NOTE</p>;\n"),
+            ("a.ts", "const re = /VALUE/; /* NOTE */\n"),
+            ("a.py", "api_key = \"VALUE\"  # NOTE\n"),
+            ("a.py", "api_key = f'VALUE{x}'\n"),
+            ("a.rs", "const KEY: &str = \"VALUE\"; // NOTE\n"),
+            ("a.rs", "const KEY: &str = r#\"VALUE\"#;\n"),
+            ("a.swift", "let apiKey = \"VALUE\" // NOTE\n"),
+        ] {
+            let one = at(file, &source.replace("VALUE", "hunter2"), 1);
+            let two = at(
+                file,
+                &source.replace("VALUE", "s3cr3t").replace("NOTE", "other"),
+                1,
+            );
+            assert_eq!(one.shape, two.shape, "{file} {source}");
+            assert_ne!(one.statement, two.statement, "{file} {source}");
+            assert!(!one.shape.is_empty());
+        }
+    }
+
+    #[test]
+    fn numbers_are_values_too() {
+        let one = at("a.ts", "const pin = 1234;", 1);
+        assert_eq!(one.shape, at("a.ts", "const pin = 9999;", 1).shape);
+        assert_ne!(one.shape, at("a.ts", "const other = 1234;", 1).shape);
+    }
+
+    #[test]
+    fn scopes_distinguish_declarations_and_test_titles() {
+        let source = "class Cart {\n  load() {\n    try { a(); } catch {}\n  }\n  save() {\n    try { a(); } catch {}\n  }\n}\ntest('one', () => {\n  debugger;\n});\ntest('two', () => {\n  debugger;\n});\ndebugger;\n";
+        let mut found =
+            Locator::default().anchors("a.js", source, &BTreeSet::from([3, 6, 10, 13, 15, 40]));
+        assert_eq!(found.len(), 5);
+        let mut take = |line| found.remove(&line).unwrap();
+        let (load, save, one, two, top) = (take(3), take(6), take(10), take(13), take(15));
+        assert_ne!(load.scope, save.scope);
+        assert_ne!(load.shape, save.shape);
+        assert_eq!(load.statement, save.statement);
+        assert_ne!(one.scope, two.scope);
+        assert_eq!(one.shape, two.shape);
+        assert!(load.named && one.named && !top.named);
+        let rust = "impl Store {\n  fn get(&self) { a.unwrap(); }\n}\nimpl Cache {\n  fn get(&self) { a.unwrap(); }\n}\n";
+        assert_ne!(at("a.rs", rust, 2).scope, at("a.rs", rust, 5).scope);
+    }
+
+    #[test]
+    fn several_statements_on_a_line_do_not_describe_their_block() {
+        let first = at("a.js", "a(); debugger;\nb();\n", 1);
+        assert_eq!(first, at("a.js", "a(); debugger;\nchanged();\n", 1));
+        assert!(
+            Locator::default()
+                .anchors("a.js", "const =", &BTreeSet::from([1]))
+                .is_empty()
+        );
+        assert!(
+            Locator::default()
+                .anchors(".alchemi.toml", "x=1", &BTreeSet::from([1]))
+                .is_empty()
+        );
+        // The grammar puts this comment inside the statement.
+        let plain = at("a.js", "function a() {\n  try { b(); } catch {}\n}\n", 2);
+        let noted = "function a() {\n  try { b(); } catch {} // note\n}\n";
+        assert_eq!(plain, at("a.js", noted, 2));
+    }
+}
