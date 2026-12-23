@@ -1,6 +1,6 @@
 //! Follow findings through the listed commits between the base and the head.
 use super::super::{
-    Files, Selection, StaticOptions, base, delta, graph,
+    Baseline, Rules, Selection, StaticOptions, Tree, base, delta, graph,
     identity::{self, Change},
 };
 use alchemi_core::{
@@ -14,18 +14,30 @@ use std::{
     rc::Rc,
 };
 
-/// One commit with its whole inventory.
-pub(super) struct Commit {
+/// The commit that every other one is compared with, read once.
+pub(super) struct Base {
     pub id: String,
-    pub files: Files,
+    pub snapshot: base::Snapshot,
+    pub baseline: Baseline,
+}
+
+impl Base {
+    pub fn tree(&self) -> Tree<'_> {
+        Tree::new(&self.snapshot.files)
+    }
+}
+
+/// One commit with its whole inventory. It shares unchanged files with the base.
+pub(super) struct Commit<'a> {
+    pub id: String,
+    pub files: Tree<'a>,
     pub issues: Vec<Issue>,
     /// Positions of the findings that the base does not have.
     pub fresh: BTreeSet<usize>,
     pub existing: usize,
-    pub graph: graph::Graph,
 }
 
-impl Commit {
+impl Commit<'_> {
     pub fn place(&self, issue: usize) -> Place {
         Place {
             commit: self.id.clone(),
@@ -49,7 +61,7 @@ impl Commit {
     }
 
     /// Where each finding of this commit went, if it is still at `next`.
-    pub fn follow(&self, next: &Self) -> BTreeMap<usize, (usize, Change)> {
+    pub fn follow(&self, next: &Commit) -> BTreeMap<usize, (usize, Change)> {
         identity::pair(&self.issues, &next.issues, &self.files, &next.files)
             .into_iter()
             .enumerate()
@@ -61,12 +73,12 @@ impl Commit {
 
 /// Where the findings of other commits are at the head. Compares each commit once.
 pub(super) struct Paths<'a> {
-    head: &'a Commit,
+    head: &'a Commit<'a>,
     known: BTreeMap<String, BTreeMap<usize, (usize, Change)>>,
 }
 
 impl<'a> Paths<'a> {
-    pub fn new(head: &'a Commit) -> Self {
+    pub fn new(head: &'a Commit<'a>) -> Self {
         Self {
             head,
             known: BTreeMap::new(),
@@ -85,50 +97,55 @@ impl<'a> Paths<'a> {
 /// Reads each commit once, always against the same base and its rules.
 pub(super) struct Reader<'a> {
     pub root: &'a Path,
-    pub base: String,
-    pub before: Files,
+    pub base: &'a Base,
     pub policy: base::Policy,
     pub selection: Selection,
     pub scope: &'a base::Scope,
     pub excluded: BTreeSet<String>,
-    pub commits: BTreeMap<String, Rc<Commit>>,
+    pub commits: BTreeMap<String, Rc<Commit<'a>>>,
+    /// The commit to decide on and its imports, once it was read. No other
+    /// commit keeps them.
+    pub head: &'a str,
+    pub graph: Option<graph::Graph>,
 }
 
-impl Reader<'_> {
-    pub fn commit(&mut self, id: &str) -> Result<Rc<Commit>> {
+impl<'a> Reader<'a> {
+    pub fn commit(&mut self, id: &str) -> Result<Rc<Commit<'a>>> {
         if let Some(commit) = self.commits.get(id) {
             return Ok(commit.clone());
         }
-        let files = base::load_scoped(self.root, id, self.selection, self.scope)?;
-        let result = delta(
-            self.base.clone(),
-            &self.before,
-            &files,
-            &Budgets::default(),
-            &mut self.policy,
-            StaticOptions {
-                build: self.selection.build,
-                excluded: self.excluded.clone(),
-                ..Default::default()
-            },
-        )?;
+        let snapshot = &self.base.snapshot;
+        let files = snapshot.next(self.root, id, self.selection, self.scope)?;
+        let mut rules = Rules {
+            policy: &mut self.policy,
+            budgets: &Budgets::default(),
+            build: self.selection.build,
+        };
+        let options = StaticOptions {
+            excluded: self.excluded.clone(),
+            ..Default::default()
+        };
+        let base = &self.base.baseline;
+        let result = delta(&snapshot.files, base, &files, &mut rules, options)?;
         let commit = Rc::new(Commit {
             id: id.into(),
             files,
             issues: result.issues,
             fresh: result.fresh.into_iter().collect(),
-            existing: result.report.existing,
-            graph: result.graph,
+            existing: result.existing,
         });
+        if id == self.head {
+            self.graph = Some(result.graph);
+        }
         self.commits.insert(id.into(), commit.clone());
         Ok(commit)
     }
 }
 
 /// A commit and who answers for what it introduced.
-pub(super) struct Node {
+pub(super) struct Node<'a> {
     pub owner: String,
-    pub commit: Rc<Commit>,
+    pub commit: Rc<Commit<'a>>,
 }
 
 /// The listed commit that introduced a finding and its position there.
@@ -141,16 +158,16 @@ pub(super) struct Source {
 /// More would not fit the set of ancestors below.
 pub(super) const MAX_NODES: usize = 128;
 
-pub(super) struct Trail {
+pub(super) struct Trail<'a> {
     /// The listed commits in the operator's order, then the head.
-    pub nodes: Vec<Node>,
+    pub nodes: Vec<Node<'a>>,
     /// Every new finding at the head with its source.
     pub found: Vec<(usize, Source)>,
 }
 
-impl Trail {
+impl<'a> Trail<'a> {
     /// `history` lists the commits after the base, oldest first with parents.
-    pub fn new(history: &[(String, Vec<String>)], nodes: Vec<Node>) -> Self {
+    pub fn new(history: &[(String, Vec<String>)], nodes: Vec<Node<'a>>) -> Self {
         // One bit per listed commit that a commit builds on.
         let mut below = HashMap::<&str, u128>::new();
         let mut order = Vec::new();
@@ -198,7 +215,7 @@ impl Trail {
         Self { nodes, found }
     }
 
-    pub fn head(&self) -> &Rc<Commit> {
+    pub fn head(&self) -> &Rc<Commit<'a>> {
         &self.nodes[self.nodes.len() - 1].commit
     }
 
@@ -213,7 +230,7 @@ impl Trail {
     }
 
     /// The exportable site of every finding, read where it was introduced.
-    pub fn sites(&self, before: &Files) -> BTreeMap<Source, String> {
+    pub fn sites(&self, before: &Tree) -> BTreeMap<Source, String> {
         let mut wanted = BTreeMap::<usize, BTreeSet<usize>>::new();
         for (_, source) in &self.found {
             wanted.entry(source.node).or_default().insert(source.issue);
@@ -236,7 +253,7 @@ mod tests {
     use alchemi_core::audit::Priority;
 
     /// A commit whose new findings are the named functions with an empty catch.
-    fn commit(id: &str, names: &[&str], base: &[&str]) -> Rc<Commit> {
+    fn commit(id: &str, names: &[&str], base: &[&str]) -> Rc<Commit<'static>> {
         let source: String = names
             .iter()
             .map(|name| format!("function {name}() {{\n  try {{ a(); }} catch {{}}\n}}\n"))
@@ -256,17 +273,16 @@ mod tests {
             .collect();
         Rc::new(Commit {
             id: id.into(),
-            files: Files::from([("a.js".into(), source)]),
+            files: Tree::alone(&[("a.js", &source)]),
             fresh: (0..names.len())
                 .filter(|&n| !base.contains(&names[n]))
                 .collect(),
             issues,
             existing: 0,
-            graph: graph::Graph::new(&mut [], true),
         })
     }
 
-    fn owners(history: &[(&str, &[&str])], nodes: Vec<(&str, Rc<Commit>)>) -> Vec<String> {
+    fn owners(history: &[(&str, &[&str])], nodes: Vec<(&str, Rc<Commit<'static>>)>) -> Vec<String> {
         let history: Vec<_> = history
             .iter()
             .map(|(id, parents)| {

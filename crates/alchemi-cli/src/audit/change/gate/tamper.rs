@@ -1,6 +1,6 @@
 //! Notice when a repair changed a check instead of the code.
 use super::super::{
-    Files,
+    Tree,
     base::{self, Edit},
     graph,
 };
@@ -219,22 +219,17 @@ pub(super) fn since(
 }
 
 /// A restored test file has to bring its tests back, here or elsewhere.
-pub(super) fn restored(file: &str, before: &Files, head: &Files) -> Vec<Tampered> {
+pub(super) fn restored(file: &str, before: &Tree, head: &Tree) -> Vec<Tampered> {
     let mut out = vec![];
     if before.get(file) == head.get(file) {
         return out;
     }
     let mut pairs = vec![(file, before.get(file), head.get(file))];
-    pairs.extend(
-        head.iter()
-            .filter(|(path, text)| {
-                *path != file
-                    && code(path)
-                    && graph::test_candidate(path)
-                    && before.get(*path) != Some(*text)
-            })
-            .map(|(path, text)| (path.as_str(), None, Some(text))),
-    );
+    let changed = before.changed(head);
+    let others = changed
+        .iter()
+        .filter(|path| *path != file && code(path) && graph::test_candidate(path));
+    pairs.extend(others.filter_map(|path| Some((path.as_str(), None, Some(head.get(path)?)))));
     losses(&pairs, &BTreeSet::new(), &mut out);
     out
 }
@@ -275,11 +270,7 @@ mod tests {
 
     #[test]
     fn a_restored_file_needs_its_tests() {
-        let files = |list: &[(&str, &str)]| -> Files {
-            list.iter()
-                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
-                .collect()
-        };
+        let files = Tree::alone;
         let case = "test('a', () => { expect(1).toBe(1); });\n";
         let before = files(&[("a.test.ts", case)]);
         assert!(restored("a.test.ts", &before, &before).is_empty());

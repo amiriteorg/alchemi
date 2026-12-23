@@ -22,6 +22,10 @@ independent path if any package.json changes, the caller supplies a
 separate workspace, or one inventory is empty. Continue to process
 single-snapshot audits and nightly inventories independently.
 
+[ADR 0235](0235-read-the-base-once.md) later replaced this walk. The facts
+of a file now last for one gate run, and every import is linked again in each
+snapshot. A changed `package.json` needs no separate path anymore.
+
 Rebuild each graph using its own paths and build metadata. A deleted
 module, a new import target or a compiler mapping can change the impact
 of an untouched caller. Resolve each occurrence before deduplicating

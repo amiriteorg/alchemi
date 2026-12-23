@@ -114,16 +114,28 @@ impl WebSyntax {
         config: &Config,
         max_lines: Option<usize>,
     ) -> Result<Review> {
-        self.review_with_build(file, source, config, max_lines, None)
+        self.traverse(file, source, config, max_lines, false)
     }
 
-    pub fn review_with_build(
+    /// Also list the imports of other packages. Only a workspace manifest can
+    /// tell whether one of them is local, and that is not part of this file.
+    pub fn review_with_packages(
         &mut self,
         file: &str,
         source: &str,
         config: &Config,
         max_lines: Option<usize>,
-        build: Option<&alchemi_graph::build::Build>,
+    ) -> Result<Review> {
+        self.traverse(file, source, config, max_lines, true)
+    }
+
+    fn traverse(
+        &mut self,
+        file: &str,
+        source: &str,
+        config: &Config,
+        max_lines: Option<usize>,
+        packages: bool,
     ) -> Result<Review> {
         let mut review = Review::default();
         let test = alchemi_graph::imports::test_candidate(file);
@@ -132,10 +144,9 @@ impl WebSyntax {
             if test && let Some(issue) = super::web_snapshots::check(node, file, source) {
                 review.issues.push(issue);
             }
-            if let Some(build) = build
+            if packages
                 && let Some(name) = specifier(node, source)
                 && !name.starts_with('.')
-                && build.workspace_target(file, name).is_some()
                 && !type_only(node)
             {
                 review.imports.push(name.to_owned());

@@ -274,6 +274,38 @@ fn a_part_keeps_its_finding_on_the_integrated_branch() {
 }
 
 #[test]
+fn a_task_names_what_depends_on_its_file_at_the_head() {
+    let repo = base();
+    let base = repo.git(&["rev-parse", "HEAD"]);
+    repo.git(&["checkout", "-q", "-b", "part-1", &base]);
+    let first = repo.commit(&[("src/a.ts", BAD)]);
+    repo.git(&["checkout", "-q", "-b", "part-2", &base]);
+    let second = repo.commit(&[
+        ("src/b.ts", "import { load } from './a';\nload();\n"),
+        ("src/b.test.ts", "import './b';\n"),
+    ]);
+    repo.git(&["merge", "-q", "--no-ff", "-m", "merge", "part-1"]);
+    let test = format!("import './c';\n{TEST}");
+    let whole = repo.commit(&[("src/c.ts", "import './b';\n"), ("src/c.test.ts", &test)]);
+    // The first part knows only its own test. The order of the parts is free.
+    for parts in [[&first, &second], [&second, &first], [&whole, &first]] {
+        let parts = parts.map(|commit| format!("{commit}={commit}"));
+        let args = ["--base", &base, "--head", &whole];
+        let parts = ["--origin", &parts[0], "--origin", &parts[1]];
+        let report = repo.gate(&[&args[..], &parts].concat());
+        assert_eq!(tasks(&report), [task(&first, CATCH, "src/a.ts", 2)]);
+        assert_eq!(
+            report["tasks"][0]["scope"],
+            serde_json::json!(["src/a.ts", "src/a.test.ts", "src/c.test.ts"])
+        );
+        assert_eq!(
+            report["tasks"][0]["affected"],
+            serde_json::json!(["src/b.ts", "src/c.ts"])
+        );
+    }
+}
+
+#[test]
 fn equal_code_from_two_parts_makes_two_findings() {
     let lines = "export const N = 1;\n".repeat(12);
     let repo = Repo::new(&[("src/s.ts", &lines), ("src/s.test.ts", "import './s';\n")]);
@@ -1029,6 +1061,29 @@ fn only_changed_files_it_cannot_read_break_the_gate() {
         tasks(&report)[0],
         task("change", "syntax.parse", "src/a.ts", 1)
     );
+}
+
+#[test]
+fn a_part_adds_to_the_size_of_what_it_builds_on() {
+    // Git stores the repeated text once. No part changes the first 60 MiB.
+    let source = format!("//{}", "x".repeat(2 * 1024 * 1024 - 2));
+    let names: Vec<_> = (0..33).map(|n| format!("module{n}.rs")).collect();
+    let files: Vec<_> = names
+        .iter()
+        .map(|n| (n.as_str(), source.as_str()))
+        .collect();
+    let repo = Repo::new(&files[..30]);
+    let base = repo.git(&["rev-parse", "HEAD"]);
+    let args = ["--base", &base, "--head", "HEAD"];
+    repo.commit(&files[30..31]);
+    assert_eq!(repo.gate(&args)["decision"], "passed");
+    // The part itself is far below the limit. The unread files come last.
+    repo.commit(&[("a.rs", source.as_str()), ("b.rs", source.as_str())]);
+    let (code, out, err) = repo.raw(&args, None);
+    assert_eq!((code, out.as_str()), (2, ""));
+    assert!(err.contains("64 MiB"), "{err}");
+    let large = [&args[..], &["--large-snapshot"]].concat();
+    assert_eq!(repo.gate(&large)["decision"], "passed");
 }
 
 #[test]

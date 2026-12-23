@@ -2704,6 +2704,18 @@ fn template_value_migration_reviews_both_sides_and_requires_valid_head() {
 }
 
 #[test]
+fn template_value_migration_still_reports_what_the_page_no_longer_exports() {
+    let old = "const DATA = @@STATE@@;\nexport const page = DATA;\nexport const title = 1;\n";
+    let dir = project(&[("page.js", old), ("test/page.js", "import '../page.js';")]);
+    let new = "const DATA = null;\nexport const page = DATA;\n";
+    fs::write(dir.path().join("page.js"), new).unwrap();
+    let r = review(dir.path(), &[], 1);
+    assert_eq!(r["findings"].as_array().unwrap().len(), 1);
+    assert_eq!(r["findings"][0]["rule"], "change.removed-export");
+    assert_eq!(r["findings"][0]["line"], 3);
+}
+
+#[test]
 fn template_value_migration_never_masks_other_parse_errors() {
     for old in [
         "const data = @@STATE@@;\nconst broken = ;",
@@ -2849,6 +2861,22 @@ fn a_new_workspace_dependency_links_an_unchanged_test() {
     );
     assert_eq!(result["resolved"], 1);
     assert_eq!(result["behavior"], "unverified");
+
+    // Without its file, the package is broken. Without its manifest, the name
+    // belongs to another package that a review cannot see.
+    commit(dir.path());
+    let rules = |r: &Value| -> Vec<_> {
+        let findings = r["findings"].as_array().unwrap();
+        let rules = findings.iter().map(|f| f["rule"].as_str().unwrap());
+        rules.map(str::to_owned).collect()
+    };
+    fs::remove_file(dir.path().join("packages/price/index.ts")).unwrap();
+    let result = review(dir.path(), &[], 1);
+    let expected = ["change.missing-module", "change.removed-export"];
+    assert_eq!(rules(&result), expected);
+    fs::remove_file(dir.path().join("packages/price/package.json")).unwrap();
+    let result = review(dir.path(), &[], 1);
+    assert_eq!(rules(&result), expected[1..]);
 }
 
 #[test]

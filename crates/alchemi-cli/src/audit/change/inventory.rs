@@ -142,10 +142,12 @@ pub fn run(args: Args) -> Result<ExitCode> {
             head.clone(),
             &Files::new(),
             &after,
-            &Budgets::default(),
-            &mut policy,
-            super::StaticOptions {
+            super::Rules {
+                policy: &mut policy,
+                budgets: &Budgets::default(),
                 build: selection.build,
+            },
+            super::StaticOptions {
                 excluded,
                 ..Default::default()
             },

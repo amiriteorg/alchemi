@@ -47,8 +47,9 @@ Linux guest and an integration checked on a Mac agree.
 
 ## Limits
 
-Each listed commit is read and compared separately, so the time grows with
-their number. At most 127 can be listed. A finding across parts, such as an
+Each listed commit is linked and compared separately, so the time grows with
+their number. The base is [read once](0235-read-the-base-once.md) for all of
+them. At most 127 can be listed. A finding across parts, such as an
 import that lost its module, belongs to the integration.
 
 An ID can change when no earlier decision is passed along. That takes a

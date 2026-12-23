@@ -11,6 +11,10 @@ See the [0.1.0 packet](docs/release-0.1.0.md) for platform scope and data handli
 
 ## Repository map and invariants
 
+- [ADR 0235](docs/decisions/0235-read-the-base-once.md) covers reading a base
+  once per gate run. Run the 0232 and 0222 suites and the CLI `layer` and
+  `syntax` unit tests. Reuse only what one file shows, link every snapshot
+  again and count every file toward the limits.
 - [ADR 0234](docs/decisions/0234-large-files.md) covers threads in source
   review. Run the 0222 suites. Keep one syntax tree over 256 KiB at a time,
   the input order of results and the failure of the whole review on a panic.
@@ -45,8 +49,8 @@ See the [0.1.0 packet](docs/release-0.1.0.md) for platform scope and data handli
   Keep scope independent of discovery and preserve history-only callers.
 
 - [ADR 0223](docs/decisions/0223-paired-syntax.md) covers syntax reuse within
-  one comparison. Run the 0222 suites and the paired inventory tests. Preserve
-  independent import resolution and reparse after workspace manifest changes.
+  one comparison. Run the 0222 and 0235 suites. Preserve independent import
+  resolution and link again after every workspace manifest change.
 - [ADR 0222](docs/decisions/0222-parallel-review.md) covers bounded parallel
   source review. Run its unit tests, the audit and Git review suites below
   and the full profile. Preserve file order, duplicate import locations and

@@ -20,12 +20,16 @@ pub mod triage;
 pub(super) mod trial;
 pub mod workspace;
 
-use super::{Files, Format, Project, Selection, graph, render, spec, syntax, validate_spec_path};
+use super::{
+    Files, Format, Project, Selection, graph,
+    layer::{Layer, Tree},
+    render, spec, syntax, validate_spec_path,
+};
 use crate::{sandbox::Runner, sources};
 use alchemi_adapters::{AnalyzerAdapter, WebSyntax};
 use alchemi_core::{
     Config,
-    audit::{Budgets, Impact, Issue, Priority, Status},
+    audit::{Budgets, Impact, Issue, Module, Priority, Status},
     fingerprint,
     repair::Run,
     review::{Comparison, Report},
@@ -89,11 +93,17 @@ impl Imports {
         }
     }
 
-    fn new(files: &Files, full_build: bool, workspace: Option<&Files>) -> Result<Self> {
+    fn new(files: &Tree, full_build: bool, workspace: Option<&Files>) -> Result<Self> {
+        // Build metadata matters with its text and every other file with its path.
+        let files = files.all().into_iter().map(|(path, text)| {
+            let text = alchemi_graph::build::metadata(path).then(|| text.clone());
+            (path.clone(), text.unwrap_or_default())
+        });
+        let files = files.collect();
         let build = if full_build {
-            alchemi_graph::build::Build::from_sources(files).map_err(anyhow::Error::msg)?
+            alchemi_graph::build::Build::from_sources(&files).map_err(anyhow::Error::msg)?
         } else {
-            alchemi_graph::build::Build::for_contract(files, workspace)
+            alchemi_graph::build::Build::for_contract(&files, workspace)
         };
         Ok(Self {
             build,
@@ -203,8 +213,8 @@ fn union(a: Vec<String>, b: Vec<String>) -> Vec<String> {
 fn additions(
     before: &[Issue],
     after: &[Issue],
-    old: &Files,
-    new: &Files,
+    old: &Tree,
+    new: &Tree,
 ) -> (Vec<usize>, usize, usize) {
     let pairs = identity::pair(before, after, old, new);
     let resolved = before.len() - pairs.iter().flatten().count();
@@ -215,7 +225,7 @@ fn additions(
     (fresh, existing, resolved)
 }
 
-fn removed_exports(before: &Files, after: &Files, changed: &[String], issues: &mut Vec<Issue>) {
+fn removed_exports(before: &Tree, after: &Tree, changed: &[String], issues: &mut Vec<Issue>) {
     let mut web = WebSyntax::default();
     let mut py = alchemi_adapters::python::PythonSyntax::default();
     for file in changed.iter().filter(|p| !graph::test_path(p)) {
@@ -254,7 +264,6 @@ fn removed_exports(before: &Files, after: &Files, changed: &[String], issues: &m
 
 #[derive(Default)]
 struct StaticOptions<'a> {
-    build: bool,
     workspace: Option<&'a Files>,
     growth: Option<&'a mut ci::Growth>,
     /// Supported files the operator left out. They exist but were not read.
@@ -293,12 +302,119 @@ fn template_base(source: &str) -> Option<String> {
     Some(parsed)
 }
 
+/// How the files of a comparison are read. The same for both of its snapshots.
+struct Rules<'a> {
+    policy: &'a mut base::Policy,
+    budgets: &'a Budgets,
+    /// Read build metadata and Rust sources as well.
+    build: bool,
+}
+
+type Texts<'a> = [(&'a String, &'a String)];
+/// Findings of the rules that the project installed, by file.
+type Local = BTreeMap<String, Vec<Issue>>;
+
+/// What one snapshot shows without another one to compare it with.
+struct Linked {
+    issues: Vec<Issue>,
+    imports: Imports,
+    modules: Vec<Module>,
+    graph: graph::Graph,
+}
+
+impl Rules<'_> {
+    fn settings(&self) -> syntax::Settings<'_> {
+        syntax::Settings {
+            config: &self.policy.config,
+            budgets: self.budgets,
+            python: true,
+            rust: true,
+        }
+    }
+
+    fn read(&self, files: &Texts) -> BTreeMap<String, syntax::Facts> {
+        syntax::read(files, self.settings())
+    }
+
+    fn local(&mut self, files: &Texts) -> Result<Local> {
+        let mut found = Local::new();
+        for &(file, source) in files {
+            let findings = self
+                .policy
+                .rules
+                .local(file, source)
+                .context("cannot apply base rules")?;
+            for finding in findings {
+                // Keep shifted sites stable without cancelling a new caller in the same file.
+                let id = finding.id.clone();
+                let mut issue = super::diagnostic(finding);
+                issue.evidence.push_str(&format!(" Site {id}"));
+                found.entry(file.clone()).or_default().push(issue);
+            }
+        }
+        Ok(found)
+    }
+
+    /// Always link the whole snapshot. A new file or manifest can change where
+    /// the imports of an unchanged file lead.
+    fn link(
+        &self,
+        files: &Tree,
+        facts: &Layer<syntax::Facts>,
+        local: &Layer<Vec<Issue>>,
+        workspace: Option<&Files>,
+    ) -> Result<Linked> {
+        let mut imports = Imports::new(files, self.build, workspace)?;
+        let mut issues = vec![];
+        let (modules, graph) = syntax::link(
+            files,
+            facts,
+            self.settings(),
+            &None,
+            Some(&mut imports),
+            &mut issues,
+        );
+        issues.extend(local.all().into_values().flatten().cloned());
+        Ok(Linked {
+            issues,
+            imports,
+            modules,
+            graph,
+        })
+    }
+}
+
+/// Everything read from a base, for all snapshots that are compared with it.
+struct Baseline {
+    facts: BTreeMap<String, syntax::Facts>,
+    local: Local,
+    linked: Linked,
+}
+
+impl Baseline {
+    fn new(files: &Files, rules: &mut Rules) -> Result<Self> {
+        let texts: Vec<_> = files.iter().collect();
+        let facts = rules.read(&texts);
+        let local = rules.local(&texts)?;
+        let (files, all) = (Tree::new(files), Layer::new(&facts));
+        let linked = rules.link(&files, &all, &Layer::new(&local), None)?;
+        Ok(Self {
+            facts,
+            local,
+            linked,
+        })
+    }
+}
+
 /// A comparison with the head's whole inventory, for callers that follow
 /// findings across commits. `fresh` lists the reported ones in report order.
 struct Delta {
-    report: Report,
+    impact: Impact,
+    unparsed: Vec<String>,
     issues: Vec<Issue>,
     fresh: Vec<usize>,
+    existing: usize,
+    resolved: usize,
     graph: graph::Graph,
 }
 
@@ -306,96 +422,91 @@ fn compare(
     base_commit: String,
     before: &Files,
     after: &Files,
-    budgets: &Budgets,
-    policy: &mut base::Policy,
+    mut rules: Rules,
     options: StaticOptions<'_>,
 ) -> Result<Report> {
-    Ok(delta(base_commit, before, after, budgets, policy, options)?.report)
+    let base = Baseline::new(before, &mut rules)?;
+    let delta = delta(before, &base, &Tree::new(after), &mut rules, options)?;
+    let findings = delta.fresh.iter().map(|&i| delta.issues[i].clone());
+    Ok(Report {
+        version: 1,
+        base_commit,
+        head_commit: None,
+        target_commit: None,
+        baseline_id: identity(before),
+        snapshot_id: identity(after),
+        behavior: Status::Unverified,
+        verdict: "incomplete",
+        impact: delta.impact,
+        unparsed: delta.unparsed,
+        excluded: vec![],
+        findings: findings.collect(),
+        existing: delta.existing,
+        resolved: delta.resolved,
+        missing_tools: BTreeMap::new(),
+        workspace_sha256: None,
+        comparison: None,
+    })
 }
 
 fn delta(
-    base_commit: String,
     before: &Files,
-    after: &Files,
-    budgets: &Budgets,
-    policy: &mut base::Policy,
+    base: &Baseline,
+    after: &Tree,
+    rules: &mut Rules,
     options: StaticOptions<'_>,
 ) -> Result<Delta> {
     let StaticOptions {
-        build,
         workspace,
         growth,
         excluded,
     } = options;
-    let changed: BTreeSet<_> = before
-        .keys()
-        .chain(after.keys())
-        .filter(|p| before.get(*p) != after.get(*p))
-        .cloned()
+    let unchanged = Tree::new(before);
+    let changed = unchanged.changed(after);
+    let templates: Files = changed
+        .iter()
+        .filter(|path| path.ends_with(".js") && after.contains_key(path))
+        .filter_map(|path| Some((path.clone(), template_base(before.get(path)?)?)))
         .collect();
-    let mut old = vec![];
-    let mut new = vec![];
-    let base::Policy { rules, config } = policy;
-    let mut prior = Imports::new(before, build, None)?;
-    let mut imports = Imports::new(after, build, workspace)?;
-    let mut syntax_base = std::borrow::Cow::Borrowed(before);
-    for path in &changed {
-        if path.ends_with(".js")
-            && after.contains_key(path)
-            && let Some(parsed) = before.get(path).and_then(|text| template_base(text))
-        {
-            syntax_base.to_mut().insert(path.clone(), parsed);
-        }
-    }
-    let shared_workspace = workspace.is_none()
-        && !changed
-            .iter()
-            .any(|path| path.rsplit('/').next() == Some("package.json"));
-    let ((modules, left), (candidate, right)) = syntax::paired(
-        syntax::Side {
-            files: &syntax_base,
-            imports: &mut prior,
-            issues: &mut old,
-        },
-        syntax::Side {
-            files: after,
-            imports: &mut imports,
-            issues: &mut new,
-        },
-        config,
-        budgets,
-        shared_workspace,
-    );
+    let paths = templates.keys().cloned().collect();
+    let facts = rules.read(&templates.iter().collect::<Vec<_>>());
+    let parsed = Tree::updated(before, &paths, templates);
+    let relinked;
+    let old = if paths.is_empty() {
+        &base.linked
+    } else {
+        let facts = Layer::updated(&base.facts, &paths, facts);
+        relinked = rules.link(&parsed, &facts, &Layer::new(&base.local), None)?;
+        &relinked
+    };
+    let texts: Vec<_> = changed
+        .iter()
+        .filter_map(|path| Some((path, after.get(path)?)))
+        .collect();
+    let facts = Layer::updated(&base.facts, &changed, rules.read(&texts));
+    let local = Layer::updated(&base.local, &changed, rules.local(&texts)?);
+    let Linked {
+        mut issues,
+        imports,
+        modules,
+        graph,
+    } = rules.link(after, &facts, &local, workspace)?;
     if let Some(growth) = growth {
-        growth.measure_reach(&modules, &candidate);
-    }
-    drop(candidate);
-    let known = modules.into_iter().map(|m| m.file).collect();
-    for (files, issues) in [(before, &mut old), (after, &mut new)] {
-        for (file, source) in files {
-            for finding in rules
-                .local(file, source)
-                .context("cannot apply base rules")?
-            {
-                // Keep shifted sites stable without cancelling a new caller in the same file.
-                let id = finding.id.clone();
-                let mut issue = super::diagnostic(finding);
-                issue.evidence.push_str(&format!(" Site {id}"));
-                issues.push(issue);
-            }
-        }
+        growth.measure_reach(&old.modules, &modules);
     }
     let unparsed = old
+        .issues
         .iter()
-        .chain(&new)
+        .chain(&issues)
         .filter(|i| i.rule == "syntax.parse")
         .map(|i| i.file.clone())
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect();
-    imports.introduced(&prior, &known, &excluded, &mut new);
-    let a = left.affected_with_relinks(&right, changed.clone());
-    let b = right.affected_with_relinks(&left, changed);
+    let known = old.modules.iter().map(|m| m.file.clone()).collect();
+    imports.introduced(&old.imports, &known, &excluded, &mut issues);
+    let a = old.graph.affected_with_relinks(&graph, changed.clone());
+    let b = graph.affected_with_relinks(&old.graph, changed);
     let impact = Impact {
         changed: b.changed,
         tests: union(a.tests, b.tests),
@@ -403,7 +514,7 @@ fn delta(
     };
     for file in &impact.changed {
         if (graph::test_path(file) || graph::test_candidate(file)) && !after.contains_key(file) {
-            new.push(Issue {
+            issues.push(Issue {
                 dependency: None,
                 end_line: None,
                 priority: Priority::Review,
@@ -416,37 +527,20 @@ fn delta(
             });
         }
     }
-    removed_exports(&syntax_base, after, &impact.changed, &mut new);
-    let (mut fresh, existing, resolved) = additions(&old, &new, before, after);
+    removed_exports(&parsed, after, &impact.changed, &mut issues);
+    let (mut fresh, existing, resolved) = additions(&old.issues, &issues, &unchanged, after);
     fresh.sort_by(|&a, &b| {
-        let (a, b) = (&new[a], &new[b]);
+        let (a, b) = (&issues[a], &issues[b]);
         (&a.priority, &a.file, a.line, &a.rule).cmp(&(&b.priority, &b.file, b.line, &b.rule))
     });
-    let findings = fresh.iter().map(|&i| new[i].clone()).collect();
-    let report = Report {
-        version: 1,
-        base_commit,
-        head_commit: None,
-        target_commit: None,
-        baseline_id: identity(before),
-        snapshot_id: identity(after),
-        behavior: Status::Unverified,
-        verdict: "incomplete",
+    Ok(Delta {
         impact,
         unparsed,
-        excluded: vec![],
-        findings,
+        issues,
+        fresh,
         existing,
         resolved,
-        missing_tools: BTreeMap::new(),
-        workspace_sha256: None,
-        comparison: None,
-    };
-    Ok(Delta {
-        report,
-        issues: new,
-        fresh,
-        graph: right,
+        graph,
     })
 }
 
@@ -690,15 +784,18 @@ fn evaluate(
     let budgets = project.as_ref().map_or(&defaults, |p| &p.spec.budgets);
     // A nightly inventory includes existing findings. Runtime checks still
     // use real Git inputs for both independent runs of the pinned head.
+    let rules = Rules {
+        policy: &mut policy,
+        budgets,
+        build: selection.build,
+    };
     let mut report = if nightly {
         let mut inventory = compare(
             id,
             &Files::new(),
             &after,
-            budgets,
-            &mut policy,
+            rules,
             StaticOptions {
-                build: selection.build,
                 workspace: project
                     .as_ref()
                     .and_then(|p| p.runner.as_ref()?.workspace.as_ref()),
@@ -713,10 +810,8 @@ fn evaluate(
             id,
             &before,
             &after,
-            budgets,
-            &mut policy,
+            rules,
             StaticOptions {
-                build: selection.build,
                 growth,
                 excluded,
                 ..Default::default()

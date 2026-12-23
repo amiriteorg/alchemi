@@ -1,11 +1,11 @@
 //! Read committed blobs directly. No checkout, filters or project commands.
-use super::super::{Files, Selection, browser};
+use super::super::{Files, Selection, browser, layer::Tree};
 use crate::{rules, sources};
 use alchemi_adapters::WebSyntax;
 use alchemi_core::review::Excluded;
 use anyhow::{Context, Result, ensure};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     io::{BufRead, BufReader, Read, Write},
     path::Path,
     process::{Command, Stdio},
@@ -337,8 +337,62 @@ pub(super) fn load_scoped(
     selection: Selection,
     scope: &Scope,
 ) -> Result<Files> {
+    Ok(Snapshot::load(root, id, selection, scope)?.files)
+}
+
+/// The files of one commit, with the object that each of them came from.
+#[derive(Default)]
+pub(super) struct Snapshot {
+    pub files: Files,
+    /// Object ID and counted size by path.
+    objects: BTreeMap<String, (String, usize)>,
+}
+
+impl Snapshot {
+    pub fn load(root: &Path, id: &str, selection: Selection, scope: &Scope) -> Result<Self> {
+        let tree = listing(root, &["ls-tree", "-rz", id])?;
+        let blobs = selected(&tree, selection, scope)?;
+        read_snapshot(root, blobs, FILE, scope.limit(), browser::decode, None)
+    }
+
+    /// The same for another commit, but read only the objects this one lacks.
+    /// Every limit still counts all files.
+    pub fn next(
+        &self,
+        root: &Path,
+        id: &str,
+        selection: Selection,
+        scope: &Scope,
+    ) -> Result<Tree<'_>> {
+        let tree = listing(root, &["ls-tree", "-rz", id])?;
+        let blobs = selected(&tree, selection, scope)?;
+        let kept: BTreeSet<_> = blobs.iter().map(|(path, _)| *path).collect();
+        let gone = self
+            .files
+            .keys()
+            .filter(|path| !kept.contains(path.as_str()));
+        let mut edits: BTreeMap<_, _> = gone.map(|path| (path.clone(), None)).collect();
+        let (limit, decode) = (scope.limit(), browser::decode);
+        let read = read_snapshot(root, blobs, FILE, limit, decode, Some(self))?;
+        edits.extend(
+            read.files
+                .into_iter()
+                .map(|(path, text)| (path, Some(text))),
+        );
+        Ok(Tree::edited(&self.files, edits))
+    }
+}
+
+/// The largest file that a review reads.
+const FILE: usize = 2 * 1024 * 1024;
+
+/// The path and object of each file in a listing that this review reads.
+fn selected<'a>(
+    tree: &'a str,
+    selection: Selection,
+    scope: &Scope,
+) -> Result<Vec<(&'a str, &'a str)>> {
     let adapter = WebSyntax::default();
-    let tree = listing(root, &["ls-tree", "-rz", id])?;
     let mut blobs = Vec::new();
     for record in tree.split_terminator('\0') {
         let (header, path) = record.split_once('\t').context("invalid base tree")?;
@@ -355,7 +409,7 @@ pub(super) fn load_scoped(
         ensure!(blobs.len() < 20000, "review exceeds 20000 base files");
         blobs.push((path, oid));
     }
-    read_snapshot(root, blobs, 2 * 1024 * 1024, scope.limit(), browser::decode)
+    Ok(blobs)
 }
 
 pub(super) struct Policy {
@@ -437,7 +491,7 @@ pub(super) fn read_blobs_with(
     limit: usize,
     decode: impl Fn(Vec<u8>, &str) -> Result<String>,
 ) -> Result<Files> {
-    read_snapshot(root, blobs, limit, SnapshotLimit::Standard, decode)
+    Ok(read_snapshot(root, blobs, limit, SnapshotLimit::Standard, decode, None)?.files)
 }
 
 fn read_snapshot(
@@ -446,18 +500,25 @@ fn read_snapshot(
     limit: usize,
     snapshot: SnapshotLimit,
     decode: impl Fn(Vec<u8>, &str) -> Result<String>,
-) -> Result<Files> {
+    known: Option<&Snapshot>,
+) -> Result<Snapshot> {
     let mut child = git(root)
         .args(["cat-file", "--batch"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()?;
-    let result = (|| -> Result<Files> {
+    let result = (|| -> Result<Snapshot> {
         let mut input = child.stdin.take().unwrap();
         let mut reader = BufReader::new(child.stdout.take().unwrap());
-        let mut files = Files::new();
+        let mut found = Snapshot::default();
         let mut total = 0;
         for (path, oid) in blobs {
+            let same = known.and_then(|known| known.objects.get(path));
+            if let Some((_, size)) = same.filter(|(object, _)| object == oid) {
+                total += size;
+                snapshot.check(total)?;
+                continue;
+            }
             writeln!(input, "{oid}")?;
             let mut line = String::new();
             reader.read_line(&mut line)?;
@@ -471,16 +532,18 @@ fn read_snapshot(
             reader.read_exact(&mut data)?;
             ensure!(data.pop() == Some(b'\n'), "invalid Git blob framing");
             let value = decode(data, path)?;
-            total += path.len() + value.len().max(n);
+            let size = path.len() + value.len().max(n);
+            total += size;
             snapshot.check(total)?;
-            files.insert(path.to_owned(), value);
+            found.files.insert(path.to_owned(), value);
+            found.objects.insert(path.to_owned(), (oid.into(), size));
         }
-        Ok(files)
+        Ok(found)
     })();
     let status = child.wait()?;
-    let files = result?;
+    let found = result?;
     ensure!(status.success(), "cannot read base blobs");
-    Ok(files)
+    Ok(found)
 }
 
 pub(super) fn first_parent(root: &Path, good: &str, bad: &str) -> Result<Vec<String>> {

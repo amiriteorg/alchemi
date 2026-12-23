@@ -7,10 +7,11 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const SOURCES: [&str; 7] = [
+const SOURCES: [&str; 8] = [
     "Cargo.lock",
     "crates/alchemi-adapters/src",
     "crates/alchemi-cli/src/audit/change",
+    "crates/alchemi-cli/src/audit/layer.rs",
     "crates/alchemi-cli/src/audit/syntax.rs",
     "crates/alchemi-compiler/src",
     "crates/alchemi-core/src",

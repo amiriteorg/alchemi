@@ -3,10 +3,10 @@
 mod tamper;
 mod trail;
 
-use super::{base, identity, review_selection};
+use super::{Baseline, Rules, base, identity, review_selection};
 use alchemi_adapters::{AnalyzerAdapter, WebSyntax};
 use alchemi_core::{
-    audit::{Issue, Status},
+    audit::{Budgets, Issue, Status},
     fingerprint,
     gate::{
         After, Before, Closed, Coverage, Decision, Earlier, Known, Place, Prior, Stale, State,
@@ -23,7 +23,7 @@ use std::{
     str::FromStr,
 };
 use tamper::Changes;
-use trail::{Commit, MAX_NODES, Node, Paths, Reader, Source, Trail};
+use trail::{Base, Commit, MAX_NODES, Node, Paths, Reader, Source, Trail};
 
 const SCANNER: &str = env!("ALCHEMI_SCANNER");
 
@@ -211,7 +211,7 @@ pub fn run(args: Args) -> Result<ExitCode> {
         base == head || history.last().is_some_and(|(id, _)| *id == head),
         "the head does not descend from the base"
     );
-    let policy = base::policy(&root, &base)?;
+    let mut policy = base::policy(&root, &base)?;
     let digest = fingerprint([
         "policy/v1",
         policy.rules.policy.as_deref().unwrap_or_default(),
@@ -219,23 +219,34 @@ pub fn run(args: Args) -> Result<ExitCode> {
     ]);
     let selection = review_selection(None, &policy.rules);
     let (skipped, excluded) = args.scope.excluded(&root, &base, Some(&head), selection)?;
-    let before = base::load_scoped(&root, &base, selection, &args.scope)?;
+    let snapshot = base::Snapshot::load(&root, &base, selection, &args.scope)?;
+    let mut rules = Rules {
+        policy: &mut policy,
+        budgets: &Budgets::default(),
+        build: selection.build,
+    };
+    let origin = Base {
+        baseline: Baseline::new(&snapshot.files, &mut rules)?,
+        id: base.clone(),
+        snapshot,
+    };
     let mut gate = Gate {
         reader: Reader {
             root: &root,
-            base: base.clone(),
-            before,
+            base: &origin,
             policy,
             selection,
             scope: &args.scope,
             excluded,
             commits: BTreeMap::new(),
+            head: &head,
+            graph: None,
         },
         policy: digest,
         range: history.iter().map(|(id, _)| id.clone()).collect(),
         args: &args,
     };
-    let trail = gate.trail(&history, &head)?;
+    let trail = gate.trail(&history)?;
     gate.protected(&trail)?;
     let mut decision = gate.decide(&trail)?;
     decision.excluded = skipped;
@@ -255,14 +266,14 @@ pub fn run(args: Args) -> Result<ExitCode> {
     Ok(ExitCode::from(code))
 }
 
-impl Gate<'_> {
-    fn trail(&mut self, history: &[(String, Vec<String>)], head: &str) -> Result<Trail> {
+impl<'a> Gate<'a> {
+    fn trail(&mut self, history: &[(String, Vec<String>)]) -> Result<Trail<'a>> {
         let mut nodes = vec![];
         for origin in self.args.origin.iter().chain(&self.args.since) {
             let id = base::resolve(self.reader.root, &origin.revision)
                 .with_context(|| format!("commit of {:?}", origin.owner))?;
             // A part that delivered nothing introduced nothing.
-            if id == self.reader.base {
+            if id == self.reader.base.id {
                 continue;
             }
             ensure!(
@@ -277,7 +288,7 @@ impl Gate<'_> {
         }
         nodes.push(Node {
             owner: self.args.owner.clone(),
-            commit: self.reader.commit(head)?,
+            commit: self.reader.commit(self.reader.head)?,
         });
         ensure!(nodes.len() <= MAX_NODES, "too many listed commits");
         Ok(Trail::new(history, nodes))
@@ -290,7 +301,7 @@ impl Gate<'_> {
         }
         let mut paths = String::new();
         let ids: BTreeSet<_> = trail.nodes.iter().map(|n| n.commit.id.as_str()).collect();
-        for id in ids.into_iter().chain([self.reader.base.as_str()]) {
+        for id in ids.into_iter().chain([self.reader.base.id.as_str()]) {
             let args = ["ls-tree", "-rz", "--name-only", id];
             paths.push_str(&base::listing(self.reader.root, &args)?);
         }
@@ -321,7 +332,7 @@ impl Gate<'_> {
         };
         let prior = read(path)?;
         ensure!(
-            prior.base_commit == self.reader.base,
+            prior.base_commit == self.reader.base.id,
             "the earlier decision has another base"
         );
         // A decision about the whole can also hold findings of other parts.
@@ -364,7 +375,8 @@ impl Gate<'_> {
             spot.line
         );
         let wanted = peers.iter().copied().collect();
-        let sites = identity::sites(&commit.issues, &wanted, &self.reader.before, &commit.files);
+        let before = self.reader.base.tree();
+        let sites = identity::sites(&commit.issues, &wanted, &before, &commit.files);
         let mut names = Names::default();
         Ok(peers
             .into_iter()
@@ -454,7 +466,7 @@ impl Gate<'_> {
             "gate",
             ".",
             "--base",
-            &self.reader.base,
+            &self.reader.base.id,
             "--head",
             "HEAD",
             "--owner",
@@ -477,14 +489,14 @@ impl Gate<'_> {
         let head = trail.head().clone();
         let (mut followed, stale) = self.followed(trail)?;
         settle(&mut followed, &trail.found);
-        let sites = trail.sites(&self.reader.before);
+        let sites = trail.sites(&self.reader.base.tree());
         let known = self.known(trail)?;
-        let edits = base::differing(self.reader.root, &self.reader.base, &head.id)?;
+        let edits = base::differing(self.reader.root, &self.reader.base.id, &head.id)?;
         let mut decision = Decision {
             version: VERSION,
             decision: Verdict::Broken,
             reason: String::new(),
-            base_commit: self.reader.base.clone(),
+            base_commit: self.reader.base.id.clone(),
             head_commit: head.id.clone(),
             scanner: SCANNER.into(),
             policy: self.policy.clone(),
@@ -595,17 +607,18 @@ impl Gate<'_> {
             .collect())
     }
 
-    fn coverage<'a>(
+    fn coverage<'p>(
         &self,
         head: &Commit,
-        changed: impl ExactSizeIterator<Item = &'a str>,
+        changed: impl ExactSizeIterator<Item = &'p str>,
     ) -> Coverage {
         let web = WebSyntax::default();
+        let before = self.reader.base.tree();
         let rules = &self.reader.policy.rules;
         let total = changed.len();
         let mut skipped: Vec<_> = changed
             .filter(|path| {
-                let read = head.files.contains_key(*path) || self.reader.before.contains_key(*path);
+                let read = head.files.contains_key(path) || before.contains_key(path);
                 let rules = web.supports(path)
                     || path.ends_with(".py")
                     || path.ends_with(".rs")
@@ -638,13 +651,13 @@ impl Gate<'_> {
         let seen = earlier.map_or_else(|| place.clone(), |f| f.seen.clone());
         let origin = trail.origin(source).filter(|origin| *origin != seen);
         let issue = &head.issues[j];
+        let graph = self.reader.graph.as_ref();
         let mut scope = vec![place.file.clone()];
-        let tests = head.graph.nearest_tests(&place.file);
-        scope.extend(tests.into_iter().filter(|t| *t != place.file).take(5));
-        let mut affected = head
-            .graph
-            .affected(BTreeSet::from([place.file.clone()]))
-            .dependents;
+        let tests = graph.map(|graph| graph.nearest_tests(&place.file));
+        let tests = tests.into_iter().flatten();
+        scope.extend(tests.filter(|t| *t != place.file).take(5));
+        let changed = BTreeSet::from([place.file.clone()]);
+        let mut affected = graph.map_or_else(Vec::new, |graph| graph.affected(changed).dependents);
         affected.truncate(20);
         Task {
             id,
@@ -724,11 +737,8 @@ impl Gate<'_> {
                 });
             }
             if finding.rule == "change.removed-test" {
-                tampered.extend(tamper::restored(
-                    &place.file,
-                    &self.reader.before,
-                    &head.files,
-                ));
+                let before = self.reader.base.tree();
+                tampered.extend(tamper::restored(&place.file, &before, &head.files));
             }
             if tamper::about_tests(&finding.rule, &place.file) {
                 tampered.extend(changes.tests.iter().cloned());

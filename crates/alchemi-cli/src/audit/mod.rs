@@ -10,6 +10,7 @@ mod execute;
 pub mod explore;
 use alchemi_graph::imports as graph;
 mod invariant;
+mod layer;
 mod parallel;
 mod render;
 pub mod repair;

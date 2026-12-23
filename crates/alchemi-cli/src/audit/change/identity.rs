@@ -4,7 +4,7 @@
 //! defect that replaces another. So two findings of one rule are the same when
 //! two of these three agree: the line survived the edit, the enclosing
 //! declaration kept its name, and the statement kept its text.
-use super::{Files, lines};
+use super::{Tree, lines};
 use alchemi_adapters::sites::{Anchor, Locator};
 use alchemi_core::{audit::Issue, fingerprint};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -68,7 +68,7 @@ fn key(issue: &Issue) -> (&str, &str) {
 }
 
 /// Parse each file once, and only if one of its findings needs an anchor.
-fn anchors(files: &Files, issues: &[Issue], wanted: &BTreeSet<usize>) -> HashMap<usize, Anchor> {
+fn anchors(files: &Tree, issues: &[Issue], wanted: &BTreeSet<usize>) -> HashMap<usize, Anchor> {
     let mut lines = BTreeMap::<&str, BTreeSet<usize>>::new();
     for &i in wanted {
         let issue = &issues[i];
@@ -94,8 +94,8 @@ fn anchors(files: &Files, issues: &[Issue], wanted: &BTreeSet<usize>) -> HashMap
 pub(super) fn sites(
     issues: &[Issue],
     wanted: &BTreeSet<usize>,
-    base: &Files,
-    files: &Files,
+    base: &Tree,
+    files: &Tree,
 ) -> BTreeMap<usize, String> {
     let (removed, current): (BTreeSet<_>, _) = wanted
         .iter()
@@ -169,8 +169,8 @@ fn groups(old: &[Issue], new: &[Issue]) -> Vec<Group> {
 pub(super) fn pair(
     old: &[Issue],
     new: &[Issue],
-    before: &Files,
-    after: &Files,
+    before: &Tree,
+    after: &Tree,
 ) -> Vec<Option<(usize, Change)>> {
     let mut pairs = matches(old, new, before, after);
     for (pair, issue) in pairs.iter_mut().zip(new) {
@@ -186,8 +186,8 @@ pub(super) fn pair(
 fn matches(
     old: &[Issue],
     new: &[Issue],
-    before: &Files,
-    after: &Files,
+    before: &Tree,
+    after: &Tree,
 ) -> Vec<Option<(usize, Change)>> {
     let mut pairs = vec![None; new.len()];
     let mut rest = Vec::new();
@@ -320,10 +320,8 @@ mod tests {
         }
     }
 
-    fn files(list: &[(&str, &str)]) -> Files {
-        list.iter()
-            .map(|(k, v)| ((*k).into(), (*v).into()))
-            .collect()
+    fn files(list: &[(&str, &str)]) -> Tree<'static> {
+        Tree::alone(list)
     }
 
     const A: &str = "function a() {\n  try { one(); } catch {}\n}\n";

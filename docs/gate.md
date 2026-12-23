@@ -32,7 +32,7 @@ the base already has never count. Edits outside a commit are not read.
 | `owner` | Who has to act. |
 | `rule`, `ruleDigest`, `file`, `line` | What is wrong and where. The digest changes with the rule, the scanner or the project's own rules. |
 | `evidence`, `action` | What the rule saw and what to do about it. |
-| `scope`, `affected` | Files to start with, and files that depend on this one. |
+| `scope`, `affected` | This file with its nearest tests, and the code that depends on it. |
 | `check` | A command that fails now and has to pass after the repair. Commit first, then run it. |
 | `seen` | The commit that first showed the finding. A repair is measured from there. |
 
