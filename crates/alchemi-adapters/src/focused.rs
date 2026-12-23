@@ -2,6 +2,9 @@
 use super::{HashMap, Node, callee, visit};
 use alchemi_core::Config;
 use alchemi_graph::imports::test_candidate;
+use std::cell::OnceCell;
+
+const JEST: &str = "@jest/globals";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Binding {
@@ -75,38 +78,20 @@ fn jest_require(node: Node, source: &str) -> Option<()> {
     let args = call.child_by_field_name("arguments")?;
     let mut cursor = args.walk();
     let mut items = args.named_children(&mut cursor).filter(|n| !n.is_extra());
-    (literal(items.next()?, source)? == "@jest/globals" && items.next().is_none()).then_some(())
+    (literal(items.next()?, source)? == JEST && items.next().is_none()).then_some(())
 }
 
-pub(super) struct Bindings<'a> {
+/// What each name means in each scope that declares it.
+struct Names<'a> {
     source: &'a str,
     names: HashMap<&'a str, HashMap<usize, Binding>>,
-    test_file: bool,
-    config: &'a Config,
 }
 
-impl<'a> Bindings<'a> {
-    pub fn collect(root: Node, file: &str, source: &'a str, config: &'a Config) -> Option<Self> {
-        let marker = ["only", "fit", "fdescribe"]
-            .iter()
-            .any(|token| source.contains(token));
-        if !marker && config.jest_globals.is_empty() {
-            return None;
-        }
-        let test_file = test_candidate(file);
-        let shorthand = test_file
-            && config
-                .jest_globals
-                .values()
-                .any(|name| exported(name) == Binding::Focused);
-        if !marker && !shorthand {
-            return None;
-        }
+impl<'a> Names<'a> {
+    fn collect(root: Node, source: &'a str) -> Self {
         let mut table = Self {
             source,
             names: HashMap::new(),
-            test_file,
-            config,
         };
         let mut requires = Vec::new();
         // Collect before matching so declarations after a call also shadow globals.
@@ -130,7 +115,7 @@ impl<'a> Bindings<'a> {
                 table.pattern(scope(node, variable), name, trusted);
             }
         }
-        Some(table)
+        table
     }
 
     fn bind(&mut self, owner: Node, name: Node, binding: Binding) {
@@ -194,7 +179,7 @@ impl<'a> Bindings<'a> {
         match n.kind() {
             "import_statement" => {
                 let module = literal(n.child_by_field_name("source")?, self.source)?;
-                let jest = module == "@jest/globals" && n.child(1)?.kind() != "type";
+                let jest = module == JEST && n.child(1)?.kind() != "type";
                 let scope = owner(false);
                 visit(n, |part| {
                     let Some(parent) = part.parent() else { return };
@@ -257,6 +242,66 @@ impl<'a> Bindings<'a> {
         let bindings = self.names.get(name)?;
         ancestors(n).find_map(|p| bindings.get(&p.id()).copied())
     }
+}
+
+pub(super) struct Bindings<'a> {
+    root: Node<'a>,
+    source: &'a str,
+    names: OnceCell<Names<'a>>,
+    /// Without this module no other name can mean a focused test.
+    jest: bool,
+    test_file: bool,
+    config: &'a Config,
+}
+
+impl<'a> Bindings<'a> {
+    pub fn new(root: Node<'a>, file: &str, source: &'a str, config: &'a Config) -> Option<Self> {
+        let marker = ["only", "fit", "fdescribe"]
+            .iter()
+            .any(|token| source.contains(token));
+        if !marker && config.jest_globals.is_empty() {
+            return None;
+        }
+        let test_file = test_candidate(file);
+        let shorthand = test_file
+            && config
+                .jest_globals
+                .values()
+                .any(|name| exported(name) == Binding::Focused);
+        if !marker && !shorthand {
+            return None;
+        }
+        Some(Self {
+            root,
+            source,
+            names: OnceCell::new(),
+            jest: source.contains(JEST),
+            test_file,
+            config,
+        })
+    }
+
+    // Built on first use, since few files have a call that needs it.
+    fn names(&self) -> &Names<'a> {
+        self.names
+            .get_or_init(|| Names::collect(self.root, self.source))
+    }
+
+    /// Can a plain call of this name be a focused test in any scope?
+    fn focuses(&self, name: &str) -> bool {
+        let focused = |name: &str| exported(name) == Binding::Focused;
+        let bound = |names: &Names| {
+            let scopes = names.names.get(name);
+            scopes.is_some_and(|scopes| scopes.values().any(|b| *b == Binding::Focused))
+        };
+        focused(name)
+            || self
+                .config
+                .jest_globals
+                .get(name)
+                .is_some_and(|name| focused(name))
+            || (self.jest && bound(self.names()))
+    }
 
     pub fn focused(&self, mut target: Node) -> Option<()> {
         // An each table becomes a test only when the returned function is called.
@@ -285,7 +330,16 @@ impl<'a> Bindings<'a> {
         if table {
             path = path.strip_suffix(&["each"])?;
         }
-        let binding = match self.lookup(target, name) {
+        // Finding the scope of a name climbs the tree. Skip each call that no
+        // meaning of the name can turn into one of the matches below.
+        let possible = match path.last() {
+            Some(last) => matches!(*last, "only" | "fit" | "fdescribe"),
+            None => self.focuses(name),
+        };
+        if !possible {
+            return None;
+        }
+        let binding = match self.names().lookup(target, name) {
             Some(Binding::Namespace) => {
                 let (head, rest) = path.split_first()?;
                 path = rest;

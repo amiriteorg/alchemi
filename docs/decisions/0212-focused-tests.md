@@ -25,6 +25,10 @@ most four properties after the root, enough for a namespace followed by
 execution is involved. Do not infer arbitrary global aliases, dynamic
 rebinding, wrapper exports or runtime reachability.
 
+Resolving a name climbs from the call to the top of the file. Do that only
+for a call whose name or last property can mean a focused test in some
+scope and collect the declarations when the first such call needs them.
+
 Update the fixed advice for agents and the standalone inbox. Recommend
 removing focus, checking aliases and running the entire suite. Avoid
 copying labels or test bodies into review text. Revert the detector,
@@ -49,3 +53,11 @@ and 495, 304, 267, 244 and 236 µs after. Each run timed 21 passes after
 warm-up. The [new reference](../arena-jest.json) is the middle run by
 median, with a p95 of 289 µs. Recognizing more calls costs time on these
 small examples. These timings do not predict whole-repository latency.
+
+Large projects paid more. Resolving every call took 44% of a review of a
+TypeScript monorepo with 9,462 source files. Skipping calls that cannot
+match cut the median of three `alchemi gate` runs on one commit there from
+20.3 to 12.1 seconds with the same decision. A generated repository of
+3,000 small files showed no difference (411 and 413 ms). Both binaries
+gave the same results on 36,000 random programs and on five folders of
+that monorepo.
