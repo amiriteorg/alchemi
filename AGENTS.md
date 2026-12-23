@@ -11,6 +11,9 @@ See the [0.1.0 packet](docs/release-0.1.0.md) for platform scope and data handli
 
 ## Repository map and invariants
 
+- [ADR 0234](docs/decisions/0234-large-files.md) covers threads in source
+  review. Run the 0222 suites. Keep one syntax tree over 256 KiB at a time,
+  the input order of results and the failure of the whole review on a panic.
 - [ADR 0233](docs/decisions/0233-repair-evidence.md) covers closing a
   finding. Run the 0232 suites and the adapter `cases` tests. Read both
   commits again, never trust an earlier outcome and name each loosened

@@ -20,10 +20,11 @@ pub(super) fn review(
 ) -> (Vec<Module>, graph::Graph) {
     let links = Links::new(files, python, changed, unresolved.as_deref());
     let files: Vec<_> = files.iter().collect();
-    let batches = parallel::ordered(
+    let batches = parallel::each(
         &files,
-        parallel::workers(files.iter().map(|(_, text)| text.len())),
-        |chunk| review_chunk(chunk, config, budgets, python, &links),
+        |(_, text)| text.len(),
+        Parsers::default,
+        |parsers, &(file, text)| review_file(parsers, file, text, config, budgets, python, &links),
     );
     finish(config, python, unresolved, issues, batches)
 }
@@ -116,19 +117,18 @@ impl<'a> Links<'a> {
     }
 }
 
-fn review_chunk(
-    files: &[(&String, &String)],
+fn review_file(
+    parsers: &mut Parsers,
+    file: &str,
+    text: &str,
     config: &Config,
     budgets: &Budgets,
     python: bool,
     links: &Links,
 ) -> Batch {
-    let mut parsers = Parsers::default();
     let mut batch = Batch::default();
-    for &(file, text) in files {
-        if let Some(facts) = parsers.inspect(file, text, config, budgets, python, links.build) {
-            facts.link(file, text, links, &mut batch);
-        }
+    if let Some(facts) = parsers.inspect(file, text, config, budgets, python, links.build) {
+        facts.link(file, text, links, &mut batch);
     }
     batch
 }
@@ -330,16 +330,14 @@ pub(super) fn paired(
         .into_iter()
         .map(|file| (file, base.files.get(file), head.files.get(file)))
         .collect();
-    let workers = parallel::workers(
-        inputs
-            .iter()
-            .map(|(_, a, b)| a.map_or(0, String::len).max(b.map_or(0, String::len))),
-    );
-    let batches = parallel::ordered(&inputs, workers, |chunk| {
-        let mut parsers = Parsers::default();
-        let mut old = Batch::default();
-        let mut new = Batch::default();
-        for &(file, before, after) in chunk {
+    let size = |text: Option<&String>| text.map_or(0, String::len);
+    let batches = parallel::each(
+        &inputs,
+        |(_, before, after)| size(*before).max(size(*after)),
+        Parsers::default,
+        |parsers, &(file, before, after)| {
+            let mut old = Batch::default();
+            let mut new = Batch::default();
             let mut inspect = |text: &String, links: &Links<'_>| {
                 parsers.inspect(file, text, config, budgets, true, links.build)
             };
@@ -359,9 +357,9 @@ pub(super) fn paired(
             {
                 facts.link(file, text, &right, &mut new);
             }
-        }
-        (old, new)
-    });
+            (old, new)
+        },
+    );
     let (old, new): (Vec<_>, Vec<_>) = batches.into_iter().unzip();
     (
         finish(config, true, Some(base.imports), base.issues, old),
@@ -372,11 +370,11 @@ pub(super) fn paired(
 #[cfg(test)]
 mod tests {
     use super::change::Missing;
-    use super::parallel::ordered;
+    use super::parallel::share;
     use super::*;
     #[test]
-    fn mixed_language_ranges_match_one_parser_including_errors_and_duplicate_imports() {
-        let files = Files::from([
+    fn several_threads_match_one_parser_including_errors_and_duplicate_imports() {
+        let mut files = Files::from([
             (
                 "a.ts".into(),
                 "import './z'; import './lost';\nimport './lost';".into(),
@@ -390,6 +388,10 @@ mod tests {
             ("z.ts".into(), "export const y=1;".into()),
             ("z2.ts".into(), "debugger;".into()),
         ]);
+        // Spread the interesting files over several turns.
+        for i in 0..200 {
+            files.insert(format!("{}{i}.js", ["b", "d", "y"][i % 3]), "f();".into());
+        }
         let build = alchemi_graph::build::Build::from_sources(&files).unwrap();
         let known = files.keys().cloned().collect();
         let links = Links {
@@ -398,9 +400,16 @@ mod tests {
         };
         let pairs = files.iter().collect::<Vec<_>>();
         let inspect = |count| {
-            let batches = ordered(&pairs, count, |chunk| {
-                review_chunk(chunk, &Config::default(), &Budgets::default(), true, &links)
-            });
+            let (config, budgets) = (Config::default(), Budgets::default());
+            let batches = share(
+                &pairs,
+                count,
+                |_| 1,
+                Parsers::default,
+                |parsers, (file, text)| {
+                    review_file(parsers, file, text, &config, &budgets, true, &links)
+                },
+            );
             let mut modules = vec![];
             let mut issues = vec![];
             let mut missing = Missing::default();

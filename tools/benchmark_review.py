@@ -13,7 +13,7 @@ import tempfile
 import time
 
 
-def fixture(root, groups, env):
+def fixture(root, groups, env, large=False):
     def git(*args):
         subprocess.run(["git", "-c", "core.hooksPath=/dev/null", *args],
                        cwd=root, env=env, check=True, stdout=subprocess.DEVNULL)
@@ -34,6 +34,11 @@ def fixture(root, groups, env):
         test.write_text(header + "".join(
             f"test('total{j}', () => {{ expect(api.total{j}(1)).toBe({3*group+j+2}); }});\n"
             for j in range(16)))
+    if large:
+        # One generated file over the size that a single thread reads alone.
+        (root / "src/large.ts").write_text("".join(
+            f"export function size{j}(n: number) {{ return Math.round(n * {j}); }}\n"
+            for j in range(6000)))
     git("add", "src")
     git("commit", "-qm", "base")
     test.write_text(header + 'test.only("changed", () => expect(api.total0(1)).toBe(0));\n')
@@ -66,6 +71,7 @@ def main():
     parser.add_argument("candidate", type=Path)
     parser.add_argument("--groups", type=int, default=500)
     parser.add_argument("--runs", type=int, default=21)
+    parser.add_argument("--large", action="store_true", help="add one file over 256 KiB")
     args = parser.parse_args()
     if not 1 <= args.groups <= 6000 or not 5 <= args.runs <= 200:
         parser.error("Use 1–6000 groups and 5–200 runs.")
@@ -74,13 +80,13 @@ def main():
         env.update({f"GIT_{role}_NAME": "Fixture", f"GIT_{role}_EMAIL": "test@example.invalid",
                     f"GIT_{role}_DATE": "2025-01-01T00:00:00Z"})
     binaries = {"baseline": args.baseline.resolve(), "candidate": args.candidate.resolve()}
-    result = {"system": platform.system(), "machine": platform.machine(), "files": args.groups*3,
+    result = {"system": platform.system(), "machine": platform.machine(), "files": args.groups*3 + args.large,
               "git": subprocess.check_output(["git", "--version"], env=env, text=True).strip()}
     rng = random.Random(220)
     expected = None
     samples = {name: [] for name in binaries}
     with tempfile.TemporaryDirectory() as temp:
-        fixture(Path(temp), args.groups, env)
+        fixture(Path(temp), args.groups, env, args.large)
         for iteration in range(args.runs + 1):
             order = list(binaries)
             rng.shuffle(order)

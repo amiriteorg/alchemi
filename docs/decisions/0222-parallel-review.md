@@ -16,7 +16,8 @@ with eight MiB of stack each. Cap concurrency by available parallelism
 and one worker per 32 entries. Use one worker for fewer than 64 entries,
 when parallelism is unknown, or if any input exceeds 256 KiB. These
 conservative cutoffs limit simultaneous parser memory. They do not change
-file admission limits.
+file admission limits. [ADR 0234](0234-large-files.md) later replaced the
+fixed ranges and applies the size cutoff to each file.
 
 Join in input order. Each path belongs to one worker, so unresolved
 import sites remain in source order within each importer. Build the
