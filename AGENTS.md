@@ -11,6 +11,14 @@ See the [0.1.0 packet](docs/release-0.1.0.md) for platform scope and data handli
 
 ## Repository map and invariants
 
+- [ADR 0233](docs/decisions/0233-repair-evidence.md) covers closing a
+  finding. Run the 0232 suites and the adapter `cases` tests. Read both
+  commits again, never trust an earlier outcome and name each loosened
+  check by file and line without its text.
+- [ADR 0232](docs/decisions/0232-commit-gate.md) covers `alchemi gate`.
+  Run the CLI gate tests, the 0231 suites and the core `gate` tests. Keep
+  the review's comparison shared, take rules and owners from the operator
+  only and keep literals out of IDs.
 - [ADR 0231](docs/decisions/0231-finding-identity.md) covers finding
   identity in Git reviews. Run the CLI identity, review, rules and index
   tests plus the adapter `sites` tests. Use each earlier finding once,

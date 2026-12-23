@@ -61,6 +61,79 @@ pub(super) fn merge_base(root: &Path, target: &str, head: &str) -> Result<String
     resolve(root, bases.trim())
 }
 
+/// Every commit after `base` that leads to `head`, oldest first with parents.
+/// A commit that does not descend from `base` is not listed.
+pub(super) fn descent(root: &Path, base: &str, head: &str) -> Result<Vec<(String, Vec<String>)>> {
+    let range = format!("{base}..{head}");
+    let list = listing(
+        root,
+        &[
+            "rev-list",
+            "--topo-order",
+            "--reverse",
+            "--ancestry-path",
+            "--parents",
+            &range,
+            "--",
+        ],
+    )?;
+    Ok(list
+        .lines()
+        .filter_map(|line| {
+            let mut ids = line.split(' ').map(str::to_owned);
+            Some((ids.next()?, ids.collect()))
+        })
+        .collect())
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Edit {
+    Added,
+    Changed,
+    Removed,
+}
+
+/// Every path that differs between two commits. Do not rely on diff drivers,
+/// external commands or rename heuristics.
+pub(super) fn differing(root: &Path, from: &str, to: &str) -> Result<Vec<(String, Edit)>> {
+    let args = ["diff-tree", "-r", "-z", "--no-renames", "--name-status"];
+    let list = listing(root, &[&args[..], &[from, to, "--"]].concat())?;
+    let mut fields = list.split_terminator('\0');
+    let mut paths = Vec::new();
+    while let Some(status) = fields.next() {
+        let path = fields.next().context("invalid Git comparison")?;
+        let edit = match status {
+            "A" => Edit::Added,
+            "D" => Edit::Removed,
+            _ => Edit::Changed,
+        };
+        paths.push((path.to_owned(), edit));
+    }
+    Ok(paths)
+}
+
+/// Files that moved, by earlier path. A heuristic, so only use it to refuse.
+pub(super) fn renames(root: &Path, from: &str, to: &str) -> Result<Vec<(String, String)>> {
+    let args = [
+        "diff-tree",
+        "-r",
+        "-z",
+        "-M50%",
+        "-l2000",
+        "--diff-filter=R",
+        "--name-status",
+    ];
+    let list = listing(root, &[&args[..], &[from, to, "--"]].concat())?;
+    let fields: Vec<_> = list.split_terminator('\0').collect();
+    fields
+        .chunks(3)
+        .map(|entry| match entry {
+            [_, old, new] => Ok(((*old).to_owned(), (*new).to_owned())),
+            _ => anyhow::bail!("invalid Git comparison"),
+        })
+        .collect()
+}
+
 pub(super) fn listing(root: &Path, args: &[&str]) -> Result<String> {
     let mut index = git(root).args(args).stdout(Stdio::piped()).spawn()?;
     let mut bytes = Vec::new();
@@ -159,8 +232,21 @@ impl Scope {
         }
     }
 
-    fn excludes(&self, path: &str) -> bool {
+    pub(super) fn excludes(&self, path: &str) -> bool {
         self.exclude.iter().any(|prefix| covers(prefix, path))
+    }
+
+    /// The flags that select this scope again.
+    pub(super) fn flags(&self) -> Vec<String> {
+        let mut flags: Vec<_> = self
+            .exclude
+            .iter()
+            .flat_map(|path| ["--exclude".to_owned(), path.clone()])
+            .collect();
+        if self.large_snapshot {
+            flags.push("--large-snapshot".into());
+        }
+        flags
     }
 
     /// List every supported file left out of either side. An exclusion that
@@ -216,7 +302,7 @@ impl Scope {
     }
 }
 
-fn covers(prefix: &str, path: &str) -> bool {
+pub(super) fn covers(prefix: &str, path: &str) -> bool {
     path.strip_prefix(prefix.strip_suffix('/').unwrap_or(prefix))
         .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }

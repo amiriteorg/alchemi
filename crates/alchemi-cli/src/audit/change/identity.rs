@@ -6,7 +6,7 @@
 //! declaration kept its name, and the statement kept its text.
 use super::{Files, lines};
 use alchemi_adapters::sites::{Anchor, Locator};
-use alchemi_core::audit::Issue;
+use alchemi_core::{audit::Issue, fingerprint};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -37,10 +37,17 @@ pub(super) fn in_base(rule: &str) -> bool {
 // Some rules name their own site in the evidence and choose what it is bound
 // to, such as the test. Two findings that agree on it need no second opinion.
 fn own_site(issue: &Issue) -> bool {
+    issue.evidence.len() != evidence(issue).len()
+}
+
+/// The evidence without a rule's own site. That one may be a hash of literal
+/// source text, which somebody could use to test a guess.
+pub(super) fn evidence(issue: &Issue) -> &str {
     issue
         .evidence
         .rsplit_once(" Site ")
-        .is_some_and(|(_, id)| id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit()))
+        .filter(|(_, id)| id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit()))
+        .map_or(&issue.evidence, |(text, _)| text)
 }
 
 // A size budget puts its measurement in the evidence. An oversized function
@@ -79,6 +86,30 @@ fn anchors(files: &Files, issues: &[Issue], wanted: &BTreeSet<usize>) -> HashMap
             Some((i, anchor.clone()))
         })
         .collect()
+}
+
+/// An exportable identity for each wanted finding. It covers the rule, the file
+/// and the shape of the code, never a line number or a value from the source.
+/// Equal code in one place has an equal site.
+pub(super) fn sites(
+    issues: &[Issue],
+    wanted: &BTreeSet<usize>,
+    base: &Files,
+    files: &Files,
+) -> BTreeMap<usize, String> {
+    let (removed, current): (BTreeSet<_>, _) = wanted
+        .iter()
+        .filter(|&&i| !whole(&issues[i].rule))
+        .partition(|&&i| in_base(&issues[i].rule));
+    let mut shapes = anchors(base, issues, &removed);
+    shapes.extend(anchors(files, issues, &current));
+    let site = |i: usize| {
+        let issue = &issues[i];
+        let text = measured(issue).map_or_else(|| evidence(issue), |_| "");
+        let shape = shapes.get(&i).map_or("", |anchor| &anchor.shape);
+        fingerprint(["site/v1", &issue.rule, &issue.file, text, shape])
+    };
+    wanted.iter().map(|&i| (i, site(i))).collect()
 }
 
 /// Findings of one rule with the same evidence, by position in the two inputs.
@@ -430,6 +461,47 @@ mod tests {
                 [Some((0, change))]
             );
         }
+    }
+
+    #[test]
+    fn an_exported_site_survives_new_lines_and_never_depends_on_a_value() {
+        let run = |text: &str, lines: &[usize]| {
+            let list: Vec<_> = lines.iter().map(|&n| issue("a.js", n, "x")).collect();
+            let files = files(&[("a.js", text)]);
+            sites(&list, &(0..list.len()).collect(), &files, &files)
+        };
+        let first = run(A, &[2]);
+        assert_eq!(first, run(&format!("\n\n{A}"), &[4]));
+        assert_ne!(first, run(B, &[2]));
+        let twice = "function a() {\n  try { one(); } catch {}\n  try { one(); } catch {}\n}\n";
+        let twice = run(twice, &[2, 3]);
+        assert_eq!((&twice[&0], &twice[&1]), (&first[&0], &first[&0]));
+        let key = |value: &str| run(&format!("const apiKey = '{value}';\n"), &[1]);
+        assert_eq!(key("one"), key("two"));
+        // A rule's own site can be a hash of literal text. Leave it out.
+        let list = |c: &str| [issue("a.js", 2, &format!("x Site {}", c.repeat(64)))];
+        let one = BTreeSet::from([0]);
+        let source = files(&[("a.js", A)]);
+        assert_eq!(evidence(&list("a")[0]), "x");
+        assert_eq!(
+            sites(&list("a"), &one, &source, &source),
+            sites(&list("b"), &one, &source, &source)
+        );
+        // The line of a removal is a line of the base.
+        let gone = Issue {
+            rule: "change.removed-export".into(),
+            ..issue("a.js", 1, "x")
+        };
+        let after = files(&[]);
+        let named = |text| {
+            sites(
+                std::slice::from_ref(&gone),
+                &one,
+                &files(&[("a.js", text)]),
+                &after,
+            )
+        };
+        assert_ne!(named(A), named(B));
     }
 
     #[test]

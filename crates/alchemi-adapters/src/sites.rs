@@ -175,25 +175,25 @@ struct Row {
     tokens: Vec<String>,
 }
 
-impl Locator {
-    fn parse(&mut self, file: &str, source: &str) -> Option<Tree> {
-        if file.ends_with(".rs") {
-            self.0
-                .set_language(&tree_sitter_rust::LANGUAGE.into())
-                .ok()?;
-            return rust_syntax::parse(&mut self.0, source).ok();
-        }
-        let language = if file.ends_with(".py") {
-            tree_sitter_python::LANGUAGE.into()
-        } else if file.ends_with(".swift") {
-            tree_sitter_swift::LANGUAGE.into()
-        } else {
-            grammar(file)?
-        };
-        self.0.set_language(&language).ok()?;
-        parse_source(&mut self.0, file, source).ok()
+pub(crate) fn parse(parser: &mut Parser, file: &str, source: &str) -> Option<Tree> {
+    if file.ends_with(".rs") {
+        parser
+            .set_language(&tree_sitter_rust::LANGUAGE.into())
+            .ok()?;
+        return rust_syntax::parse(parser, source).ok();
     }
+    let language = if file.ends_with(".py") {
+        tree_sitter_python::LANGUAGE.into()
+    } else if file.ends_with(".swift") {
+        tree_sitter_swift::LANGUAGE.into()
+    } else {
+        grammar(file)?
+    };
+    parser.set_language(&language).ok()?;
+    parse_source(parser, file, source).ok()
+}
 
+impl Locator {
     /// Describe the requested one-based lines. A line outside the file, a blank
     /// line or an unreadable file yields no anchor rather than a guess.
     pub fn anchors(
@@ -202,7 +202,7 @@ impl Locator {
         source: &str,
         lines: &BTreeSet<usize>,
     ) -> BTreeMap<usize, Anchor> {
-        let Some(tree) = self.parse(file, source) else {
+        let Some(tree) = parse(&mut self.0, file, source) else {
             return BTreeMap::new();
         };
         let mut rows = BTreeMap::<usize, Row>::new();

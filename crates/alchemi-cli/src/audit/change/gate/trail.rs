@@ -1,0 +1,341 @@
+//! Follow findings through the listed commits between the base and the head.
+use super::super::{
+    Files, Selection, StaticOptions, base, delta, graph,
+    identity::{self, Change},
+};
+use alchemi_core::{
+    audit::{Budgets, Issue},
+    gate::Place,
+};
+use anyhow::Result;
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap},
+    path::Path,
+    rc::Rc,
+};
+
+/// One commit with its whole inventory.
+pub(super) struct Commit {
+    pub id: String,
+    pub files: Files,
+    pub issues: Vec<Issue>,
+    /// Positions of the findings that the base does not have.
+    pub fresh: BTreeSet<usize>,
+    pub existing: usize,
+    pub graph: graph::Graph,
+}
+
+impl Commit {
+    pub fn place(&self, issue: usize) -> Place {
+        Place {
+            commit: self.id.clone(),
+            file: self.issues[issue].file.clone(),
+            line: self.issues[issue].line,
+        }
+    }
+
+    /// The new findings of this rule on this line.
+    pub fn at(&self, rule: &str, file: &str, line: usize) -> impl Iterator<Item = usize> {
+        self.fresh.iter().copied().filter(move |&i| {
+            let issue = &self.issues[i];
+            issue.rule == rule && issue.file == file && issue.line == line
+        })
+    }
+
+    pub fn unreadable(&self, file: &str) -> bool {
+        self.issues
+            .iter()
+            .any(|i| i.rule == "syntax.parse" && i.file == file)
+    }
+
+    /// Where each finding of this commit went, if it is still at `next`.
+    pub fn follow(&self, next: &Self) -> BTreeMap<usize, (usize, Change)> {
+        identity::pair(&self.issues, &next.issues, &self.files, &next.files)
+            .into_iter()
+            .enumerate()
+            .filter_map(|(j, pair)| pair.map(|(i, change)| (i, (j, change))))
+            .filter(|(_, (_, change))| *change != Change::Grown)
+            .collect()
+    }
+}
+
+/// Where the findings of other commits are at the head. Compares each commit once.
+pub(super) struct Paths<'a> {
+    head: &'a Commit,
+    known: BTreeMap<String, BTreeMap<usize, (usize, Change)>>,
+}
+
+impl<'a> Paths<'a> {
+    pub fn new(head: &'a Commit) -> Self {
+        Self {
+            head,
+            known: BTreeMap::new(),
+        }
+    }
+
+    pub fn end(&mut self, from: &Commit, issue: usize) -> Option<usize> {
+        let paths = self
+            .known
+            .entry(from.id.clone())
+            .or_insert_with(|| from.follow(self.head));
+        paths.get(&issue).map(|(end, _)| *end)
+    }
+}
+
+/// Reads each commit once, always against the same base and its rules.
+pub(super) struct Reader<'a> {
+    pub root: &'a Path,
+    pub base: String,
+    pub before: Files,
+    pub policy: base::Policy,
+    pub selection: Selection,
+    pub scope: &'a base::Scope,
+    pub excluded: BTreeSet<String>,
+    pub commits: BTreeMap<String, Rc<Commit>>,
+}
+
+impl Reader<'_> {
+    pub fn commit(&mut self, id: &str) -> Result<Rc<Commit>> {
+        if let Some(commit) = self.commits.get(id) {
+            return Ok(commit.clone());
+        }
+        let files = base::load_scoped(self.root, id, self.selection, self.scope)?;
+        let result = delta(
+            self.base.clone(),
+            &self.before,
+            &files,
+            &Budgets::default(),
+            &mut self.policy,
+            StaticOptions {
+                build: self.selection.build,
+                excluded: self.excluded.clone(),
+                ..Default::default()
+            },
+        )?;
+        let commit = Rc::new(Commit {
+            id: id.into(),
+            files,
+            issues: result.issues,
+            fresh: result.fresh.into_iter().collect(),
+            existing: result.report.existing,
+            graph: result.graph,
+        });
+        self.commits.insert(id.into(), commit.clone());
+        Ok(commit)
+    }
+}
+
+/// A commit and who answers for what it introduced.
+pub(super) struct Node {
+    pub owner: String,
+    pub commit: Rc<Commit>,
+}
+
+/// The listed commit that introduced a finding and its position there.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct Source {
+    pub node: usize,
+    pub issue: usize,
+}
+
+/// More would not fit the set of ancestors below.
+pub(super) const MAX_NODES: usize = 128;
+
+pub(super) struct Trail {
+    /// The listed commits in the operator's order, then the head.
+    pub nodes: Vec<Node>,
+    /// Every new finding at the head with its source.
+    pub found: Vec<(usize, Source)>,
+}
+
+impl Trail {
+    /// `history` lists the commits after the base, oldest first with parents.
+    pub fn new(history: &[(String, Vec<String>)], nodes: Vec<Node>) -> Self {
+        // One bit per listed commit that a commit builds on.
+        let mut below = HashMap::<&str, u128>::new();
+        let mut order = Vec::new();
+        for (id, parents) in history {
+            let mut set = parents
+                .iter()
+                .filter_map(|parent| below.get(parent.as_str()))
+                .fold(0, |all, one| all | one);
+            // Two owners of one commit are read in the listed order.
+            for (n, _) in nodes.iter().enumerate().filter(|(_, x)| x.commit.id == *id) {
+                order.push((n, set));
+                set |= 1 << n;
+            }
+            below.insert(id, set);
+        }
+        let ancestors: BTreeMap<_, _> = order.iter().copied().collect();
+        // A new finding without an entry here is inherited from the base in
+        // small steps, although a direct comparison no longer shows it.
+        let mut sources = vec![BTreeMap::<usize, Source>::new(); nodes.len()];
+        for (n, set) in order {
+            let listed = |set: u128| (0..nodes.len()).filter(move |m| set & (1 << m) != 0);
+            // Ask only the nearest commits. They already know what came before.
+            let covered = listed(set).fold(0, |all, m| all | ancestors[&m]);
+            let near: Vec<_> = listed(set & !covered)
+                .map(|m| {
+                    let moved = nodes[m].commit.follow(&nodes[n].commit);
+                    let source = |i| sources[m].get(&i).copied();
+                    moved
+                        .into_iter()
+                        .map(|(i, (j, _))| (j, source(i)))
+                        .collect::<BTreeMap<_, _>>()
+                })
+                .collect();
+            for &issue in &nodes[n].commit.fresh {
+                let known: Vec<_> = near.iter().filter_map(|m| m.get(&issue)).collect();
+                let source = match known.iter().find_map(|source| **source) {
+                    None if !known.is_empty() => continue,
+                    None => Source { node: n, issue },
+                    Some(source) => source,
+                };
+                sources[n].insert(issue, source);
+            }
+        }
+        let found = sources.pop().unwrap_or_default().into_iter().collect();
+        Self { nodes, found }
+    }
+
+    pub fn head(&self) -> &Rc<Commit> {
+        &self.nodes[self.nodes.len() - 1].commit
+    }
+
+    pub fn owner(&self, source: Source) -> &str {
+        &self.nodes[source.node].owner
+    }
+
+    /// Where another commit than the head introduced this finding.
+    pub fn origin(&self, source: Source) -> Option<Place> {
+        (source.node + 1 < self.nodes.len())
+            .then(|| self.nodes[source.node].commit.place(source.issue))
+    }
+
+    /// The exportable site of every finding, read where it was introduced.
+    pub fn sites(&self, before: &Files) -> BTreeMap<Source, String> {
+        let mut wanted = BTreeMap::<usize, BTreeSet<usize>>::new();
+        for (_, source) in &self.found {
+            wanted.entry(source.node).or_default().insert(source.issue);
+        }
+        wanted
+            .into_iter()
+            .flat_map(|(node, wanted)| {
+                let commit = &self.nodes[node].commit;
+                identity::sites(&commit.issues, &wanted, before, &commit.files)
+                    .into_iter()
+                    .map(move |(issue, site)| (Source { node, issue }, site))
+            })
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alchemi_core::audit::Priority;
+
+    /// A commit whose new findings are the named functions with an empty catch.
+    fn commit(id: &str, names: &[&str], base: &[&str]) -> Rc<Commit> {
+        let source: String = names
+            .iter()
+            .map(|name| format!("function {name}() {{\n  try {{ a(); }} catch {{}}\n}}\n"))
+            .collect();
+        let issues: Vec<_> = (0..names.len())
+            .map(|n| Issue {
+                dependency: None,
+                end_line: None,
+                priority: Priority::Review,
+                rule: "quality.empty-catch".into(),
+                file: "a.js".into(),
+                line: n * 3 + 2,
+                title: String::new(),
+                evidence: "x".into(),
+                action: String::new(),
+            })
+            .collect();
+        Rc::new(Commit {
+            id: id.into(),
+            files: Files::from([("a.js".into(), source)]),
+            fresh: (0..names.len())
+                .filter(|&n| !base.contains(&names[n]))
+                .collect(),
+            issues,
+            existing: 0,
+            graph: graph::Graph::new(&mut [], true),
+        })
+    }
+
+    fn owners(history: &[(&str, &[&str])], nodes: Vec<(&str, Rc<Commit>)>) -> Vec<String> {
+        let history: Vec<_> = history
+            .iter()
+            .map(|(id, parents)| {
+                let parents = parents.iter().map(|p| (*p).to_owned()).collect();
+                ((*id).to_owned(), parents)
+            })
+            .collect();
+        let nodes = nodes
+            .into_iter()
+            .map(|(owner, commit)| Node {
+                owner: owner.into(),
+                commit,
+            })
+            .collect();
+        let trail = Trail::new(&history, nodes);
+        trail
+            .found
+            .iter()
+            .map(|(_, source)| trail.owner(*source).to_owned())
+            .collect()
+    }
+
+    #[test]
+    fn a_merge_credits_each_branch_and_the_first_of_two_equal_ones() {
+        let history: &[(&str, &[&str])] = &[("p1", &["b"]), ("p2", &["b"]), ("m", &["p1", "p2"])];
+        let nodes = || {
+            vec![
+                ("one", commit("p1", &["x"], &[])),
+                ("two", commit("p2", &["y"], &[])),
+                ("whole", commit("m", &["x", "y", "z"], &[])),
+            ]
+        };
+        assert_eq!(owners(history, nodes()), ["one", "two", "whole"]);
+        let same = vec![
+            ("one", commit("p1", &["x"], &[])),
+            ("two", commit("p2", &["x"], &[])),
+            ("whole", commit("m", &["x"], &[])),
+        ];
+        assert_eq!(owners(history, same), ["one"]);
+        // A part that is the head itself still answers for its own findings.
+        let only = vec![
+            ("one", commit("p1", &["x"], &[])),
+            ("whole", commit("p1", &["x"], &[])),
+        ];
+        assert_eq!(owners(&history[..1], only), ["one"]);
+    }
+
+    #[test]
+    fn a_step_that_brings_a_repaired_finding_back_answers_for_it() {
+        let history: &[(&str, &[&str])] = &[("s1", &["b"]), ("s2", &["s1"]), ("s3", &["s2"])];
+        let steps = |second: &[&str]| {
+            // The listed order does not matter. The history decides.
+            vec![
+                ("two", commit("s2", second, &[])),
+                ("one", commit("s1", &["x"], &[])),
+                ("three", commit("s3", &["x"], &[])),
+            ]
+        };
+        assert_eq!(owners(history, steps(&["x"])), ["one"]);
+        assert_eq!(owners(history, steps(&[])), ["three"]);
+    }
+
+    #[test]
+    fn a_finding_of_the_base_stays_there_through_small_steps() {
+        let history: &[(&str, &[&str])] = &[("s1", &["b"]), ("s2", &["s1"])];
+        // The base calls it "old", the first step renames it and the direct
+        // comparison of the base with the head no longer recognizes it.
+        let first = commit("s1", &["new"], &["new"]);
+        let head = commit("s2", &["new"], &[]);
+        assert!(owners(history, vec![("one", first), ("two", head)]).is_empty());
+    }
+}

@@ -4,6 +4,7 @@ pub mod bisect;
 pub mod ci;
 pub mod command_test;
 pub mod fix;
+pub mod gate;
 mod identity;
 pub mod inventory;
 mod lines;
@@ -196,26 +197,22 @@ fn union(a: Vec<String>, b: Vec<String>) -> Vec<String> {
         .collect()
 }
 
-/// Split the current findings into new ones and a count that already existed.
-/// The last number counts earlier findings that are gone. An oversized module
-/// that grew counts as new, since this change made it worse.
+/// Positions of the new findings, how many already existed and how many earlier
+/// ones are gone. An oversized module that grew counts as new, since this
+/// change made it worse.
 fn additions(
-    before: Vec<Issue>,
-    after: Vec<Issue>,
+    before: &[Issue],
+    after: &[Issue],
     old: &Files,
     new: &Files,
-) -> (Vec<Issue>, usize, usize) {
-    let pairs = identity::pair(&before, &after, old, new);
+) -> (Vec<usize>, usize, usize) {
+    let pairs = identity::pair(before, after, old, new);
     let resolved = before.len() - pairs.iter().flatten().count();
-    let total = after.len();
-    let new: Vec<_> = after
-        .into_iter()
-        .zip(pairs)
-        .filter(|(_, pair)| pair.is_none_or(|(_, change)| change == identity::Change::Grown))
-        .map(|(issue, _)| issue)
+    let fresh: Vec<_> = (0..after.len())
+        .filter(|&i| pairs[i].is_none_or(|(_, change)| change == identity::Change::Grown))
         .collect();
-    let existing = total - new.len();
-    (new, existing, resolved)
+    let existing = after.len() - fresh.len();
+    (fresh, existing, resolved)
 }
 
 fn removed_exports(before: &Files, after: &Files, changed: &[String], issues: &mut Vec<Issue>) {
@@ -296,6 +293,15 @@ fn template_base(source: &str) -> Option<String> {
     Some(parsed)
 }
 
+/// A comparison with the head's whole inventory, for callers that follow
+/// findings across commits. `fresh` lists the reported ones in report order.
+struct Delta {
+    report: Report,
+    issues: Vec<Issue>,
+    fresh: Vec<usize>,
+    graph: graph::Graph,
+}
+
 fn compare(
     base_commit: String,
     before: &Files,
@@ -304,6 +310,17 @@ fn compare(
     policy: &mut base::Policy,
     options: StaticOptions<'_>,
 ) -> Result<Report> {
+    Ok(delta(base_commit, before, after, budgets, policy, options)?.report)
+}
+
+fn delta(
+    base_commit: String,
+    before: &Files,
+    after: &Files,
+    budgets: &Budgets,
+    policy: &mut base::Policy,
+    options: StaticOptions<'_>,
+) -> Result<Delta> {
     let StaticOptions {
         build,
         workspace,
@@ -400,11 +417,13 @@ fn compare(
         }
     }
     removed_exports(&syntax_base, after, &impact.changed, &mut new);
-    let (mut findings, existing, resolved) = additions(old, new, before, after);
-    findings.sort_by(|a, b| {
+    let (mut fresh, existing, resolved) = additions(&old, &new, before, after);
+    fresh.sort_by(|&a, &b| {
+        let (a, b) = (&new[a], &new[b]);
         (&a.priority, &a.file, a.line, &a.rule).cmp(&(&b.priority, &b.file, b.line, &b.rule))
     });
-    Ok(Report {
+    let findings = fresh.iter().map(|&i| new[i].clone()).collect();
+    let report = Report {
         version: 1,
         base_commit,
         head_commit: None,
@@ -422,6 +441,12 @@ fn compare(
         missing_tools: BTreeMap::new(),
         workspace_sha256: None,
         comparison: None,
+    };
+    Ok(Delta {
+        report,
+        issues: new,
+        fresh,
+        graph: right,
     })
 }
 

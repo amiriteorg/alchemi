@@ -107,6 +107,8 @@ enum Command {
     WorkspaceReview(audit::change::workspace::ReviewArgs),
     /// Review local changes against a Git commit with built-in checks and optional isolated audits.
     Review(audit::change::Args),
+    /// Pass or fail one commit and hand each new finding to its owner. Exit 0 passed, 1 failed, 2 broken.
+    Gate(Box<audit::change::gate::Args>),
     /// Compare declared behavior with isolated examples and review the repository.
     Audit(Box<audit::Args>),
     /// Explore local pages and exercise visible controls on mobile and desktop without a contract.
@@ -202,6 +204,7 @@ fn run() -> Result<ExitCode> {
         Command::WorkspacePlan(args) => audit::change::workspace::run(args),
         Command::WorkspaceReview(args) => audit::change::workspace::review(args),
         Command::Review(args) => audit::change::run(args),
+        Command::Gate(args) => audit::change::gate::run(*args),
         Command::Audit(args) => audit::run(*args),
         Command::Explore(args) => audit::explore::run(args),
         Command::Compare(args) => audit::compare::run(*args),

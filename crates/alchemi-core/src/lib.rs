@@ -8,6 +8,7 @@ pub mod command_test;
 pub mod compare;
 pub mod dependency;
 pub mod explore;
+pub mod gate;
 pub mod invariant;
 pub mod journey;
 pub mod quality;

@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- [Gate work that several agents build in parts](docs/gate.md). `alchemi gate`
+  passes or fails a commit and gives each new finding to the part that
+  introduced it, with a command that reproduces it. The ID stays the same on
+  the integrated branch and in later steps.
+
+- [Close a finding only with evidence](docs/decisions/0233-repair-evidence.md).
+  The gate refuses a repair that deletes, skips or loosens a test, changes the
+  review settings or hides the file, and names what to restore.
+
 - See [a new problem that replaces an old one](docs/decisions/0231-finding-identity.md)
   in the same file. Reviews used to compare counts, so fixing one empty catch
   block hid the next. Moved, renamed and reformatted code no longer counts as new.

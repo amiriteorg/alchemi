@@ -31,6 +31,10 @@ Keep the local reviewer usable without any of those services, an account, a mode
 to a separate pre-PR review. Measure adoption per project and verify which
 target branches actually require the independent PR check.
 
+[Reviews recognize a finding across edits](docs/decisions/0231-finding-identity.md)
+instead of counting them, and the [gate](docs/gate.md) exports its site with a
+rule digest. The organization inbox still compares groups.
+
 | Area and current limit | Next deliverable | Done when |
 | --- | --- | --- |
 | Organization coverage. [Triage](docs/triage.md) compares observed inventories. | Check an operator-owned list of numeric IDs, optional revisions and a time limit independently of history. | First-run omissions, same-name replacements, repeated omissions, revision mismatches and stale or future runs exit 2. Renames retain identity. |

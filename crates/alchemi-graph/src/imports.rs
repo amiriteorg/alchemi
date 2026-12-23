@@ -142,6 +142,26 @@ impl Graph {
         Self { forward, reverse }
     }
 
+    /// Tests with the shortest import path to this file.
+    pub fn nearest_tests(&self, file: &str) -> Vec<String> {
+        let mut seen = BTreeSet::from([file]);
+        let mut level = vec![file];
+        while !level.is_empty() {
+            level = level
+                .iter()
+                .filter_map(|file| self.reverse.get(*file))
+                .flatten()
+                .map(String::as_str)
+                .filter(|file| seen.insert(file))
+                .collect();
+            let tests: BTreeSet<_> = level.iter().filter(|f| test_candidate(f)).collect();
+            if !tests.is_empty() {
+                return tests.into_iter().map(|f| (*f).to_owned()).collect();
+            }
+        }
+        vec![]
+    }
+
     pub fn affected(&self, changed: BTreeSet<String>) -> Impact {
         self.affected_from(changed, Vec::new())
     }
@@ -239,6 +259,32 @@ mod tests {
         ] {
             assert!(!test_candidate(path), "{path}");
         }
+    }
+
+    #[test]
+    fn the_nearest_tests_are_one_import_level_and_survive_a_cycle() {
+        let module = |file: &str, imports: &[&str]| Module {
+            file: file.into(),
+            test: test_candidate(file),
+            bytes: 0,
+            functions: 0,
+            imports: imports.iter().map(|i| (*i).to_owned()).collect(),
+            reached_by_test: None,
+        };
+        let graph = Graph::new(
+            &mut [
+                module("a.ts", &["b.ts"]),
+                module("b.ts", &["a.ts"]),
+                module("b.test.ts", &["b.ts"]),
+                module("near.test.ts", &["b.ts"]),
+                module("far.test.ts", &["b.test.ts"]),
+                module("alone.ts", &["alone.ts"]),
+            ],
+            true,
+        );
+        assert_eq!(graph.nearest_tests("a.ts"), ["b.test.ts", "near.test.ts"]);
+        assert!(graph.nearest_tests("alone.ts").is_empty());
+        assert!(graph.nearest_tests("gone.ts").is_empty());
     }
 
     #[test]
