@@ -33,9 +33,14 @@ fn block(bytes: usize) -> usize {
 }
 
 /// A node of a standard tree map has room for eleven entries, and every node
-/// but the root holds five or more. Its links take up to 112 bytes.
+/// but the root holds five or more. So up to ten entries take a single node.
+/// Links take 16 bytes, and 112 in a node that has others below it.
 fn nodes(entries: usize, entry: usize) -> usize {
-    entries.div_ceil(5) * block(11 * entry + 112)
+    match entries {
+        0 => 0,
+        1..=10 => block(11 * entry + 16),
+        _ => ((entries - 1) / 5 + 1) * block(11 * entry + 112),
+    }
 }
 
 macro_rules! flat {

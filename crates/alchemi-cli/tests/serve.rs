@@ -6,13 +6,15 @@ use parts::{Repo, Server, command, finish};
 use serde_json::{Value, json};
 use std::{
     fs::{self, Permissions},
-    io::{Read, Write},
+    io::{BufRead, BufReader, Read, Write},
+    net::Shutdown,
     os::unix::{
         fs::PermissionsExt,
         net::{UnixListener, UnixStream},
     },
-    path::Path,
-    thread,
+    path::{Path, PathBuf},
+    process::Stdio,
+    thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
 
@@ -190,6 +192,51 @@ fn without_a_usable_server_the_run_decides_itself() {
     detour(&inside.join("s"), "inside the project");
 }
 
+/// Hand one question to a real server and keep what it sent back.
+fn relay(
+    place: &Path,
+    server: PathBuf,
+    change: impl FnOnce(String) -> String + Send + 'static,
+) -> JoinHandle<Vec<u8>> {
+    let listener = UnixListener::bind(place).unwrap();
+    thread::spawn(move || {
+        let (mut client, _) = listener.accept().unwrap();
+        let mut question = String::new();
+        client.read_to_string(&mut question).unwrap();
+        let mut stream = UnixStream::connect(server).unwrap();
+        stream.write_all(change(question).as_bytes()).unwrap();
+        stream.shutdown(Shutdown::Write).unwrap();
+        let (mut sent, mut byte) = (Vec::new(), [0]);
+        while stream.read(&mut byte).unwrap() == 1 {
+            client.write_all(&byte).unwrap();
+            sent.push(byte[0]);
+        }
+        sent
+    })
+}
+
+#[test]
+fn a_server_never_decides_for_another_build() {
+    let (repo, base) = change();
+    let own = repo.run(&["--base", &base], None);
+    let folder = tempfile::tempdir().unwrap();
+    fs::set_permissions(folder.path(), Permissions::from_mode(0o700)).unwrap();
+    let server = Server::start(&[]);
+    let build = server.status()["scanner"].as_str().unwrap().to_owned();
+    let between = folder.path().join("s");
+    let sent = relay(&between, server.socket(), move |question| {
+        assert_eq!(question.matches(&build).count(), 1);
+        question.replace(&build, &"0".repeat(64))
+    });
+    let (code, out, err) = ask(repo.path(), &base, "HEAD", &between);
+    assert_eq!((code, &out), (own.0, &own.1));
+    assert!(err.contains("another build"), "{err}");
+    assert!(sent.join().unwrap().ends_with(b"\"other_build\""));
+    // It refuses before it reads anything.
+    assert_eq!(server.status()["requests"], 1);
+    assert_eq!(index(&server)["misses"], 0);
+}
+
 #[test]
 fn a_silent_server_is_given_up_but_a_busy_one_is_not() {
     let (repo, base) = change();
@@ -220,6 +267,46 @@ fn a_silent_server_is_given_up_but_a_busy_one_is_not() {
         });
     });
     assert!(start.elapsed() < Duration::from_secs(25));
+}
+
+#[test]
+fn a_server_shows_that_it_works_while_git_is_slow() {
+    let (repo, base) = change();
+    let folder = tempfile::tempdir().unwrap();
+    fs::set_permissions(folder.path(), Permissions::from_mode(0o700)).unwrap();
+    // Files of the base take longer to read than the time between two signs.
+    let path = std::env::var("PATH").unwrap();
+    let slow = "#!/bin/sh\ncase \"$*\" in *cat-file*) sleep 2;; esac\nPATH=$REAL exec git \"$@\"\n";
+    fs::write(folder.path().join("git"), slow).unwrap();
+    fs::set_permissions(folder.path().join("git"), Permissions::from_mode(0o700)).unwrap();
+    let server = Server::with(|command| {
+        let first = format!("{}:{path}", folder.path().display());
+        command.env("PATH", first).env("REAL", &path)
+    });
+    let between = folder.path().join("s");
+    let sent = relay(&between, server.socket(), |question| question);
+    let own = repo.run(&["--base", &base], None);
+    assert_eq!(ask(repo.path(), &base, "HEAD", &between), own);
+    let sent = sent.join().unwrap();
+    assert!(sent.starts_with(b"  "), "{:?}", sent.first());
+}
+
+#[test]
+fn a_connection_without_a_question_holds_nobody_up_and_ends() {
+    let (repo, base) = change();
+    let server = Server::start(&[]);
+    let connect = |_| {
+        let stream = UnixStream::connect(server.socket()).unwrap();
+        let limit = Some(Duration::from_secs(20));
+        stream.set_read_timeout(limit).unwrap();
+        stream
+    };
+    let mut idle: Vec<_> = (0..40).map(connect).collect();
+    let own = repo.run(&["--base", &base], None);
+    assert_eq!(ask(repo.path(), &base, "HEAD", &server.socket()), own);
+    for stream in &mut idle {
+        assert_eq!(stream.read(&mut [0]).unwrap(), 0);
+    }
 }
 
 #[test]
@@ -264,16 +351,23 @@ fn a_wrong_question_gets_the_same_message_as_without_a_server() {
 #[test]
 fn a_server_starts_only_where_nobody_else_can_answer() {
     let folder = tempfile::tempdir().unwrap();
-    let start = |socket: &str, git: Option<&str>| {
+    let refused = |socket: &str, git: Option<&str>, reason: &str| {
         let mut command = command(folder.path(), env!("CARGO_BIN_EXE_alchemi"));
         command.args(["serve", "--socket", socket]);
         command.envs(git.map(|name| (name, "x")));
-        finish(command, None)
-    };
-    let refused = |socket: &str, git: Option<&str>, reason: &str| {
-        let (code, out, err) = start(socket, git);
-        assert_eq!((code, out.as_str()), (2, ""), "{reason}");
-        assert!(err.contains(reason), "{reason}: {err}");
+        let command = command.stdout(Stdio::piped()).stderr(Stdio::piped());
+        let mut child = command.spawn().unwrap();
+        let mut said = String::new();
+        let mut log = BufReader::new(child.stderr.take().unwrap());
+        log.read_line(&mut said).unwrap();
+        if said.contains("listening") {
+            // It started after all and would never end.
+            child.kill().unwrap();
+        }
+        let out = child.wait_with_output().unwrap();
+        assert!(said.contains(reason), "{reason}: {said}");
+        assert_eq!(out.status.code(), Some(2), "{reason}");
+        assert!(out.stdout.is_empty(), "{reason}");
     };
     let open = folder.path().join("open");
     fs::create_dir(&open).unwrap();
@@ -282,6 +376,9 @@ fn a_server_starts_only_where_nobody_else_can_answer() {
     assert_eq!(fs::read_dir(&open).unwrap().count(), 0);
     refused("new/s", Some("GIT_OBJECT_DIRECTORY"), "is set");
     refused("missing/new/s", None, "cannot create the folder");
+    // A name alone is in the current folder.
+    fs::set_permissions(folder.path(), Permissions::from_mode(0o755)).unwrap();
+    refused("s", None, "open to other users");
 
     let mut server = Server::start(&[]);
     let socket = server.socket();

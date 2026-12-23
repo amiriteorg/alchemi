@@ -12,9 +12,9 @@ See the [0.1.0 packet](docs/release-0.1.0.md) for platform scope and data handli
 ## Repository map and invariants
 
 - [ADR 0236](docs/decisions/0236-base-server.md) covers `alchemi serve`. Run
-  the 0232 and 0235 suites, the CLI serve tests and the `cache` and `heap`
-  unit tests. Share nothing but a base, count all of its memory and let the
-  client decide by itself whenever the server gives no decision.
+  the 0232 and 0235 suites, the CLI serve tests, the `cache` unit tests and
+  both core `heap` tests. Share nothing but a base, count all of its memory and
+  let the client decide by itself whenever the server gives no decision.
 - [ADR 0235](docs/decisions/0235-read-the-base-once.md) covers reading a base
   once per gate run. Run the 0232 and 0222 suites and the CLI `layer` and
   `syntax` unit tests. Reuse only what one file shows, link every snapshot

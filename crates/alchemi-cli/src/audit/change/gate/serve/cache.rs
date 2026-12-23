@@ -220,6 +220,19 @@ mod tests {
     }
 
     #[test]
+    fn the_peak_stays_when_the_size_falls() {
+        let cache = Cache::new(3 * ONE);
+        let large = || Ok(String::with_capacity(2000));
+        cache.get(&"large", large).unwrap();
+        cache.get(&"a", || text("a")).unwrap();
+        let peak = cache.stats().bytes;
+        assert!(peak > 2 * ONE);
+        cache.get(&"b", || text("b")).unwrap();
+        let stats = cache.stats();
+        assert_eq!((stats.bytes, stats.peak_bytes), (2 * ONE, peak));
+    }
+
+    #[test]
     fn many_threads_wait_for_one_reading() {
         let cache = Cache::new(ONE);
         let (all, read) = (Barrier::new(8), AtomicUsize::new(0));

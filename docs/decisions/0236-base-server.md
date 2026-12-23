@@ -74,9 +74,11 @@ command.
 `tests/gate.rs` repeats every command through a server and compares the exit
 code, the output and the messages. Run it with
 `cargo test --locked -p alchemi-cli --test gate --test serve`, the `cache` unit
-tests, `cargo test --locked -p alchemi-core heap` and the ADR 0235 suites.
-They cover sharing between worktrees, each way a server can fail, the limit
-and the access checks. `make check-gate` runs both and checks the benchmark.
+tests, `cargo test --locked -p alchemi-core --lib --test heap` and the ADR 0235
+suites. They cover sharing between worktrees, each way a server can fail, the
+limit and the access checks. The `heap` test asks a counting allocator whether
+the counted bytes ever fall below the real ones. `make check-gate` runs the
+first command and checks the benchmark.
 Stop passing `--server` to roll back. There is no state to migrate.
 
 ## Local measurement

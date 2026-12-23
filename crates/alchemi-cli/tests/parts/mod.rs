@@ -29,14 +29,19 @@ pub struct Server {
 
 impl Server {
     pub fn start(flags: &[&str]) -> Self {
+        Self::with(|command| command.args(flags))
+    }
+
+    /// Start with other settings.
+    pub fn with(change: impl FnOnce(&mut Command) -> &mut Command) -> Self {
         let folder = tempfile::tempdir().unwrap();
-        let child = listen(folder.path(), flags);
+        let child = listen(folder.path(), change);
         Self { child, folder }
     }
 
     /// Start again on the same socket.
     pub fn restart(&mut self) {
-        self.child = listen(self.folder.path(), &[]);
+        self.child = listen(self.folder.path(), |command| command);
     }
 
     pub fn socket(&self) -> PathBuf {
@@ -59,13 +64,10 @@ impl Server {
     }
 }
 
-fn listen(folder: &Path, flags: &[&str]) -> Child {
-    let mut child = command(folder, env!("CARGO_BIN_EXE_alchemi"))
-        .args(["serve", "--socket", "own/s"])
-        .args(flags)
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
+fn listen(folder: &Path, change: impl FnOnce(&mut Command) -> &mut Command) -> Child {
+    let mut command = command(folder, env!("CARGO_BIN_EXE_alchemi"));
+    command.args(["serve", "--socket", "own/s"]);
+    let mut child = change(&mut command).stderr(Stdio::piped()).spawn().unwrap();
     let mut line = String::new();
     let mut log = BufReader::new(child.stderr.take().unwrap());
     log.read_line(&mut line).unwrap();
