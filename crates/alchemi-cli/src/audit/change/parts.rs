@@ -390,6 +390,8 @@ impl Sides<'_> {
         let old = issues.iter().filter(|issue| issue.rule == "quality.stub");
         let old = old.map(|issue| &issue.file);
         let listed: BTreeSet<_> = self.changed.iter().chain(old).collect();
+        // Many placeholders can share the files that import them.
+        let mut parents = BTreeMap::new();
         for file in listed.into_iter().filter(|file| code(file) && !test(file)) {
             let Some(text) = files.get(file) else {
                 continue;
@@ -409,8 +411,11 @@ impl Sides<'_> {
                 let mut users = graph.importers(file).iter().chain([file]);
                 let extended = stub.class.as_ref().is_some_and(|class| {
                     users.any(|user| {
-                        let text = files.get(user);
-                        text.is_some_and(|text| reader.bases(user, text).contains(class))
+                        let parents = parents.entry(user).or_insert_with(|| {
+                            let text = files.get(user);
+                            text.map_or_else(BTreeSet::new, |text| reader.bases(user, text))
+                        });
+                        parents.contains(class)
                     })
                 });
                 let (about, evidence) = match stub.kind {

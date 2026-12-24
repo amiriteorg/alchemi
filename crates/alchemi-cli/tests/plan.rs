@@ -1240,6 +1240,8 @@ fn an_abstract_class_is_a_contract_and_not_a_placeholder() {
     ];
     assert_eq!(team.repo.gate(&args)["waiting"], json!({"db": 1}));
     team.deliver("db", &[
+        ("src/db/list.ts", "import { Store } from './store';\n\nexport const all = (one: Store) => [one];\n"),
+        ("src/db/list.test.ts", "import './list';\n"),
         ("src/db/memory.ts", "import { Store } from './store';\n\nexport class Memory extends Store {\n  items = 0;\n  override save() {\n    this.items += 1;\n  }\n}\n"),
         ("src/db/store.test.ts", "import { Memory } from './memory';\n\ntest('saves', () => {\n  const store = new Memory();\n  store.save();\n  expect(store.items).toBe(1);\n});\n"),
     ]);
