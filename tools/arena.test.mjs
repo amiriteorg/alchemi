@@ -2,7 +2,7 @@ import {readFileSync} from "node:fs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import {grade} from "./arena.mjs";
-import {table} from "./arena-table.mjs";
+import {heldOut,table} from "./arena-table.mjs";
 
 const results=JSON.parse(readFileSync(new URL("../docs/arena.json",import.meta.url),"utf8"));
 
@@ -31,9 +31,35 @@ for (const [label,change] of Object.entries({
   });
 }
 
-test("the public table matches all four static reference reports",()=>{
+test("both public tables match the raw measurements",()=>{
   const text=readFileSync(new URL("../docs/arena.md",import.meta.url),"utf8");
-  assert.equal(text.split("\n").filter(line=>line.startsWith("|")).join("\n"),table());
+  assert.equal(text.split("\n").filter(line=>line.startsWith("|")).join("\n"),table()+"\n"+heldOut());
+});
+
+test("each planted defect of the recorded team runs is found once for the right part",()=>{
+  const read=path=>readFileSync(new URL(path,import.meta.url),"utf8");
+  const report=JSON.parse(read("../docs/arena-parts.json"));
+  const delivered=new Map(), labels=[];
+  for (const name of ["billing-kit","jobwatch"]) {
+    const root=`../fixtures/arena/parts/${name}/`;
+    const {plan,expected}=JSON.parse(read(root+"run.json"));
+    for (const step of ["base","scaffold",...plan.parts.map(part=>part.id),"whole"]) {
+      // Each file follows a line with its path.
+      for (const file of read(`${root}steps/${step}.txt`).split(/^(?=-- .+ --$)/m)) {
+        const [head,...lines]=file.split("\n");
+        delivered.set(`${name}/${head.slice(3,-3)}`,lines.length-1);
+      }
+    }
+    labels.push(...expected);
+  }
+  const counts=[...delivered].filter(([path])=>!path.endsWith(".json")).map(([,lines])=>lines);
+  assert.equal(report.files,counts.length);
+  assert.equal(report.lines,counts.reduce((total,lines)=>total+lines,0));
+  const ordered=items=>items.map(({file,rule,line})=>[file,rule,line].join(" ")).sort();
+  assert.equal(new Set(ordered(labels)).size,10);
+  assert.deepEqual(ordered(report.observations),ordered(labels));
+  assert.deepEqual(report.differences,[]);
+  assert.deepEqual(report.summary,{matched:10,falseNegatives:0,falsePositives:0,precision:1,recall:1});
 });
 
 test("each Jest site is counted once, including two errors in one case",()=>{

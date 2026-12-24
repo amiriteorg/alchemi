@@ -3,67 +3,83 @@
   "projects": [
     {
       "name": "pmndrs/zustand",
-      "commit": "599b8d288c51ce2b395bbeb27f2f6f53bef2fbc9"
+      "commit": "599b8d288c51ce2b395bbeb27f2f6f53bef2fbc9",
+      "lines": 2681
     },
     {
       "name": "pmndrs/jotai",
-      "commit": "f207240d87b79ff0c1b91b1286a89af0dfc4f309"
+      "commit": "f207240d87b79ff0c1b91b1286a89af0dfc4f309",
+      "lines": 7694
     },
     {
       "name": "vercel/swr",
-      "commit": "8148ef012fd5b317d1e8ec2da4b2ca0673f63c0f"
+      "commit": "8148ef012fd5b317d1e8ec2da4b2ca0673f63c0f",
+      "lines": 6976
     },
     {
       "name": "immerjs/immer",
-      "commit": "06364d1444eb72619418154391762dc589c65890"
+      "commit": "06364d1444eb72619418154391762dc589c65890",
+      "lines": 4146
     },
     {
       "name": "reduxjs/redux-toolkit",
-      "commit": "e688790c508d40c8c4699787034440dec5b9a149"
+      "commit": "e688790c508d40c8c4699787034440dec5b9a149",
+      "lines": 48140
     },
     {
       "name": "fastify/fastify",
-      "commit": "683453c4734ec0e15e11de66d1ce659a232a9776"
+      "commit": "683453c4734ec0e15e11de66d1ce659a232a9776",
+      "lines": 11550
     },
     {
       "name": "vuejs/core",
-      "commit": "cb2be66e95121a26a3ed27eda0810cd397b95ac5"
+      "commit": "cb2be66e95121a26a3ed27eda0810cd397b95ac5",
+      "lines": 63597
     },
     {
       "name": "vitejs/vite",
-      "commit": "0a808dc96a061784eb2b2db748fd865560dd2aa2"
+      "commit": "0a808dc96a061784eb2b2db748fd865560dd2aa2",
+      "lines": 74608
     },
     {
       "name": "psf/requests",
-      "commit": "76dfda3dbbe33933fa68700320ad889a3b97aa6a"
+      "commit": "76dfda3dbbe33933fa68700320ad889a3b97aa6a",
+      "lines": 6874
     },
     {
       "name": "encode/starlette",
-      "commit": "a82d6354056b4a4e6454d95868677077b7fbb60d"
+      "commit": "a82d6354056b4a4e6454d95868677077b7fbb60d",
+      "lines": 8630
     },
     {
       "name": "pallets/jinja",
-      "commit": "b09c8735acaa4c2672efd24a254c417c161c0ded"
+      "commit": "b09c8735acaa4c2672efd24a254c417c161c0ded",
+      "lines": 14401
     },
     {
       "name": "pallets/werkzeug",
-      "commit": "48d43973bb934b4dd918a071f88c59deea84fdf0"
+      "commit": "48d43973bb934b4dd918a071f88c59deea84fdf0",
+      "lines": 26555
     },
     {
       "name": "python-attrs/attrs",
-      "commit": "bc28ba9b990378ae74de9243aba5adcad562f9f7"
+      "commit": "bc28ba9b990378ae74de9243aba5adcad562f9f7",
+      "lines": 6770
     },
     {
       "name": "marshmallow-code/marshmallow",
-      "commit": "91094c2c2ce05ac4a1a3f8d4748843e6c928d3a4"
+      "commit": "91094c2c2ce05ac4a1a3f8d4748843e6c928d3a4",
+      "lines": 5522
     },
     {
       "name": "clap-rs/clap",
-      "commit": "275db34ea9ac56b0f07bba784ab77a535bb492cc"
+      "commit": "275db34ea9ac56b0f07bba784ab77a535bb492cc",
+      "lines": 46796
     },
     {
       "name": "serde-rs/serde",
-      "commit": "8efca92505350244fc238dedb719d9d28b00bb21"
+      "commit": "8efca92505350244fc238dedb719d9d28b00bb21",
+      "lines": 26388
     }
   ],
   "parts.private-import": [

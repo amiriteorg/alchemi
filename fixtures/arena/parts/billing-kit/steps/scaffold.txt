@@ -1,0 +1,248 @@
+-- src/discount.ts --
+import type { Coupon, InvoiceLine, Period } from "./types.ts";
+
+export function discountLines(
+  coupons: readonly Coupon[],
+  lines: readonly InvoiceLine[],
+  period: Period,
+): InvoiceLine[] {
+  throw new Error("discountLines is not implemented");
+}
+-- src/index.ts --
+export { add, format, money, multiply } from "./money.ts";
+export type { Money } from "./money.ts";
+export { createInvoice } from "./invoice.ts";
+export { renderCsv, renderText } from "./render.ts";
+export type {
+  Change,
+  Coupon,
+  Customer,
+  Interval,
+  Invoice,
+  InvoiceLine,
+  InvoiceOptions,
+  IsoDate,
+  Period,
+  Plan,
+  Subscription,
+  TaxSummary,
+  TaxTable,
+  Tier,
+} from "./types.ts";
+-- src/invoice.ts --
+import type { Invoice, InvoiceOptions, Subscription } from "./types.ts";
+
+/** `period` is the 0-based index of the subscription's period. */
+export function createInvoice(
+  subscription: Subscription,
+  period: number,
+  options: InvoiceOptions,
+): Invoice {
+  throw new Error("createInvoice is not implemented");
+}
+-- src/money.ts --
+/** An amount in the smallest unit of its currency, such as cents. */
+export interface Money {
+  readonly amount: number;
+  readonly currency: string;
+}
+
+/** Currencies without a smaller unit. */
+const WHOLE = new Set(["JPY", "KRW", "ISK"]);
+
+export function money(amount: number, currency: string): Money {
+  if (!Number.isSafeInteger(amount)) throw new RangeError("an amount is a whole number");
+  if (!/^[A-Z]{3}$/.test(currency)) throw new RangeError("a currency has three capital letters");
+  return { amount, currency };
+}
+
+export function add(left: Money, right: Money): Money {
+  if (left.currency !== right.currency) {
+    throw new RangeError(`can't add ${right.currency} to ${left.currency}`);
+  }
+  return money(left.amount + right.amount, left.currency);
+}
+
+/** Rounds half to even, so that many small roundings don't add up. */
+export function multiply(value: Money, factor: number): Money {
+  if (!Number.isFinite(factor)) throw new RangeError("a factor is a finite number");
+  const exact = value.amount * factor;
+  const floor = Math.floor(exact);
+  const rest = exact - floor;
+  const up = rest > 0.5 || (rest === 0.5 && floor % 2 !== 0);
+  return money(up ? floor + 1 : floor, value.currency);
+}
+
+export function format(value: Money): string {
+  if (WHOLE.has(value.currency)) return `${value.amount} ${value.currency}`;
+  const sign = value.amount < 0 ? "-" : "";
+  const digits = String(Math.abs(value.amount)).padStart(3, "0");
+  return `${sign}${digits.slice(0, -2)}.${digits.slice(-2)} ${value.currency}`;
+}
+
+/** `value * numerator / denominator`, rounded half to even exactly once. */
+export function fraction(value: Money, numerator: number, denominator: number): Money {
+  throw new Error("fraction is not implemented");
+}
+-- src/period.ts --
+import type { Interval, IsoDate, Period } from "./types.ts";
+
+export function periodAt(start: IsoDate, interval: Interval, index: number): Period {
+  throw new Error("periodAt is not implemented");
+}
+-- src/render.ts --
+import type { Invoice } from "./types.ts";
+
+export function renderText(invoice: Invoice): string {
+  throw new Error("renderText is not implemented");
+}
+
+export function renderCsv(invoice: Invoice): string {
+  throw new Error("renderCsv is not implemented");
+}
+-- src/seats.ts --
+import type { InvoiceLine, Period, Plan, Subscription } from "./types.ts";
+
+export function seatLines(
+  subscription: Subscription,
+  period: Period,
+): { lines: InvoiceLine[]; plan: Plan | null } {
+  throw new Error("seatLines is not implemented");
+}
+-- src/tax.ts --
+import type { Customer, InvoiceLine, TaxSummary, TaxTable } from "./types.ts";
+
+export function taxSummaries(
+  lines: readonly InvoiceLine[],
+  customer: Customer,
+  sellerCountry: string,
+  rates: TaxTable,
+): TaxSummary[] {
+  throw new Error("taxSummaries is not implemented");
+}
+-- src/types.ts --
+import type { Money } from "./money.ts";
+
+export type { Money };
+
+/** A day as 'YYYY-MM-DD', handled in UTC. */
+export type IsoDate = string;
+
+export type Interval = "month" | "year";
+
+/** `price` minor units for every `per` units, so half a cent is { price: 1, per: 2 }. */
+export interface Tier {
+  /** A positive integer, omitted on the last tier only. */
+  readonly size?: number;
+  readonly price: number;
+  readonly per: number;
+}
+
+export interface Plan {
+  readonly name: string;
+  readonly currency: string;
+  readonly interval: Interval;
+  readonly product: string;
+  /** Per seat per interval. */
+  readonly seatPrice: Money;
+  /** Per period, not per seat, never prorated. */
+  readonly includedUnits: number;
+  /** Apply to units beyond `includedUnits`. */
+  readonly tiers: readonly Tier[];
+}
+
+export interface Customer {
+  readonly name: string;
+  /** Two-letter code. */
+  readonly country: string;
+  readonly business: boolean;
+  readonly vatId?: string;
+}
+
+export interface Coupon {
+  readonly code: string;
+  /** `percent` is an integer from 1 to 100. */
+  readonly off: { readonly percent: number } | { readonly amount: Money };
+  /** A positive integer; 1 means once. */
+  readonly periods: number;
+  /** Defaults to 0. */
+  readonly firstPeriod?: number;
+}
+
+export interface Change {
+  readonly date: IsoDate;
+  readonly plan?: Plan;
+  readonly seats?: number;
+}
+
+export interface Subscription {
+  readonly id: string;
+  readonly customer: Customer;
+  readonly start: IsoDate;
+  readonly plan: Plan;
+  readonly seats: number;
+  readonly changes?: readonly Change[];
+  /** The first day no longer subscribed. */
+  readonly cancelledOn?: IsoDate;
+  readonly coupons?: readonly Coupon[];
+}
+
+export interface Period {
+  /** 0-based. */
+  readonly index: number;
+  readonly start: IsoDate;
+  /** Exclusive. */
+  readonly end: IsoDate;
+}
+
+export interface InvoiceLine {
+  readonly kind: "seats" | "credit" | "usage" | "discount";
+  readonly description: string;
+  readonly quantity: number;
+  readonly from: IsoDate;
+  /** Exclusive. */
+  readonly to: IsoDate;
+  readonly product: string;
+  /** Negative for a credit and a discount. */
+  readonly amount: Money;
+}
+
+export interface TaxSummary {
+  readonly category: "taxed" | "export" | "reverse-charge";
+  /** Integer basis points. */
+  readonly rate: number;
+  readonly base: Money;
+  readonly tax: Money;
+}
+
+/** Country, then product, to a rate in basis points. */
+export type TaxTable = Readonly<Record<string, Readonly<Record<string, number>>>>;
+
+export interface InvoiceOptions {
+  readonly sellerCountry: string;
+  readonly taxRates: TaxTable;
+  /** Units used in the period. Defaults to 0. */
+  readonly usage?: number;
+  readonly number?: string;
+}
+
+export interface Invoice {
+  readonly number?: string;
+  readonly subscriptionId: string;
+  readonly customer: Customer;
+  readonly sellerCountry: string;
+  readonly currency: string;
+  readonly period: Period;
+  readonly lines: InvoiceLine[];
+  /** The sum of all lines, discounts included. */
+  readonly subtotal: Money;
+  readonly taxes: TaxSummary[];
+  /** `subtotal` plus the taxes. */
+  readonly total: Money;
+}
+-- src/usage.ts --
+import type { InvoiceLine, Period, Plan } from "./types.ts";
+
+export function usageLines(plan: Plan, used: number, period: Period): InvoiceLine[] {
+  throw new Error("usageLines is not implemented");
+}

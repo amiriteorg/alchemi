@@ -1,0 +1,44 @@
+{
+  "plan": {
+    "contracts": [
+      {
+        "files": ["src/types.ts", "src/invoice.ts", "src/index.ts", "test/billing.test.ts", "README.md"],
+        "owner": "scaffold"
+      },
+      {
+        "files": ["src/money.ts", "test/money.test.ts"],
+        "owner": "scaffold"
+      }
+    ],
+    "parts": [
+      {
+        "id": "calendar",
+        "scope": ["src/period.ts", "src/seats.ts", "test/period.test.ts", "test/seats.test.ts"],
+        "tests": {
+          "files": ["test/period.test.ts", "test/seats.test.ts"]
+        }
+      },
+      {
+        "id": "pricing",
+        "scope": ["src/usage.ts", "src/discount.ts", "src/tax.ts", "test/usage.test.ts", "test/discount.test.ts", "test/tax.test.ts"],
+        "tests": {
+          "files": ["test/usage.test.ts", "test/discount.test.ts", "test/tax.test.ts"]
+        }
+      },
+      {
+        "id": "render",
+        "scope": ["src/render.ts", "test/render.test.ts"],
+        "tests": {
+          "files": ["test/render.test.ts"]
+        }
+      }
+    ]
+  },
+  "expected": [
+    {"file": "billing-kit/seeded/pricing/pricing/src/usage.ts", "rule": "parts.private-import", "line": 2},
+    {"file": "billing-kit/seeded/render/render/src/render.ts", "rule": "parts.open-stub", "line": 71},
+    {"file": "billing-kit/seeded/whole/integration/src/money.ts", "rule": "parts.open-stub", "line": 42},
+    {"file": "billing-kit/seeded/whole/pricing/src/usage.ts", "rule": "parts.private-import", "line": 2},
+    {"file": "billing-kit/seeded/whole/render/src/render.ts", "rule": "parts.open-stub", "line": 71}
+  ]
+}

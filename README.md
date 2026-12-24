@@ -6610,6 +6610,12 @@ show 25 matches across 26 labeled sites. The remaining miss uses a
 no project configuration. It exits 1 and prints the difference.
 No plugin install or network is required.
 
+Run `alchemi arena run --parts --observations` to check the
+[rules for agent teams](docs/arena.md#rules-for-agent-teams). It replays
+two recorded team runs, first as delivered and then with six planted
+defects. The [reference run](docs/arena-parts.json) matched all ten labels
+with no extra findings. None of the recorded code runs.
+
 The [focused-test rule](docs/decisions/0212-focused-tests.md) checks
 `@jest/globals` aliases and recognizes bare `fit` and `fdescribe` in likely
 test files. Review each finding before editing. Remove the `only` modifier

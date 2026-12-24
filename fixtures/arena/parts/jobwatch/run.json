@@ -1,0 +1,67 @@
+{
+  "plan": {
+    "contracts": [
+      {
+        "files": ["jobwatch/model.py"],
+        "owner": "scaffold"
+      },
+      {
+        "files": ["tests/fakes.py"],
+        "owner": "scaffold"
+      },
+      {
+        "files": ["jobwatch/config.py"],
+        "owner": "schedule"
+      },
+      {
+        "files": ["jobwatch/schedule.py", "jobwatch/config.py"],
+        "owner": "schedule"
+      },
+      {
+        "files": ["jobwatch/history.py"],
+        "owner": "history"
+      },
+      {
+        "files": ["jobwatch/runner.py", "jobwatch/service.py"],
+        "owner": "runner"
+      }
+    ],
+    "parts": [
+      {
+        "id": "schedule",
+        "scope": ["jobwatch/schedule.py", "jobwatch/config.py", "tests/test_schedule.py", "tests/test_config.py"],
+        "tests": {
+          "files": ["tests/test_schedule.py", "tests/test_config.py"]
+        }
+      },
+      {
+        "id": "history",
+        "scope": ["jobwatch/history.py", "tests/test_history.py"],
+        "tests": {
+          "files": ["tests/test_history.py"]
+        }
+      },
+      {
+        "id": "runner",
+        "scope": ["jobwatch/runner.py", "jobwatch/service.py", "tests/test_runner.py", "tests/test_service.py"],
+        "tests": {
+          "files": ["tests/test_runner.py", "tests/test_service.py"]
+        }
+      },
+      {
+        "id": "report",
+        "scope": ["jobwatch/status.py", "jobwatch/cli.py", "jobwatch/__main__.py", "README.md", "tests/test_status.py", "tests/test_cli.py", "tests/test_end_to_end.py"],
+        "tests": {
+          "files": ["tests/test_status.py", "tests/test_cli.py", "tests/test_end_to_end.py"]
+        }
+      }
+    ]
+  },
+  "expected": [
+    {"file": "jobwatch/seeded/history/history/jobwatch/history.py", "rule": "parts.untested-contract", "line": 1},
+    {"file": "jobwatch/seeded/runner/runner/jobwatch/service.py", "rule": "parts.open-stub", "line": 31},
+    {"file": "jobwatch/seeded/whole/history/jobwatch/history.py", "rule": "parts.untested-contract", "line": 1},
+    {"file": "jobwatch/seeded/whole/runner/jobwatch/runner.py", "rule": "parts.private-import", "line": 18},
+    {"file": "jobwatch/seeded/whole/runner/jobwatch/service.py", "rule": "parts.open-stub", "line": 31}
+  ]
+}

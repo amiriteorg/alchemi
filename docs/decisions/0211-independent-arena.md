@@ -48,13 +48,14 @@ out=$(mktemp -d)
 node tools/arena.mjs > "$out/arena.json"
 target/release/alchemi arena run --rust --observations > "$out/arena-rust.json"
 target/release/alchemi arena run --jest --observations > "$out/arena-jest.json"
+target/release/alchemi arena run --parts --observations > "$out/arena-parts.json"
 ```
 
 Check each exit independently. Only the current Jest baseline expects 1.
 Compare each candidate to the saved JSON, including individual misses,
 images, version, host, timing, sample counts and fingerprints. Investigate
-any shift before replacing references. After review, update the three
-JSON files in docs, regenerate the Markdown table with
+any shift before replacing references. After review, update the four
+JSON files in docs, regenerate the Markdown tables with
 `node tools/arena-table.mjs`, update the interpretation and rerun the gates.
 Never rewrite baselines during CI. Keep timing claims limited to the
 environment and sample reported. Roll back by reverting the benchmark,

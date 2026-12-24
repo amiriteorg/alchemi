@@ -10,7 +10,8 @@ written. The tests of a part replace its own contract, so they pass without it.
 
 Add `--plan` to `alchemi gate`. It takes what the workflow agreed on, as JSON
 or as a file outside the project, and adds three rules. Without it nothing
-changes. They stay opt-in until the Arena shows how often they are wrong.
+changes. The [Arena](../arena.md#rules-for-agent-teams) shows what they find in
+recorded team runs and how often they are wrong.
 
 **`parts.private-import`.** A part added an import of a file in the scope of
 another part, and no contract names that file. Files that other code already
@@ -147,7 +148,7 @@ refuse a case with a `NotImplementedError` or `unimplemented!()`, and four are
 samples for a codemod. An operator can accept such a finding.
 
 attrs loads its own modules by a computed name. The rule follows such names
-since. It now reports 12 for attrs, and none of them is wrong. That makes attrs
+since. It now reports 15 for attrs, and none of them is wrong. That makes attrs
 known code, so this is no new measurement.
 
 In a first comparison the independent reader was wrong about the module format

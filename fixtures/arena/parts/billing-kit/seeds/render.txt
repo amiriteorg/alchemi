@@ -1,0 +1,73 @@
+-- src/render.ts --
+import { format } from "./money.ts";
+import type { Money } from "./money.ts";
+import type { Invoice, TaxSummary } from "./types.ts";
+
+/** `format` without the currency suffix. */
+function decimal(value: Money): string {
+  return format(value).slice(0, -(value.currency.length + 1));
+}
+
+/** A line break or other control character would break the columns. */
+function oneLine(text: string): string {
+  return text.replace(/[\p{Cc}\u2028\u2029]+/gu, " ");
+}
+
+/** Counts code points, so that a surrogate pair takes one column. */
+function width(text: string): number {
+  return [...text].length;
+}
+
+function taxLabel(summary: TaxSummary): string {
+  const name = { taxed: "Tax", export: "Export, no tax,", "reverse-charge": "Reverse charge" };
+  return `${name[summary.category]} ${summary.rate / 100}% on ${decimal(summary.base)}`;
+}
+
+export function renderText(invoice: Invoice): string {
+  const { customer, period, taxes } = invoice;
+  const header = [
+    invoice.number === undefined ? "Invoice" : `Invoice ${invoice.number}`,
+    `Subscription: ${invoice.subscriptionId}`,
+    `Customer: ${customer.name}`,
+    `Period: ${period.start} to ${period.end} (end not included)`,
+  ];
+  if (customer.vatId !== undefined && taxes.some((tax) => tax.category === "reverse-charge")) {
+    header.push(`Customer VAT ID: ${customer.vatId}`);
+  }
+
+  type Row = readonly [description: string, quantity: string, amount: string];
+  const heading: Row = ["Description", "Quantity", "Amount"];
+  const lines = invoice.lines.map(
+    (line): Row => [oneLine(line.description), String(line.quantity), decimal(line.amount)],
+  );
+  const sums: Row[] = [
+    ["Subtotal", "", decimal(invoice.subtotal)],
+    ...taxes.map((tax): Row => [taxLabel(tax), "", decimal(tax.tax)]),
+  ];
+  const total: Row = ["Total", "", decimal(invoice.total)];
+
+  const rows = [heading, ...lines, ...sums, total];
+  const widest = (column: number) => Math.max(...rows.map((row) => width(row[column])));
+  const widths = [widest(0), widest(1), widest(2)] as const;
+  const gap = (text: string, column: 0 | 1 | 2) => " ".repeat(widths[column] - width(text));
+  const row = ([description, quantity, amount]: Row) =>
+    `${description}${gap(description, 0)}  ${gap(quantity, 1)}${quantity}  ${gap(amount, 2)}${amount}`;
+  const rule = "-".repeat(widths[0] + widths[1] + widths[2] + 4);
+
+  return [
+    ...header.map(oneLine),
+    "",
+    row(heading),
+    rule,
+    ...lines.map(row),
+    rule,
+    ...sums.map(row),
+    // The currency follows the column, so that the total lines up with the other amounts.
+    `${row(total)} ${invoice.total.currency}`,
+    "",
+  ].join("\n");
+}
+
+export function renderCsv(invoice: Invoice): string {
+  throw new Error("renderCsv is not implemented");
+}

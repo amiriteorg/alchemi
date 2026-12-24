@@ -1,8 +1,9 @@
 //! Closed benchmarks. Only explicit repair runs execute embedded projects in guests.
+use crate::audit::change::gate::arena as teams;
 use alchemi_adapters::{AnalyzerAdapter, WebSyntax};
 use alchemi_core::{Config, fingerprint};
 use anyhow::{Result, ensure};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
@@ -25,6 +26,9 @@ pub enum Command {
         /// Compare the focused-test rule to eslint-plugin-jest labels. Differences exit 1.
         #[arg(long, conflicts_with_all = ["specialists", "repairs", "rust"])]
         jest: bool,
+        /// Check the rules of a team plan against two recorded team runs with seeded defects.
+        #[arg(long, conflicts_with_all = ["specialists", "repairs", "rust", "jest"])]
+        parts: bool,
         /// Include observed rule IDs, embedded filenames and line numbers.
         #[arg(long, conflicts_with = "repairs")]
         observations: bool,
@@ -66,11 +70,11 @@ const CASES: [(&str, &str); 5] = [
 const RUNS: usize = 21;
 const FOCUS: &str = "alchemi.quality.focused-test";
 
-#[derive(Clone, Debug, Serialize, Ord, PartialOrd, Eq, PartialEq)]
-struct Hit {
-    file: String,
-    rule: String,
-    line: usize,
+#[derive(Clone, Debug, Serialize, Deserialize, Ord, PartialOrd, Eq, PartialEq)]
+pub(crate) struct Hit {
+    pub file: String,
+    pub rule: String,
+    pub line: usize,
 }
 
 // Expected locations are independent of rule definitions and parser output.
@@ -222,6 +226,7 @@ pub fn run(command: Command) -> Result<ExitCode> {
         specialists,
         rust,
         jest,
+        parts,
         observations,
         repairs,
         node_image,
@@ -236,13 +241,21 @@ pub fn run(command: Command) -> Result<ExitCode> {
         return crate::audit::arena::run(node, python, socket);
     }
     let config = crate::sources::parse_config(SETTINGS)?;
+    let runs = if parts { teams::load()? } else { vec![] };
+    let delivered: Vec<_> = runs.iter().flat_map(teams::Run::delivered).collect();
     let jest_rows: Vec<(String, String, Vec<usize>)>;
-    let jest_cases;
-    let (corpus, cases, labels) = if jest {
+    let list: Vec<(&str, &str)>;
+    let (corpus, cases, labels) = if parts {
+        // Lines count once, although each gate that builds on them reads them.
+        let files = delivered.iter();
+        list = files.map(|(file, text)| (&**file, &**text)).collect();
+        let labels = runs.iter().flat_map(|run| run.expected.clone());
+        ("team-runs-v1", list.as_slice(), labels.collect())
+    } else if jest {
         // Each upstream snippet is a separate file, including repeated examples.
         jest_rows = serde_json::from_str(include_str!("../../../fixtures/arena/jest/cases.json"))?;
         let mut labels = Vec::new();
-        jest_cases = jest_rows
+        list = jest_rows
             .iter()
             .map(|(file, source, lines)| {
                 labels.extend(lines.iter().map(|&line| Hit {
@@ -252,8 +265,8 @@ pub fn run(command: Command) -> Result<ExitCode> {
                 }));
                 (file.as_str(), source.as_str())
             })
-            .collect::<Vec<_>>();
-        ("jest-focus-v1", jest_cases.as_slice(), labels)
+            .collect();
+        ("jest-focus-v1", list.as_slice(), labels)
     } else if rust {
         let labels = [
             ("guards.rs", "testing.early-success", 3),
@@ -292,13 +305,18 @@ pub fn run(command: Command) -> Result<ExitCode> {
     } else {
         ("web-seed-v1", &CASES[..], expected())
     };
+    let texts: Vec<_> = if parts {
+        teams::texts().collect()
+    } else {
+        cases.iter().map(|&(name, source)| [name, source]).collect()
+    };
     let id = fingerprint(
         [
-            if rust { corpus } else { SETTINGS },
+            if rust || parts { corpus } else { SETTINGS },
             &serde_json::to_string(&labels)?,
         ]
         .into_iter()
-        .chain(cases.iter().flat_map(|&(name, source)| [name, source])),
+        .chain(texts.into_iter().flatten()),
     );
     let lines = cases
         .iter()
@@ -311,6 +329,12 @@ pub fn run(command: Command) -> Result<ExitCode> {
     let run_pass = || -> Result<Vec<Hit>> {
         if rust {
             return measure_rust();
+        }
+        if parts {
+            let hits = runs.iter().map(teams::Run::replay);
+            let mut hits = hits.collect::<Result<Vec<_>>>()?.concat();
+            hits.sort();
+            return Ok(hits);
         }
         if !specialists {
             return measure(&config, cases, jest.then_some(FOCUS));

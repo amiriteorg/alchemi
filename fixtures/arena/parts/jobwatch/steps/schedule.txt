@@ -1,0 +1,765 @@
+-- jobwatch/config.py --
+"""Reading the job file.
+
+The file is a JSON object:
+
+    {"history": path,            optional
+     "jobs": [
+       {"name": string,          non-empty, unique
+        "command": [string],     non-empty, the first string non-empty
+        "schedule": string,      a cron expression
+        "timeout": seconds,      optional, > 0
+        "retries": integer,      optional, >= 0, default 0
+        "retry_delay": seconds,  optional, >= 0, before the first retry and
+                                 doubling each time, default 60
+        "keep": integer}         optional, >= 1 runs, default 100
+     ]}
+
+Unknown keys, wrong types (booleans are not numbers), non-finite numbers and
+an empty jobs list are refused. `history` is relative to the job file's folder
+and defaults to the job file's name plus `.sqlite` in that folder.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+from pathlib import Path
+from typing import Any, Union
+
+from jobwatch import schedule
+from jobwatch.model import (
+    DEFAULT_KEEP,
+    DEFAULT_RETRY_DELAY,
+    Config,
+    Job,
+)
+
+_TOP_KEYS = {"history", "jobs"}
+_JOB_KEYS = {
+    "name",
+    "command",
+    "schedule",
+    "timeout",
+    "retries",
+    "retry_delay",
+    "keep",
+}
+
+
+class ConfigError(ValueError):
+    """A job file that cannot be used; the message names the job and field."""
+
+
+def load(path: Union[str, Path]) -> Config:
+    """Read the job file, or raise ConfigError."""
+    try:
+        file = Path(path).absolute()
+        data = json.loads(file.read_text(encoding="utf-8-sig"))
+    except OSError as error:
+        raise ConfigError(f"{path}: cannot read: {error}") from error
+    except (ValueError, RecursionError) as error:
+        raise ConfigError(f"{path}: not valid JSON: {error}") from error
+    try:
+        return _config(data, file)
+    except ConfigError as error:
+        raise ConfigError(f"{path}: {error}") from error
+
+
+def _config(data: Any, file: Path) -> Config:
+    if not isinstance(data, dict):
+        raise ConfigError("the job file must be a JSON object")
+    _known_keys(data, _TOP_KEYS, "")
+
+    history = data.get("history", file.name + ".sqlite")
+    if not isinstance(history, str) or not history or "\0" in history:
+        raise ConfigError("history must be a non-empty path")
+
+    if "jobs" not in data:
+        raise ConfigError("jobs is missing")
+    entries = data["jobs"]
+    if not isinstance(entries, list) or not entries:
+        raise ConfigError("jobs must be a non-empty list")
+
+    jobs = []
+    names = set()
+    for position, entry in enumerate(entries, start=1):
+        job = _job(entry, position)
+        if job.name in names:
+            raise ConfigError(f"job {job.name!r}: name is used more than once")
+        names.add(job.name)
+        jobs.append(job)
+    return Config(tuple(jobs), file.parent / history, file.parent)
+
+
+def _job(entry: Any, position: int) -> Job:
+    where = f"job #{position}"
+    if not isinstance(entry, dict):
+        raise ConfigError(f"{where}: must be a JSON object")
+    name = entry.get("name")
+    if isinstance(name, str) and name:
+        where = f"job {name!r}"
+    _known_keys(entry, _JOB_KEYS, f"{where}: ")
+    for key in ("name", "command", "schedule"):
+        if key not in entry:
+            raise ConfigError(f"{where}: {key} is missing")
+    if not isinstance(name, str) or not name:
+        raise ConfigError(f"{where}: name must be a non-empty string")
+
+    command = entry["command"]
+    if (
+        not isinstance(command, list)
+        or not command
+        or not all(isinstance(word, str) for word in command)
+        or not command[0]
+    ):
+        raise ConfigError(
+            f"{where}: command must be a non-empty list of strings,"
+            " the first non-empty"
+        )
+
+    text = entry["schedule"]
+    if not isinstance(text, str):
+        raise ConfigError(f"{where}: schedule must be a string")
+    try:
+        when = schedule.parse(text)
+    except schedule.ScheduleError as error:
+        raise ConfigError(f"{where}: schedule: {error}") from error
+
+    timeout = None
+    if "timeout" in entry:
+        timeout = _seconds(entry, "timeout", where)
+        if timeout <= 0:
+            raise ConfigError(f"{where}: timeout must be greater than 0")
+    retry_delay = DEFAULT_RETRY_DELAY
+    if "retry_delay" in entry:
+        retry_delay = _seconds(entry, "retry_delay", where)
+        if retry_delay < 0:
+            raise ConfigError(f"{where}: retry_delay must not be negative")
+
+    return Job(
+        name=name,
+        command=tuple(command),
+        schedule=when,
+        timeout=timeout,
+        retries=_count(entry, "retries", where, 0, 0),
+        retry_delay=retry_delay,
+        keep=_count(entry, "keep", where, DEFAULT_KEEP, 1),
+    )
+
+
+def _known_keys(data: dict, known: set, prefix: str) -> None:
+    unknown = sorted(set(data) - known)
+    if unknown:
+        raise ConfigError(f"{prefix}unknown key {unknown[0]!r}")
+
+
+def _seconds(entry: dict, key: str, where: str) -> float:
+    value = entry[key]
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        try:
+            seconds = float(value)
+        except OverflowError:
+            seconds = math.inf
+        if math.isfinite(seconds):
+            return seconds
+    raise ConfigError(f"{where}: {key} must be a finite number of seconds")
+
+
+def _count(entry: dict, key: str, where: str, default: int, least: int) -> int:
+    value = entry.get(key, default)
+    if not isinstance(value, int) or isinstance(value, bool) or value < least:
+        raise ConfigError(f"{where}: {key} must be an integer of {least} or more")
+    return value
+-- jobwatch/schedule.py --
+"""Cron schedules, matched in UTC.
+
+Five fields; `*`, lists, ranges, and steps on `*` and on ranges; month and
+weekday names (three letters, any case), also in ranges; weekday 0 and 7 are
+Sunday; `@hourly`, `@daily`, `@weekly` and `@monthly`. A day field counts as
+restricted unless it starts with `*`; when day of month and weekday are both
+restricted either one matches, otherwise both must match.
+
+A range must not run backwards, except that `sun` may end a weekday range, as
+in `fri-sun`.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import date, datetime, time, timedelta, timezone
+from itertools import islice
+from typing import Dict, FrozenSet, Iterator, List, Tuple
+
+
+class ScheduleError(ValueError):
+    """Bad syntax, or an expression that can never happen."""
+
+
+_SHORT_FORMS = {
+    "@hourly": "0 * * * *",
+    "@daily": "0 0 * * *",
+    "@weekly": "0 0 * * 0",
+    "@monthly": "0 0 1 * *",
+}
+_MONTHS = {
+    name: number
+    for number, name in enumerate(
+        "jan feb mar apr may jun jul aug sep oct nov dec".split(), start=1
+    )
+}
+_WEEKDAYS = {
+    name: number
+    for number, name in enumerate("sun mon tue wed thu fri sat".split())
+}
+# The most days each month ever has.
+_LONGEST = (31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31)
+
+
+@dataclass(frozen=True)
+class CronSchedule:
+    """A parsed cron expression; implements `jobwatch.model.Schedule`."""
+
+    minutes: Tuple[int, ...]  # ascending, as are the hours
+    hours: Tuple[int, ...]
+    days: FrozenSet[int]
+    months: FrozenSet[int]
+    weekdays: FrozenSet[int]  # 0 is Sunday
+    either_day: bool  # both day fields are restricted
+
+    def next_after(self, moment: datetime) -> datetime:
+        """The first due time strictly later than `moment`."""
+        moment = _utc(moment)
+        day = moment.date()
+        while True:
+            if day.month not in self.months:
+                day = (day.replace(day=28) + timedelta(days=4)).replace(day=1)
+                continue
+            if self._day_matches(day):
+                for hour in self.hours:
+                    for minute in self.minutes:
+                        due = _at(day, hour, minute)
+                        if due > moment:
+                            return due
+            day += timedelta(days=1)
+
+    def missed(
+        self, since: datetime, until: datetime, limit: int = 1000
+    ) -> List[datetime]:
+        """Due times with since < t <= until, oldest first.
+
+        If there are more than `limit`, the newest are kept.
+        """
+        newest = islice(self._backwards(_utc(since), _utc(until)), max(limit, 0))
+        return list(newest)[::-1]
+
+    def _backwards(self, since: datetime, until: datetime) -> Iterator[datetime]:
+        """Due times with since < t <= until, newest first."""
+        day = until.date()
+        while day >= since.date():
+            if day.month not in self.months:
+                day = day.replace(day=1)
+            elif self._day_matches(day):
+                for hour in reversed(self.hours):
+                    for minute in reversed(self.minutes):
+                        due = _at(day, hour, minute)
+                        if due <= since:
+                            return
+                        if due <= until:
+                            yield due
+            if day <= since.date():
+                return
+            day -= timedelta(days=1)
+
+    def _day_matches(self, day: date) -> bool:
+        in_month = day.day in self.days
+        in_week = day.isoweekday() % 7 in self.weekdays
+        if self.either_day:
+            return in_month or in_week
+        return in_month and in_week
+
+
+def parse(text: str) -> CronSchedule:
+    """Read a cron expression, or raise ScheduleError."""
+    fields = _SHORT_FORMS.get(text.strip(), text).split()
+    if len(fields) != 5:
+        raise ScheduleError(
+            f"expected five fields or one of {', '.join(_SHORT_FORMS)}: {text!r}"
+        )
+    minute, hour, day, month, weekday = fields
+    schedule = CronSchedule(
+        minutes=tuple(sorted(_field(minute, "minute", 0, 59))),
+        hours=tuple(sorted(_field(hour, "hour", 0, 23))),
+        days=_field(day, "day of month", 1, 31),
+        months=_field(month, "month", 1, 12, _MONTHS),
+        weekdays=frozenset(
+            number % 7 for number in _field(weekday, "weekday", 0, 7, _WEEKDAYS)
+        ),
+        either_day=not day.startswith("*") and not weekday.startswith("*"),
+    )
+    # Every date falls on every weekday in some year, so only a day that none
+    # of the months has can keep an expression from ever happening.
+    if not schedule.either_day and min(schedule.days) > max(
+        _LONGEST[number - 1] for number in schedule.months
+    ):
+        raise ScheduleError(f"can never happen: {text!r}")
+    return schedule
+
+
+def _field(
+    text: str, label: str, low: int, high: int, names: Dict[str, int] = {}
+) -> FrozenSet[int]:
+    """The values that one of the five fields stands for."""
+
+    def bad() -> ScheduleError:
+        return ScheduleError(f"bad {label} field: {text!r}")
+
+    def number(word: str) -> int:
+        if word.lower() in names:
+            return names[word.lower()]
+        # The length limit keeps int() away from enormous inputs.
+        if not (word.isascii() and word.isdigit() and len(word) <= 9):
+            raise bad()
+        return int(word)
+
+    values = set()
+    for item in text.split(","):
+        span, slash, step_text = item.partition("/")
+        first_text, dash, last_text = span.partition("-")
+        if span == "*":
+            first, last = low, high
+        else:
+            first = number(first_text)
+            last = number(last_text) if dash else first
+            if names is _WEEKDAYS and last_text.lower() == "sun" and first > 0:
+                last = 7
+        step = 1
+        if slash:
+            if span != "*" and not dash:
+                raise bad()
+            if step_text.lower() in names:
+                raise bad()
+            step = number(step_text)
+        if step < 1 or not low <= first <= last <= high:
+            raise bad()
+        values.update(range(first, last + 1, step))
+    return frozenset(values)
+
+
+def _utc(moment: datetime) -> datetime:
+    if moment.tzinfo is None:
+        raise ValueError("a time needs its time zone")
+    return moment.astimezone(timezone.utc)
+
+
+def _at(day: date, hour: int, minute: int) -> datetime:
+    return datetime.combine(day, time(hour, minute, tzinfo=timezone.utc))
+-- tests/test_config.py --
+"""Tests for jobwatch.config."""
+
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+from jobwatch import config, schedule
+
+JOB = {"name": "backup", "command": ["true"], "schedule": "@daily"}
+
+
+class LoadTest(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+        self.file = self.folder / "jobs.json"
+
+    def load(self, data):
+        text = data if isinstance(data, str) else json.dumps(data)
+        self.file.write_text(text, encoding="utf-8")
+        return config.load(self.file)
+
+    def refused(self, data, *words):
+        with self.assertRaises(config.ConfigError) as caught:
+            self.load(data)
+        for word in words:
+            self.assertIn(word, str(caught.exception))
+
+    def test_defaults(self):
+        loaded = self.load({"jobs": [JOB]})
+        self.assertEqual(loaded.directory, self.folder)
+        self.assertEqual(loaded.history, self.folder / "jobs.json.sqlite")
+        (job,) = loaded.jobs
+        self.assertEqual(job.name, "backup")
+        self.assertEqual(job.command, ("true",))
+        self.assertEqual(job.schedule, schedule.parse("@daily"))
+        self.assertIsNone(job.timeout)
+        self.assertEqual((job.retries, job.retry_delay, job.keep), (0, 60.0, 100))
+
+    def test_every_field(self):
+        other = dict(
+            JOB,
+            name="report",
+            command=["echo", ""],
+            timeout=1.5,
+            retries=2,
+            retry_delay=0,
+            keep=1,
+        )
+        loaded = self.load({"history": "state/h.db", "jobs": [JOB, other]})
+        self.assertEqual(loaded.history, self.folder / "state" / "h.db")
+        self.assertEqual([job.name for job in loaded.jobs], ["backup", "report"])
+        job = loaded.jobs[1]
+        self.assertEqual(job.command, ("echo", ""))
+        self.assertEqual(
+            (job.timeout, job.retries, job.retry_delay, job.keep), (1.5, 2, 0.0, 1)
+        )
+
+    def test_absolute_history(self):
+        where = str(self.folder / "elsewhere.db")
+        self.assertEqual(
+            self.load({"history": where, "jobs": [JOB]}).history, Path(where)
+        )
+
+    def test_unreadable_and_bad_json(self):
+        for path in (self.folder / "absent.json", self.folder, "a\0b"):
+            with self.assertRaises(config.ConfigError):
+                config.load(path)
+        self.refused("{", "JSON")
+        self.refused("[" * 100000, "JSON")
+        self.file.write_bytes(b"\xff\xfe\x00")
+        with self.assertRaises(config.ConfigError):
+            config.load(self.file)
+
+    def test_bad_top_level(self):
+        self.refused([], "object")
+        self.refused({}, "jobs")
+        self.refused({"jobs": []}, "jobs")
+        self.refused({"jobs": {}}, "jobs")
+        self.refused({"jobs": [JOB], "extra": 1}, "extra")
+        for history in ("", 3, None):
+            self.refused({"history": history, "jobs": [JOB]}, "history")
+
+    def test_bad_jobs(self):
+        self.refused({"jobs": [1]}, "job #1")
+        self.refused({"jobs": [JOB, JOB]}, "backup", "name")
+        self.refused({"jobs": [dict(JOB, shell=True)]}, "backup", "shell")
+        for key in ("name", "command", "schedule"):
+            job = {k: v for k, v in JOB.items() if k != key}
+            self.refused({"jobs": [job]}, "job", key)
+
+    def test_bad_fields(self):
+        bad = {
+            "name": ["", 1, None],
+            "command": [[], "true", [""], ["true", 1], None],
+            "schedule": ["", "0 0 30 2 *", "61 * * * *", 5],
+            "timeout": [0, -1, True, "1", None],
+            "retries": [-1, 1.0, True, "1", None],
+            "retry_delay": [-1, False, "0", None],
+            "keep": [0, 2.5, True, None],
+        }
+        for key, values in bad.items():
+            for value in values:
+                with self.subTest(key=key, value=value):
+                    words = (key,) if key == "name" else (key, "backup")
+                    self.refused({"jobs": [dict(JOB, **{key: value})]}, *words)
+
+    def test_non_finite_numbers(self):
+        for key in ("timeout", "retry_delay", "retries", "keep"):
+            for number in ("NaN", "Infinity", "-Infinity", "1e999"):
+                with self.subTest(key=key, number=number):
+                    text = json.dumps({"jobs": [dict(JOB, **{key: 12345})]})
+                    self.refused(text.replace("12345", number), key, "backup")
+        self.refused({"jobs": [dict(JOB, timeout=10**400)]}, "timeout")
+
+    def test_rare_schedules_are_accepted(self):
+        for text in ("0 0 29 2 *", "0 0 30 2 mon"):
+            self.load({"jobs": [dict(JOB, schedule=text)]})
+
+
+if __name__ == "__main__":
+    unittest.main()
+-- tests/test_schedule.py --
+"""Tests for jobwatch.schedule."""
+
+import unittest
+from datetime import datetime, timedelta, timezone
+
+from jobwatch import clock, schedule
+
+
+def at(text):
+    return clock.parse(text)
+
+
+def following(expression, start, count=1):
+    cron = schedule.parse(expression)
+    moment = at(start)
+    found = []
+    for _ in range(count):
+        moment = cron.next_after(moment)
+        found.append(clock.show(moment))
+    return found
+
+
+class ParseTest(unittest.TestCase):
+    def test_fields(self):
+        cron = schedule.parse("*/15 9-17/4,23 1,15 jan-MAR mon-fri")
+        self.assertEqual(cron.minutes, (0, 15, 30, 45))
+        self.assertEqual(cron.hours, (9, 13, 17, 23))
+        self.assertEqual(cron.days, {1, 15})
+        self.assertEqual(cron.months, {1, 2, 3})
+        self.assertEqual(cron.weekdays, {1, 2, 3, 4, 5})
+
+    def test_every_month_and_weekday_name(self):
+        for number, name in enumerate(
+            "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(), start=1
+        ):
+            self.assertEqual(schedule.parse(f"0 0 1 {name} *").months, {number})
+        for number, name in enumerate("Sun Mon Tue Wed Thu Fri Sat".split()):
+            self.assertEqual(schedule.parse(f"0 0 * * {name}").weekdays, {number})
+
+    def test_sunday_is_0_and_7(self):
+        for text in ("0", "7", "sun"):
+            self.assertEqual(schedule.parse(f"0 0 * * {text}").weekdays, {0})
+        for text in ("fri-sun", "5-7"):
+            self.assertEqual(schedule.parse(f"0 0 * * {text}").weekdays, {5, 6, 0})
+        self.assertEqual(schedule.parse("0 0 * * sun-tue").weekdays, {0, 1, 2})
+
+    def test_short_forms(self):
+        for short, long in (
+            ("@hourly", "0 * * * *"),
+            ("@daily", "0 0 * * *"),
+            ("@weekly", "0 0 * * 0"),
+            ("@monthly", "0 0 1 * *"),
+        ):
+            self.assertEqual(schedule.parse(short), schedule.parse(long))
+
+    def test_bad_syntax(self):
+        for text in (
+            "",
+            "* * * *",
+            "* * * * * *",
+            "@yearly",
+            "60 * * * *",
+            "* 24 * * *",
+            "* * 0 * *",
+            "* * 32 * *",
+            "* * * 13 *",
+            "* * * * 8",
+            "5/2 * * * *",
+            "*/0 * * * *",
+            "*/ * * * *",
+            "* * * */jan *",
+            "1- * * * *",
+            "-1 * * * *",
+            "1-2-3 * * * *",
+            "5-1 * * * *",
+            "1,,2 * * * *",
+            "* * * * sat-mon",
+            "* * * * 5-0",
+            "* * * january *",
+            "* * mon * *",
+            "jan * * * *",
+            "\u0661 * * * *",
+            "9" * 5000 + " * * * *",
+        ):
+            with self.subTest(text=text[:20]):
+                with self.assertRaises(schedule.ScheduleError):
+                    schedule.parse(text)
+
+    def test_impossible(self):
+        for text in (
+            "0 0 30 2 *",
+            "0 0 31 2,4,6,9,11 *",
+            "0 0 30 feb */2",
+        ):
+            with self.subTest(text=text):
+                with self.assertRaisesRegex(schedule.ScheduleError, "never"):
+                    schedule.parse(text)
+
+    def test_rare_but_possible(self):
+        for text in ("0 0 29 2 *", "0 0 30 2 mon", "0 0 31 2,3 *"):
+            with self.subTest(text=text):
+                schedule.parse(text)
+
+
+class NextAfterTest(unittest.TestCase):
+    def test_strictly_later(self):
+        self.assertEqual(
+            following("* * * * *", "2026-01-01T10:00:00Z"), ["2026-01-01T10:01:00Z"]
+        )
+        self.assertEqual(
+            following("1 10 * * *", "2026-01-01T10:00:59Z"), ["2026-01-01T10:01:00Z"]
+        )
+        self.assertEqual(
+            following("0 10 * * *", "2026-01-01T10:00:01Z"), ["2026-01-02T10:00:00Z"]
+        )
+
+    def test_month_and_year_boundaries(self):
+        self.assertEqual(
+            following("*/30 * * * *", "2026-12-31T23:30:00Z"),
+            ["2027-01-01T00:00:00Z"],
+        )
+        self.assertEqual(
+            following("0 0 31 * *", "2026-01-31T00:00:00Z", 3),
+            [
+                "2026-03-31T00:00:00Z",
+                "2026-05-31T00:00:00Z",
+                "2026-07-31T00:00:00Z",
+            ],
+        )
+        self.assertEqual(
+            following("0 12 1 dec *", "2026-12-01T12:00:00Z"),
+            ["2027-12-01T12:00:00Z"],
+        )
+
+    def test_leap_days(self):
+        self.assertEqual(
+            following("0 0 29 2 *", "2026-01-01T00:00:00Z", 2),
+            ["2028-02-29T00:00:00Z", "2032-02-29T00:00:00Z"],
+        )
+        # 2100 is no leap year.
+        self.assertEqual(
+            following("0 0 29 2 *", "2096-02-29T00:00:00Z"), ["2104-02-29T00:00:00Z"]
+        )
+        self.assertEqual(
+            following("0 0 * * *", "2028-02-28T00:00:00Z", 2),
+            ["2028-02-29T00:00:00Z", "2028-03-01T00:00:00Z"],
+        )
+
+    def test_both_day_fields_restricted_means_either(self):
+        # 1 January 2026 is a Thursday.
+        self.assertEqual(
+            following("0 0 13 * fri", "2026-01-01T00:00:00Z", 4),
+            [
+                "2026-01-02T00:00:00Z",
+                "2026-01-09T00:00:00Z",
+                "2026-01-13T00:00:00Z",
+                "2026-01-16T00:00:00Z",
+            ],
+        )
+        self.assertEqual(
+            following("0 0 30 2 mon", "2026-02-01T00:00:00Z"),
+            ["2026-02-02T00:00:00Z"],
+        )
+
+    def test_one_day_field_restricted(self):
+        self.assertEqual(
+            following("0 0 13 * *", "2026-01-01T00:00:00Z", 2),
+            ["2026-01-13T00:00:00Z", "2026-02-13T00:00:00Z"],
+        )
+        self.assertEqual(
+            following("0 0 * * fri", "2026-01-01T00:00:00Z", 2),
+            ["2026-01-02T00:00:00Z", "2026-01-09T00:00:00Z"],
+        )
+
+    def test_a_star_step_is_not_a_restriction(self):
+        # Odd days that are also Mondays, not odd days or Mondays.
+        self.assertEqual(
+            following("0 0 */2 * mon", "2026-01-01T00:00:00Z", 2),
+            ["2026-01-05T00:00:00Z", "2026-01-19T00:00:00Z"],
+        )
+        # The 13th, when it is a Sunday, Tuesday, Thursday or Saturday.
+        self.assertEqual(
+            following("0 0 13 * */2", "2026-01-01T00:00:00Z"),
+            ["2026-01-13T00:00:00Z"],
+        )
+
+    def test_other_time_zones_are_converted(self):
+        east = timezone(timedelta(hours=2))
+        found = schedule.parse("0 0 * * *").next_after(
+            datetime(2026, 1, 2, 1, 0, tzinfo=east)
+        )
+        self.assertEqual(found, at("2026-01-02T00:00:00Z"))
+        self.assertEqual(found.utcoffset(), timedelta(0))
+
+    def test_a_naive_time_is_refused(self):
+        with self.assertRaises(ValueError):
+            schedule.parse("@daily").next_after(datetime(2026, 1, 1))
+
+
+class MissedTest(unittest.TestCase):
+    def missed(self, expression, since, until, **more):
+        found = schedule.parse(expression).missed(at(since), at(until), **more)
+        return [clock.show(moment) for moment in found]
+
+    def test_since_is_left_out_and_until_is_kept(self):
+        self.assertEqual(
+            self.missed("@hourly", "2026-01-01T10:00:00Z", "2026-01-01T12:00:00Z"),
+            ["2026-01-01T11:00:00Z", "2026-01-01T12:00:00Z"],
+        )
+
+    def test_nothing_missed(self):
+        for since, until in (
+            ("2026-01-01T10:00:00Z", "2026-01-01T10:59:59Z"),
+            ("2026-01-01T11:00:00Z", "2026-01-01T11:00:00Z"),
+            ("2026-01-02T00:00:00Z", "2026-01-01T00:00:00Z"),
+        ):
+            self.assertEqual(self.missed("@hourly", since, until), [])
+
+    def test_across_a_leap_day_and_a_new_year(self):
+        self.assertEqual(
+            self.missed("@monthly", "2027-11-15T00:00:00Z", "2028-03-01T00:00:00Z"),
+            [
+                "2027-12-01T00:00:00Z",
+                "2028-01-01T00:00:00Z",
+                "2028-02-01T00:00:00Z",
+                "2028-03-01T00:00:00Z",
+            ],
+        )
+        self.assertEqual(
+            self.missed("0 0 29 2 *", "2020-02-29T00:00:00Z", "2030-01-01T00:00:00Z"),
+            ["2024-02-29T00:00:00Z", "2028-02-29T00:00:00Z"],
+        )
+
+    def test_the_newest_are_kept(self):
+        self.assertEqual(
+            self.missed(
+                "* * * * *",
+                "0001-01-01T00:00:00Z",
+                "9999-12-31T23:59:00Z",
+                limit=2,
+            ),
+            ["9999-12-31T23:58:00Z", "9999-12-31T23:59:00Z"],
+        )
+        self.assertEqual(
+            len(
+                self.missed(
+                    "* * * * *", "0001-01-01T00:00:00Z", "2026-01-01T00:00:00Z"
+                )
+            ),
+            1000,
+        )
+        self.assertEqual(
+            self.missed(
+                "@daily", "2026-01-01T00:00:00Z", "2026-02-01T00:00:00Z", limit=0
+            ),
+            [],
+        )
+
+    def test_the_first_day_there_is(self):
+        self.assertEqual(
+            self.missed("0 0 * 2 *", "0001-01-01T00:00:00Z", "0001-03-01T00:00:00Z")[0],
+            "0001-02-01T00:00:00Z",
+        )
+        self.assertEqual(
+            self.missed("0 0 * 2 *", "0001-01-01T00:00:00Z", "0001-01-05T00:00:00Z"),
+            [],
+        )
+
+    def test_agrees_with_next_after(self):
+        since, until = at("2027-11-27T12:34:56Z"), at("2028-03-05T00:00:00Z")
+        for expression in ("17 */5 * * *", "0 0 29,31 * mon", "30 6 * feb,dec */3"):
+            with self.subTest(expression=expression):
+                cron = schedule.parse(expression)
+                expected = []
+                moment = cron.next_after(since)
+                while moment <= until:
+                    expected.append(moment)
+                    moment = cron.next_after(moment)
+                self.assertEqual(cron.missed(since, until, limit=10000), expected)
+
+
+if __name__ == "__main__":
+    unittest.main()

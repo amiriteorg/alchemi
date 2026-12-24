@@ -1,5 +1,6 @@
 //! Decide on one commit. Everything is read from Git again on every run. An
 //! earlier decision only names the findings to follow, never their outcome.
+pub(crate) mod arena;
 #[cfg(unix)]
 pub mod serve;
 mod tamper;

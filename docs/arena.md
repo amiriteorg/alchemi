@@ -15,6 +15,7 @@ the [source snippet](../fixtures/arena/jest/cases.json).
 | [Web](arena.json) | 43 | 13 | 0 | 0 | 0 | 174 | 398 |
 | [Specialists](arena.json) | 88 | 8 | 0 | 0 | 0 | 256 | 351 |
 | [Rust tests](arena-rust.json) | 90 | 5 | 0 | 0 | 0 | 212 | 225 |
+| [Team runs](arena-parts.json) | 5055 | 10 | 0 | 0 | 0 | 139124 | 143619 |
 
 Each link opens the raw measurements. Matched means the rule, file and
 starting line agreed with a label. Each label can match once. Extra reports
@@ -36,7 +37,7 @@ from eslint-plugin-jest 29.0.1 provides 14 valid snippets and 25 invalid
 snippets. One has two errors. Alchemi scored all 39, including a repeated
 example and a global alias with no binding in the snippet. It reads syntax
 without loading Jest settings or running tests. The unresolved alias counts
-against recall. The other three corpora use Alchemi's own labels. Their
+against recall. The other corpora use Alchemi's own labels. Their
 results are kept separate. [ADR 0212](decisions/0212-focused-tests.md)
 records the additional time spent recognizing focused calls.
 
@@ -46,6 +47,74 @@ scans the same 39 files twice. The default scan matches 25 sites.
 matches all 26. Neither scan produces extra findings. Only the default
 run contributes to the table above. Reproduce the comparison with
 `cargo test --locked -p alchemi-cli --test scan jest_globals_replay`.
+
+## Rules for agent teams
+
+Several agents can build one change in parts. If the gate knows
+[the plan of such a team](gate.md#check-what-the-parts-agreed-on), three more
+rules check what the parts agreed on. Do they find what a team leaves behind,
+and how often are they wrong about code that is fine?
+
+### Planted defects in recorded runs
+
+Coding agents built two small projects in parts for this corpus:
+[billing-kit](../fixtures/arena/parts/billing-kit/task.md) in TypeScript and
+[jobwatch](../fixtures/arena/parts/jobwatch/task.md) in Python. Arena keeps the
+code of every step. It asks the gate about each part and about the joined code,
+as a team workflow does. On the code as delivered, the rules report nothing.
+
+Then six defects go in by hand:
+
+- `pricing` imports a function that `calendar` added for itself.
+- `runner` imports a private name that is only there once the parts are joined.
+- `render` and `runner` each leave one function as the scaffold wrote it.
+- Nobody finishes a function of the scaffold that belongs to no part.
+- The test of `history` runs a stand-in instead of the code that it promised.
+
+A seventh change looks like the first one, but the scaffold offers that name to
+everybody. Reporting it would be a mistake. Four defects count at their part and
+again in the joined code, and two show only there. That makes ten labels. Each
+names who has to repair it. A finding for somebody else is a miss and an extra
+report.
+
+**The first run found seven of the ten.** One rule took a docstring for a use of
+the code, and one credited an import to the wrong author. Both are fixed. So
+this corpus guards what works now. It says little about other projects.
+
+The agents were Claude Sonnet 5.6 models with the
+[prompts of a real workflow](https://github.com/amiriteorg/invincible/tree/584f38404/fork/workflows),
+but each step was started by hand. Both planners first wanted to keep the task
+in one piece and were told to split it. The workflow's own check refused both
+first plans, and the planners corrected them.
+
+The gate's ordinary rules are not part of these numbers. They report three
+places in the delivered Python code, and we see no defect there. Two handlers
+ignore named errors on purpose, and tests start a `__main__.py` as a program
+instead of importing it.
+
+### Projects that were new to the rules
+
+The rules of commit `5becc09` ran on 16 public projects for the first time. The
+list was fixed before the first clone. A report is wrong if the code is fine.
+Lines count code outside of tests.
+
+| Rule | Sample | Lines | Reports | Wrong | FP/KLoC | Missed |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| `parts.private-import` | 360 commits of 8 web projects | 219392 | 59 | 0 | 0 | 0 |
+| `parts.open-stub` | finished code of 16 projects | 361328 | 49 | 41 | 0.11 | not known |
+| `parts.untested-contract` | 327 test files of 4 web projects | 122112 | 21589 | 0 | 0 | 4378 |
+| `parts.untested-contract` | 123 test files of 6 Python projects | 68752 | 61 | 9 | 0.13 | 1116 |
+
+The second rule read finished code as if a scaffold had left all of it to a
+part. Most wrong reports are functions that only fail on purpose. The third
+rule was asked about each test file with every module as its contract. It stays
+silent when it can't be sure, so it misses more than it gets wrong. All nine
+wrong reports came from attrs, which loads its modules by computed names. The
+rule follows these since and now reports 15 there, all of them right.
+
+[ADR 0237](decisions/0237-part-rules.md#local-measurement) names the projects and
+describes each comparison. The [raw numbers](benchmarks/part-rules.json) list
+every commit and every reported placeholder.
 
 ## Verified repairs
 
@@ -67,6 +136,7 @@ target/release/alchemi arena run --observations
 target/release/alchemi arena run --specialists --observations
 target/release/alchemi arena run --rust --observations
 target/release/alchemi arena run --jest --observations
+target/release/alchemi arena run --parts --observations
 ```
 
 The [repair benchmark](../README.md#benchmark-verified-repairs) also needs

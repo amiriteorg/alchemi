@@ -9,7 +9,9 @@
 
 - [Check what the parts agreed on](docs/gate.md#check-what-the-parts-agreed-on).
   With `--plan`, the gate also reports an import of another part's private file,
-  a placeholder that nobody replaced and a contract that its tests never run.
+  a placeholder that nobody replaced and a contract that its tests never run. The
+  [Arena](docs/arena.md#rules-for-agent-teams) lists how often each of these
+  rules is wrong, and `alchemi arena run --parts` replays two recorded team runs.
 
 - [Check many parts at once](docs/gate.md#check-many-parts-at-once).
   `alchemi serve` keeps the base in memory, so only the first part reads it.

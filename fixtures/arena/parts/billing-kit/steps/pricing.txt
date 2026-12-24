@@ -1,0 +1,507 @@
+-- src/discount.ts --
+import { add, fraction, money } from "./money.ts";
+import type { Money } from "./money.ts";
+import type { Coupon, InvoiceLine, Period } from "./types.ts";
+
+/**
+ * One negative 'discount' line per coupon and product. Active coupons apply in array
+ * order to what remains; each takes its discount from the products with a positive
+ * net, split by cumulative rounding so that the shares sum exactly.
+ */
+export function discountLines(
+  coupons: readonly Coupon[],
+  lines: readonly InvoiceLine[],
+  period: Period,
+): InvoiceLine[] {
+  for (const coupon of coupons) checkCoupon(coupon);
+  const first = lines[0];
+  if (first === undefined) return [];
+  const currency = first.amount.currency;
+
+  const nets = new Map<string, Money>();
+  for (const line of lines) {
+    nets.set(line.product, add(nets.get(line.product) ?? money(0, currency), line.amount));
+  }
+
+  const out: InvoiceLine[] = [];
+  for (const coupon of coupons) {
+    if (!isActive(coupon, period.index)) continue;
+    const { off } = coupon;
+    if ("amount" in off && off.amount.currency !== currency) {
+      throw new RangeError(`coupon ${coupon.code} is in ${off.amount.currency}, not ${currency}`);
+    }
+    const remaining = total(nets, currency);
+    if (remaining.amount <= 0) continue;
+    const discount =
+      "percent" in off
+        ? fraction(remaining, off.percent, 100)
+        : money(Math.min(off.amount.amount, remaining.amount), currency);
+    if (discount.amount === 0) continue;
+
+    const positive = [...nets].filter(([, net]) => net.amount > 0);
+    const basis = positive.reduce((sum, [, net]) => add(sum, net), money(0, currency));
+    let cumulative = money(0, currency);
+    let paid = 0;
+    for (const [product, net] of positive) {
+      cumulative = add(cumulative, net);
+      const due = fraction(discount, cumulative.amount, basis.amount).amount;
+      const share = due - paid;
+      paid = due;
+      if (share === 0) continue;
+      nets.set(product, add(net, money(-share, currency)));
+      out.push({
+        kind: "discount",
+        description: `Coupon ${coupon.code}`,
+        quantity: 1,
+        from: period.start,
+        to: period.end,
+        product,
+        amount: money(-share, currency),
+      });
+    }
+  }
+  return out;
+}
+
+function total(nets: ReadonlyMap<string, Money>, currency: string): Money {
+  let sum = money(0, currency);
+  for (const net of nets.values()) sum = add(sum, net);
+  return sum;
+}
+
+function isActive(coupon: Coupon, index: number): boolean {
+  const first = coupon.firstPeriod ?? 0;
+  return index >= first && index < first + coupon.periods;
+}
+
+function checkCoupon(coupon: Coupon): void {
+  if (!Number.isSafeInteger(coupon.periods) || coupon.periods < 1) {
+    throw new RangeError(`coupon ${coupon.code} needs a positive number of periods`);
+  }
+  const first = coupon.firstPeriod ?? 0;
+  if (!Number.isSafeInteger(first) || first < 0) {
+    throw new RangeError(`coupon ${coupon.code} needs a first period of 0 or more`);
+  }
+  if ("percent" in coupon.off) {
+    const { percent } = coupon.off;
+    if (!Number.isSafeInteger(percent) || percent < 1 || percent > 100) {
+      throw new RangeError(`coupon ${coupon.code} needs a percent from 1 to 100`);
+    }
+  }
+}
+-- src/tax.ts --
+import { add, fraction, money } from "./money.ts";
+import type { Customer, InvoiceLine, TaxSummary, TaxTable } from "./types.ts";
+
+type Category = TaxSummary["category"];
+
+/** The 27 member states of the European Union, as ISO codes. */
+const EU = new Set([
+  "AT", "BE", "BG", "HR", "CY", "CZ", "DK", "EE", "FI", "FR", "DE", "GR", "HU", "IE", "IT",
+  "LV", "LT", "LU", "MT", "NL", "PL", "PT", "RO", "SK", "SI", "ES", "SE",
+]);
+
+export function taxSummaries(
+  lines: readonly InvoiceLine[],
+  customer: Customer,
+  sellerCountry: string,
+  rates: TaxTable,
+): TaxSummary[] {
+  const first = lines[0];
+  if (first === undefined) return [];
+  const currency = first.amount.currency;
+
+  const category = categoryOf(customer, sellerCountry);
+  const groups = new Map<number, InvoiceLine[]>();
+  for (const line of lines) {
+    const rate = category === "taxed" ? rateOf(rates, customer.country, line.product) : 0;
+    groups.set(rate, [...(groups.get(rate) ?? []), line]);
+  }
+
+  return [...groups]
+    .sort(([left], [right]) => right - left)
+    .map(([rate, group]) => {
+      const base = group.reduce((sum, line) => add(sum, line.amount), money(0, currency));
+      return { category, rate, base, tax: fraction(base, rate, 10000) };
+    });
+}
+
+function categoryOf(customer: Customer, sellerCountry: string): Category {
+  if (customer.country === sellerCountry) return "taxed";
+  if (!EU.has(customer.country)) return "export";
+  if (
+    EU.has(sellerCountry) &&
+    customer.business &&
+    customer.vatId !== undefined &&
+    customer.vatId !== ""
+  ) {
+    return "reverse-charge";
+  }
+  return "taxed";
+}
+
+function rateOf(rates: TaxTable, country: string, product: string): number {
+  const table = Object.hasOwn(rates, country) ? rates[country] : undefined;
+  const rate = table !== undefined && Object.hasOwn(table, product) ? table[product] : undefined;
+  if (rate === undefined || !Number.isSafeInteger(rate) || rate < 0) {
+    throw new RangeError(`no tax rate for ${product} in ${country}`);
+  }
+  return rate;
+}
+-- src/usage.ts --
+import { fraction, money } from "./money.ts";
+import type { InvoiceLine, Period, Plan, Tier } from "./types.ts";
+
+/**
+ * One 'usage' line for each tier that the billable units reach. Units beyond the
+ * included ones fill the tiers in order; a tier of `size` takes at most `size` units.
+ */
+export function usageLines(plan: Plan, used: number, period: Period): InvoiceLine[] {
+  if (!Number.isSafeInteger(used) || used < 0) {
+    throw new RangeError("used is a whole number of 0 or more");
+  }
+  plan.tiers.forEach((tier, index) => checkTier(tier, index === plan.tiers.length - 1));
+
+  let remaining = Math.max(0, used - plan.includedUnits);
+  const lines: InvoiceLine[] = [];
+  for (const [index, tier] of plan.tiers.entries()) {
+    if (remaining === 0) break;
+    const units = tier.size === undefined ? remaining : Math.min(tier.size, remaining);
+    remaining -= units;
+    lines.push({
+      kind: "usage",
+      description: `${plan.name} usage, tier ${index + 1}`,
+      quantity: units,
+      from: period.start,
+      to: period.end,
+      product: plan.product,
+      amount: fraction(money(tier.price, plan.currency), units, tier.per),
+    });
+  }
+  if (remaining > 0) {
+    throw new RangeError(`${remaining} billable units are beyond the bounded tiers`);
+  }
+  return lines;
+}
+
+function checkTier(tier: Tier, last: boolean): void {
+  if (tier.size === undefined) {
+    if (!last) throw new RangeError("only the last tier can be unbounded");
+  } else if (!Number.isSafeInteger(tier.size) || tier.size < 1) {
+    throw new RangeError("a tier size is a positive integer");
+  }
+  if (!Number.isSafeInteger(tier.price) || tier.price < 0) {
+    throw new RangeError("a tier price is a whole number of 0 or more");
+  }
+  if (!Number.isSafeInteger(tier.per) || tier.per < 1) {
+    throw new RangeError("a tier's per is a positive integer");
+  }
+}
+-- test/discount.test.ts --
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import { money } from "../src/money.ts";
+import { discountLines } from "../src/discount.ts";
+import type { Coupon, InvoiceLine, Period } from "../src/types.ts";
+
+const period: Period = { index: 0, start: "2026-01-01", end: "2026-02-01" };
+
+function line(product: string, amount: number, kind: InvoiceLine["kind"] = "seats"): InvoiceLine {
+  return {
+    kind,
+    description: product,
+    quantity: 1,
+    from: period.start,
+    to: period.end,
+    product,
+    amount: money(amount, "EUR"),
+  };
+}
+
+function discount(code: string, product: string, amount: number): InvoiceLine {
+  return {
+    kind: "discount",
+    description: `Coupon ${code}`,
+    quantity: 1,
+    from: period.start,
+    to: period.end,
+    product,
+    amount: money(amount, "EUR"),
+  };
+}
+
+const lines = [line("pro", 2000), line("api", 500, "usage")];
+
+test("a percent coupon is split over the products by their share", () => {
+  const coupon: Coupon = { code: "TEN", off: { percent: 10 }, periods: 1 };
+  // 10% of 2,500 is 250: 2,000 of 2,500 gives 200 and the rest gives 50.
+  assert.deepEqual(discountLines([coupon], lines, period), [
+    discount("TEN", "pro", -200),
+    discount("TEN", "api", -50),
+  ]);
+});
+
+test("a fixed coupon never takes more than what remains", () => {
+  const coupon: Coupon = { code: "BIG", off: { amount: money(5000, "EUR") }, periods: 1 };
+  assert.deepEqual(discountLines([coupon], lines, period), [
+    discount("BIG", "pro", -2000),
+    discount("BIG", "api", -500),
+  ]);
+});
+
+test("coupons apply in array order to what remains", () => {
+  const coupons: Coupon[] = [
+    { code: "HALF", off: { percent: 50 }, periods: 1 },
+    { code: "FIXED", off: { amount: money(100, "EUR") }, periods: 1 },
+  ];
+  // 50% of 2,500 is 1,250, leaving 1,000 for pro and 250 for api; then 100 more.
+  assert.deepEqual(discountLines(coupons, lines, period), [
+    discount("HALF", "pro", -1000),
+    discount("HALF", "api", -250),
+    discount("FIXED", "pro", -80),
+    discount("FIXED", "api", -20),
+  ]);
+});
+
+test("cumulative rounding makes the shares sum exactly and drops zero shares", () => {
+  const three = [line("a", 1), line("b", 1), line("c", 1)];
+  const coupon: Coupon = { code: "FIFTY", off: { percent: 50 }, periods: 1 };
+  // 50% of 3 is 1.5, rounded half to even to 2. The shares are 1, 0 and 1.
+  assert.deepEqual(discountLines([coupon], three, period), [
+    discount("FIFTY", "a", -1),
+    discount("FIFTY", "c", -1),
+  ]);
+});
+
+test("a coupon applies only in its periods", () => {
+  const coupon: Coupon = { code: "LATER", off: { percent: 10 }, periods: 2, firstPeriod: 1 };
+  const at = (index: number) => discountLines([coupon], lines, { ...period, index });
+  assert.deepEqual(at(0), []);
+  assert.equal(at(1).length, 2);
+  assert.equal(at(2).length, 2);
+  assert.deepEqual(at(3), []);
+});
+
+test("a credit reduces what a percent coupon takes, and nothing goes below zero", () => {
+  const withCredit = [line("pro", 2000), line("pro", -2500, "credit")];
+  const coupon: Coupon = { code: "ALL", off: { percent: 100 }, periods: 1 };
+  assert.deepEqual(discountLines([coupon], withCredit, period), []);
+});
+
+test("no lines and no coupons give no lines", () => {
+  const coupon: Coupon = { code: "X", off: { percent: 10 }, periods: 1 };
+  assert.deepEqual(discountLines([coupon], [], period), []);
+  assert.deepEqual(discountLines([], lines, period), []);
+});
+
+test("an invalid coupon or another currency is rejected", () => {
+  const bad: Coupon[] = [
+    { code: "A", off: { percent: 0 }, periods: 1 },
+    { code: "B", off: { percent: 101 }, periods: 1 },
+    { code: "C", off: { percent: 10.5 }, periods: 1 },
+    { code: "D", off: { percent: 10 }, periods: 0 },
+    { code: "E", off: { percent: 10 }, periods: 1, firstPeriod: -1 },
+  ];
+  for (const coupon of bad) {
+    assert.throws(() => discountLines([coupon], lines, period), RangeError);
+  }
+  const usd: Coupon = { code: "USD", off: { amount: money(100, "USD") }, periods: 1 };
+  assert.throws(() => discountLines([usd], lines, period), RangeError);
+});
+-- test/tax.test.ts --
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import { money } from "../src/money.ts";
+import { taxSummaries } from "../src/tax.ts";
+import type { Customer, InvoiceLine, TaxTable } from "../src/types.ts";
+
+const rates: TaxTable = {
+  DE: { pro: 1900, api: 700 },
+  FR: { pro: 2000, api: 550 },
+  GB: { pro: 2000 },
+};
+
+function line(product: string, amount: number): InvoiceLine {
+  return {
+    kind: "seats",
+    description: product,
+    quantity: 1,
+    from: "2026-01-01",
+    to: "2026-02-01",
+    product,
+    amount: money(amount, "EUR"),
+  };
+}
+
+const lines = [line("pro", 1000), line("api", 500)];
+
+function customer(country: string, business = false, vatId?: string): Customer {
+  return { name: "Test", country, business, ...(vatId === undefined ? {} : { vatId }) };
+}
+
+test("domestic sales are taxed per rate, highest rate first", () => {
+  assert.deepEqual(taxSummaries(lines, customer("DE"), "DE", rates), [
+    { category: "taxed", rate: 1900, base: money(1000, "EUR"), tax: money(190, "EUR") },
+    { category: "taxed", rate: 700, base: money(500, "EUR"), tax: money(35, "EUR") },
+  ]);
+});
+
+test("the tax of a summary is rounded once, half to even", () => {
+  const one = [line("pro", 3)];
+  const table: TaxTable = { DE: { pro: 5000 } };
+  // 3 at 50% is 1.5, rounded half to even to 2.
+  assert.deepEqual(taxSummaries(one, customer("DE"), "DE", table), [
+    { category: "taxed", rate: 5000, base: money(3, "EUR"), tax: money(2, "EUR") },
+  ]);
+});
+
+test("a customer outside the EU is an export at rate 0", () => {
+  assert.deepEqual(taxSummaries(lines, customer("US"), "DE", rates), [
+    { category: "export", rate: 0, base: money(1500, "EUR"), tax: money(0, "EUR") },
+  ]);
+});
+
+test("a business in another EU country with a VAT ID is reverse charge", () => {
+  assert.deepEqual(taxSummaries(lines, customer("FR", true, "FR12345"), "DE", rates), [
+    { category: "reverse-charge", rate: 0, base: money(1500, "EUR"), tax: money(0, "EUR") },
+  ]);
+  // Greece is GR, not EL.
+  assert.equal(
+    taxSummaries(lines, customer("GR", true, "EL123"), "DE", { ...rates, GR: {} })[0]?.category,
+    "reverse-charge",
+  );
+});
+
+test("reverse charge needs a business with a non-empty VAT ID", () => {
+  for (const c of [customer("FR", true), customer("FR", true, ""), customer("FR", false, "FR1")]) {
+    assert.deepEqual(taxSummaries(lines, c, "DE", rates), [
+      { category: "taxed", rate: 2000, base: money(1000, "EUR"), tax: money(200, "EUR") },
+      { category: "taxed", rate: 550, base: money(500, "EUR"), tax: money(28, "EUR") },
+    ]);
+  }
+});
+
+test("an EU customer of a seller outside the EU is taxed", () => {
+  assert.deepEqual(taxSummaries([line("pro", 1000)], customer("DE", true, "DE1"), "GB", rates), [
+    { category: "taxed", rate: 1900, base: money(1000, "EUR"), tax: money(190, "EUR") },
+  ]);
+});
+
+test("a missing rate is a RangeError", () => {
+  assert.throws(
+    () => taxSummaries([line("other", 100)], customer("DE"), "DE", rates),
+    RangeError,
+  );
+  assert.throws(() => taxSummaries(lines, customer("JP"), "DE", rates), RangeError);
+});
+
+test("no lines give no summaries", () => {
+  assert.deepEqual(taxSummaries([], customer("US"), "DE", rates), []);
+});
+-- test/usage.test.ts --
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import { money } from "../src/money.ts";
+import { usageLines } from "../src/usage.ts";
+import type { Period, Plan } from "../src/types.ts";
+
+const period: Period = { index: 0, start: "2026-01-01", end: "2026-02-01" };
+
+// 100 units included; the first 1,000 at 2 cents, the next 9,000 at 1 cent, then half a cent.
+const plan: Plan = {
+  name: "Api",
+  currency: "EUR",
+  interval: "month",
+  product: "api",
+  seatPrice: money(1000, "EUR"),
+  includedUnits: 100,
+  tiers: [
+    { size: 1000, price: 2, per: 1 },
+    { size: 9000, price: 1, per: 1 },
+    { price: 1, per: 2 },
+  ],
+};
+
+test("nothing is listed within the included units", () => {
+  assert.deepEqual(usageLines(plan, 0, period), []);
+  assert.deepEqual(usageLines(plan, 100, period), []);
+});
+
+test("billable units fill the tiers in order, one line per tier used", () => {
+  assert.deepEqual(usageLines(plan, 600, period), [
+    {
+      kind: "usage",
+      description: "Api usage, tier 1",
+      quantity: 500,
+      from: "2026-01-01",
+      to: "2026-02-01",
+      product: "api",
+      amount: money(1000, "EUR"),
+    },
+  ]);
+
+  const two = usageLines(plan, 1101, period);
+  assert.deepEqual(
+    two.map((line) => [line.quantity, line.amount.amount]),
+    [
+      [1000, 2000],
+      [1, 1],
+    ],
+  );
+});
+
+test("a full tier is followed by the next one", () => {
+  const lines = usageLines(plan, 10100, period);
+  assert.deepEqual(
+    lines.map((line) => [line.quantity, line.amount.amount]),
+    [
+      [1000, 2000],
+      [9000, 9000],
+    ],
+  );
+});
+
+test("a tier that rounds to zero is still listed", () => {
+  // 10,001 billable units: 1 unit at half a cent per unit rounds half to even to 0.
+  const lines = usageLines(plan, 10101, period);
+  assert.equal(lines.length, 3);
+  assert.deepEqual(lines[2], {
+    kind: "usage",
+    description: "Api usage, tier 3",
+    quantity: 1,
+    from: "2026-01-01",
+    to: "2026-02-01",
+    product: "api",
+    amount: money(0, "EUR"),
+  });
+});
+
+test("used must be a whole number of 0 or more", () => {
+  for (const used of [-1, 1.5, Number.NaN, Number.MAX_SAFE_INTEGER + 2]) {
+    assert.throws(() => usageLines(plan, used, period), RangeError);
+  }
+});
+
+test("an invalid tier is rejected", () => {
+  const bad = [
+    { tiers: [{ size: 0, price: 1, per: 1 }] },
+    { tiers: [{ size: 1.5, price: 1, per: 1 }] },
+    { tiers: [{ price: 1, per: 0 }] },
+    { tiers: [{ price: -1, per: 1 }] },
+    { tiers: [{ price: 1, per: 1 }, { size: 5, price: 1, per: 1 }] },
+  ];
+  for (const change of bad) {
+    assert.throws(() => usageLines({ ...plan, ...change }, 1000, period), RangeError);
+  }
+});
+
+test("billable units beyond bounded tiers are rejected", () => {
+  const bounded: Plan = { ...plan, includedUnits: 0, tiers: [{ size: 10, price: 1, per: 1 }] };
+  assert.equal(usageLines(bounded, 10, period).length, 1);
+  assert.throws(() => usageLines(bounded, 11, period), RangeError);
+  assert.throws(() => usageLines({ ...bounded, tiers: [] }, 1, period), RangeError);
+  assert.deepEqual(usageLines({ ...bounded, tiers: [] }, 0, period), []);
+});

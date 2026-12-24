@@ -1,0 +1,237 @@
+-- jobwatch/runner.py --
+"""Running commands and their retries."""
+
+from __future__ import annotations
+
+import logging
+import os
+import selectors
+import signal
+import subprocess
+import threading
+import time
+from datetime import datetime
+from pathlib import Path
+from typing import Callable, Optional, Sequence, Union
+
+from jobwatch import clock
+from jobwatch.model import OUTPUT_LIMIT, Job, Outcome, Result, Store
+from jobwatch.status import LATE
+
+GRACE = 2.0  # seconds between SIGTERM and SIGKILL
+_DRAIN = 0.5  # seconds to read what is left once the group has been killed
+_POLL = 0.05
+_CHUNK = 65536
+# A character takes at most four bytes, so these always hold the last
+# OUTPUT_LIMIT characters, even when the first byte kept is inside one.
+_TAIL_BYTES = 4 * OUTPUT_LIMIT + 4
+
+_log = logging.getLogger(__name__)
+
+
+class _Output:
+    """The end of what a command writes to its pipe, read without blocking."""
+
+    def __init__(self, fd: int) -> None:
+        os.set_blocking(fd, False)
+        self._fd = fd
+        self._tail = bytearray()
+        self._selector = selectors.PollSelector()  # needs no descriptor of its own
+        self._selector.register(fd, selectors.EVENT_READ)
+        self.ended = False
+
+    def read(self, patience: float) -> None:
+        """Wait up to `patience` seconds and take at most one chunk."""
+        if self.ended:
+            time.sleep(patience)
+            return
+        if not self._selector.select(patience):
+            return
+        try:
+            chunk = os.read(self._fd, _CHUNK)
+        except BlockingIOError:
+            return
+        if not chunk:
+            self.ended = True
+            self._selector.unregister(self._fd)
+            return
+        self._tail += chunk
+        del self._tail[:-_TAIL_BYTES]
+
+    def text(self) -> str:
+        return self._tail.decode("utf-8", errors="replace")[-OUTPUT_LIMIT:]
+
+    def close(self) -> None:
+        self._selector.close()
+
+
+def _signal_group(group: int, number: int) -> None:
+    try:
+        os.killpg(group, number)
+    except (ProcessLookupError, PermissionError):
+        # Nothing is left; macOS says "not permitted" for a group of zombies.
+        pass
+
+
+def execute(
+    command: Sequence[str],
+    cwd: Union[str, Path],
+    timeout: Optional[float],
+    stop: threading.Event,
+    pass_fds: Sequence[int] = (),
+) -> Result:
+    """Run a command once, without a shell.
+
+    stdin is /dev/null and the command gets its own process group. stdout and
+    stderr are combined, decoded as UTF-8 with replacement, and the last
+    OUTPUT_LIMIT characters are kept in bounded memory. On timeout or stop the
+    whole group gets SIGTERM, then SIGKILL after a short grace; anything left
+    in the group after the command exits is killed too. Exit 0 is SUCCEEDED,
+    other codes FAILED (negative for a signal); a command that cannot start is
+    FAILED with exit_code None and the error in output; a timeout is TIMED_OUT
+    and a stop is INTERRUPTED.
+    """
+    if stop.is_set():
+        return Result(Outcome.INTERRUPTED, None, "")
+    deadline = None if timeout is None else time.monotonic() + timeout
+    try:
+        process = subprocess.Popen(
+            list(command),
+            cwd=cwd,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+            pass_fds=tuple(pass_fds),
+        )
+    except (OSError, ValueError) as error:
+        return Result(Outcome.FAILED, None, str(error)[-OUTPUT_LIMIT:])
+    assert process.stdout is not None
+    group = process.pid
+    with process.stdout:
+        output = _Output(process.stdout.fileno())
+        try:
+            cut: Optional[Outcome] = None
+            while process.poll() is None:
+                if stop.is_set():
+                    cut = Outcome.INTERRUPTED
+                elif deadline is not None and time.monotonic() >= deadline:
+                    cut = Outcome.TIMED_OUT
+                if cut is not None:
+                    _signal_group(group, signal.SIGTERM)
+                    end = time.monotonic() + GRACE
+                    # An open pipe means that others of the group may still
+                    # be tidying up, so they get the rest of the grace too.
+                    while (
+                        process.poll() is None or not output.ended
+                    ) and time.monotonic() < end:
+                        output.read(_POLL)
+                    break
+                output.read(_POLL)
+            _signal_group(group, signal.SIGKILL)
+            code = process.wait()
+            # Something that left the group may hold the pipe open for ever.
+            end = time.monotonic() + _DRAIN
+            while not output.ended and time.monotonic() < end:
+                output.read(_POLL)
+        finally:
+            # After an unexpected error nothing may be left running.
+            if process.returncode is None:
+                _signal_group(group, signal.SIGKILL)
+                process.wait()
+            output.close()
+    if cut is None:
+        cut = Outcome.SUCCEEDED if code == 0 else Outcome.FAILED
+    return Result(cut, code, output.text())
+
+
+def run_job(
+    job: Job,
+    store: Store,
+    due: datetime,
+    cwd: Union[str, Path],
+    *,
+    stop: threading.Event,
+    now: Callable[[], datetime] = clock.now,
+    execute: Callable[..., Result] = execute,
+    wait: Optional[Callable[[float], bool]] = None,
+) -> Outcome:
+    """Run a job with its retries, record it and return the run's outcome.
+
+    It claims with `start_run`; if that gives None it calls `skip` and returns
+    SKIPPED. Otherwise it makes up to 1 + retries attempts, waiting
+    retry_delay * 2**(n-1) after attempt n through `wait(seconds)`, which
+    returns True when stopped (default: `stop.wait`). A stop gives INTERRUPTED
+    and no further attempt. It passes the handle's lock_fd in `pass_fds`,
+    always finishes the handle, and prunes with `job.keep` after a finished or
+    skipped run.
+    """
+    pause = stop.wait if wait is None else wait
+    handle = store.start_run(job.name, due, now())
+    if handle is None:
+        store.skip(job.name, due, now())
+        store.prune(job.name, job.keep)
+        return Outcome.SKIPPED
+    if now() - due > LATE:
+        _log.warning("job %r starts late", job.name)
+    pass_fds = () if handle.lock_fd is None else (handle.lock_fd,)
+    outcome = Outcome.INTERRUPTED  # what stays if something raises
+    open_attempt = False
+    try:
+        delay = float(job.retry_delay)
+        for number in range(1, job.retries + 2):
+            handle.start_attempt(now())
+            open_attempt = True
+            result = execute(job.command, cwd, job.timeout, stop, pass_fds=pass_fds)
+            handle.end_attempt(now(), result.outcome, result.exit_code, result.output)
+            open_attempt = False
+            outcome = result.outcome
+            if outcome in (Outcome.SUCCEEDED, Outcome.INTERRUPTED):
+                break
+            if number > job.retries:
+                break
+            if pause(min(delay, threading.TIMEOUT_MAX)) or stop.is_set():
+                outcome = Outcome.INTERRUPTED
+                break
+            delay *= 2
+    finally:
+        try:
+            if open_attempt:
+                outcome = Outcome.INTERRUPTED
+                handle.end_attempt(now(), outcome, None, "")
+        finally:
+            handle.finish(outcome)
+    store.prune(job.name, job.keep)
+    return outcome
+-- jobwatch/service.py --
+"""The scheduling loop."""
+
+from __future__ import annotations
+
+import threading
+from datetime import datetime
+from typing import Callable, Optional
+
+from jobwatch import clock, runner
+from jobwatch.model import Config, Outcome, Store
+
+
+def serve(
+    config: Config,
+    store: Store,
+    stop: threading.Event,
+    *,
+    now: Callable[[], datetime] = clock.now,
+    run_job: Callable[..., Outcome] = runner.run_job,
+    wait: Optional[Callable[[float], bool]] = None,
+) -> None:
+    """Run jobs when they are due, until `stop` is set.
+
+    At start: recover, watch every job, and if a job has missed due times
+    since its newest run's due (or since first_seen if it has no run), run it
+    once with due = the latest missed one. Then each due time starts in its
+    own thread, so jobs do not delay each other and an overlap is recorded as
+    skipped. When `stop` is set it starts nothing more, waits for the running
+    threads and returns.
+    """
+    raise NotImplementedError("service.serve")

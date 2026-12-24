@@ -364,6 +364,15 @@ alchemi_core::heap!(Snapshot {
     objects
 });
 
+impl From<Files> for Snapshot {
+    fn from(files: Files) -> Self {
+        Self {
+            files,
+            ..Default::default()
+        }
+    }
+}
+
 impl Snapshot {
     pub fn load(root: &Path, id: &str, selection: Selection, scope: &Scope) -> Result<Self> {
         let tree = listing(root, &["ls-tree", "-rz", id])?;

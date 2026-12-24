@@ -1,0 +1,390 @@
+-- src/period.ts --
+import type { Interval, IsoDate, Period } from "./types.ts";
+
+const DAY = 86_400_000;
+
+/** Days since 1970-01-01. A RangeError for anything but a real 'YYYY-MM-DD' day. */
+export function dayNumber(date: IsoDate): number {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date);
+  if (match) {
+    const time = utc(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+    // A day that doesn't exist rolls over into another one.
+    if (new Date(time).toISOString().slice(0, 10) === date) return time / DAY;
+  }
+  throw new RangeError(`not a date: ${date}`);
+}
+
+/** `Date.UTC` reads the years 0 to 99 as 1900 to 1999; this doesn't. */
+function utc(year: number, month: number, day: number): number {
+  return new Date(0).setUTCFullYear(year, month, day);
+}
+
+/** `months` after `start`, clamped to the last day of a shorter month. */
+function addMonths(start: IsoDate, months: number): IsoDate {
+  const from = new Date(dayNumber(start) * DAY);
+  const year = from.getUTCFullYear();
+  const month = from.getUTCMonth() + months;
+  const last = new Date(utc(year, month + 1, 0)).getUTCDate();
+  const time = utc(year, month, Math.min(from.getUTCDate(), last));
+  // Also false for a time beyond what a Date can hold.
+  if (!(time <= utc(9999, 11, 31))) throw new RangeError("a date is no later than 9999-12-31");
+  return new Date(time).toISOString().slice(0, 10);
+}
+
+/** Every boundary counts from `start`, so a short month doesn't move the later ones. */
+export function periodAt(start: IsoDate, interval: Interval, index: number): Period {
+  if (!Number.isSafeInteger(index) || index < 0) {
+    throw new RangeError("a period index is a whole number from 0");
+  }
+  if (interval !== "month" && interval !== "year") {
+    throw new RangeError("an interval is 'month' or 'year'");
+  }
+  const step = interval === "year" ? 12 : 1;
+  return {
+    index,
+    start: addMonths(start, index * step),
+    end: addMonths(start, (index + 1) * step),
+  };
+}
+-- src/seats.ts --
+import { isDeepStrictEqual } from "node:util";
+
+import { fraction, money } from "./money.ts";
+import { dayNumber } from "./period.ts";
+import type { InvoiceLine, IsoDate, Money, Period, Plan, Subscription } from "./types.ts";
+
+interface State {
+  readonly plan: Plan;
+  readonly seats: number;
+}
+
+/**
+ * The seat charges of one period, billed in advance and prorated by days, and
+ * the plan that prices the period's usage: null if nothing was subscribed.
+ */
+export function seatLines(
+  subscription: Subscription,
+  period: Period,
+): { lines: InvoiceLine[]; plan: Plan | null } {
+  check(subscription);
+  const { start, end } = period;
+  const days = dayNumber(end) - dayNumber(start);
+  const { cancelledOn } = subscription;
+  if (cancelledOn !== undefined && cancelledOn <= start) return { lines: [], plan: null };
+  const until = cancelledOn !== undefined && cancelledOn < end ? cancelledOn : end;
+
+  let state: State = { plan: subscription.plan, seats: subscription.seats };
+  // The state after the last change of each day. The sort is stable, so of two
+  // changes on one day the one listed later wins.
+  const byDay = new Map<IsoDate, State>();
+  let latest = state;
+  const changes = [...(subscription.changes ?? [])].sort(
+    (a, b) => dayNumber(a.date) - dayNumber(b.date),
+  );
+  for (const change of changes) {
+    if (change.date >= until) break;
+    latest = { plan: change.plan ?? latest.plan, seats: change.seats ?? latest.seats };
+    if (change.date <= start) state = latest;
+    else byDay.set(change.date, latest);
+  }
+
+  const price = ({ plan, seats }: State): Money =>
+    money(plan.seatPrice.amount * seats, plan.currency);
+  const name = ({ plan, seats }: State): string =>
+    `${plan.name}, ${seats} ${seats === 1 ? "seat" : "seats"}`;
+  const line = (kind: "seats" | "credit", at: State, from: IsoDate): InvoiceLine => {
+    const part = fraction(price(at), dayNumber(end) - dayNumber(from), days);
+    return {
+      kind,
+      description: kind === "credit" ? `Unused ${name(at)}` : name(at),
+      quantity: at.seats,
+      from,
+      to: end,
+      product: at.plan.product,
+      // Subtracting from 0 never gives -0.
+      amount: kind === "credit" ? money(0 - part.amount, part.currency) : part,
+    };
+  };
+
+  // The first line is the whole period, which needs no proration.
+  const lines: InvoiceLine[] = [
+    {
+      kind: "seats",
+      description: name(state),
+      quantity: state.seats,
+      from: start,
+      to: end,
+      product: state.plan.product,
+      amount: price(state),
+    },
+  ];
+  for (const [date, next] of byDay) {
+    if (next.seats !== state.seats || !isDeepStrictEqual(next.plan, state.plan)) {
+      lines.push(line("credit", state, date), line("seats", next, date));
+    }
+    state = next;
+  }
+  if (until < end) lines.push(line("credit", state, until));
+  return { lines, plan: state.plan };
+}
+
+function check(subscription: Subscription): void {
+  const { plan, start, cancelledOn } = subscription;
+  dayNumber(start);
+  if (cancelledOn !== undefined) dayNumber(cancelledOn);
+  checkSeats(subscription.seats);
+  checkPlan(plan, plan);
+  for (const change of subscription.changes ?? []) {
+    dayNumber(change.date);
+    if (change.date < start) throw new RangeError(`a change before the start: ${change.date}`);
+    if (change.seats !== undefined) checkSeats(change.seats);
+    if (change.plan !== undefined) checkPlan(change.plan, plan);
+  }
+}
+
+function checkSeats(seats: number): void {
+  if (!Number.isSafeInteger(seats) || seats < 1) {
+    throw new RangeError("seats are a positive integer");
+  }
+}
+
+function checkPlan(plan: Plan, first: Plan): void {
+  if (plan.currency !== first.currency || plan.seatPrice.currency !== first.currency) {
+    throw new RangeError("a subscription keeps one currency");
+  }
+  if (plan.interval !== first.interval) {
+    throw new RangeError("a subscription keeps one interval");
+  }
+}
+-- test/period.test.ts --
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import { periodAt } from "../src/period.ts";
+
+test("counts months from the original start, clamped to shorter months", () => {
+  assert.deepEqual(periodAt("2026-01-31", "month", 0), {
+    index: 0,
+    start: "2026-01-31",
+    end: "2026-02-28",
+  });
+  assert.deepEqual(periodAt("2026-01-31", "month", 1), {
+    index: 1,
+    start: "2026-02-28",
+    end: "2026-03-31",
+  });
+  assert.equal(periodAt("2026-01-31", "month", 2).end, "2026-04-30");
+  assert.equal(periodAt("2028-01-31", "month", 0).end, "2028-02-29");
+  assert.equal(periodAt("2026-11-30", "month", 1).end, "2027-01-30");
+});
+
+test("clamps a yearly start on 29 February and later returns to it", () => {
+  assert.deepEqual(periodAt("2024-02-29", "year", 0), {
+    index: 0,
+    start: "2024-02-29",
+    end: "2025-02-28",
+  });
+  assert.deepEqual(periodAt("2024-02-29", "year", 3), {
+    index: 3,
+    start: "2027-02-28",
+    end: "2028-02-29",
+  });
+});
+
+test("keeps early years as they are", () => {
+  assert.equal(periodAt("0099-12-15", "month", 0).end, "0100-01-15");
+});
+
+test("rejects dates, indexes and intervals that aren't", () => {
+  for (const date of ["2026-02-29", "2026-13-01", "2026-04-31", "2026-1-1", "2026-01-01T00:00Z", ""]) {
+    assert.throws(() => periodAt(date, "month", 0), RangeError, date);
+  }
+  for (const index of [-1, 0.5, Number.NaN, 1e15]) {
+    assert.throws(() => periodAt("2026-01-01", "month", index), RangeError, String(index));
+  }
+  assert.throws(() => periodAt("9999-12-01", "month", 0), RangeError);
+  assert.throws(() => periodAt("2026-01-01", "week" as "month", 0), RangeError);
+});
+-- test/seats.test.ts --
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import { money } from "../src/money.ts";
+import { periodAt } from "../src/period.ts";
+import { seatLines } from "../src/seats.ts";
+import type { Change, InvoiceLine, Plan, Subscription } from "../src/types.ts";
+
+const basic: Plan = {
+  name: "Basic",
+  currency: "EUR",
+  interval: "month",
+  product: "software",
+  seatPrice: money(3000, "EUR"),
+  includedUnits: 0,
+  tiers: [{ price: 1, per: 1 }],
+};
+const pro: Plan = { ...basic, name: "Pro", product: "service", seatPrice: money(9000, "EUR") };
+
+// April has 30 days.
+const april = periodAt("2026-04-01", "month", 0);
+
+function subscription(more: Partial<Subscription> = {}): Subscription {
+  return {
+    id: "sub-1",
+    customer: { name: "Ada", country: "DE", business: false },
+    start: "2026-04-01",
+    plan: basic,
+    seats: 2,
+    ...more,
+  };
+}
+
+/** The parts of a line that carry the arithmetic. */
+function short(lines: InvoiceLine[]) {
+  return lines.map((l) => [l.kind, l.quantity, l.from, l.to, l.product, l.amount.amount]);
+}
+
+function bill(more: Partial<Subscription> = {}) {
+  const { lines, plan } = seatLines(subscription(more), april);
+  return { lines: short(lines), plan };
+}
+
+const whole = ["seats", 2, "2026-04-01", "2026-05-01", "software", 6000];
+
+test("bills the whole period in advance", () => {
+  assert.deepEqual(seatLines(subscription(), april), {
+    lines: [
+      {
+        kind: "seats",
+        description: "Basic, 2 seats",
+        quantity: 2,
+        from: "2026-04-01",
+        to: "2026-05-01",
+        product: "software",
+        amount: money(6000, "EUR"),
+      },
+    ],
+    plan: basic,
+  });
+});
+
+test("credits what is left of the old and charges the new, from the change's date", () => {
+  const { lines, plan } = bill({ changes: [{ date: "2026-04-11", plan: pro, seats: 3 }] });
+  assert.deepEqual(lines, [
+    whole,
+    ["credit", 2, "2026-04-11", "2026-05-01", "software", -4000],
+    ["seats", 3, "2026-04-11", "2026-05-01", "service", 18000],
+  ]);
+  assert.equal(plan, pro);
+});
+
+test("rounds each prorated line half to even", () => {
+  // 1 of 30 days of 75 and of 105 cents: 2.5 and 3.5.
+  const cheap = { ...basic, seatPrice: money(75, "EUR") };
+  const dear = { ...basic, seatPrice: money(105, "EUR") };
+  const { lines } = bill({ plan: cheap, seats: 1, changes: [{ date: "2026-04-30", plan: dear }] });
+  assert.deepEqual(
+    lines.map((l) => l[5]),
+    [75, -2, 4],
+  );
+});
+
+test("only alters the opening state for changes on or before the start of the period", () => {
+  const changes: Change[] = [{ date: "2026-04-01", seats: 5 }];
+  assert.deepEqual(bill({ changes }).lines, [
+    ["seats", 5, "2026-04-01", "2026-05-01", "software", 15000],
+  ]);
+  const may = periodAt("2026-04-01", "month", 1);
+  const earlier = seatLines(subscription({ changes: [{ date: "2026-04-11", plan: pro }] }), may);
+  assert.deepEqual(short(earlier.lines), [
+    ["seats", 2, "2026-05-01", "2026-06-01", "service", 18000],
+  ]);
+  assert.equal(earlier.plan, pro);
+});
+
+test("ignores changes on or after the end of the period", () => {
+  const { lines, plan } = bill({ changes: [{ date: "2026-05-01", plan: pro }] });
+  assert.deepEqual(lines, [whole]);
+  assert.equal(plan, basic);
+});
+
+test("sorts changes by date and takes those of one day as one, in their order", () => {
+  const changes: Change[] = [
+    { date: "2026-04-21", seats: 1 },
+    { date: "2026-04-11", seats: 9 },
+    { date: "2026-04-11", seats: 4 },
+  ];
+  assert.deepEqual(bill({ changes }).lines, [
+    whole,
+    ["credit", 2, "2026-04-11", "2026-05-01", "software", -4000],
+    ["seats", 4, "2026-04-11", "2026-05-01", "software", 8000],
+    ["credit", 4, "2026-04-21", "2026-05-01", "software", -4000],
+    ["seats", 1, "2026-04-21", "2026-05-01", "software", 1000],
+  ]);
+  assert.equal(changes[0]?.date, "2026-04-21", "the input stays as it was");
+});
+
+test("adds no lines for a change that alters nothing", () => {
+  const changes: Change[] = [
+    { date: "2026-04-05" },
+    { date: "2026-04-11", seats: 2, plan: { ...basic } },
+    { date: "2026-04-21", seats: 7 },
+    { date: "2026-04-21", seats: 2 },
+  ];
+  assert.deepEqual(bill({ changes }).lines, [whole]);
+});
+
+test("only credits a cancellation inside the period and ignores what follows it", () => {
+  const { lines, plan } = bill({
+    cancelledOn: "2026-04-21",
+    changes: [
+      { date: "2026-04-21", plan: pro },
+      { date: "2026-04-25", seats: 9 },
+    ],
+  });
+  assert.deepEqual(lines, [whole, ["credit", 2, "2026-04-21", "2026-05-01", "software", -2000]]);
+  assert.equal(plan, basic);
+});
+
+test("prices usage with the plan of the last subscribed day", () => {
+  const changes: Change[] = [{ date: "2026-04-20", plan: pro }];
+  assert.equal(bill({ cancelledOn: "2026-04-21", changes }).plan, pro);
+});
+
+test("has no lines and no plan once cancelled", () => {
+  for (const cancelledOn of ["2026-04-01", "2026-03-15"]) {
+    assert.deepEqual(seatLines(subscription({ cancelledOn }), april), { lines: [], plan: null });
+  }
+  assert.deepEqual(bill({ cancelledOn: "2026-05-01" }).lines, [whole]);
+});
+
+test("never nets below zero", () => {
+  const { lines } = seatLines(
+    subscription({
+      plan: { ...basic, seatPrice: money(1, "EUR") },
+      seats: 15,
+      changes: [{ date: "2026-04-02", seats: 1 }],
+      cancelledOn: "2026-04-03",
+    }),
+    april,
+  );
+  assert.ok(lines.reduce((sum, l) => sum + l.amount.amount, 0) >= 0);
+});
+
+test("rejects what can't be billed", () => {
+  const bad: Partial<Subscription>[] = [
+    { start: "2026-02-30" },
+    { cancelledOn: "soon" },
+    { seats: 0 },
+    { seats: 1.5 },
+    { changes: [{ date: "2026-04-31" }] },
+    { changes: [{ date: "2026-04-11", seats: -1 }] },
+    { changes: [{ date: "2026-03-31", seats: 3 }] },
+    { changes: [{ date: "2026-04-11", plan: { ...pro, currency: "USD" } }] },
+    { changes: [{ date: "2026-04-11", plan: { ...pro, seatPrice: money(1, "USD") } }] },
+    { changes: [{ date: "2026-06-11", plan: { ...pro, interval: "year" } }] },
+  ];
+  for (const more of bad) {
+    assert.throws(() => seatLines(subscription(more), april), RangeError, JSON.stringify(more));
+  }
+});
