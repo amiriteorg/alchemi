@@ -1,5 +1,5 @@
 //! What the tests of a part run, as far as imports show it.
-use super::{Sides, linked, support, test};
+use super::{Sides, linked, support};
 use crate::audit::{layer::Tree, syntax::Facts};
 use alchemi_adapters::contracts::{Reader, Uses};
 use alchemi_core::plan::{Part, covers};
@@ -48,7 +48,7 @@ impl Sides<'_> {
                 return None;
             }
         }
-        let own = |file: &&String| test(file) && covers(&part.scope, file);
+        let own = |file: &&String| covers(&part.scope, file) && self.test(file);
         tests.extend(self.known.iter().filter(own));
         // Pytest loads these without an import.
         let python: BTreeSet<_> = tests
@@ -111,7 +111,9 @@ impl<'a> Walker<'a> {
             files.extend(self.walk(start, &replaced)?);
         }
         // What helps a test can start a program as well.
-        let help = |file: &&String| !tests.contains(file.as_str()) && (test(file) || support(file));
+        let help = |file: &&String| {
+            !tests.contains(file.as_str()) && (self.sides.test(file) || support(file))
+        };
         for file in files.iter().filter(help) {
             names.extend(self.uses(file, reader)?.names);
         }

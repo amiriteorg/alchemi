@@ -326,8 +326,11 @@ fn a_name_that_is_only_a_type_calls_nothing() {
 #[test]
 fn tests_may_share_a_test_kit() {
     let kit = "export function store() {\n  return [];\n}\n";
+    // No path says that this one helps tests, but its runner does.
+    let start = "import { vi } from 'vitest';\n\nexport function start() {\n  return vi.fn();\n}\n";
     let team = Team::with(
         &[
+            ("src/db/start.ts", start),
             ("src/db/testkit/store.ts", kit),
             ("src/db/store.ts", "export function save() {}\n"),
         ],
@@ -342,6 +345,10 @@ fn tests_may_share_a_test_kit() {
                 "export function listRoutes() {\n  return [1];\n}\n",
             ),
             ("src/api/routes.test.ts", &format!("{import}{ROUTES_TEST}")),
+            (
+                "src/api/start.test.ts",
+                "import { start } from '../db/start';\n\ntest('starts', start);\n",
+            ),
             ("src/api/fakeRoutes.ts", import),
         ],
     );
@@ -1453,6 +1460,16 @@ fn a_test_that_may_run_the_contract_in_another_way_is_no_finding() {
     team.deliver("api", &kit);
     assert_eq!(untested(&team.part("api", &plan(), None)), []);
     team.deliver("api", &kit.map(|(file, _)| (file, "")));
+    // Only the runner shows that this file helps a test.
+    let start =
+        "import { spawn } from 'child_process';\n\nexport const start = () => spawn('node');\n";
+    deliver("import { start } from '../start';");
+    for (runner, found) in [("import { vi } from 'vitest';\n", &[][..]), ("", &missed)] {
+        team.deliver("api", &[("src/start.ts", &format!("{runner}{start}"))]);
+        let report = team.part("api", &plan(), None);
+        assert_eq!(untested(&report), found, "{runner}");
+    }
+    team.deliver("api", &[("src/start.ts", "")]);
     // A string can name a module that leads there.
     let page =
         "import { listRoutes } from './routes';\n\nexport const page = () => listRoutes();\n";
@@ -1514,6 +1531,54 @@ fn a_test_can_reach_the_contract_under_any_of_its_names() {
         team.deliver("api", &[("src/api/routes.test.ts", &test)]);
         let report = team.part("api", &plan(), None);
         assert_eq!(untested(&report), found, "{import}");
+    }
+}
+
+#[test]
+fn a_file_with_a_test_runner_is_a_test_under_any_name() {
+    let team = Team::new();
+    let missed = [("api", "src/api/routes.ts")];
+    for (runner, found) in [
+        ("import { it } from 'vitest';", &[][..]),
+        ("import { it } from '@effect/vitest';", &[]),
+        ("import { it } from 'node:test';", &[]),
+        // This is the project's own code, and a type runs nothing.
+        ("import { it } from './vitest';", &missed),
+        ("import type { it } from 'vitest';", &missed),
+        ("import { it } from 'vitest/config';", &missed),
+    ] {
+        let story = format!(
+            "{runner}\nimport {{ listRoutes }} from './routes';\n\nfunction list() {{\n  return listRoutes();\n}}\n\nit('lists', list);\n"
+        );
+        let files = [
+            ("src/api/routes.ts", ROUTES_DONE),
+            ("src/api/routes.story.ts", story.as_str()),
+            ("src/api/vitest.ts", "export const it = 1;\n"),
+        ];
+        team.deliver("api", &files);
+        assert_eq!(
+            untested(&team.part("api", &plan(), None)),
+            found,
+            "{runner}"
+        );
+        // Nothing has to test the test.
+        let mut other = plan();
+        other["contracts"][0]["files"] = json!(["src/api/routes.story.ts"]);
+        let story = [("api", "src/api/routes.story.ts")];
+        let expected = &story[..found.len()];
+        assert_eq!(untested(&team.part("api", &other, None)), expected);
+    }
+    // Not even one that is outside of the part.
+    let mut other = plan();
+    other["contracts"][0]["files"] = json!(["src/shared/"]);
+    for (runner, found) in [
+        ("import { it } from 'vitest';", &[][..]),
+        ("", &[("api", "src/shared/list.story.ts")]),
+    ] {
+        let story =
+            format!("{runner}\n\nfunction list() {{\n  return 1;\n}}\n\nit('lists', list);\n");
+        team.deliver("api", &[("src/shared/list.story.ts", &story)]);
+        assert_eq!(untested(&team.part("api", &other, None)), found, "{runner}");
     }
 }
 

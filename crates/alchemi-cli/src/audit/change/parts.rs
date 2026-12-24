@@ -10,6 +10,7 @@ use crate::{
 use alchemi_adapters::{
     AnalyzerAdapter, WebSyntax,
     contracts::{Kind, Reader, Shared},
+    review::Import,
 };
 use alchemi_core::{
     audit::{Issue, Priority},
@@ -152,6 +153,16 @@ fn test(file: &str) -> bool {
     graph::test_path(file) || graph::test_candidate(file)
 }
 
+/// Does a package of this name run tests? Only code for tests takes one.
+fn runner(name: &str) -> bool {
+    let last = name.rsplit(['/', ':']).next().unwrap_or(name);
+    let python = name.split('.').next().unwrap_or(name);
+    let names = ["test", "vitest", "mocha", "ava", "tape", "uvu", "qunit"];
+    names.iter().any(|name| last.eq_ignore_ascii_case(name))
+        || name == "@jest/globals"
+        || matches!(python, "pytest" | "unittest")
+}
+
 /// Code that helps tests, by the words of its path. A fake leaves out on
 /// purpose what its tests don't need.
 fn support(file: &str) -> bool {
@@ -217,6 +228,16 @@ impl Sides<'_> {
         self.build.resolve(file, name, self.known)
     }
 
+    /// Is this a test? Settings can choose any name for one, but it takes its
+    /// test runner from outside of the project.
+    fn test(&self, file: &str) -> bool {
+        let runs = |import: &Import| {
+            runner(&import.name) && !import.types && self.lead(file, &import.name).is_none()
+        };
+        let facts = || self.facts.get(file);
+        test(file) || facts().is_some_and(|facts| facts.imports.iter().any(runs))
+    }
+
     /// Where an import leads, unless the project offers that under its name.
     fn reach_in(&self, file: &str, name: &str) -> Option<String> {
         if file.ends_with(".py") || name.starts_with('.') {
@@ -252,7 +273,7 @@ impl Sides<'_> {
                 let used =
                     |user: &String| !covers(&part.scope, user) && (!test(user) || test(file));
                 // Tests may share what was written to help them.
-                let help = |file: &str| test(file) || support(file);
+                let help = |file: &str| self.test(file) || support(file);
                 if package
                     || covers(&part.scope, file)
                     || self.plan.contract(target).is_some()
@@ -401,7 +422,8 @@ impl Sides<'_> {
             let mut reach = None;
             for contract in self.plan.contracts.iter().filter(|c| c.owner == part.id) {
                 let mut code = shared.iter().filter(|(file, shared)| {
-                    shared.code && linked(file) && !support(file) && covers(&contract.files, file)
+                    let code = shared.code && linked(file) && covers(&contract.files, file);
+                    code && !support(file) && !self.test(file)
                 });
                 let Some((first, _)) = code.next() else {
                     continue;
@@ -452,6 +474,35 @@ impl Sides<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_code_for_tests_takes_a_test_runner() {
+        for name in [
+            "vitest",
+            "@effect/vitest",
+            "@jest/globals",
+            "node:test",
+            "bun:test",
+            "@playwright/test",
+            "@alchemy.run/test/Vitest",
+            "mocha",
+            "pytest",
+            "unittest.mock",
+        ] {
+            assert!(runner(name), "{name}");
+        }
+        for name in [
+            "vitest/config",
+            "test-kit",
+            "contest",
+            "@test/globals",
+            "react",
+            "os.test",
+            "",
+        ] {
+            assert!(!runner(name), "{name}");
+        }
+    }
 
     #[test]
     fn a_path_shows_that_code_only_helps_tests() {

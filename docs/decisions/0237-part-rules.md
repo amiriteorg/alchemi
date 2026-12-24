@@ -45,6 +45,10 @@ or a `package.json` around the file takes it from elsewhere. In Python that is
 any name whose first part is no folder or module of the project, except Django,
 which loads what a setting names.
 
+A file is a test if its path says so, if the plan lists it or if it takes a
+test runner such as `vitest` or `pytest` from outside of the project. Settings
+can choose any name for a test, for example `price.story.ts`.
+
 **Who answers.** A private import belongs to the part that wrote it. Whoever
 joins the parts may use the files of all of them. A placeholder and a missing
 test belong to the part that promised the code, also on the integrated branch.
@@ -88,8 +92,8 @@ a name can still run a contract that this rule reports.
 
 A test that imports its contract and checks nothing counts as a test of it.
 Someone who replaces a loud placeholder with code that quietly does nothing
-closes the finding. A test with an unusual name counts only if the plan lists
-it.
+closes the finding. A test with an unusual name that gets its runner as a
+global counts only if the plan lists it.
 
 ## Verification and rollback
 
@@ -108,7 +112,7 @@ They show that the rules read real code, not how they do on other projects.
 | --- | --- | --- |
 | `parts.private-import` | An independent reader on the TypeScript compiler, on 378 commits of five projects with each touched folder as a part | Both found the same 51. 17 of them are behind an alias. |
 | `parts.open-stub` | 6,649 finished files with 1.9 million lines | No file says that it is not implemented, except one test kit. 14 functions outside test code only fail. They would count if a scaffold had written them. |
-| `parts.untested-contract` | The modules that the tests of 31 packages of a monorepo of 9,462 files really loaded, with 943 files as contracts | It reported 91. 14 of them were wrong, and it stayed silent on 79 others that no test loaded. |
+| `parts.untested-contract` | The modules that the tests of 31 packages of a monorepo of 9,462 files really loaded, with 943 files as contracts | It reported 77 and was right each time. It stayed silent on 79 others that no test loaded. |
 | `parts.untested-contract` | The same for hono, with 50 folders as parts and 5,700 pairs of a part and a file | It reported 4,499 of the 4,692 that the tests of the part never loaded, and none that they did load. |
 | `parts.untested-contract` | The same for click, flask and httpx, with 1,819 pairs of a test file and a module | It reported nothing. The first two keep their code in `src`, and in httpx every test loads all of it. |
 
@@ -116,5 +120,5 @@ The first version of the third rule was wrong 305 times on hono. 60 of these
 came from imports of a folder, which [ADR 0238](0238-folder-imports.md) follows
 since, and 231 from code that [ADR 0240](0240-grammar-gaps.md) made readable.
 The other 14 came from tests with JSX, where only a comment names the module
-that runs. The rule is still wrong 14 times on the monorepo, where tests with
-names such as `price.story.ts` run the code.
+that runs. The rule was also wrong 14 times on the monorepo, where tests with
+names such as `price.story.ts` run the code. Such a file counts as a test since.
