@@ -267,8 +267,7 @@ pub fn extract(src: &str) -> Result<Vec<Hint>> {
         if !text.contains("sys.path.insert") {
             continue;
         }
-        let inner = parser
-            .parse(text, None)
+        let inner = crate::parse(&mut parser, text.as_bytes(), crate::TIME)
             .context("embedded Python parse cancelled")?;
         if inner.root_node().has_error() {
             continue;

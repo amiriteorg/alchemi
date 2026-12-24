@@ -11,6 +11,9 @@ See the [0.1.0 packet](docs/release-0.1.0.md) for platform scope and data handli
 
 ## Repository map and invariants
 
+- [ADR 0239](docs/decisions/0239-one-file.md) covers files that take too long.
+  Run the adapter `bounded` tests and the CLI scan, review and gate tests.
+  Give every parser call the shared limit and name each file that reaches it.
 - [ADR 0238](docs/decisions/0238-folder-imports.md) covers imports of a
   folder. Run the 0055 suites and the graph tests. Read a manifest before an
   index, never the file next to a folder, and report no entry file as missing

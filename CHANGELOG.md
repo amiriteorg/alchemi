@@ -32,6 +32,11 @@
   instead of 19.5. One large file no longer puts the whole review on a single
   thread, and the check for focused tests stopped looking up every call.
 
+- Finish a review [whatever one file contains](docs/decisions/0239-one-file.md).
+  Sixteen bytes of broken code in a `.tsx` file kept earlier versions busy
+  without end. Alchemi now gives up on such a file, names it and reads the
+  rest.
+
 - [Leave vendored code out of a review](README.md#leave-out-vendored-code)
   with `--exclude`, and review larger projects with `--large-snapshot`.
   The report lists what was not read. Incomplete scans and inventories now

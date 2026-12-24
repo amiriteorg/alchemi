@@ -69,7 +69,10 @@ impl<'ast> Visit<'ast> for Shadow {
 }
 
 pub(super) fn parse(parser: &mut Parser, source: &str) -> Result<Tree> {
-    let tree = parser.parse(source, None).context("Rust parse cancelled")?;
+    let read = |parser: &mut Parser, text: &[u8]| {
+        crate::parse(parser, text, crate::TIME).context("Rust parse cancelled")
+    };
+    let tree = read(parser, source.as_bytes())?;
     if !tree.root_node().has_error() {
         return Ok(tree);
     }
@@ -90,9 +93,7 @@ pub(super) fn parse(parser: &mut Parser, source: &str) -> Result<Tree> {
     let file = syn::parse_str::<syn::File>(source).context("unsupported Rust syntax")?;
     let mut shadow = Shadow(source.as_bytes().to_vec());
     shadow.visit_file(&file);
-    let tree = parser
-        .parse(&shadow.0, None)
-        .context("Rust parse cancelled")?;
+    let tree = read(parser, &shadow.0)?;
     ensure!(!tree.root_node().has_error(), "unsupported Rust syntax");
     Ok(tree)
 }

@@ -92,9 +92,7 @@ impl PythonSyntax {
     fn inspect(&mut self, source: &str, observe: impl FnMut(Node)) -> Result<()> {
         self.parser
             .set_language(&tree_sitter_python::LANGUAGE.into())?;
-        let tree = self
-            .parser
-            .parse(source, None)
+        let tree = crate::parse(&mut self.parser, source.as_bytes(), crate::TIME)
             .context("Python parse cancelled")?;
         ensure!(
             !tree.root_node().has_error(),

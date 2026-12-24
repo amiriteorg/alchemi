@@ -191,7 +191,8 @@ pub(super) fn review(function: Node, file: &str, src: &str, issues: &mut Vec<Iss
 pub fn instrument(source: &str) -> Result<(String, Vec<usize>)> {
     let mut parser = Parser::new();
     parser.set_language(&tree_sitter_rust::LANGUAGE.into())?;
-    let tree = parser.parse(source, None).context("Rust parse cancelled")?;
+    let tree = crate::parse(&mut parser, source.as_bytes(), crate::TIME)
+        .context("Rust parse cancelled")?;
     ensure!(
         !tree.root_node().has_error(),
         "unsupported Rust syntax for return probe"

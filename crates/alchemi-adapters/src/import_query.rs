@@ -1,6 +1,6 @@
 //! tree-sitter-typescript 0.23 can parse load<typeof import("./a")>(x)
 //! as two comparisons, including on an otherwise error-free tree.
-use super::visit;
+use super::{INVALID, TIME, parse, visit};
 use anyhow::{Context, Result, ensure};
 use std::collections::BTreeSet;
 use tree_sitter::{Node, Parser, Tree};
@@ -64,7 +64,7 @@ pub(super) fn recover(
     let Some(bytes) = bytes else {
         return Ok((tree, None));
     };
-    let retry = parser.parse(&bytes, None).context("parse cancelled")?;
+    let retry = parse(parser, &bytes, TIME).context(INVALID)?;
     visit(retry.root_node(), |node| {
         if node.kind() == "type_query"
             && !node.has_error()
@@ -77,6 +77,6 @@ pub(super) fn recover(
             queries.remove(&node.start_byte());
         }
     });
-    ensure!(queries.is_empty(), "syntax error or unsupported syntax");
+    ensure!(queries.is_empty(), INVALID);
     Ok((retry, Some(bytes)))
 }

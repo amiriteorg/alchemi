@@ -1,4 +1,5 @@
 //! Local syntax checks. No target code, packages or configuration scripts are run.
+mod bounded;
 pub mod cases;
 pub mod challenge;
 pub mod contracts;
@@ -26,6 +27,7 @@ mod web_snapshots;
 
 use alchemi_core::{Category, Config, Finding, Layer, Location, Severity, fingerprint};
 use anyhow::{Context, Result, ensure};
+use bounded::{TIME, parse};
 use std::collections::HashMap;
 use tree_sitter::{Node, Parser, Tree};
 
@@ -208,6 +210,8 @@ fn tag_types(error: Node<'_>, source: &str) -> Option<std::ops::Range<usize>> {
         .then(|| types.byte_range())
 }
 
+const INVALID: &str = "syntax error or unsupported syntax";
+
 fn parse_source(parser: &mut Parser, file: &str, source: &str) -> Result<Tree> {
     let error = match parse_recovered(parser, file, source) {
         Ok(tree) => return Ok(tree),
@@ -230,8 +234,7 @@ fn parse_source(parser: &mut Parser, file: &str, source: &str) -> Result<Tree> {
 }
 
 fn parse_recovered(parser: &mut Parser, file: &str, source: &str) -> Result<Tree> {
-    const INVALID: &str = "syntax error or unsupported syntax";
-    let tree = parser.parse(source, None).context("parse cancelled")?;
+    let tree = parse(parser, source.as_bytes(), TIME).context(INVALID)?;
     let typescript = matches!(
         file.rsplit_once('.').map(|(_, ext)| ext),
         Some("ts" | "tsx" | "cts" | "mts")
@@ -288,7 +291,7 @@ fn parse_recovered(parser: &mut Parser, file: &str, source: &str) -> Result<Tree
     for &offset in &ampersands {
         bytes[offset] = b'_';
     }
-    let retry = parser.parse(&bytes, None).context("parse cancelled")?;
+    let retry = parse(parser, &bytes, TIME).context(INVALID)?;
     ensure!(!retry.root_node().has_error(), INVALID);
     if !ampersands.is_empty() {
         // Both traversals are in source order. Never accept a replacement

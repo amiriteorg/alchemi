@@ -965,6 +965,15 @@ fn tagged_templates_may_hold_invalid_escapes() {
 }
 
 #[test]
+fn a_file_that_the_parser_never_finishes_cannot_stop_a_scan() {
+    let dir = tempdir().unwrap();
+    fs::write(dir.path().join("a.tsx"), "(<>&c</>A=[:t];}").unwrap();
+    let output = run(dir.path(), &[], 2);
+    let error = String::from_utf8(output.stderr).unwrap();
+    assert!(output.stdout.is_empty() && error.contains("a.tsx"));
+}
+
+#[test]
 fn one_scan_names_every_unreadable_file() {
     let dir = tempdir().unwrap();
     for n in 0..22 {

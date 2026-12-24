@@ -186,7 +186,7 @@ pub(super) fn recover(parser: &mut Parser, tree: Tree, source: &str) -> Result<T
             .context(INVALID)?
             .make_ascii_uppercase();
     }
-    let retry = parser.parse(&bytes, None).context("parse cancelled")?;
+    let retry = crate::parse(parser, &bytes, crate::TIME).context(INVALID)?;
     ensure!(!retry.root_node().has_error(), INVALID);
     let mut bindings = BTreeSet::new();
     visit(retry.root_node(), |node| {
