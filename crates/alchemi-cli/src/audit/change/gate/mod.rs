@@ -7,7 +7,7 @@ mod trail;
 
 use super::{
     Baseline, Rules, base, identity,
-    parts::{self, About, Duty},
+    parts::{self, Duty},
     review_selection,
 };
 use alchemi_adapters::{AnalyzerAdapter, WebSyntax};
@@ -335,8 +335,7 @@ fn answer(
         args,
         prior,
     };
-    let mut trail = gate.trail(&history)?;
-    gate.assign(&mut trail);
+    let trail = gate.trail(&history)?;
     gate.protected(&trail)?;
     let mut decision = gate.decide(&trail)?;
     decision.excluded = skipped;
@@ -360,7 +359,10 @@ fn answer(
 impl<'a> Gate<'a> {
     fn trail(&mut self, history: &[(String, Vec<String>)]) -> Result<Trail<'a>> {
         let mut nodes = vec![];
-        for origin in self.args.origin.iter().chain(&self.args.since) {
+        let mut since = None;
+        let steps = self.args.origin.iter().map(|step| (step, false));
+        let last = self.args.since.iter().map(|step| (step, true));
+        for (origin, passed) in steps.chain(last) {
             let id = base::resolve(self.reader.root, &origin.revision)
                 .with_context(|| format!("commit of {:?}", origin.owner))?;
             // A part that delivered nothing introduced nothing.
@@ -372,6 +374,9 @@ impl<'a> Gate<'a> {
                 "the commit of {:?} is not between the base and the head",
                 origin.owner
             );
+            if passed {
+                since = Some(nodes.len());
+            }
             nodes.push(Node {
                 owner: origin.owner.clone(),
                 commit: self.reader.commit(&id)?,
@@ -382,64 +387,14 @@ impl<'a> Gate<'a> {
             commit: self.reader.commit(self.reader.head)?,
         });
         ensure!(nodes.len() <= MAX_NODES, "too many listed commits");
-        Ok(Trail::new(history, nodes))
-    }
-
-    /// Settle who answers for what the plan's own rules found, and leave out
-    /// what is no defect. A recheck asks its owner about one finding only.
-    fn assign(&self, trail: &mut Trail) {
-        let Some(plan) = &self.reader.plan else {
-            return;
-        };
-        if self.args.recheck.is_some() {
-            return;
+        let mut trail = Trail::new(history, nodes, since);
+        // A recheck asks its owner about one finding only.
+        if let (Some(plan), None) = (&self.reader.plan, &self.args.recheck) {
+            let steps = self.args.origin.iter().chain(&self.args.since);
+            let listed = steps.map(|step| step.owner.as_str()).collect();
+            trail.assign(plan, &listed, &self.reader.base.tree());
         }
-        let args = self.args;
-        let listed = |part: &str| {
-            let steps = args.origin.iter().chain(&args.since);
-            args.owner == part || steps.into_iter().any(|step| step.owner == part)
-        };
-        let joined = plan.part(&args.owner).is_none() && plan.parts.iter().all(|p| listed(&p.id));
-        let base = self.reader.base.tree();
-        let head = trail.head().clone();
-        for (j, source) in std::mem::take(&mut trail.found) {
-            let Some(duty) = head.duties.get(&j) else {
-                trail.found.push((j, source));
-                continue;
-            };
-            let author = trail.author(source).to_owned();
-            let part = plan.part(&author).is_some();
-            let due = duty.part.as_deref().map_or(joined, listed);
-            // A part answers for its own code, and so does whoever joins them.
-            let own = part || trail.last(source) && due;
-            let owner = match &duty.about {
-                // A common step before the parts can share a new file, and
-                // the one after them has to join them.
-                About::Import(file) => {
-                    let common = |node: &Node| {
-                        plan.part(&node.owner).is_none()
-                            && node.commit.files.contains_key(file)
-                            && !base.contains_key(file)
-                    };
-                    let steps = &trail.nodes[..trail.nodes.len() - 1];
-                    let others = duty.part.as_ref() != Some(&author);
-                    (part && others && !steps.iter().any(common)).then_some(author)
-                }
-                About::Failure if own => None,
-                _ if own => Some(author),
-                _ if due => Some(duty.part.as_ref().unwrap_or(&args.owner).clone()),
-                _ => {
-                    let left = duty.part.clone().unwrap_or(author);
-                    *trail.waiting.entry(left).or_default() += 1;
-                    trail.left.insert(j);
-                    None
-                }
-            };
-            if let Some(owner) = owner {
-                trail.answers.insert(source, owner);
-                trail.found.push((j, source));
-            }
-        }
+        Ok(trail)
     }
 
     /// A protected path that never existed is a typo, not a protection.
@@ -680,7 +635,7 @@ impl<'a> Gate<'a> {
         let head = trail.head().clone();
         let (followed, stale) = self.followed(trail)?;
         let sites = trail.sites(&self.reader.base.tree());
-        let known = self.known(trail)?;
+        let told = trail.told();
         let edits = base::differing(self.reader.root, &self.reader.base.id, &head.id)?;
         let mut decision = Decision {
             version: VERSION,
@@ -736,11 +691,7 @@ impl<'a> Gate<'a> {
                 Some(finding) => finding.id.clone(),
                 None => names.next(trail.owner(source), &sites[&source]),
             };
-            // The step that passed never answered for what it left to a part.
-            let owner = trail.owner(source);
-            let told = owner == trail.author(source)
-                || self.args.since.as_ref().is_some_and(|s| s.owner == owner);
-            if let Some(change) = known.get(&j).filter(|_| told) {
+            if let Some(change) = told.get(&j) {
                 if *change != identity::Change::Same {
                     let place = head.place(j);
                     decision.changed.push(Known {
@@ -785,22 +736,6 @@ impl<'a> Gate<'a> {
             }
         }
         Ok(decision)
-    }
-
-    fn known(&self, trail: &Trail) -> Result<BTreeMap<usize, identity::Change>> {
-        let Some(since) = &self.args.since else {
-            return Ok(BTreeMap::new());
-        };
-        let id = base::resolve(self.reader.root, &since.revision)?;
-        let Some(commit) = self.reader.commits.get(&id) else {
-            return Ok(BTreeMap::new());
-        };
-        Ok(commit
-            .follow(trail.head())
-            .into_iter()
-            .filter(|(i, _)| commit.fresh.contains(i))
-            .map(|(_, found)| found)
-            .collect())
     }
 
     fn coverage<'p>(

@@ -2,7 +2,7 @@
 use super::super::{
     Baseline, Ends, Rules, Selection, StaticOptions, Tree, base, delta, graph,
     identity::{self, Change},
-    parts::Duty,
+    parts::{About, Duty},
 };
 use alchemi_core::{
     audit::{Budgets, Issue},
@@ -47,7 +47,30 @@ pub(super) struct Commit<'a> {
     pub duties: BTreeMap<usize, Duty>,
 }
 
-impl Commit<'_> {
+impl<'a> Commit<'a> {
+    /// Compare one snapshot with the base. Its imports are only of use for the
+    /// commit to decide on, so they come separately.
+    pub fn new(
+        id: &str,
+        base: &'a Base,
+        (files, links): (Tree<'a>, base::Links),
+        rules: &mut Rules,
+        options: StaticOptions,
+    ) -> Result<(Self, graph::Graph)> {
+        let (before, baseline) = (&base.snapshot, &base.baseline);
+        let result = delta(before, baseline, (&files, &links), rules, options)?;
+        let commit = Self {
+            id: id.into(),
+            files,
+            links: result.links,
+            issues: result.issues,
+            fresh: result.fresh.into_iter().collect(),
+            existing: result.existing,
+            duties: result.duties,
+        };
+        Ok((commit, result.graph))
+    }
+
     pub fn place(&self, issue: usize) -> Place {
         Place {
             commit: self.id.clone(),
@@ -131,7 +154,7 @@ impl<'a> Reader<'a> {
             return Ok(commit.clone());
         }
         let snapshot = &self.base.snapshot;
-        let (files, links) = snapshot.next(self.root, id, self.selection, self.scope)?;
+        let next = snapshot.next(self.root, id, self.selection, self.scope)?;
         let mut rules = Rules {
             policy: &mut self.policy,
             budgets: &Budgets::default(),
@@ -143,19 +166,10 @@ impl<'a> Reader<'a> {
             plan: self.plan.as_ref(),
             ..Default::default()
         };
-        let base = &self.base.baseline;
-        let result = delta(snapshot, base, (&files, &links), &mut rules, options)?;
-        let commit = Rc::new(Commit {
-            id: id.into(),
-            files,
-            links: result.links,
-            issues: result.issues,
-            fresh: result.fresh.into_iter().collect(),
-            existing: result.existing,
-            duties: result.duties,
-        });
+        let (commit, graph) = Commit::new(id, self.base, next, &mut rules, options)?;
+        let commit = Rc::new(commit);
         if id == self.head {
-            self.graph = Some(result.graph);
+            self.graph = Some(graph);
         }
         self.commits.insert(id.into(), commit.clone());
         Ok(commit)
@@ -181,6 +195,8 @@ pub(super) const MAX_NODES: usize = 128;
 pub(super) struct Trail<'a> {
     /// The listed commits in the operator's order, then the head.
     pub nodes: Vec<Node<'a>>,
+    /// The listed commit of the step that already passed.
+    since: Option<usize>,
     /// Every new finding at the head with its source.
     pub found: Vec<(usize, Source)>,
     /// How many the base already had, seen in small steps.
@@ -194,7 +210,11 @@ pub(super) struct Trail<'a> {
 
 impl<'a> Trail<'a> {
     /// `history` lists the commits after the base, oldest first with parents.
-    pub fn new(history: &[(String, Vec<String>)], nodes: Vec<Node<'a>>) -> Self {
+    pub fn new(
+        history: &[(String, Vec<String>)],
+        nodes: Vec<Node<'a>>,
+        since: Option<usize>,
+    ) -> Self {
         // One bit per listed commit that a commit builds on.
         let mut below = HashMap::<&str, u128>::new();
         let mut order = Vec::new();
@@ -243,11 +263,81 @@ impl<'a> Trail<'a> {
         Self {
             inherited: head - found.len(),
             nodes,
+            since,
             found,
             answers: BTreeMap::new(),
             waiting: BTreeMap::new(),
             left: BTreeSet::new(),
         }
+    }
+
+    /// Settle who answers for what the plan's own rules found, and leave out
+    /// what is no defect. `listed` names everybody else who delivered.
+    pub fn assign(&mut self, plan: &Plan, listed: &BTreeSet<&str>, base: &Tree) {
+        let last = self.nodes.len() - 1;
+        let joiner = self.nodes[last].owner.clone();
+        let listed = |part: &str| part == joiner || listed.contains(part);
+        let joined = plan.part(&joiner).is_none() && plan.parts.iter().all(|p| listed(&p.id));
+        let head = self.head().clone();
+        for (j, source) in std::mem::take(&mut self.found) {
+            let Some(duty) = head.duties.get(&j) else {
+                self.found.push((j, source));
+                continue;
+            };
+            let author = self.author(source).to_owned();
+            let part = plan.part(&author).is_some();
+            let due = duty.part.as_deref().map_or(joined, listed);
+            // A part answers for its own code, and so does whoever joins them.
+            let own = part || self.last(source) && due;
+            let owner = match &duty.about {
+                // A common step before the parts can share a new file, and
+                // the one after them has to join them.
+                About::Import(file) => {
+                    let common = |node: &Node| {
+                        plan.part(&node.owner).is_none()
+                            && node.commit.files.contains_key(file)
+                            && !base.contains_key(file)
+                    };
+                    let others = duty.part.as_ref() != Some(&author);
+                    (part && others && !self.nodes[..last].iter().any(common)).then_some(author)
+                }
+                About::Failure if own => None,
+                _ if own => Some(author),
+                _ if due => Some(duty.part.as_ref().unwrap_or(&joiner).clone()),
+                _ => {
+                    let left = duty.part.clone().unwrap_or(author);
+                    *self.waiting.entry(left).or_default() += 1;
+                    self.left.insert(j);
+                    None
+                }
+            };
+            if let Some(owner) = owner {
+                self.answers.insert(source, owner);
+                self.found.push((j, source));
+            }
+        }
+    }
+
+    /// What the step that already passed was asked about, with how it changed
+    /// since. Nobody asked it about what it left to a part.
+    pub fn told(&self) -> BTreeMap<usize, Change> {
+        let Some(step) = self.since.map(|n| &self.nodes[n]) else {
+            return BTreeMap::new();
+        };
+        let mut told: BTreeMap<_, _> = step
+            .commit
+            .follow(self.head())
+            .into_iter()
+            .filter(|(i, _)| step.commit.fresh.contains(i))
+            .map(|(_, found)| found)
+            .collect();
+        for &(j, source) in &self.found {
+            let owner = self.owner(source);
+            if owner != self.author(source) && owner != step.owner {
+                told.remove(&j);
+            }
+        }
+        told
     }
 
     pub fn head(&self) -> &Rc<Commit<'a>> {
@@ -343,7 +433,7 @@ mod tests {
                 commit,
             })
             .collect();
-        let trail = Trail::new(&history, nodes);
+        let trail = Trail::new(&history, nodes, None);
         trail
             .found
             .iter()
