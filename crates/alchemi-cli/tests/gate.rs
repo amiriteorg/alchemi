@@ -973,6 +973,30 @@ fn a_file_that_fills_the_memory_breaks_the_gate() {
 }
 
 #[test]
+fn a_file_that_stops_the_gate_is_named() {
+    let repo = base();
+    let stops = |name: &str, body: &[u8], reason: &str| {
+        let path = repo.path().join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, body).unwrap();
+        repo.commit(&[]);
+        let error = format!("alchemi: cannot read {name:?}: {reason}\n");
+        let broken = (2, String::new(), error);
+        assert_eq!(repo.raw(&["--base", "HEAD~1"], None), broken);
+        // It can also be there already.
+        repo.commit(&[("src/a.ts", BAD)]);
+        assert_eq!(repo.raw(&["--base", "HEAD~1"], None), broken);
+        let leave_out = ["--base", "HEAD~1", "--exclude", name];
+        assert_eq!(repo.raw(&leave_out, None).0, 1);
+        repo.commit(&[(name, ""), ("src/a.ts", CLEAN)]);
+    };
+    let bundle = vec![b' '; 2 * 1024 * 1024 + 1];
+    let limit = "file exceeds 2097152 byte limit";
+    stops("vendor/bundle.cjs", &bundle, limit);
+    stops("src/latin.ts", b"// caf\xe9\n", "expected UTF-8");
+}
+
+#[test]
 fn a_part_adds_to_the_size_of_what_it_builds_on() {
     // Git stores the repeated text once. No part changes the first 60 MiB.
     let source = format!("//{}", "x".repeat(2 * 1024 * 1024 - 2));

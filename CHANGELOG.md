@@ -56,7 +56,8 @@
 - [Leave vendored code out of a review](README.md#leave-out-vendored-code)
   with `--exclude`, and review larger projects with `--large-snapshot`.
   The report lists what was not read. Incomplete scans and inventories now
-  name the files they could not parse.
+  name the files they could not parse, and a review names a file that is too
+  large or no UTF-8 text.
 
 - Read [more valid JavaScript and TypeScript](docs/decisions/0240-grammar-gaps.md),
   such as `import('./a').B` in a type, `<label for="a">`, `Tea & honey` in an

@@ -566,11 +566,14 @@ fn read_snapshot(
                 .strip_prefix(&format!("{oid} blob "))
                 .context("missing base blob")?
                 .parse::<usize>()?;
-            ensure!(n <= limit, "base file exceeds {limit} byte limit");
+            ensure!(
+                n <= limit,
+                "cannot read {path:?}: file exceeds {limit} byte limit"
+            );
             let mut data = vec![0; n + 1];
             reader.read_exact(&mut data)?;
             ensure!(data.pop() == Some(b'\n'), "invalid Git blob framing");
-            let value = decode(data, path)?;
+            let value = decode(data, path).with_context(|| format!("cannot read {path:?}"))?;
             let size = path.len() + value.len().max(n);
             total += size;
             snapshot.check(total)?;

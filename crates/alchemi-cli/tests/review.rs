@@ -2850,7 +2850,11 @@ fn large_static_ci_reviews_both_commits_without_raising_the_file_limit() {
     commit(root);
     let oversized = run("oversized", &flags);
     assert_eq!(oversized.status.code(), Some(2));
-    assert!(String::from_utf8_lossy(&oversized.stderr).contains("2097152 byte limit"));
+    let message = String::from_utf8_lossy(&oversized.stderr);
+    assert!(
+        message.contains(r#"cannot read "module0.rs": file exceeds 2097152 byte limit"#),
+        "{message}"
+    );
 }
 
 #[test]
