@@ -246,6 +246,22 @@ impl Layout {
     }
 }
 
+/// Only a path below the folder of the manifest.
+fn main(manifest: &str) -> Option<String> {
+    #[derive(Deserialize)]
+    struct Manifest {
+        main: String,
+    }
+    let Manifest { main } = serde_json::from_str(manifest).ok()?;
+    let path = main.strip_prefix("./").unwrap_or(&main);
+    let inside = !path.is_empty()
+        && path.len() <= 1024
+        && !path.starts_with('/')
+        && !path.contains(['\\', ':'])
+        && path.split('/').all(|part| part != "..");
+    inside.then(|| path.to_owned())
+}
+
 #[derive(Deserialize, Default)]
 struct Cargo {
     package: Option<Package>,
@@ -271,6 +287,8 @@ pub struct Build {
     pub(crate) swift: crate::xcodegen::Targets,
     python: crate::python::Projects,
     workspace: crate::workspace::Workspace,
+    /// The entry file that the manifest of a folder names.
+    mains: BTreeMap<String, String>,
     outputs: BTreeMap<String, Option<String>>,
     cargo: BTreeMap<String, Cargo>,
     bin_roots: BTreeSet<String>,
@@ -279,6 +297,7 @@ alchemi_core::heap!(Build {
     swift,
     python,
     workspace,
+    mains,
     outputs,
     cargo,
     bin_roots
@@ -302,7 +321,20 @@ impl Build {
     pub fn for_contract(sources: &Sources, workspace: Option<&Sources>) -> Self {
         let mut build = workspace.map(Self::from_workspace).unwrap_or_default();
         build.read_python_roots(sources);
+        build.read_mains(sources);
         build
+    }
+
+    fn read_mains(&mut self, sources: &Sources) {
+        for (path, text) in sources {
+            let folder = path.strip_suffix("package.json");
+            if let Some(folder) = folder.filter(|folder| folder.is_empty() || folder.ends_with('/'))
+                && let Some(main) = main(text)
+            {
+                let folder = folder.trim_end_matches('/').to_owned();
+                self.mains.insert(folder, main);
+            }
+        }
     }
 
     fn read_python_roots(&mut self, sources: &Sources) {
@@ -314,6 +346,7 @@ impl Build {
     pub fn from_sources(sources: &Sources) -> Result<Self, &'static str> {
         let mut build = Self::from_workspace(sources);
         build.read_python_roots(sources);
+        build.read_mains(sources);
         let mut swift_budget = 100_000usize;
         let mut budget = 1_000_000usize;
         let mut bytes = 64 * 1024 * 1024usize;
@@ -394,14 +427,27 @@ impl Build {
                 .workspace_target(file, name)
                 .filter(|p| known.contains(p));
         }
-        imports::resolve(file, name, known).or_else(|| {
-            let output = imports::relative(file, name)?;
-            self.outputs
-                .get(&output)?
-                .as_ref()
-                .filter(|p| known.contains(*p))
-                .cloned()
-        })
+        // Node reads a file before the manifest of a folder, and that before an index.
+        imports::module(file, name, known)
+            .or_else(|| {
+                let manifest = imports::join(&imports::relative(file, name)?, "package.json");
+                let main = self.main(file, name)?;
+                imports::resolve(&manifest, main, known)
+                    .or_else(|| self.output(&manifest, main, known))
+            })
+            .or_else(|| imports::index(file, name, known))
+            .or_else(|| self.output(file, name, known))
+    }
+
+    /// The entry file that the manifest of an imported folder names.
+    pub fn main(&self, file: &str, name: &str) -> Option<&str> {
+        let folder = imports::relative(file, name).filter(|_| name.starts_with('.'))?;
+        self.mains.get(&folder).map(String::as_str)
+    }
+
+    fn output(&self, file: &str, name: &str, known: &BTreeSet<String>) -> Option<String> {
+        let source = self.outputs.get(&imports::relative(file, name)?)?.as_ref();
+        source.filter(|path| known.contains(*path)).cloned()
     }
 
     fn rust(&self, file: &str, name: &str, known: &BTreeSet<String>) -> Option<String> {
@@ -575,6 +621,70 @@ mod tests {
         assert_eq!(target("../out/c.js").as_deref(), Some("lib/out/c.js"));
         assert_eq!(target("../../outside/out/a.js"), None);
         assert_eq!(target("../../../lib/out/a.js"), None);
+    }
+
+    #[test]
+    fn a_folder_is_read_through_its_manifest_and_a_file_comes_first() {
+        let config = r#"{"compilerOptions":{"rootDir":"src","outDir":"dist"}}"#;
+        let manifests = [
+            ("package.json", r#"{"main":"./lib/entry.js"}"#),
+            ("built/package.json", r#"{"main":"dist/app.js"}"#),
+            ("built/tsconfig.json", config),
+            ("both/package.json", r#"{"main":"other"}"#),
+            ("empty/package.json", r#"{"main":""}"#),
+            ("broken/package.json", "{"),
+            ("outside/package.json", r#"{"main":"../lib/entry.js"}"#),
+            ("nested/package.json", r#"{"main":"src/"}"#),
+            ("lost/package.json", r#"{"main":"dist/app.js"}"#),
+            ("not-package.json", r#"{"main":"lib/entry.js"}"#),
+        ];
+        let mut sources: Sources = manifests
+            .map(|(path, text)| (path.to_owned(), text.to_owned()))
+            .into();
+        for file in [
+            "lib/entry.ts",
+            "index.ts",
+            "built/src/app.ts",
+            "both.ts",
+            "both/index.ts",
+            "both/other.ts",
+            "empty/index.ts",
+            "broken/index.ts",
+            "outside/index.ts",
+            "nested/src/index.ts",
+            "lost/index.ts",
+        ] {
+            sources.insert(file.into(), String::new());
+        }
+        let build = Build::from_sources(&sources).unwrap();
+        let paths = sources.keys().cloned().collect();
+        for (file, name, expected) in [
+            ("test/a.ts", "..", Some("lib/entry.ts")),
+            ("a.ts", ".", Some("lib/entry.ts")),
+            ("a.ts", "./index", Some("index.ts")),
+            ("a.ts", "./built", Some("built/src/app.ts")),
+            ("a.ts", "./both", Some("both.ts")),
+            ("a.ts", "./both/", Some("both/other.ts")),
+            ("a.ts", "./empty", Some("empty/index.ts")),
+            ("a.ts", "./broken", Some("broken/index.ts")),
+            ("a.ts", "./outside", Some("outside/index.ts")),
+            ("a.ts", "./nested", Some("nested/src/index.ts")),
+            ("a.ts", "./lost", Some("lost/index.ts")),
+            ("a.ts", "../lost", None),
+            ("a.ts", "./not-", None),
+        ] {
+            let target = build.resolve(file, name, &paths);
+            assert_eq!(target.as_deref(), expected, "{name}");
+        }
+        for build in [&build, &Build::for_contract(&sources, None)] {
+            assert_eq!(build.main("a.ts", "./lost"), Some("dist/app.js"));
+            for name in ["./outside", "./empty", "./broken", "./not-", "lost"] {
+                assert_eq!(build.main("a.ts", name), None, "{name}");
+            }
+        }
+        // A source that this snapshot doesn't have is no target.
+        let others = BTreeSet::from(["index.ts".to_owned()]);
+        assert_eq!(build.resolve("a.ts", "./built", &others), None);
     }
 
     #[test]

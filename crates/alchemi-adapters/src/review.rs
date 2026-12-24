@@ -37,9 +37,10 @@ pub(super) fn specifier<'a>(node: Node, source: &'a str) -> Option<&'a str> {
     Some(&source[literal.start_byte() + 1..literal.end_byte() - 1])
 }
 
+// "." and ".." are paths too. A name such as ".hidden" is not.
 fn import(node: Node, source: &str) -> Option<String> {
     let path = specifier(node, source)?;
-    (path.starts_with("./") || path.starts_with("../")).then(|| path.to_owned())
+    matches!(path.split('/').next(), Some("." | "..")).then(|| path.to_owned())
 }
 
 fn stub(node: Node, source: &str) -> Option<bool> {
@@ -390,6 +391,35 @@ try {} catch { report(); }
         assert_eq!(result.functions, 1);
         assert_eq!(result.issues.len(), 1);
         assert_eq!(result.issues[0].rule, "budget.function-lines");
+    }
+
+    #[test]
+    fn a_dot_is_a_path_and_a_hidden_name_is_not() {
+        for (name, relative) in [
+            (".", true),
+            ("..", true),
+            ("./", true),
+            ("../..", true),
+            ("./a", true),
+            ("...", false),
+            (".hidden", false),
+            ("..hidden/a", false),
+            ("a", false),
+        ] {
+            for source in [
+                format!("import a from '{name}';"),
+                format!("export * from '{name}';"),
+                format!("const a = require('{name}');"),
+                format!("const a = await import('{name}');"),
+            ] {
+                let result = WebSyntax::default()
+                    .review("a.ts", &source, &Config::default(), None)
+                    .unwrap();
+                let names: Vec<_> = result.imports.iter().map(|i| i.name.as_str()).collect();
+                let expected = if relative { vec![name] } else { vec![] };
+                assert_eq!(names, expected, "{source}");
+            }
+        }
     }
 
     #[test]

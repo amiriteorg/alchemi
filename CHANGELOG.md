@@ -23,6 +23,10 @@
   in the same file. Reviews used to compare counts, so fixing one empty catch
   block hid the next. Moved, renamed and reformatted code no longer counts as new.
 
+- Follow [imports of a folder](docs/decisions/0238-folder-imports.md) such as
+  `from '..'`, also through the `main` file of its `package.json`. Modules behind
+  them no longer count as untested, and a deleted index is reported.
+
 - Review [large projects](docs/decisions/0234-large-files.md) sooner. A review
   of one commit in a TypeScript monorepo of 9,462 files takes 4.3 seconds
   instead of 19.5. One large file no longer puts the whole review on a single

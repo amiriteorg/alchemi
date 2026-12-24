@@ -325,6 +325,81 @@ fn distinguishes_new_unresolved_imports_from_existing_gaps_and_assets() {
 }
 
 #[test]
+fn an_import_of_a_folder_leads_to_its_index() {
+    let dir = project(&[
+        ("index.ts", "export const root = 1;"),
+        ("src/index.ts", "export const total = 1;"),
+        ("src/index.test.ts", "import { total } from '.';"),
+        ("src/api/index.ts", "export const api = 1;"),
+        ("src/api/api.test.ts", "import { api } from './';"),
+        ("test/root.test.ts", "import { root } from '..';"),
+    ]);
+    let p = dir.path();
+    fs::write(p.join("index.ts"), "export const root = 2;").unwrap();
+    fs::write(p.join("src/index.ts"), "export const total = 2;").unwrap();
+    let r = review(p, &[], 0);
+    // Every module has a test, so nothing was there before either.
+    assert_eq!(r["existing"], 0);
+    assert_eq!(
+        r["impact"]["tests"],
+        serde_json::json!(["src/index.test.ts", "test/root.test.ts"])
+    );
+    fs::remove_file(p.join("src/index.ts")).unwrap();
+    let r = review(p, &[], 1);
+    let lost = r["findings"].as_array().unwrap();
+    assert!(
+        lost.iter()
+            .any(|f| f["rule"] == "change.missing-module" && f["file"] == "src/index.test.ts"),
+        "{lost:?}"
+    );
+}
+
+#[test]
+fn a_folder_with_a_manifest_is_read_through_its_main_file() {
+    let manifest = |main: &str| format!(r#"{{"name":"price"{main}}}"#);
+    let source = "exports.total = () => 1;";
+    let dir = project(&[
+        (
+            "package.json",
+            manifest(r#","main":"lib/price.js""#).as_str(),
+        ),
+        ("lib/price.js", source),
+        ("lib/other.js", source),
+        ("test/price.test.js", "const { total } = require('..');"),
+    ]);
+    let p = dir.path();
+    fs::write(p.join("lib/price.js"), "exports.total = () => 2;").unwrap();
+    let r = review(p, &[], 0);
+    let tests = serde_json::json!(["test/price.test.js"]);
+    assert_eq!(r["impact"]["tests"], tests);
+    // Only the other file has no test.
+    assert_eq!(r["existing"], 1);
+    let rules = |code| {
+        let r = review(p, &[], code);
+        let list = r["findings"].as_array().unwrap().iter();
+        list.filter(|f| f["rule"].as_str().unwrap().starts_with("change."))
+            .map(|f| format!("{} {}", f["rule"].as_str().unwrap(), f["file"]))
+            .collect::<Vec<_>>()
+    };
+    let lost = [r#"change.missing-module "test/price.test.js""#];
+    // The manifest still names the file.
+    fs::remove_file(p.join("lib/price.js")).unwrap();
+    assert_eq!(rules(1), lost);
+    // Now it names nothing, and there is no index either.
+    git(p, &["restore", "lib/price.js"]);
+    fs::write(p.join("package.json"), manifest("")).unwrap();
+    assert_eq!(rules(1), lost);
+    // A build writes this entry file. Nobody can say that the path is wrong.
+    fs::write(
+        p.join("package.json"),
+        manifest(r#","main":"dist/price.js""#),
+    )
+    .unwrap();
+    fs::write(p.join("test/more.test.js"), "require('../');").unwrap();
+    assert_eq!(rules(1), Vec::<String>::new());
+}
+
+#[test]
 fn a_persistent_parser_failure_never_looks_clean() {
     let dir = project(&[("src/main.ts", "export const x = ;")]);
     fs::write(dir.path().join("src/main.ts"), "export const y = ;").unwrap();

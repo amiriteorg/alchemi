@@ -11,6 +11,10 @@ See the [0.1.0 packet](docs/release-0.1.0.md) for platform scope and data handli
 
 ## Repository map and invariants
 
+- [ADR 0238](docs/decisions/0238-folder-imports.md) covers imports of a
+  folder. Run the 0055 suites and the graph tests. Read a manifest before an
+  index, never the file next to a folder, and report no entry file as missing
+  that a build could write.
 - [ADR 0237](docs/decisions/0237-part-rules.md) covers `alchemi gate --plan`.
   Run the CLI plan tests, the 0232 suites, the CLI `parts` unit tests, the
   adapter `contracts` tests and the core `plan` tests. Take the plan from the

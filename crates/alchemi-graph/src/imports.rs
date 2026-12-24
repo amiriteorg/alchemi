@@ -61,6 +61,17 @@ pub(super) fn relative(file: &str, import: &str) -> Option<String> {
 }
 
 pub fn resolve(file: &str, import: &str, known: &BTreeSet<String>) -> Option<String> {
+    module(file, import, known).or_else(|| index(file, import, known))
+}
+
+const EXTENSIONS: [&str; 8] = ["ts", "tsx", "js", "jsx", "mjs", "cjs", "mts", "cts"];
+
+/// The file that a path names, with or without its extension.
+pub(super) fn module(file: &str, import: &str, known: &BTreeSet<String>) -> Option<String> {
+    // ".", ".." and "./lib/" name a folder, never the file next to it.
+    if matches!(import.rsplit('/').next(), Some("" | "." | "..")) {
+        return None;
+    }
     let base = relative(file, import)?;
     if known.contains(&base) {
         return Some(base);
@@ -79,15 +90,26 @@ pub fn resolve(file: &str, import: &str, known: &BTreeSet<String>) -> Option<Str
             }
         }
     }
-    for suffix in ["", "/index"] {
-        for ext in ["ts", "tsx", "js", "jsx", "mjs", "cjs", "mts", "cts"] {
-            let candidate = format!("{base}{suffix}.{ext}");
-            if known.contains(&candidate) {
-                return Some(candidate);
-            }
-        }
+    first(&base, known)
+}
+
+/// The index of the folder that a path names.
+pub(super) fn index(file: &str, import: &str, known: &BTreeSet<String>) -> Option<String> {
+    first(&join(&relative(file, import)?, "index"), known)
+}
+
+fn first(stem: &str, known: &BTreeSet<String>) -> Option<String> {
+    let mut candidates = EXTENSIONS.iter().map(|ext| format!("{stem}.{ext}"));
+    candidates.find(|candidate| known.contains(candidate))
+}
+
+/// A path below a folder. The project root has no name.
+pub(super) fn join(folder: &str, path: &str) -> String {
+    if folder.is_empty() {
+        path.to_owned()
+    } else {
+        format!("{folder}/{path}")
     }
-    None
 }
 
 type Edges = BTreeMap<String, Vec<String>>;
@@ -302,6 +324,41 @@ mod tests {
         assert_eq!(graph.nearest_tests("a.ts"), ["b.test.ts", "near.test.ts"]);
         assert!(graph.nearest_tests("alone.ts").is_empty());
         assert!(graph.nearest_tests("gone.ts").is_empty());
+    }
+
+    #[test]
+    fn a_path_that_names_a_folder_reads_only_its_index() {
+        let known = [
+            "index.ts",
+            "src.ts",
+            "src/index.ts",
+            "src/jsx.ts",
+            "src/jsx/index.tsx",
+            "lib/v1.2/index.js",
+            "alone.ts",
+        ];
+        let known = known.map(str::to_owned).into();
+        for (file, name, expected) in [
+            ("src/jsx/dom.ts", ".", Some("src/jsx/index.tsx")),
+            ("src/jsx/dom.ts", "./", Some("src/jsx/index.tsx")),
+            ("src/jsx/dom.ts", "..", Some("src/index.ts")),
+            ("src/jsx/dom.ts", "../", Some("src/index.ts")),
+            ("src/jsx/dom.ts", "../.", Some("src/index.ts")),
+            ("src/jsx/dom.ts", "../..", Some("index.ts")),
+            ("src/jsx/dom.ts", "../../", Some("index.ts")),
+            ("src/jsx/dom.ts", "../../index", Some("index.ts")),
+            ("src/jsx/dom.ts", "../../..", None),
+            ("main.ts", ".", Some("index.ts")),
+            ("main.ts", "..", None),
+            ("main.ts", "./src/", Some("src/index.ts")),
+            ("main.ts", "./alone/", None),
+            ("lib/v1.2/a.js", ".", Some("lib/v1.2/index.js")),
+            // Without a trailing slash a file comes first.
+            ("main.ts", "./src", Some("src.ts")),
+            ("src/jsx/dom.ts", "../jsx", Some("src/jsx.ts")),
+        ] {
+            assert_eq!(resolve(file, name, &known).as_deref(), expected, "{name}");
+        }
     }
 
     #[test]

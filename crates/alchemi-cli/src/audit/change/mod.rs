@@ -127,12 +127,18 @@ impl Imports {
         for (key, lines) in self.missing.0 {
             let count = prior.missing.0.get(&key).map_or(0, Vec::len);
             let (file, import) = key;
+            // A build may write the entry file that a manifest names. It is
+            // only missing here if the same one was there before.
+            let main = self.build.main(&file, &import);
+            let moved = main.is_some() && main != prior.build.main(&file, &import);
             let old = prior.build.resolve(&file, &import, known);
+            let old = old.filter(|_| !moved);
             for line in lines.into_iter().skip(count) {
                 if let Some(old) = &old {
                     findings.push(missing(&file, line, old));
                 } else if web.supports(&file)
                     && import.starts_with('.')
+                    && main.is_none()
                     && self.build.resolve(&file, &import, excluded).is_none()
                     && !import.contains(['?', '#', '\\'])
                     && (std::path::Path::new(&import).extension().is_none()
