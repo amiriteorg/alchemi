@@ -965,6 +965,41 @@ fn tagged_templates_may_hold_invalid_escapes() {
 }
 
 #[test]
+fn valid_code_that_the_grammars_reject_is_scanned() {
+    let dir = tempdir().unwrap();
+    for (file, code) in [
+        ("a.tsx", "const a = <a href='/?b=1&c=2'>R&D</a>;"),
+        ("b.jsx", "const b = <label class='c' for='d'>e</label>;"),
+        ("c.js", "import c from './c.json' assert { type: 'json' };"),
+        ("d.ts", "let d: import('./e').F[];"),
+        ("e.d.ts", "export type * from './f';"),
+        ("f.ts", "interface F<in out T> { g: T\n  <U>(h: U): T }"),
+        ("g.ts", "type G = ({ h: i }: J) => `\\n${K}`;"),
+    ] {
+        fs::write(dir.path().join(file), format!("{code}\ndebugger;\n")).unwrap();
+    }
+    let findings = scan(dir.path(), &[], 1);
+    let sites: Vec<_> = findings
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| {
+            let place = &f["location"];
+            let line = place["startLine"].as_u64().unwrap();
+            (
+                f["ruleId"].as_str().unwrap(),
+                place["file"].as_str().unwrap(),
+                line,
+            )
+        })
+        .collect();
+    let rule = "alchemi.quality.debugger";
+    let expected = ["a.tsx", "b.jsx", "c.js", "d.ts", "e.d.ts", "f.ts", "g.ts"];
+    let expected = expected.map(|file| (rule, file, if file == "f.ts" { 3 } else { 2 }));
+    assert_eq!(sites, expected);
+}
+
+#[test]
 fn a_finding_names_the_nearest_declaration() {
     let dir = tempdir().unwrap();
     for (code, name) in [

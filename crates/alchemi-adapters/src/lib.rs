@@ -6,12 +6,11 @@ pub mod contracts;
 mod distinct;
 pub mod examples;
 mod focused;
-mod import_query;
+mod gaps;
 pub mod index;
 pub mod openapi;
 mod policy;
 pub mod python;
-mod raw_escapes;
 pub mod repair;
 pub mod reports;
 pub mod review;
@@ -168,146 +167,18 @@ fn visit<'t>(root: Node<'t>, mut f: impl FnMut(Node<'t>)) {
     }
 }
 
-// tree-sitter-typescript 0.23 can invent a missing "!" between a complete
-// instantiation and a tagged template, e.g. rows<Row[]>`...`. It can wrap the
-// yield, await or conditional that ends in the tag, e.g. yield* rows<Row>`...`.
-// A call after the template can turn everything before it into one error.
-fn tag_types(error: Node<'_>, source: &str) -> Option<std::ops::Range<usize>> {
-    let mut tag = if error.is_missing() {
-        let wrapper = error.parent()?;
-        let call = wrapper.parent()?;
-        if error.kind() != "!"
-            || wrapper.kind() != "non_null_expression"
-            || call.kind() != "call_expression"
-            || call.child_by_field_name("function")? != wrapper
-            || call.child_by_field_name("arguments")?.kind() != "template_string"
-        {
-            return None;
-        }
-        wrapper.named_child(0)?
-    } else {
-        if error.child_count() != 1 || !source[error.end_byte()..].starts_with('`') {
-            return None;
-        }
-        error.named_child(0)?
-    };
-    while matches!(
-        tag.kind(),
-        "yield_expression" | "await_expression" | "ternary_expression"
-    ) {
-        tag = tag.named_children(&mut tag.walk()).last()?;
-    }
-    let types = tag.child_by_field_name("type_arguments")?;
-    let end = if error.is_missing() {
-        error.start_byte()
-    } else {
-        error.end_byte()
-    };
-    (tag.kind() == "instantiation_expression"
-        && types.kind() == "type_arguments"
-        && !types.has_error()
-        && types.end_byte() == end)
-        .then(|| types.byte_range())
-}
-
 const INVALID: &str = "syntax error or unsupported syntax";
 
 fn parse_source(parser: &mut Parser, file: &str, source: &str) -> Result<Tree> {
-    let error = match parse_recovered(parser, file, source) {
-        Ok(tree) => return Ok(tree),
-        Err(error) => error,
-    };
-    let script = matches!(
-        file.rsplit_once('.').map(|(_, ext)| ext),
-        Some("js" | "jsx" | "cjs" | "mjs" | "ts" | "tsx" | "cts" | "mts")
-    );
-    // Only after an ordinary parse fails. A masked copy must parse completely
-    // and prove each changed byte, so other errors still reject the file.
-    if script
-        && let Some((masked, sites)) = raw_escapes::mask(source)
-        && let Ok(tree) = parse_recovered(parser, file, &masked)
-        && raw_escapes::proven(&tree, sites)
-    {
-        return Ok(tree);
-    }
-    Err(error)
-}
-
-fn parse_recovered(parser: &mut Parser, file: &str, source: &str) -> Result<Tree> {
     let tree = parse(parser, source.as_bytes(), TIME).context(INVALID)?;
-    let typescript = matches!(
-        file.rsplit_once('.').map(|(_, ext)| ext),
-        Some("ts" | "tsx" | "cts" | "mts")
-    );
-    let (tree, recovered) = if typescript {
-        import_query::recover(parser, tree, source)?
-    } else {
-        (tree, None)
-    };
+    if let Some(script) = gaps::Script::of(file) {
+        return script.close(parser, tree, source);
+    }
     if !tree.root_node().has_error() {
         return Ok(tree);
     }
-    if file.ends_with(".swift") {
-        return swift_names::recover(parser, tree, source);
-    }
-    ensure!(typescript, INVALID);
-    // Retry once, only when every error is a recognized grammar artifact.
-    // Preserve byte positions and line endings for consumers of the original source.
-    let mut ranges = Vec::new();
-    let mut ampersands = Vec::new();
-    let mut invalid = false;
-    visit(tree.root_node(), |node| {
-        if node.is_error() || node.is_missing() {
-            if let Some(range) = tag_types(node, source) {
-                ranges.push(range);
-            } else if file.ends_with(".tsx")
-                && node.is_error()
-                && node
-                    .parent()
-                    .is_some_and(|parent| parent.kind() == "jsx_element")
-                && source.as_bytes()[node.byte_range()].starts_with(b"& ")
-            {
-                // TSX can mistake ordinary text for an unfinished entity.
-                // Change only the ampersand and prove it was text after retry.
-                ampersands.push(node.start_byte());
-            } else {
-                invalid = true;
-            }
-        }
-    });
-    ensure!(
-        !invalid && (!ranges.is_empty() || !ampersands.is_empty()),
-        INVALID
-    );
-    // Keep any disambiguated import queries on this second retry.
-    let mut bytes = recovered.unwrap_or_else(|| source.as_bytes().to_vec());
-    for range in ranges {
-        for byte in &mut bytes[range] {
-            if !matches!(*byte, b'\r' | b'\n') {
-                *byte = b' ';
-            }
-        }
-    }
-    for &offset in &ampersands {
-        bytes[offset] = b'_';
-    }
-    let retry = parse(parser, &bytes, TIME).context(INVALID)?;
-    ensure!(!retry.root_node().has_error(), INVALID);
-    if !ampersands.is_empty() {
-        // Both traversals are in source order. Never accept a replacement
-        // inside an attribute, a JavaScript expression or a tag.
-        let mut pending = ampersands.into_iter().peekable();
-        visit(retry.root_node(), |node| {
-            if node.kind() == "jsx_text" {
-                while pending
-                    .next_if(|offset| node.byte_range().contains(offset))
-                    .is_some()
-                {}
-            }
-        });
-        ensure!(pending.next().is_none(), INVALID);
-    }
-    Ok(retry)
+    ensure!(file.ends_with(".swift"), INVALID);
+    swift_names::recover(parser, tree, source)
 }
 
 /// Everything around a node, from the inside out. `Node::parent` searches from

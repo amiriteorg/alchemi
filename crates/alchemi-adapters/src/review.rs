@@ -29,12 +29,24 @@ pub(super) fn specifier<'a>(node: Node, source: &'a str) -> Option<&'a str> {
         {
             node.child_by_field_name("arguments")?.named_child(0)?
         }
+        "identifier" | "type_identifier" => return type_import(&source[node.byte_range()]),
         _ => return None,
     };
     if literal.kind() != "string" {
         return None;
     }
     Some(&source[literal.start_byte() + 1..literal.end_byte() - 1])
+}
+
+// The parser can take import("./a") in a type for one name. No other name has
+// a bracket.
+fn type_import(name: &str) -> Option<&str> {
+    let list = name
+        .strip_prefix("import")?
+        .trim_start()
+        .strip_prefix('(')?;
+    let path = list.strip_suffix(')')?.trim();
+    path.get(1..path.len().checked_sub(1)?)
 }
 
 // "." and ".." are paths too. A name such as ".hidden" is not.
@@ -70,18 +82,41 @@ fn stub(node: Node, source: &str) -> Option<bool> {
 
 // An explicitly type-only reference can inform the syntax index, but it
 // cannot establish a test path to an implementation.
-pub(super) fn type_only(root: Node, node: Node) -> bool {
+pub(super) fn type_only(root: Node, node: Node, source: &str) -> bool {
+    if matches!(node.kind(), "identifier" | "type_identifier") {
+        return true;
+    }
     if node.kind() == "call_expression" {
-        let mut around = above(root, node).skip_while(|p| p.kind() == "member_expression");
-        return around.next().is_some_and(|p| {
-            matches!(
-                p.kind(),
-                "type_query" | "type_alias_declaration" | "type_annotation" | "type_arguments"
-            ) || p.kind().ends_with("_type")
-        });
+        let mut whole = node;
+        for parent in above(root, node) {
+            match parent.kind() {
+                "member_expression" | "instantiation_expression" => whole = parent,
+                "type_query"
+                | "type_alias_declaration"
+                | "type_annotation"
+                | "type_arguments"
+                | "implements_clause" => return true,
+                // The type comes after the value.
+                "as_expression" | "satisfies_expression" => {
+                    return parent.named_child(0) != Some(whole);
+                }
+                kind => return kind.ends_with("_type"),
+            }
+        }
+        return false;
     }
     if node.children(&mut node.walk()).any(|n| n.kind() == "type") {
         return true;
+    }
+    // The grammar leaves out this word in export type * from "./a".
+    let every = |n: &Node| matches!(n.kind(), "*" | "namespace_export");
+    if let Some(all) = node.children(&mut node.walk()).find(every) {
+        let start = node
+            .child(0)
+            .map_or(all.start_byte(), |word| word.end_byte());
+        return source[start..all.start_byte()]
+            .split_whitespace()
+            .any(|word| word == "type");
     }
     let Some(clause) = node
         .named_children(&mut node.walk())
@@ -152,7 +187,7 @@ impl WebSyntax {
             if packages
                 && let Some(name) = specifier(node, source)
                 && !name.starts_with('.')
-                && !type_only(root, node)
+                && !type_only(root, node, source)
             {
                 review.imports.push(Import {
                     name: name.to_owned(),
@@ -176,7 +211,7 @@ impl Review {
     ) {
         let line = node.start_position().row + 1;
         if let Some(name) = import(node, source) {
-            let types = type_only(root, node);
+            let types = type_only(root, node, source);
             self.imports.push(Import { name, line, types });
         }
         let mut add = |priority, rule: &str, title: &str, evidence: String, action: &str| {
@@ -428,12 +463,26 @@ try {} catch { report(); }
             ("import { type A, type B } from './a';", true),
             ("export type { A } from './a';", true),
             ("let a: typeof import('./a');", true),
+            ("let a: typeof import('./a').b.c;", true),
+            ("let a: typeof import('./a').b<C>;", true),
+            ("let a: typeof import('./a')['b'];", true),
+            ("let a: import('./a');", true),
+            ("let a: B | import('./a').C;", true),
+            ("let a: B<import('./a')>;", true),
+            ("type A = import('./a').B;", true),
+            ("class A implements import('./a').B {}", true),
+            ("const a = b as import('./a').C;", true),
+            ("const a = b satisfies import('./a').C;", true),
             ("import { type A, b } from './a';", false),
             ("import b, { type A } from './a';", false),
             ("import {} from './a';", false),
             ("import './a';", false),
             ("export * from './a';", false),
             ("const a = await import('./a');", false),
+            ("const a = import('./a').b<C>;", false),
+            ("const a = import('./a').b as C;", false),
+            ("const a = import('./a').b satisfies C;", false),
+            ("class A extends import('./a').B {}", false),
         ] {
             let result = WebSyntax::default()
                 .review("a.ts", source, &Config::default(), None)

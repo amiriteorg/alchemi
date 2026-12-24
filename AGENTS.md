@@ -11,6 +11,10 @@ See the [0.1.0 packet](docs/release-0.1.0.md) for platform scope and data handli
 
 ## Repository map and invariants
 
+- [ADR 0240](docs/decisions/0240-grammar-gaps.md) covers valid scripts that
+  the grammars reject. Run the 0084 suites and the adapter `gaps` tests. Change
+  only a private copy, let the new tree prove each change and compare random
+  programs with the TypeScript compiler.
 - [ADR 0239](docs/decisions/0239-one-file.md) covers files that take too long.
   Run the adapter `bounded` and `nested` tests and the CLI scan, review and
   gate tests. Give every parser call the shared limit, name each file that

@@ -103,11 +103,6 @@ fn call(
     } else {
         super::callee(n)?
     };
-    // A type query still contributes an import site, never a call to a
-    // synthetic identifier introduced by the TypeScript parser retry.
-    if callee.kind() == "identifier" && &src[callee.byte_range()] == "import" {
-        return None;
-    }
     let (name, direct) = match callee.kind() {
         "member_expression" => (
             identifier(callee.child_by_field_name("property")?, src)?,
@@ -242,7 +237,7 @@ impl Indexer {
             } else if !python
                 && !swift
                 && let Some(name) = review::specifier(node, source)
-                && (!test_links || !review::type_only(tree.root_node(), node))
+                && (!test_links || !review::type_only(tree.root_node(), node, source))
             {
                 names.push(name.to_owned());
             }

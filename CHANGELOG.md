@@ -42,8 +42,12 @@
   The report lists what was not read. Incomplete scans and inventories now
   name the files they could not parse.
 
-- Read [Effect SQL queries and `String.raw` text](docs/decisions/0229-tagged-templates.md)
-  that used to leave whole TypeScript and JavaScript files unreviewed.
+- Read [more valid JavaScript and TypeScript](docs/decisions/0240-grammar-gaps.md),
+  such as `import('./a').B` in a type, `<label for="a">`, `Tea & honey` in an
+  element and Effect SQL queries. One such form used to leave the whole file
+  unread and the review incomplete. Of 2,794 files like that in a test with
+  102,174, only 645 are left, most of them with Flow types. Wrong syntax
+  still leaves the review incomplete.
 
 - [Onboard coding agents](docs/agent-flow.md) with project instructions,
   a fresh local review before each PR and optional push and GitHub checks.
@@ -68,9 +72,6 @@
 - Speed up [larger source reviews](docs/decisions/0222-parallel-review.md)
   on multicore machines. Up to four workers analyze files before Alchemi
   links imports and selects affected tests.
-
-- Keep reviewing TSX files containing [plain text such as `Tea & honey`](docs/decisions/0224-tsx-text.md).
-  Unrelated syntax errors still leave the review incomplete.
 
 - [Review findings across repositories](docs/triage.md) offline. Compare
   two scans, find security flags, gate CI on increases and copy a focused
