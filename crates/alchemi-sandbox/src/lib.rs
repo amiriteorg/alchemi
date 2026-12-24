@@ -10,6 +10,8 @@ use std::{
 };
 use tempfile::TempDir;
 
+mod guest;
+
 pub trait Runner {
     fn execute(&self, temp: &TempDir, data: &str, stage: &str) -> Result<(ExitStatus, Vec<u8>)>;
 }
@@ -66,15 +68,6 @@ pub fn analyzer(stage: &str) -> bool {
     matches!(
         stage,
         "semgrep" | "gitleaks" | "osv" | "swiftlint" | "apple"
-    )
-}
-
-// Compose only trusted, embedded programs. The WSGI loader belongs inside
-// its child service, not in the process running the loopback client.
-fn python_guest(source: &str) -> String {
-    source.replace(
-        "# insert trusted imports.py",
-        include_str!("guest/imports.py"),
     )
 }
 
@@ -268,6 +261,7 @@ impl Docker {
                 },
             ]);
         }
+        let program = guest::program(stage);
         command
             .args([
                 "--rm",
@@ -286,25 +280,7 @@ impl Docker {
                 "--label=io.alchemi.sandbox=1",
                 "--tmpfs=/work:rw,nosuid,nodev,size=64m,mode=0700,uid=1000,gid=1000",
                 "--tmpfs=/tmp:rw,noexec,nosuid,nodev,size=32m,mode=1777",
-                if analyzer(stage)
-                    || memory_stage(stage)
-                    || helper_comparison(stage)
-                    || timing_stage(stage)
-                    || rust_stage(stage)
-                    || matches!(
-                        stage,
-                        "python"
-                            | "pytest-discovery"
-                            | "pytest-suite"
-                            | "python-tests"
-                            | "python-tool-tests"
-                            | "python-image-tests"
-                            | "python-helper-tests"
-                            | "python-api"
-                            | "python-generator"
-                            | "render-html"
-                    )
-                {
+                if program.python {
                     "--entrypoint=python3"
                 } else {
                     "--entrypoint=node"
@@ -312,96 +288,8 @@ impl Docker {
                 "--cidfile",
             ])
             .arg(temp.path().join(stage))
-            .arg(&self.image);
-        match stage {
-            name if analyzer(name) => {
-                command.args(["-I", "-B", "-c", include_str!("guest/local.py"), name])
-            }
-            name if rust_stage(name) => {
-                command.args(["-I", "-B", "-c", include_str!("guest/rust.py")]);
-                if name == "rust-check" {
-                    command.arg("check");
-                } else if name == "rust-tests-lean" {
-                    command.arg("lean");
-                } else if name == "rust-tests-release" {
-                    command.arg("release");
-                }
-                &mut command
-            }
-            "render-html" => command.args(["-I", "-B", "-c", include_str!("guest/render.py")]),
-            "render-browser" => command.args(["-e", include_str!("guest/browser.cjs"), "render"]),
-            "python-generator" => {
-                command.args(["-I", "-B", "-c", include_str!("guest/generator.py")])
-            }
-            "node-command" => command.args(["-e", include_str!("guest/command.cjs")]),
-            "node-api" => command.args(["-e", include_str!("guest/api.cjs")]),
-            "python-api" => command.args([
-                "-I",
-                "-B",
-                "-c",
-                &python_guest(include_str!("guest/api.py")),
-            ]),
-            "browser" => command.args(["-e", include_str!("guest/browser.cjs")]),
-            "node" => command.args(["-e", include_str!("guest/case.cjs")]),
-            // Use a file entry point for node:test. Inheriting the eval
-            // invocation in test workers can stall native collection.
-            "node-tests" => command.args([
-                "-e",
-                r#"const {spawnSync} = require("node:child_process");
-                const main = "/tmp/alchemi-suite.cjs";
-                require("node:fs").writeFileSync(main, process.argv[1], {flag:"wx"});
-                const child = spawnSync(process.execPath, [main], {
-                    stdio:"inherit", timeout:7000, killSignal:"SIGKILL"
-                });
-                process.exit(child.status === 0 ? 0 : 125);"#,
-                include_str!("guest/suite.cjs"),
-            ]),
-            "pytest-discovery" => {
-                command.args(["-I", "-B", "-c", include_str!("guest/discovery.py")])
-            }
-            "pytest-suite" => command.args([
-                "-I",
-                "-B",
-                "-c",
-                include_str!("guest/discovery.py"),
-                "suite",
-            ]),
-            name if memory_stage(name) => command.args([
-                "-I",
-                "-B",
-                "-c",
-                include_str!("guest/memory.py"),
-                &name["python-memory-".len()..],
-                &python_guest(include_str!("guest/suite.py")),
-            ]),
-            name if helper_comparison(name) || timing_stage(name) => command.args([
-                "-I",
-                "-B",
-                "-c",
-                &python_guest(include_str!("guest/suite.py")),
-                name,
-            ]),
-            "python-image-tests" => command.args([
-                "-I",
-                "-B",
-                "-c",
-                &python_guest(include_str!("guest/suite.py")),
-                "image-comparison",
-            ]),
-            "python-tests" | "python-tool-tests" | "python-helper-tests" => command.args([
-                "-I",
-                "-B",
-                "-c",
-                &python_guest(include_str!("guest/suite.py")),
-            ]),
-            "python" => command.args([
-                "-I",
-                "-B",
-                "-c",
-                &python_guest(include_str!("guest/case.py")),
-            ]),
-            _ => command.args(["-e", include_str!("guest/sandbox.cjs"), stage]),
-        };
+            .arg(&self.image)
+            .args(program.args);
         command
     }
 }
@@ -594,7 +482,7 @@ impl Runner for MacVm {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{guest::python_guest, *};
     use tempfile::tempdir;
     #[test]
     fn reject_unknown_stages_before_any_process_starts() {
