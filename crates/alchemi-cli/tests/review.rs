@@ -2937,8 +2937,8 @@ fn a_new_workspace_dependency_links_an_unchanged_test() {
     assert_eq!(result["resolved"], 1);
     assert_eq!(result["behavior"], "unverified");
 
-    // Without its file, the package is broken. Without its manifest, the name
-    // belongs to another package that a review cannot see.
+    // Without its file, the package is broken. Without its manifest as well,
+    // the workspace has no such package, and installing it fails.
     commit(dir.path());
     let rules = |r: &Value| -> Vec<_> {
         let findings = r["findings"].as_array().unwrap();
@@ -2950,6 +2950,14 @@ fn a_new_workspace_dependency_links_an_unchanged_test() {
     let expected = ["change.missing-module", "change.removed-export"];
     assert_eq!(rules(&result), expected);
     fs::remove_file(dir.path().join("packages/price/package.json")).unwrap();
+    let result = review(dir.path(), &[], 1);
+    assert_eq!(rules(&result), expected);
+    // From now on the name belongs to a package that a review cannot see.
+    fs::write(
+        dir.path().join("packages/app/package.json"),
+        r#"{"name":"app","dependencies":{"price":"^1.0.0"}}"#,
+    )
+    .unwrap();
     let result = review(dir.path(), &[], 1);
     assert_eq!(rules(&result), expected[1..]);
 }

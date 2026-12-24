@@ -282,6 +282,7 @@ fn cargo_fixtures() -> (TempDir, String, String, String) {
     let cases = pin("cases.json", "[42]");
     let client = pin("client.ts", "export const value = 42; // PRIVATE_SOURCE");
     pin("package.json", "[42]");
+    pin("tsconfig.base.json", "[42]");
     pin("binary.txt", "abc\0xyz");
     git(root, &["add", "."]);
     git(root, &["commit", "-qm", "fixture data"]);
@@ -308,6 +309,15 @@ fn rust_fixture_pins_require_regular_visible_commit_inputs_and_match_bytes() {
         alchemi_core::strengthen::digest("[42]")
     );
     assert_eq!(pinned["inputs"].as_array().unwrap().len(), 6);
+    // Only the main settings of a project are never data.
+    let settings = cases.replace("cases.json", "tsconfig.base.json");
+    assert_eq!(
+        selected(&cases, &settings)["fixtures"]
+            .as_object()
+            .unwrap()
+            .len(),
+        2
+    );
     for bad in [
         "missing.json",
         "../cases.json",

@@ -247,7 +247,7 @@ impl Indexer {
                     && !name.starts_with('/')
                     && name.chars().all(|c| {
                         c.is_alphanumeric()
-                            || "_-@./$".contains(c)
+                            || "_-@./$~#".contains(c)
                             || test_links && c == ' '
                             || python && c == ':'
                     })

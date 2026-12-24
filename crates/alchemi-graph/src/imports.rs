@@ -1,5 +1,8 @@
 use alchemi_core::audit::{Impact, Module};
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    ops::Bound,
+};
 
 pub fn test_path(path: &str) -> bool {
     if crate::build::metadata(path) {
@@ -66,10 +69,14 @@ pub fn resolve(file: &str, import: &str, known: &BTreeSet<String>) -> Option<Str
 
 const EXTENSIONS: [&str; 8] = ["ts", "tsx", "js", "jsx", "mjs", "cjs", "mts", "cts"];
 
+/// ".", ".." and "./lib/" name a folder, never the file next to it.
+pub(super) fn folder(path: &str) -> bool {
+    matches!(path.rsplit('/').next(), Some("" | "." | ".."))
+}
+
 /// The file that a path names, with or without its extension.
 pub(super) fn module(file: &str, import: &str, known: &BTreeSet<String>) -> Option<String> {
-    // ".", ".." and "./lib/" name a folder, never the file next to it.
-    if matches!(import.rsplit('/').next(), Some("" | "." | "..")) {
+    if folder(import) {
         return None;
     }
     let base = relative(file, import)?;
@@ -110,6 +117,65 @@ pub(super) fn join(folder: &str, path: &str) -> String {
     } else {
         format!("{folder}/{path}")
     }
+}
+
+pub(super) fn web(file: &str) -> bool {
+    let end = file.rsplit_once('.').map(|(_, end)| end);
+    end.is_some_and(|end| EXTENSIONS.contains(&end))
+}
+
+/// The folders around a file, the nearest first. Each one ends with a slash,
+/// but the project root has no name.
+pub(super) fn folders(file: &str) -> impl Iterator<Item = &str> {
+    let inner = file.rmatch_indices('/').map(|(n, _)| &file[..=n]);
+    inner.chain([""]).take(64)
+}
+
+/// Where a path from a file in one of these folders leads in the project.
+pub(super) fn place(folder: &str, path: &str) -> Option<String> {
+    let inside = path.len() <= 1024 && !path.starts_with('/') && !path.contains(['\\', ':']);
+    relative(folder, path).filter(|_| inside)
+}
+
+/// The entry for a name in a table whose keys can hold one star, and what that
+/// stands for. The longest text before a star wins, then the longest after it.
+pub(super) fn entry<'a, 'n, V>(
+    table: &'a BTreeMap<String, V>,
+    name: &'n str,
+    least: usize,
+) -> Option<(&'a V, Option<&'n str>)> {
+    if name.len() > 1024 || name.contains('*') {
+        return None;
+    }
+    if let Some(value) = table.get(name) {
+        return Some((value, None));
+    }
+    let mut key = name.to_owned();
+    let mut ends = (0..=name.len()).rev().filter(|&n| name.is_char_boundary(n));
+    ends.find_map(|n| {
+        key.truncate(n);
+        key.push('*');
+        let from = (Bound::Included(key.as_str()), Bound::Unbounded);
+        let keys = table.range::<str, _>(from);
+        let keys = keys.take_while(|(k, _)| k.starts_with(&key)).take(64);
+        let found = keys.filter_map(|(k, value)| {
+            let end = &k[key.len()..];
+            let star = name[n..].strip_suffix(end)?;
+            (star.len() >= least).then_some((end.len(), value, star))
+        });
+        let (_, value, star) = found.max_by_key(|(len, ..)| *len)?;
+        Some((value, Some(star)))
+    })
+}
+
+/// One name can have more targets than this, but nobody looks at the others.
+pub(super) const TARGETS: usize = 16;
+
+/// Does a target give a name to every file of a folder? A star further up only
+/// stands for one file in each of several folders.
+pub(super) fn every_file(target: &str) -> bool {
+    let last = target.rsplit('/').next();
+    last.is_some_and(|last| last.contains('*'))
 }
 
 type Edges = BTreeMap<String, Vec<String>>;
@@ -291,6 +357,70 @@ mod tests {
             "test-price.d.cts",
         ] {
             assert!(!test_candidate(path), "{path}");
+        }
+    }
+
+    #[test]
+    fn the_entry_with_the_longest_start_wins() {
+        let table: BTreeMap<_, _> = [
+            "*",
+            "@/*",
+            "@/lib/*",
+            "@/lib/*.js",
+            "@/lib/one",
+            "@/a*c",
+            "é*",
+        ]
+        .map(|key| (key.to_owned(), key))
+        .into();
+        for (name, least, expected) in [
+            ("@/lib/one", 0, Some(("@/lib/one", None))),
+            ("@/lib/two", 0, Some(("@/lib/*", Some("two")))),
+            ("@/lib/two.js", 0, Some(("@/lib/*.js", Some("two")))),
+            ("@/lib/", 0, Some(("@/lib/*", Some("")))),
+            ("@/lib/", 1, Some(("@/*", Some("lib/")))),
+            ("@/abc", 0, Some(("@/a*c", Some("b")))),
+            ("@/ac", 1, Some(("@/*", Some("ac")))),
+            ("@/a", 0, Some(("@/*", Some("a")))),
+            ("ê", 0, Some(("*", Some("ê")))),
+            ("éa", 0, Some(("é*", Some("a")))),
+            ("@/a*c", 0, None),
+        ] {
+            let found = entry(&table, name, least);
+            assert_eq!(found.map(|(key, star)| (*key, star)), expected, "{name}");
+        }
+        let long = "a".repeat(1025);
+        assert_eq!(entry(&table, &long, 0), None);
+        assert_eq!(
+            entry(&BTreeMap::from([("a*b*".to_owned(), ())]), "a1b2", 0),
+            None
+        );
+    }
+
+    #[test]
+    fn a_path_from_a_folder_stays_in_the_project() {
+        let around: Vec<_> = folders("a/b/c.ts").collect();
+        assert_eq!(around, ["a/b/", "a/", ""]);
+        for (folder, path, expected) in [
+            ("a/b/", "./c", Some("a/b/c")),
+            ("a/b/", "../../c/", Some("c")),
+            ("a/b/", "../..", Some("")),
+            ("a/b/", "../../..", None),
+            ("", ".", Some("")),
+            ("", "/a", None),
+            ("", "C:/a", None),
+            ("", r"a\b", None),
+        ] {
+            assert_eq!(place(folder, path).as_deref(), expected, "{path}");
+        }
+        assert_eq!(place("", &"a/".repeat(600)), None);
+        for (target, every) in [
+            ("./src/*", true),
+            ("./*.ts", true),
+            ("./*/a.ts", false),
+            ("./a", false),
+        ] {
+            assert_eq!(every_file(target), every, "{target}");
         }
     }
 

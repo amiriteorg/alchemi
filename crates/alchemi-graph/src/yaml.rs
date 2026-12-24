@@ -26,6 +26,14 @@ impl Value {
             None
         }
     }
+
+    pub fn list(&self) -> Option<&[Self]> {
+        if let Self::List(l) = self {
+            Some(l)
+        } else {
+            None
+        }
+    }
 }
 
 // Read one bounded document. Never expand aliases, tags, merges or duplicate keys.

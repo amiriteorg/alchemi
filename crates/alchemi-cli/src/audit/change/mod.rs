@@ -129,11 +129,12 @@ impl Imports {
         })
     }
 
-    /// `unread` holds the paths that exist, although nobody read them.
+    /// `before` and `after` hold every path that an import could lead to, and
+    /// `unread` those that exist, although nobody read them.
     fn introduced(
         &mut self,
         prior: &Imports,
-        known: &BTreeSet<String>,
+        [before, after]: [&BTreeSet<String>; 2],
         unread: &BTreeSet<String>,
         findings: &mut Vec<Issue>,
     ) {
@@ -141,6 +142,20 @@ impl Imports {
         for (key, lines) in std::mem::take(&mut self.missing.0) {
             let count = prior.missing.0.get(&key).map_or(0, Vec::len);
             let (file, import) = key;
+            let old = prior.build.resolve(&file, &import, before);
+            if web.supports(&file) && !import.starts_with('.') {
+                // Nobody has to say where the name leads now, so be certain.
+                let named = prior.build.named(&file, &import, before);
+                let gone = |named: &String| {
+                    let files = [after, unread];
+                    self.build.gone(&file, &import, named, files)
+                };
+                if let Some(old) = old.filter(|_| named.as_ref().is_some_and(gone)) {
+                    let lines = lines.into_iter();
+                    findings.extend(lines.map(|line| missing(&file, line, &old)));
+                }
+                continue;
+            }
             if self.build.named(&file, &import, unread).is_some() {
                 continue;
             }
@@ -148,7 +163,6 @@ impl Imports {
             // only missing here if the same one was there before.
             let main = self.build.main(&file, &import);
             let moved = main.is_some() && main != prior.build.main(&file, &import);
-            let old = prior.build.resolve(&file, &import, known);
             let old = old.filter(|_| !moved);
             for line in lines.into_iter().skip(count) {
                 if let Some(old) = &old {
@@ -203,12 +217,14 @@ impl Missing {
     ) -> Option<String> {
         let target = build.resolve(file, import, known);
         if target.is_none() {
-            self.0
-                .entry((file.into(), import.into()))
-                .or_default()
-                .push(line);
+            self.add(file, import, line);
         }
         target
+    }
+
+    pub(super) fn add(&mut self, file: &str, import: &str, line: usize) {
+        let key = (file.into(), import.into());
+        self.0.entry(key).or_default().push(line);
     }
 }
 
@@ -623,6 +639,7 @@ fn delta(
         .collect();
     let mut earlier = Cow::Borrowed(old.issues.as_slice());
     let mut duties = BTreeMap::new();
+    let here = known(&modules, &imports);
     if let Some(plan) = plan {
         let sides = parts::Sides {
             plan,
@@ -633,7 +650,7 @@ fn delta(
             old,
             issues: &issues,
             facts: &facts,
-            known: &known(&modules, &imports),
+            known: &here,
             build: &imports.build,
             graph: &graph,
         };
@@ -641,8 +658,8 @@ fn delta(
         duties = found.merge(&mut issues);
         prior.merge(earlier.to_mut());
     }
-    let prior = known(&old.modules, &old.imports);
-    imports.introduced(&old.imports, &prior, &unread, &mut issues);
+    let there = known(&old.modules, &old.imports);
+    imports.introduced(&old.imports, [&there, &here], &unread, &mut issues);
     let links = imports.build.links;
     let a = old.graph.affected_with_relinks(&graph, changed.clone());
     let b = graph.affected_with_relinks(&old.graph, changed);

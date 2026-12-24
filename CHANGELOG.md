@@ -27,6 +27,11 @@
   `from '..'`, also through the `main` file of its `package.json`. Modules behind
   them no longer count as untested, and a deleted index is reported.
 
+- Follow [path aliases and workspace packages](docs/decisions/0242-names-to-sources.md)
+  such as `@/lib/price` and `@shop/price` to their sources, in npm, Yarn and pnpm
+  workspaces and through TypeScript project references. Tests behind such a name
+  count for the code they reach, and a deleted module is reported.
+
 - Review projects that [link to shared sources](docs/decisions/0241-linked-sources.md).
   One symbolic link with the name of a source, or a submodule such as
   `vendor/three.js`, used to stop the whole review. Imports now lead through a

@@ -3,6 +3,7 @@ pub mod build;
 pub mod imports;
 mod python;
 pub mod trace;
+mod typescript;
 mod workspace;
 mod xcodegen;
 mod yaml;

@@ -1,5 +1,9 @@
 # ADR 0085 — Local workspace exports in test impact
 
+[ADR 0242](0242-names-to-sources.md) now covers which names lead to a package. It
+follows pnpm workspaces, conditions, stars, `main` and more kinds of local links.
+The rules here for pinned manifests in nightly CI and challenges still apply.
+
 ## Context
 
 A monorepo test can import a sibling package by name. Relative resolution

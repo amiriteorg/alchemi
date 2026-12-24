@@ -28,8 +28,8 @@ pub(super) struct Settings<'a> {
 #[derive(Default)]
 pub(super) struct Facts {
     functions: usize,
-    /// Other packages are included, because only the manifests of a snapshot
-    /// tell which of them are local there.
+    /// Names that are no path are included, because only the settings and the
+    /// manifests of a snapshot tell which of them are local there.
     pub imports: Vec<Import>,
     pub issues: Vec<Issue>,
 }
@@ -183,20 +183,27 @@ impl Facts {
         let known = &links.known;
         let web = !file.ends_with(".py") && !file.ends_with(".rs");
         for Import {
-            name: import, line, ..
+            name: import,
+            line,
+            types,
         } in &self.imports
         {
-            let build = links.build;
-            let local = || build.and_then(|build| build.workspace_target(file, import));
-            if web && !import.starts_with('.') && local().is_none() {
-                continue;
-            }
-            let target = if let Some(build) = build {
-                missing.resolve(build, file, import, *line, known)
-            } else if file.ends_with(".py") {
-                graph::resolve_python(file, import, known)
-            } else {
-                graph::resolve(file, import, known)
+            let name = web && !import.starts_with('.');
+            let target = match links.build {
+                Some(build) if name => {
+                    let Some(lead) = build.lead(file, import, known) else {
+                        continue;
+                    };
+                    if lead.target.is_none() {
+                        missing.add(file, import, *line);
+                    }
+                    // Nobody runs a package by using its types.
+                    lead.target.filter(|_| !(lead.package && *types))
+                }
+                Some(build) => missing.resolve(build, file, import, *line, known),
+                None if name => None,
+                None if file.ends_with(".py") => graph::resolve_python(file, import, known),
+                None => graph::resolve(file, import, known),
             };
             if let Some(target) = target {
                 module.imports.push(target);

@@ -122,7 +122,8 @@ impl<'a> Walker<'a> {
     fn uses(&self, test: &str, reader: &mut Reader) -> Option<Uses> {
         let imports = &self.sides.facts.get(test)?.imports;
         let uses = reader.uses(test, self.sides.after.get(test)?)?;
-        let hidden = uses.asks || imports.iter().any(|import| outside(&import.name));
+        let mut run = imports.iter().filter(|import| !import.types);
+        let hidden = uses.asks || run.any(|import| outside(&import.name));
         (!hidden).then_some(uses)
     }
 
@@ -203,10 +204,7 @@ impl<'a> Walker<'a> {
             let first = module.split('.').next().unwrap_or(module);
             return self.names.python.contains(first) || first == "django";
         }
-        if name.starts_with('.') {
-            return !data(name);
-        }
-        !self.names.foreign(file, name)
+        !data(name) && (name.starts_with('.') || !self.names.foreign(file, name))
     }
 }
 

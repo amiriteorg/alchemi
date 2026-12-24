@@ -45,7 +45,7 @@ pub(super) fn shell_header(text: &str) -> bool {
 pub(super) fn data_path(path: &str, manifest: bool) -> bool {
     let ext = path.rsplit_once('.').map(|(_, ext)| ext);
     allowed(path)
-        && !alchemi_graph::build::metadata(path)
+        && !alchemi_graph::build::manifest(path)
         && (matches!(ext, Some("txt" | "json" | "csv" | "order"))
             || (manifest
                 && (matches!(
@@ -313,7 +313,16 @@ mod tests {
         assert!(!data_path(".cache/events.jsonl", true));
         assert!(!data_path("sample.svg", false));
         assert!(data_path("sample.svg", true));
-        for file in ["bin/tool", "program.sh", "Cargo.toml", ".hidden/data.json"] {
+        // Only the main settings of a project can never be data.
+        assert!(data_path("fixtures/tsconfig.base.json", false));
+        assert!(data_path("fixtures/pnpm-workspace.yaml", true));
+        for file in [
+            "bin/tool",
+            "program.sh",
+            "Cargo.toml",
+            "tsconfig.json",
+            ".hidden/data.json",
+        ] {
             assert!(!data_path(file, true));
         }
     }

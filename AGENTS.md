@@ -11,6 +11,11 @@ See the [0.1.0 packet](docs/release-0.1.0.md) for platform scope and data handli
 
 ## Repository map and invariants
 
+- [ADR 0242](docs/decisions/0242-names-to-sources.md) covers path aliases,
+  workspace packages and build outputs. Run the CLI names, review, index, trace
+  and plan tests, the 0055 and 0085 suites and the graph tests. Follow only what
+  the project's own files say, report a lost module only when nothing can take
+  its place and compare random settings with TypeScript, Node, npm and pnpm.
 - [ADR 0241](docs/decisions/0241-linked-sources.md) covers symbolic links.
   Run the CLI review, gate and plan tests and the graph tests. Read what a
   link names and never the path behind it, report each new link to something

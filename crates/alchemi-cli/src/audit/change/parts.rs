@@ -217,6 +217,15 @@ impl Sides<'_> {
         self.build.resolve(file, name, self.known)
     }
 
+    /// Where an import leads, unless the project offers that under its name.
+    fn reach_in(&self, file: &str, name: &str) -> Option<String> {
+        if file.ends_with(".py") || name.starts_with('.') {
+            return self.lead(file, name);
+        }
+        let lead = self.build.lead(file, name, self.known)?;
+        lead.target.filter(|_| !lead.offered)
+    }
+
     /// Imports of a file that only one part uses and that no contract names.
     fn imports(&self, reader: &mut Reader, found: &mut Found) {
         for file in self.changed.iter().filter(|file| linked(file)) {
@@ -227,8 +236,8 @@ impl Sides<'_> {
             let leads: BTreeSet<_> = facts
                 .imports
                 .iter()
-                .filter(|import| !import.types && (python || import.name.starts_with('.')))
-                .filter_map(|import| Some((import.line, self.lead(file, &import.name)?)))
+                .filter(|import| !import.types)
+                .filter_map(|import| Some((import.line, self.reach_in(file, &import.name)?)))
                 .collect();
             for (line, target) in &leads {
                 let Some(part) = self.plan.holder(target) else {

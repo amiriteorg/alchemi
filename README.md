@@ -72,7 +72,7 @@ Open `review.html` locally. Omit `--format` for terminal output or use `--format
 - **Working changes** use the final file contents on disk, including staged edits, unstaged edits, deletions and nonignored untracked files. `HEAD` is the default base.
 - **Committed changes** use `--head` to read both snapshots from local Git objects. Uncommitted files and local rule overrides stay out of the result. Add `--merge-base` to focus on changes since the branches diverged.
 - **Local rules** come from the comparison base for both sides. A candidate deleting a rule still faces that check. Nightly inventories use the selected commit. Static review includes Swift files when the base has a Swift rule. Reviews with a runtime contract retain their web and Python source scope.
-- **Test impact** follows [local workspace exports](#workspace-imports) and relative imports through simple TypeScript builds and traces Cargo tests through binary entry points, Rust modules and embedded scripts. A shared binary can bring many tests into scope. These are candidates to run.
+- **Test impact** follows relative imports, [path aliases and workspace packages](#workspace-imports) through TypeScript builds and traces Cargo tests through binary entry points, Rust modules and embedded scripts. A shared binary can bring many tests into scope. These are candidates to run.
 
 **Can a failed read pass the test?** In JavaScript and TypeScript tests,
 [`testing.unchecked-snapshot`](docs/decisions/0180-unchecked-snapshots.md)
@@ -4702,11 +4702,21 @@ Look at `impact.tests` and the import sites in `files`. A path to a test
 helps you pick what to run. Check the test runner’s include patterns too.
 An integration test may require a separate command.
 
-Static Git review, index and inspect read package manifests as data.
+Static Git review, index and inspect also follow the names that these files
+explain. They are read as data, and nothing has to be installed.
+
+| File | What it explains |
+| --- | --- |
+| `tsconfig.json`, `jsconfig.json` | `paths` and `baseUrl`, also through `extends` and `references` |
+| `package.json` | `imports`, `exports` and packages taken with `workspace:`, `link:`, `file:` or `portal:` |
+| `package.json`, `pnpm-workspace.yaml` | which folders are packages of the workspace |
+
+If a name leads to a build output such as `./dist/tax.js`, Alchemi goes on to
+its source. It skips a package that a manifest takes by version, even if the
+workspace has one of that name, and an alias that only a bundler knows.
 Nightly CI and committed challenges use only the manifests in a pinned
-[workspace plan](#run-workspace-tests-offline). Alchemi skips ambiguous
-package names, registry versions, conditional exports and wildcard exports.
-See [ADR 0085](docs/decisions/0085-workspace-links.md) for limits.
+[workspace plan](#run-workspace-tests-offline).
+See [ADR 0242](docs/decisions/0242-names-to-sources.md) for limits.
 
 ### Python imports
 

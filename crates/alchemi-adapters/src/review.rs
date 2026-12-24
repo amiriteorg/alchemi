@@ -157,8 +157,8 @@ impl WebSyntax {
         self.traverse(file, source, config, max_lines, false)
     }
 
-    /// Also list the imports of other packages. Only a workspace manifest can
-    /// tell whether one of them is local, and that is not part of this file.
+    /// Also list the imports whose names are no path. Only the settings and
+    /// manifests of a project tell which of them are its own.
     pub fn review_with_packages(
         &mut self,
         file: &str,
@@ -187,12 +187,11 @@ impl WebSyntax {
             if packages
                 && let Some(name) = specifier(node, source)
                 && !name.starts_with('.')
-                && !type_only(root, node, source)
             {
                 review.imports.push(Import {
                     name: name.to_owned(),
                     line: node.start_position().row + 1,
-                    types: false,
+                    types: type_only(root, node, source),
                 });
             }
         })?;

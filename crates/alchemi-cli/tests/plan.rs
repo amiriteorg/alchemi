@@ -416,6 +416,66 @@ fn what_a_package_exports_is_not_private() {
 }
 
 #[test]
+fn a_private_file_stays_private_under_another_name() {
+    let store = |name: &str| format!("export function {name}() {{\n  return 1;\n}}\n");
+    let settings = r#"{"compilerOptions":{"baseUrl":".","paths":{
+        "@/*":["./packages/*"],
+        "pool":["./packages/db/src/pool.ts"]
+    }}}"#;
+    let team = Team::with(
+        &[
+            ("tsconfig.json", settings),
+            ("package.json", r#"{"workspaces":["packages/*"]}"#),
+            (
+                "packages/api/package.json",
+                r#"{"name":"api","dependencies":{"db":"workspace:*","log":"workspace:*"}}"#,
+            ),
+            (
+                "packages/db/package.json",
+                r#"{"name":"db","exports":{".":"./src/pool.ts","./*":"./src/*.ts"}}"#,
+            ),
+            ("packages/db/src/pool.ts", &store("pool")),
+            (
+                "packages/log/package.json",
+                r#"{"name":"log","main":"src/log.ts"}"#,
+            ),
+            ("packages/log/src/log.ts", &store("log")),
+        ],
+        &[("docs/a.ts", "export const a = 1;\n")],
+    );
+    let plan = json!({
+        "contracts": [{"files": ["packages/api/src/a.ts"], "owner": "api"}],
+        "parts": [
+            {"id": "api", "scope": ["packages/api/"]},
+            {"id": "db", "scope": ["packages/db/", "packages/log/"]}
+        ]
+    });
+    let test = ("packages/api/src/a.test.ts", "import './a';\n");
+    for (import, private) in [
+        // Each of these is only another way to write a path.
+        ("import { pool } from '@/db/src/pool';", true),
+        ("import { pool } from 'packages/db/src/pool';", true),
+        ("import { pool } from 'db/pool';", true),
+        ("import { log } from 'log/src/log';", true),
+        // Here somebody chose this one file for everybody.
+        ("import { pool } from 'pool';", false),
+        ("import { pool } from 'db';", false),
+        ("import { log } from 'log';", false),
+        // Types call nothing, and nobody knows what else this is.
+        ("import type { pool } from '@/db/src/pool';", false),
+        ("import { pool } from '@/db/src/gone';", false),
+        ("import { pool } from 'react';", false),
+    ] {
+        let code = format!("{import}\n\nexport function a() {{\n  return 1;\n}}\n");
+        team.deliver("api", &[("packages/api/src/a.ts", &code), test]);
+        let report = team.part("api", &plan, None);
+        let expected = [("api", PRIVATE, "packages/api/src/a.ts", 1)];
+        let expected = &expected[..usize::from(private)];
+        assert_eq!(tasks(&report), expected, "{import}");
+    }
+}
+
+#[test]
 fn the_integration_may_join_the_parts() {
     let team = Team::new();
     let plan = plan();
@@ -1422,6 +1482,39 @@ fn a_test_that_may_run_the_contract_in_another_way_is_no_finding() {
     team.repo.git(&["rm", "-q", "src/api/routes.test.ts"]);
     team.deliver("api", &[]);
     assert_eq!(untested(&team.part("api", &plan(), None)), missed);
+}
+
+#[test]
+fn a_test_can_reach_the_contract_under_any_of_its_names() {
+    let team = Team::new();
+    let settings = r##"{"compilerOptions":{"paths":{"@/*":["./src/*"],"~/*":["./app/*"]}}}"##;
+    let manifest = r##"{"name":"app","imports":{"#routes":"./src/api/routes.ts"}}"##;
+    team.deliver(
+        "api",
+        &[
+            ("tsconfig.json", settings),
+            ("package.json", manifest),
+            ("src/api/routes.ts", ROUTES_DONE),
+        ],
+    );
+    let missed = [("api", "src/api/routes.ts")];
+    for (import, found) in [
+        ("import { listRoutes } from '@/api/routes';", &[][..]),
+        ("import { listRoutes } from '#routes';", &[]),
+        // These lead somewhere else, and that is all there is.
+        ("import { pool } from '@/db/pool';", &missed),
+        ("import '~/page.css';", &missed),
+        ("import type { listRoutes } from '@/api/routes';", &missed),
+        ("import type { Server } from 'node:http';", &missed),
+        // Nobody knows what this is.
+        ("import { list } from '@/api/gone';", &[]),
+        ("import { list } from '~/gone';", &[]),
+    ] {
+        let test = format!("{import}\n\ntest('lists', () => {{\n  expect(1).toBe(1);\n}});\n");
+        team.deliver("api", &[("src/api/routes.test.ts", &test)]);
+        let report = team.part("api", &plan(), None);
+        assert_eq!(untested(&report), found, "{import}");
+    }
 }
 
 #[test]

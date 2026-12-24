@@ -93,7 +93,7 @@ fn fixture_pins(values: &[String]) -> Result<BTreeMap<String, String>> {
             .context("expected fixture PATH=SHA256")?;
         ensure!(
             visible(path)
-                && !alchemi_graph::build::metadata(path)
+                && !alchemi_graph::build::manifest(path)
                 && matches!(
                     path.rsplit_once('.').map(|(_, ext)| ext),
                     Some("json" | "txt" | "csv" | "ts")
