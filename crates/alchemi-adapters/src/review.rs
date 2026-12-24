@@ -18,6 +18,8 @@ pub struct Review {
     pub findings: Vec<Finding>,
 }
 
+/// The module that this code names, unless part of the name only shows when it
+/// runs. A call can have a comment for a bundler first.
 pub(super) fn specifier<'a>(node: Node, source: &'a str) -> Option<&'a str> {
     let literal = match node.kind() {
         "import_statement" | "export_statement" => node.child_by_field_name("source")?,
@@ -27,15 +29,22 @@ pub(super) fn specifier<'a>(node: Node, source: &'a str) -> Option<&'a str> {
                 "require" | "import"
             ) =>
         {
-            node.child_by_field_name("arguments")?.named_child(0)?
+            let list = node.child_by_field_name("arguments")?;
+            let name = list
+                .named_children(&mut list.walk())
+                .find(|n| !n.is_extra());
+            name?
         }
         "identifier" | "type_identifier" => return type_import(&source[node.byte_range()]),
         _ => return None,
     };
-    if literal.kind() != "string" {
-        return None;
-    }
-    Some(&source[literal.start_byte() + 1..literal.end_byte() - 1])
+    let computed = |n: Node| n.kind() == "template_substitution";
+    let complete = match literal.kind() {
+        "string" => true,
+        "template_string" => !literal.named_children(&mut literal.walk()).any(computed),
+        _ => false,
+    };
+    complete.then(|| &source[literal.start_byte() + 1..literal.end_byte() - 1])
 }
 
 // The parser can take import("./a") in a type for one name. No other name has
@@ -423,6 +432,40 @@ try {} catch { report(); }
         assert_eq!(result.functions, 1);
         assert_eq!(result.issues.len(), 1);
         assert_eq!(result.issues[0].rule, "budget.function-lines");
+    }
+
+    #[test]
+    fn a_dynamic_import_can_have_a_comment_and_backticks() {
+        let names = |source: &str| {
+            let result = WebSyntax::default()
+                .review("a.ts", source, &Config::default(), None)
+                .unwrap();
+            let names: Vec<_> = result.imports.into_iter().map(|i| i.name).collect();
+            names.join(" ")
+        };
+        for source in [
+            "const a = import(/* webpackChunkName: \"a\" */ './a');",
+            "const a = import(/* one */ /* two */\n  // three\n  \"./a\" /* four */);",
+            "const a = import(`./a`);",
+            "const a = import(/* one */ `./a`);",
+            "const a = require(/* one */ './a');",
+            "const a = require(`./a`);",
+            "const a = import('./a', { with: { type: 'json' } });",
+        ] {
+            assert_eq!(names(source), "./a", "{source}");
+        }
+        for source in [
+            "const a = import(`./${b}`);",
+            "const a = import(`./a${b}`);",
+            "const a = import(/* './a' */ b);",
+            "const a = import(b, './a');",
+            "const a = import(b`./a`);",
+            "const a = require('./a' + b);",
+            "const a = require(/* './a' */);",
+            "const a = require();",
+        ] {
+            assert_eq!(names(source), "", "{source}");
+        }
     }
 
     #[test]

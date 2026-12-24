@@ -27,6 +27,10 @@
   `from '..'`, also through the `main` file of its `package.json`. Modules behind
   them no longer count as untested, and a deleted index is reported.
 
+- Follow a dynamic import with a comment for the bundler or with backticks, such
+  as `import(/* webpackChunkName: "cart" */ './cart')`. A new one that leads to
+  no file is reported.
+
 - Follow [path aliases and workspace packages](docs/decisions/0242-names-to-sources.md)
   such as `@/lib/price` and `@shop/price` to their sources, in npm, Yarn and pnpm
   workspaces and through TypeScript project references. Tests behind such a name
