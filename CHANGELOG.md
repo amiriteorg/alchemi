@@ -85,7 +85,8 @@
   compiles because another package of the workspace turns a feature on, failures
   that end a library or that nobody learns of, and unsafe code without a reason.
   Old findings don't count in a review. An inventory with too many findings now
-  names the folder that has most of them.
+  names the folder that has most of them. `alchemi arena run --cargo` checks the
+  rules with [23 planted defects](docs/arena.md#rules-for-rust-packages).
 
 - Read [more valid Rust](docs/decisions/0246-rust-grammar-gaps.md), such as an
   attribute on a value, `T: Copy +` or `a as usize <= b`. Earlier versions left

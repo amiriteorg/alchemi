@@ -1,0 +1,358 @@
+[
+  {
+    "id": "condition-after-the-crate",
+    "defect": "The condition has the name of the dependency and not of the feature that brings it in.",
+    "changes": [
+      {
+        "file": "core/src/record.rs",
+        "from": "cfg_attr(feature = \"json\"",
+        "to": "cfg_attr(feature = \"serde\""
+      }
+    ],
+    "expected": [
+      {"file": "core/src/record.rs", "rule": "cargo.undeclared-feature", "line": 5}
+    ]
+  },
+  {
+    "id": "condition-with-another-word",
+    "defect": "The code asks for compression, and the feature is called compress.",
+    "changes": [
+      {
+        "file": "store/src/files.rs",
+        "from": "cfg!(feature = \"compress\")",
+        "to": "cfg!(feature = \"compression\")"
+      }
+    ],
+    "expected": [
+      {"file": "store/src/files.rs", "rule": "cargo.undeclared-feature", "line": 48}
+    ]
+  },
+  {
+    "id": "renamed-in-the-manifest",
+    "defect": "The manifests have a new name for a feature, and the code still has the old one.",
+    "changes": [
+      {
+        "file": "store/Cargo.toml",
+        "from": "compress = [\"dep:flate2\"]",
+        "to": "gzip = [\"dep:flate2\"]"
+      },
+      {
+        "file": "cli/Cargo.toml",
+        "from": "features = [\"compress\"]",
+        "to": "features = [\"gzip\"]"
+      }
+    ],
+    "expected": [
+      {"file": "store/src/files.rs", "rule": "cargo.undeclared-feature", "line": 48},
+      {"file": "store/src/lib.rs", "rule": "cargo.undeclared-feature", "line": 3},
+      {"file": "store/src/lib.rs", "rule": "cargo.undeclared-feature", "line": 8},
+      {"file": "cli/src/main.rs", "rule": "cargo.missing-feature", "line": 11}
+    ]
+  },
+  {
+    "id": "module-without-its-condition",
+    "defect": "A module that needs an optional dependency lost its condition.",
+    "changes": [
+      {
+        "file": "store/src/lib.rs",
+        "from": "#[cfg(feature = \"compress\")]\nmod archive",
+        "to": "mod archive"
+      },
+      {
+        "file": "store/src/lib.rs",
+        "from": "#[cfg(feature = \"compress\")]\npub use archive",
+        "to": "pub use archive"
+      }
+    ],
+    "expected": [
+      {"file": "store/src/archive.rs", "rule": "cargo.ungated-dependency", "line": 2}
+    ]
+  },
+  {
+    "id": "condition-of-something-else",
+    "defect": "The condition names another feature than the one that brings the dependency in.",
+    "changes": [
+      {
+        "file": "core/src/record.rs",
+        "from": "#[cfg(feature = \"json\")]\nimpl",
+        "to": "#[cfg(feature = \"std\")]\nimpl"
+      }
+    ],
+    "expected": [
+      {"file": "core/src/record.rs", "rule": "cargo.ungated-dependency", "line": 30}
+    ]
+  },
+  {
+    "id": "feature-in-two-parts",
+    "defect": "One feature became two, and the code only asks for one of them.",
+    "changes": [
+      {
+        "file": "core/Cargo.toml",
+        "from": "json = [\"dep:serde\", \"dep:serde_json\", \"std\"]",
+        "to": "serde = [\"dep:serde\"]\njson = [\"dep:serde_json\", \"std\"]"
+      }
+    ],
+    "expected": [
+      {"file": "core/src/record.rs", "rule": "cargo.ungated-dependency", "line": 5}
+    ]
+  },
+  {
+    "id": "feature-of-a-neighbour",
+    "defect": "A library uses what only another package of the workspace turns on.",
+    "changes": [
+      {
+        "file": "report/src/lib.rs",
+        "from": "#[cfg(test)]\nmod tests {",
+        "to": "/// The same levels for other programs.\npub fn export(records: &[Record]) -> Option<String> {\n    let lines = records.iter().map(tide_core::json::to_line);\n    lines.collect::<Result<_, _>>().ok()\n}\n\n#[cfg(test)]\nmod tests {"
+      }
+    ],
+    "expected": [
+      {"file": "report/src/lib.rs", "rule": "cargo.missing-feature", "line": 35}
+    ]
+  },
+  {
+    "id": "feature-of-the-tests",
+    "defect": "A program uses what only its own tests turn on.",
+    "changes": [
+      {
+        "file": "cli/src/main.rs",
+        "from": "    let last = levels",
+        "to": "    let levels = match settings.station.as_str() {\n        \"demo\" => tide_core::samples::day(\"demo\"),\n        _ => levels,\n    };\n    let last = levels"
+      }
+    ],
+    "expected": [
+      {"file": "cli/src/main.rs", "rule": "cargo.missing-feature", "line": 14}
+    ]
+  },
+  {
+    "id": "feature-taken-from-a-manifest",
+    "defect": "A manifest no longer asks for a feature that the code still needs.",
+    "changes": [
+      {
+        "file": "cli/Cargo.toml",
+        "from": "tide-store = { workspace = true, features = [\"compress\"] }",
+        "to": "tide-store.workspace = true"
+      }
+    ],
+    "expected": [
+      {"file": "cli/src/main.rs", "rule": "cargo.missing-feature", "line": 11}
+    ]
+  },
+  {
+    "id": "feature-no-longer-a-default",
+    "defect": "A feature is no longer on by default, and one of its users relied on that.",
+    "changes": [
+      {
+        "file": "core/Cargo.toml",
+        "from": "default = [\"std\"]",
+        "to": "default = []"
+      }
+    ],
+    "expected": [
+      {"file": "report/src/lib.rs", "rule": "cargo.missing-feature", "line": 3}
+    ]
+  },
+  {
+    "id": "unwrap-in-a-result",
+    "defect": "A function returns a Result and still panics if it cannot read a file.",
+    "changes": [
+      {
+        "file": "store/src/files.rs",
+        "from": "fs::read_to_string(path)?",
+        "to": "fs::read_to_string(path).unwrap()"
+      }
+    ],
+    "expected": [
+      {"file": "store/src/files.rs", "rule": "quality.panic-on-error", "line": 28}
+    ]
+  },
+  {
+    "id": "panic-in-a-library",
+    "defect": "A library ends the program of its caller if a file is missing, and does not say so.",
+    "changes": [
+      {
+        "file": "report/src/lib.rs",
+        "from": "highest: &BTreeMap<String, i32>) -> io::Result<String> {\n    let template = fs::read_to_string(template)?;",
+        "to": "highest: &BTreeMap<String, i32>) -> String {\n    let template = match fs::read_to_string(template) {\n        Ok(text) => text,\n        Err(error) => panic!(\"{}: {error}\", template.display()),\n    };"
+      },
+      {
+        "file": "report/src/lib.rs",
+        "from": "Ok(template.replace(\"{levels}\", &lines.collect::<String>()))",
+        "to": "template.replace(\"{levels}\", &lines.collect::<String>())"
+      },
+      {
+        "file": "report/src/lib.rs",
+        "from": "fs, io, path::Path",
+        "to": "fs, path::Path"
+      }
+    ],
+    "expected": [
+      {"file": "report/src/lib.rs", "rule": "quality.panic-on-error", "line": 21}
+    ]
+  },
+  {
+    "id": "settings-that-panic",
+    "defect": "A broken settings file ends the program in a function that could return the error.",
+    "changes": [
+      {
+        "file": "cli/src/settings.rs",
+        "from": "Ok(serde_json::from_str(&text)?)",
+        "to": "Ok(serde_json::from_str(&text).expect(\"valid settings\"))"
+      }
+    ],
+    "expected": [
+      {"file": "cli/src/settings.rs", "rule": "quality.panic-on-error", "line": 27}
+    ]
+  },
+  {
+    "id": "append-that-panics",
+    "defect": "A function returns a Result and still panics if it cannot open or write a file.",
+    "changes": [
+      {
+        "file": "store/src/files.rs",
+        "from": "OpenOptions::new().create(true).append(true).open(path)?;",
+        "to": "OpenOptions::new()\n        .create(true)\n        .append(true)\n        .open(path)\n        .unwrap();"
+      },
+      {
+        "file": "store/src/files.rs",
+        "from": "file.write_all(record.line().as_bytes())?;",
+        "to": "file.write_all(record.line().as_bytes()).unwrap();"
+      }
+    ],
+    "expected": [
+      {"file": "store/src/files.rs", "rule": "quality.panic-on-error", "line": 39},
+      {"file": "store/src/files.rs", "rule": "quality.panic-on-error", "line": 40}
+    ]
+  },
+  {
+    "id": "rename-that-nobody-checks",
+    "defect": "The old levels stay if the rename fails, and the caller thinks that all is well.",
+    "changes": [
+      {
+        "file": "store/src/files.rs",
+        "from": "    let done = fs::write(&temporary, text).and_then(|()| fs::rename(&temporary, path));\n    if done.is_err() {\n        let _ = fs::remove_file(&temporary);\n    }\n",
+        "to": "    fs::write(&temporary, text)?;\n    fs::rename(&temporary, path).ok();\n"
+      },
+      {
+        "file": "store/src/files.rs",
+        "from": "    Ok(done?)\n",
+        "to": "    Ok(())\n"
+      }
+    ],
+    "expected": [
+      {"file": "store/src/files.rs", "rule": "quality.dropped-error", "line": 45}
+    ]
+  },
+  {
+    "id": "export-that-nobody-checks",
+    "defect": "The program says nothing if it cannot write the export.",
+    "changes": [
+      {
+        "file": "cli/src/main.rs",
+        "from": "fs::write(path, text).unwrap();",
+        "to": "let _ = fs::write(path, text);"
+      }
+    ],
+    "expected": [
+      {"file": "cli/src/main.rs", "rule": "quality.dropped-error", "line": 21}
+    ]
+  },
+  {
+    "id": "index-without-a-word",
+    "defect": "No comment says why a failed write does not matter.",
+    "changes": [
+      {
+        "file": "store/src/index.rs",
+        "from": "        // Best effort. Without the file, the next start reads all levels again.\n",
+        "to": ""
+      }
+    ],
+    "expected": [
+      {"file": "store/src/index.rs", "rule": "quality.dropped-error", "line": 26}
+    ]
+  },
+  {
+    "id": "append-that-loses-a-level",
+    "defect": "A level is lost if the write fails, and the caller does not learn of it.",
+    "changes": [
+      {
+        "file": "store/src/files.rs",
+        "from": "file.write_all(record.line().as_bytes())?;",
+        "to": "let _ = file.write_all(record.line().as_bytes());"
+      }
+    ],
+    "expected": [
+      {"file": "store/src/files.rs", "rule": "quality.dropped-error", "line": 36}
+    ]
+  },
+  {
+    "id": "block-without-a-reason",
+    "defect": "An unsafe block has no comment.",
+    "changes": [
+      {
+        "file": "core/src/recent.rs",
+        "from": "        // SAFETY: `push` wrote the last `count` places, and this is one of them.\n",
+        "to": ""
+      }
+    ],
+    "expected": [
+      {"file": "core/src/recent.rs", "rule": "quality.unexplained-unsafe", "line": 37}
+    ]
+  },
+  {
+    "id": "block-that-is-only-fast",
+    "defect": "The comment on an unsafe block is about speed and not about safety.",
+    "changes": [
+      {
+        "file": "core/src/station.rs",
+        "from": "// SAFETY: whoever called `new` promised that the place is readable.",
+        "to": "// Faster than a call of the driver."
+      }
+    ],
+    "expected": [
+      {"file": "core/src/station.rs", "rule": "quality.unexplained-unsafe", "line": 23}
+    ]
+  },
+  {
+    "id": "type-for-any-thread",
+    "defect": "Nothing says why other threads may have this type.",
+    "changes": [
+      {
+        "file": "core/src/station.rs",
+        "from": "// SAFETY: any thread may read the level, and nothing here writes it.\n",
+        "to": ""
+      }
+    ],
+    "expected": [
+      {"file": "core/src/station.rs", "rule": "quality.unexplained-unsafe", "line": 8}
+    ]
+  },
+  {
+    "id": "unchecked-without-a-contract",
+    "defect": "An unsafe function does not say what its caller has to make sure of.",
+    "changes": [
+      {
+        "file": "core/src/recent.rs",
+        "from": "    ///\n    /// # Safety\n    ///\n    /// `push` ran more than `back` times, and `back` is smaller than `N`.\n",
+        "to": ""
+      }
+    ],
+    "expected": [
+      {"file": "core/src/recent.rs", "rule": "quality.unsafe-contract", "line": 42}
+    ]
+  },
+  {
+    "id": "pointer-without-a-contract",
+    "defect": "An unsafe constructor does not say how long its pointer has to stay valid.",
+    "changes": [
+      {
+        "file": "core/src/station.rs",
+        "from": "    ///\n    /// # Safety\n    ///\n    /// `level` has to stay readable for as long as the gauge lives.\n",
+        "to": ""
+      }
+    ],
+    "expected": [
+      {"file": "core/src/station.rs", "rule": "quality.unsafe-contract", "line": 13}
+    ]
+  }
+]

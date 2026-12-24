@@ -1,8 +1,8 @@
 //! Closed benchmarks. Only explicit repair runs execute embedded projects in guests.
-use crate::audit::change::gate::arena as teams;
+use crate::audit::{arena::packages, change::gate::arena as teams};
 use alchemi_adapters::{AnalyzerAdapter, WebSyntax};
 use alchemi_core::{Config, fingerprint};
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -29,6 +29,9 @@ pub enum Command {
         /// Check the rules of a team plan against two recorded team runs with seeded defects.
         #[arg(long, conflicts_with_all = ["specialists", "repairs", "rust", "jest"])]
         parts: bool,
+        /// Check the rules about Rust packages in a workspace with seeded defects. Differences exit 1.
+        #[arg(long, conflicts_with_all = ["specialists", "repairs", "rust", "jest", "parts"])]
+        cargo: bool,
         /// Include observed rule IDs, embedded filenames and line numbers.
         #[arg(long, conflicts_with = "repairs")]
         observations: bool,
@@ -121,6 +124,24 @@ fn measure(config: &Config, cases: &[(&str, &str)], only_rule: Option<&str>) -> 
     }
     hits.sort();
     Ok(hits)
+}
+
+/// A text archive has each file below a line with its path.
+pub(crate) fn unpack(text: &str) -> Result<BTreeMap<String, String>> {
+    let mut files = BTreeMap::new();
+    let mut open = None;
+    for line in text.split_inclusive('\n') {
+        let path = line.strip_prefix("-- ");
+        if let Some(path) = path.and_then(|path| path.strip_suffix(" --\n")) {
+            let twice = files.insert(path.to_owned(), String::new());
+            ensure!(twice.is_none(), "an archive has {path} twice");
+            open = Some(path);
+            continue;
+        }
+        let file = open.and_then(|path| files.get_mut(path));
+        file.context("expected a path first")?.push_str(line);
+    }
+    Ok(files)
 }
 
 #[derive(Default)]
@@ -227,6 +248,7 @@ pub fn run(command: Command) -> Result<ExitCode> {
         rust,
         jest,
         parts,
+        cargo,
         observations,
         repairs,
         node_image,
@@ -243,6 +265,7 @@ pub fn run(command: Command) -> Result<ExitCode> {
     let config = crate::sources::parse_config(SETTINGS)?;
     let runs = if parts { teams::load()? } else { vec![] };
     let delivered: Vec<_> = runs.iter().flat_map(teams::Run::delivered).collect();
+    let planted = if cargo { packages::load()? } else { vec![] };
     let jest_rows: Vec<(String, String, Vec<usize>)>;
     let list: Vec<(&str, &str)>;
     let (corpus, cases, labels) = if parts {
@@ -251,6 +274,13 @@ pub fn run(command: Command) -> Result<ExitCode> {
         list = files.map(|(file, text)| (&**file, &**text)).collect();
         let labels = runs.iter().flat_map(|run| run.expected.clone());
         ("team-runs-v1", list.as_slice(), labels.collect())
+    } else if cargo {
+        // Lines count once, although each defect has a workspace of its own.
+        let sources = planted[0].files.iter();
+        let sources = sources.filter(|(file, _)| file.ends_with(".rs"));
+        list = sources.map(|(file, text)| (&**file, &**text)).collect();
+        let labels = planted.iter().flat_map(|case| case.expected.clone());
+        ("cargo-seed-v1", list.as_slice(), labels.collect())
     } else if jest {
         // Each upstream snippet is a separate file, including repeated examples.
         jest_rows = serde_json::from_str(include_str!("../../../fixtures/arena/jest/cases.json"))?;
@@ -307,12 +337,18 @@ pub fn run(command: Command) -> Result<ExitCode> {
     };
     let texts: Vec<_> = if parts {
         teams::texts().collect()
+    } else if cargo {
+        packages::TEXTS.into()
     } else {
         cases.iter().map(|&(name, source)| [name, source]).collect()
     };
     let id = fingerprint(
         [
-            if rust || parts { corpus } else { SETTINGS },
+            if rust || parts || cargo {
+                corpus
+            } else {
+                SETTINGS
+            },
             &serde_json::to_string(&labels)?,
         ]
         .into_iter()
@@ -330,8 +366,9 @@ pub fn run(command: Command) -> Result<ExitCode> {
         if rust {
             return measure_rust();
         }
-        if parts {
-            let hits = runs.iter().map(teams::Run::replay);
+        if parts || cargo {
+            let runs = runs.iter().map(teams::Run::replay);
+            let hits = runs.chain(planted.iter().map(packages::Case::review));
             let mut hits = hits.collect::<Result<Vec<_>>>()?.concat();
             hits.sort();
             return Ok(hits);
@@ -392,6 +429,27 @@ pub fn run(command: Command) -> Result<ExitCode> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn an_archive_has_each_file_once_below_its_path() {
+        let text = "-- src/a.py --\nx = 1\n\n-- b.py --\n-- c.py --\n-- no path\n";
+        let files = unpack(text).unwrap();
+        let files: Vec<_> = files
+            .iter()
+            .map(|(path, text)| (&**path, &**text))
+            .collect();
+        assert_eq!(
+            files,
+            [
+                ("b.py", ""),
+                ("c.py", "-- no path\n"),
+                ("src/a.py", "x = 1\n\n")
+            ]
+        );
+        for broken in ["x = 1\n-- a.py --\n", "-- a.py --\n-- a.py --\n"] {
+            assert!(unpack(broken).is_err(), "{broken}");
+        }
+    }
+
     #[test]
     fn unrelated_reports_do_not_count_against_single_rule_labels() {
         let cases = [("check.test.js", "debugger; test.only()")];

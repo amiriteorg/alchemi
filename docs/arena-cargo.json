@@ -1,0 +1,220 @@
+{
+  "corpus": "cargo-seed-v1",
+  "corpusId": "c615d7d147639449f2f2e436669cf0d82c6a515b9b9e5be608cc559443651b5c",
+  "differences": [
+    {
+      "missing": {
+        "file": "append-that-panics/store/src/files.rs",
+        "line": 40,
+        "rule": "quality.panic-on-error"
+      }
+    },
+    {
+      "missing": {
+        "file": "append-that-loses-a-level/store/src/files.rs",
+        "line": 36,
+        "rule": "quality.dropped-error"
+      }
+    }
+  ],
+  "falsePositivesPerKloc": 0.0,
+  "files": 19,
+  "host": {
+    "arch": "aarch64",
+    "os": "macos",
+    "parallelism": 18
+  },
+  "latencyUs": {
+    "p50": 118592,
+    "p95": 140213,
+    "runs": 21
+  },
+  "lines": 539,
+  "observations": [
+    {
+      "file": "append-that-panics/store/src/files.rs",
+      "line": 39,
+      "rule": "quality.panic-on-error"
+    },
+    {
+      "file": "block-that-is-only-fast/core/src/station.rs",
+      "line": 23,
+      "rule": "quality.unexplained-unsafe"
+    },
+    {
+      "file": "block-without-a-reason/core/src/recent.rs",
+      "line": 37,
+      "rule": "quality.unexplained-unsafe"
+    },
+    {
+      "file": "condition-after-the-crate/core/src/record.rs",
+      "line": 5,
+      "rule": "cargo.undeclared-feature"
+    },
+    {
+      "file": "condition-of-something-else/core/src/record.rs",
+      "line": 30,
+      "rule": "cargo.ungated-dependency"
+    },
+    {
+      "file": "condition-with-another-word/store/src/files.rs",
+      "line": 48,
+      "rule": "cargo.undeclared-feature"
+    },
+    {
+      "file": "export-that-nobody-checks/cli/src/main.rs",
+      "line": 21,
+      "rule": "quality.dropped-error"
+    },
+    {
+      "file": "feature-in-two-parts/core/src/record.rs",
+      "line": 5,
+      "rule": "cargo.ungated-dependency"
+    },
+    {
+      "file": "feature-no-longer-a-default/report/src/lib.rs",
+      "line": 3,
+      "rule": "cargo.missing-feature"
+    },
+    {
+      "file": "feature-of-a-neighbour/report/src/lib.rs",
+      "line": 35,
+      "rule": "cargo.missing-feature"
+    },
+    {
+      "file": "feature-of-the-tests/cli/src/main.rs",
+      "line": 14,
+      "rule": "cargo.missing-feature"
+    },
+    {
+      "file": "feature-taken-from-a-manifest/cli/src/main.rs",
+      "line": 11,
+      "rule": "cargo.missing-feature"
+    },
+    {
+      "file": "index-without-a-word/store/src/index.rs",
+      "line": 26,
+      "rule": "quality.dropped-error"
+    },
+    {
+      "file": "module-without-its-condition/store/src/archive.rs",
+      "line": 2,
+      "rule": "cargo.ungated-dependency"
+    },
+    {
+      "file": "panic-in-a-library/report/src/lib.rs",
+      "line": 21,
+      "rule": "quality.panic-on-error"
+    },
+    {
+      "file": "pointer-without-a-contract/core/src/station.rs",
+      "line": 13,
+      "rule": "quality.unsafe-contract"
+    },
+    {
+      "file": "rename-that-nobody-checks/store/src/files.rs",
+      "line": 45,
+      "rule": "quality.dropped-error"
+    },
+    {
+      "file": "renamed-in-the-manifest/cli/src/main.rs",
+      "line": 11,
+      "rule": "cargo.missing-feature"
+    },
+    {
+      "file": "renamed-in-the-manifest/store/src/files.rs",
+      "line": 48,
+      "rule": "cargo.undeclared-feature"
+    },
+    {
+      "file": "renamed-in-the-manifest/store/src/lib.rs",
+      "line": 3,
+      "rule": "cargo.undeclared-feature"
+    },
+    {
+      "file": "renamed-in-the-manifest/store/src/lib.rs",
+      "line": 8,
+      "rule": "cargo.undeclared-feature"
+    },
+    {
+      "file": "settings-that-panic/cli/src/settings.rs",
+      "line": 27,
+      "rule": "quality.panic-on-error"
+    },
+    {
+      "file": "type-for-any-thread/core/src/station.rs",
+      "line": 8,
+      "rule": "quality.unexplained-unsafe"
+    },
+    {
+      "file": "unchecked-without-a-contract/core/src/recent.rs",
+      "line": 42,
+      "rule": "quality.unsafe-contract"
+    },
+    {
+      "file": "unwrap-in-a-result/store/src/files.rs",
+      "line": 28,
+      "rule": "quality.panic-on-error"
+    }
+  ],
+  "rules": {
+    "cargo.missing-feature": {
+      "falseNegatives": 0,
+      "falsePositives": 0,
+      "matched": 5,
+      "precision": 1.0,
+      "recall": 1.0
+    },
+    "cargo.undeclared-feature": {
+      "falseNegatives": 0,
+      "falsePositives": 0,
+      "matched": 5,
+      "precision": 1.0,
+      "recall": 1.0
+    },
+    "cargo.ungated-dependency": {
+      "falseNegatives": 0,
+      "falsePositives": 0,
+      "matched": 3,
+      "precision": 1.0,
+      "recall": 1.0
+    },
+    "quality.dropped-error": {
+      "falseNegatives": 1,
+      "falsePositives": 0,
+      "matched": 3,
+      "precision": 1.0,
+      "recall": 0.75
+    },
+    "quality.panic-on-error": {
+      "falseNegatives": 1,
+      "falsePositives": 0,
+      "matched": 4,
+      "precision": 1.0,
+      "recall": 0.8
+    },
+    "quality.unexplained-unsafe": {
+      "falseNegatives": 0,
+      "falsePositives": 0,
+      "matched": 3,
+      "precision": 1.0,
+      "recall": 1.0
+    },
+    "quality.unsafe-contract": {
+      "falseNegatives": 0,
+      "falsePositives": 0,
+      "matched": 2,
+      "precision": 1.0,
+      "recall": 1.0
+    }
+  },
+  "summary": {
+    "falseNegatives": 2,
+    "falsePositives": 0,
+    "matched": 25,
+    "precision": 1.0,
+    "recall": 0.9259259259259259
+  },
+  "toolVersion": "0.1.0",
+  "version": 1
+}

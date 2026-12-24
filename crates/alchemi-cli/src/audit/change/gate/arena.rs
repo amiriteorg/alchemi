@@ -4,9 +4,9 @@ use super::{
     super::{Baseline, Files, Rules, StaticOptions, Tree, base, review_selection},
     trail::{Base, Commit, Node, Trail},
 };
-use crate::arena::Hit;
+use crate::arena::{Hit, unpack};
 use alchemi_core::{audit::Budgets, plan::Plan};
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Result, bail};
 use serde::Deserialize;
 use std::{collections::BTreeMap, rc::Rc};
 
@@ -75,24 +75,6 @@ pub(crate) struct Run {
 struct Agreed {
     plan: Plan,
     expected: Vec<Hit>,
-}
-
-/// A text archive has each file below a line with its path.
-fn unpack(text: &str) -> Result<Files> {
-    let mut files = Files::new();
-    let mut open = None;
-    for line in text.split_inclusive('\n') {
-        let path = line.strip_prefix("-- ");
-        if let Some(path) = path.and_then(|path| path.strip_suffix(" --\n")) {
-            let twice = files.insert(path.to_owned(), String::new());
-            ensure!(twice.is_none(), "an archive has {path} twice");
-            open = Some(path);
-            continue;
-        }
-        let file = open.and_then(|path| files.get_mut(path));
-        file.context("expected a path first")?.push_str(line);
-    }
-    Ok(files)
 }
 
 fn over(files: &Files, more: &Files) -> Files {
@@ -251,27 +233,6 @@ impl Run {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn an_archive_has_each_file_once_below_its_path() {
-        let text = "-- src/a.py --\nx = 1\n\n-- b.py --\n-- c.py --\n-- no path\n";
-        let files = unpack(text).unwrap();
-        let files: Vec<_> = files
-            .iter()
-            .map(|(path, text)| (&**path, &**text))
-            .collect();
-        assert_eq!(
-            files,
-            [
-                ("b.py", ""),
-                ("c.py", "-- no path\n"),
-                ("src/a.py", "x = 1\n\n")
-            ]
-        );
-        for broken in ["x = 1\n-- a.py --\n", "-- a.py --\n-- a.py --\n"] {
-            assert!(unpack(broken).is_err(), "{broken}");
-        }
-    }
 
     #[test]
     fn a_step_that_nobody_can_read_ends_the_replay() {

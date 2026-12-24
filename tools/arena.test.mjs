@@ -36,6 +36,42 @@ test("both public tables match the raw measurements",()=>{
   assert.equal(text.split("\n").filter(line=>line.startsWith("|")).join("\n"),table()+"\n"+heldOut());
 });
 
+// Each file of an archive follows a line with its path.
+const unpack=text=>text.split(/^(?=-- .+ --$)/m).map(file=>{
+  const [head,...lines]=file.split("\n");
+  return [head.slice(3,-3),lines.join("\n")];
+});
+const count=text=>text.split("\n").length-1;
+const ordered=items=>items.map(({file,rule,line})=>[file,rule,line].join(" ")).sort();
+
+test("each defect in the Rust workspace is planted alone and labeled where it is",()=>{
+  const read=path=>readFileSync(new URL(path,import.meta.url),"utf8");
+  const report=JSON.parse(read("../docs/arena-cargo.json"));
+  const clean=new Map(unpack(read("../fixtures/arena/cargo/workspace.txt")));
+  const sources=[...clean].filter(([path])=>path.endsWith(".rs"));
+  assert.equal(report.files,sources.length);
+  assert.equal(report.lines,sources.reduce((total,[,text])=>total+count(text),0));
+  const labels=[];
+  for (const {id,defect,changes,expected} of JSON.parse(read("../fixtures/arena/cargo/seeds.json"))) {
+    assert.match(defect,/^[A-Z].+\.$/);
+    const files=new Map(clean);
+    for (const {file,from,to} of changes) {
+      assert.equal(files.get(file).split(from).length,2,`${id} changes ${file} once`);
+      files.set(file,files.get(file).replace(from,()=>to));
+    }
+    for (const {file,rule,line} of expected) {
+      assert.ok(line>0 && line<=count(files.get(file)),`${id} has line ${line} of ${file}`);
+      labels.push({file:`${id}/${file}`,rule,line});
+    }
+  }
+  assert.equal(new Set(ordered(labels)).size,27);
+  const missed=report.differences.map(({missing})=>missing);
+  assert.deepEqual(ordered([...report.observations,...missed]),ordered(labels));
+  const matched=report.observations.length;
+  assert.deepEqual(report.summary,{matched,falseNegatives:missed.length,falsePositives:0,
+    precision:1,recall:matched/labels.length});
+});
+
 test("each planted defect of the recorded team runs is found once for the right part",()=>{
   const read=path=>readFileSync(new URL(path,import.meta.url),"utf8");
   const report=JSON.parse(read("../docs/arena-parts.json"));
@@ -44,10 +80,8 @@ test("each planted defect of the recorded team runs is found once for the right 
     const root=`../fixtures/arena/parts/${name}/`;
     const {plan,expected}=JSON.parse(read(root+"run.json"));
     for (const step of ["base","scaffold",...plan.parts.map(part=>part.id),"whole"]) {
-      // Each file follows a line with its path.
-      for (const file of read(`${root}steps/${step}.txt`).split(/^(?=-- .+ --$)/m)) {
-        const [head,...lines]=file.split("\n");
-        delivered.set(`${name}/${head.slice(3,-3)}`,lines.length-1);
+      for (const [path,text] of unpack(read(`${root}steps/${step}.txt`))) {
+        delivered.set(`${name}/${path}`,count(text));
       }
     }
     labels.push(...expected);
@@ -55,7 +89,6 @@ test("each planted defect of the recorded team runs is found once for the right 
   const counts=[...delivered].filter(([path])=>!path.endsWith(".json")).map(([,lines])=>lines);
   assert.equal(report.files,counts.length);
   assert.equal(report.lines,counts.reduce((total,lines)=>total+lines,0));
-  const ordered=items=>items.map(({file,rule,line})=>[file,rule,line].join(" ")).sort();
   assert.equal(new Set(ordered(labels)).size,10);
   assert.deepEqual(ordered(report.observations),ordered(labels));
   assert.deepEqual(report.differences,[]);

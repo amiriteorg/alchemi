@@ -16,6 +16,7 @@ export function table() {
     ["Web", "arena.json", web],
     ["Specialists", "arena.json", graph],
     ["Rust tests", "arena-rust.json", read("arena-rust.json")],
+    ["Rust packages", "arena-cargo.json", read("arena-cargo.json")],
     ["Team runs", "arena-parts.json", read("arena-parts.json")],
   ];
   const lines = [

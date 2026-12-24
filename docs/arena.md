@@ -15,6 +15,7 @@ the [source snippet](../fixtures/arena/jest/cases.json).
 | [Web](arena.json) | 43 | 13 | 0 | 0 | 0 | 174 | 398 |
 | [Specialists](arena.json) | 88 | 8 | 0 | 0 | 0 | 256 | 351 |
 | [Rust tests](arena-rust.json) | 90 | 5 | 0 | 0 | 0 | 212 | 225 |
+| [Rust packages](arena-cargo.json) | 539 | 25 | 2 | 0 | 0 | 118592 | 140213 |
 | [Team runs](arena-parts.json) | 5055 | 10 | 0 | 0 | 0 | 139124 | 143619 |
 
 Each link opens the raw measurements. Matched means the rule, file and
@@ -47,6 +48,33 @@ scans the same 39 files twice. The default scan matches 25 sites.
 matches all 26. Neither scan produces extra findings. Only the default
 run contributes to the table above. Reproduce the comparison with
 `cargo test --locked -p alchemi-cli --test scan jest_globals_replay`.
+
+## Rules for Rust packages
+
+A feature that only another package turns on, a file that is missing in
+production, a pointer that lives too short: a normal build passes with all of
+these. [Seven rules](decisions/0247-rust-packages.md) look for them in the sources
+and the manifests of a project.
+
+### Planted defects in a workspace
+
+A [workspace of five packages](../fixtures/arena/cargo/workspace.txt) keeps a log
+of tides. It compiles with every set of its features, and the rules report
+nothing in it. [23 changes](../fixtures/arena/cargo/seeds.json) then plant one
+defect each: a manifest no longer asks for a feature, a module loses its
+condition, a library panics if a file is missing, the comment on an unsafe block
+is only about speed. Some show in more than one place, so there are 27 labels.
+
+The labels come from the planted code. `rustc` or Clippy names the line of every
+one, in some build with some lint turned on. Five of the changes break the build
+of a package, but not `cargo check --workspace --all-targets`.
+
+**The first run found 24 of the 27.** Files that `OpenOptions` opens were missing
+from the rules and are in now. The two that are left write to a file that is
+already open. `log.write_all(line)` looks the same for a file, a vector and the
+terminal, and only the types tell. One author wrote the workspace, the defects
+and the rules, so this corpus guards what works now. It says little about other
+projects.
 
 ## Rules for agent teams
 
@@ -127,8 +155,8 @@ startup. These public fixtures cannot establish a fix rate on unseen repos.
 ## Reproduce
 
 From the repository root with the pinned Rust toolchain, run each command
-separately. The Jest command currently exits **1** and prints the differences.
-Exit **2** means the measurement could not be completed.
+separately. The Jest and the Cargo command currently exit **1** and print the
+differences. Exit **2** means the measurement could not be completed.
 
 ```sh
 make build
@@ -136,6 +164,7 @@ target/release/alchemi arena run --observations
 target/release/alchemi arena run --specialists --observations
 target/release/alchemi arena run --rust --observations
 target/release/alchemi arena run --jest --observations
+target/release/alchemi arena run --cargo --observations
 target/release/alchemi arena run --parts --observations
 ```
 

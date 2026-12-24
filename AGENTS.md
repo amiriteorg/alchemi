@@ -11,6 +11,10 @@ See the [0.1.0 packet](docs/release-0.1.0.md) for platform scope and data handli
 
 ## Repository map and invariants
 
+- [ADR 0248](docs/decisions/0248-rust-package-corpus.md) covers `arena run --cargo`.
+  Run the CLI Arena and cargo tests and `node --test tools/arena.test.mjs`. Plant
+  one defect at a time, confirm each label with `rustc` or Clippy in a container
+  and keep every miss in the public document.
 - [ADR 0247](docs/decisions/0247-rust-packages.md) covers the rules for Rust
   packages, errors and unsafe code. Run the adapter `rust_rules` and `rust_forms`
   tests, the graph `cargo` tests, the CLI cargo, review, gate and serve tests and

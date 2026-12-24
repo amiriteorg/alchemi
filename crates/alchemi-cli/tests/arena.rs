@@ -1,6 +1,6 @@
 mod parts;
 
-use parts::Repo;
+use parts::{Repo, change};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, fs, path::Path, process::Command, sync::LazyLock};
 
@@ -136,24 +136,20 @@ fn incomplete_runner_settings_and_mixed_modes_cannot_produce_a_score() {
         "--docker-socket",
         "/missing/docker.sock",
     ];
-    let modes = [
-        "--specialists",
-        "--observations",
-        "--rust",
-        "--jest",
-        "--parts",
-    ];
-    for invalid in modes {
+    let modes = ["--specialists", "--rust", "--jest", "--parts", "--cargo"];
+    for invalid in modes.into_iter().chain(["--observations"]) {
         let mut both = flags.to_vec();
         both.push(invalid);
         let result = run(&both);
         assert_eq!(result.status.code(), Some(2));
         assert!(result.stdout.is_empty());
     }
-    for other in ["--specialists", "--rust", "--jest"] {
-        let result = run(&["--parts", other]);
-        assert_eq!(result.status.code(), Some(2));
-        assert!(result.stdout.is_empty());
+    for (index, one) in modes.iter().enumerate() {
+        for other in &modes[..index] {
+            let result = run(&[one, other]);
+            assert_eq!(result.status.code(), Some(2), "{one} {other}");
+            assert!(result.stdout.is_empty());
+        }
     }
     for args in [&flags[..1], &flags[1..], &flags[..5], &flags[..]] {
         let result = run(args);
@@ -240,6 +236,80 @@ fn jest_labels_include_every_upstream_suite_and_keep_misses_visible() {
         assert_eq!(both.status.code(), Some(2));
         assert!(both.stdout.is_empty());
     }
+}
+
+/// A workspace with one defect at a time. Two of them are in calls that the
+/// rules do not know.
+#[test]
+fn rust_packages_pin_every_planted_defect_and_both_misses() {
+    let output = run(&["--cargo", "--observations"]);
+    assert_eq!(output.status.code(), Some(1));
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let baseline: Value =
+        serde_json::from_str(include_str!("../../../docs/arena-cargo.json")).unwrap();
+    assert_static_reference(&report, &baseline);
+    assert_eq!(report["corpus"], "cargo-seed-v1");
+    assert_eq!(
+        report["corpusId"],
+        "c615d7d147639449f2f2e436669cf0d82c6a515b9b9e5be608cc559443651b5c"
+    );
+    let rules = report["rules"].as_object().unwrap();
+    let counts = rules.iter().map(|(rule, one)| {
+        let count = |key: &str| one[key].as_u64().unwrap();
+        let [matched, missed] = ["matched", "falseNegatives"].map(count);
+        (&**rule, matched, missed)
+    });
+    assert_eq!(
+        counts.collect::<Vec<_>>(),
+        [
+            ("cargo.missing-feature", 5, 0),
+            ("cargo.undeclared-feature", 5, 0),
+            ("cargo.ungated-dependency", 3, 0),
+            ("quality.dropped-error", 3, 1),
+            ("quality.panic-on-error", 4, 1),
+            ("quality.unexplained-unsafe", 3, 0),
+            ("quality.unsafe-contract", 2, 0),
+        ]
+    );
+    assert_eq!(report["summary"]["falsePositives"], 0);
+    assert_eq!(report["latencyUs"]["runs"], 21);
+}
+
+#[test]
+fn a_review_finds_the_same_defects_in_a_real_repository() {
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/arena/cargo");
+    let read = |name: &str| fs::read_to_string(folder.join(name)).unwrap();
+    let text = read("workspace.txt");
+    let clean = unpack(&text);
+    let files = clean.iter().map(|(path, text)| (*path, &**text));
+    let repo = Repo::new(&files.collect::<Vec<_>>());
+    let seeds: Value = serde_json::from_str(&read("seeds.json")).unwrap();
+    let mut found = vec![];
+    for seed in seeds.as_array().unwrap() {
+        let mut files = BTreeMap::new();
+        for change in seed["changes"].as_array().unwrap() {
+            let [file, from, to] = ["file", "from", "to"].map(|key| change[key].as_str().unwrap());
+            let text = files.entry(file).or_insert_with(|| clean[file].clone());
+            *text = text.replace(from, to);
+        }
+        let id = seed["id"].as_str().unwrap();
+        repo.git(&["checkout", "-q", "-B", "seed", "main"]);
+        let files = files.iter().map(|(path, text)| (*path, &**text));
+        let report = change(&repo, &files.collect::<Vec<_>>());
+        for finding in report["findings"].as_array().unwrap() {
+            let file = format!("{id}/{}", finding["file"].as_str().unwrap());
+            found.push(json!({"file": file, "rule": finding["rule"], "line": finding["line"]}));
+        }
+    }
+    let published = include_str!("../../../docs/arena-cargo.json");
+    let published: Value = serde_json::from_str(published).unwrap();
+    let ordered = |hits: &[Value]| {
+        let mut hits: Vec<_> = hits.iter().map(Value::to_string).collect();
+        hits.sort();
+        hits
+    };
+    let wanted = published["observations"].as_array().unwrap();
+    assert_eq!(ordered(&found), ordered(wanted));
 }
 
 fn published() -> Value {

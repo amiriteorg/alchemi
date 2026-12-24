@@ -6622,6 +6622,12 @@ show 25 matches across 26 labeled sites. The remaining miss uses a
 no project configuration. It exits 1 and prints the difference.
 No plugin install or network is required.
 
+Run `alchemi arena run --cargo --observations` to check the
+[rules for Rust packages](docs/arena.md#rules-for-rust-packages). It plants
+23 defects in a small workspace, one at a time, and never runs Cargo. The
+[reference run](docs/arena-cargo.json) matched 25 of 27 labels with no extra
+findings. It exits 1 and prints the two misses.
+
 Run `alchemi arena run --parts --observations` to check the
 [rules for agent teams](docs/arena.md#rules-for-agent-teams). It replays
 two recorded team runs, first as delivered and then with six planted
