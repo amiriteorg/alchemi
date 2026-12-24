@@ -11,6 +11,10 @@ See the [0.1.0 packet](docs/release-0.1.0.md) for platform scope and data handli
 
 ## Repository map and invariants
 
+- [ADR 0245](docs/decisions/0245-credentials-in-output.md) covers `alchemi redact`.
+  Run the CLI redact tests, the adapter `policy` tests and the 0045 suites. Use
+  the rule's own predicate, give back the whole text or nothing, and compare
+  random programs with what Node prints.
 - [ADR 0244](docs/decisions/0244-boundary-rules.md) covers `rules boundary`.
   Run the compiler unit tests, the CLI rules and plan tests and the 0052 suites.
   Read each accepted import from its commit again, take the scope from the plan

@@ -218,7 +218,36 @@ impl AnalyzerAdapter for WebSyntax {
     }
 }
 
+/// A credential that a script holds, for a search in memory. Never let the
+/// value leave the process.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+pub struct Credential {
+    pub line: usize,
+    /// As it is written, and as the program sees it.
+    pub values: [String; 2],
+}
+
 impl WebSyntax {
+    /// Every literal that the credential rule reports. A script that does not
+    /// parse has them too, because its test still runs and says what it holds.
+    pub fn credentials(&mut self, file: &str, source: &str) -> Result<Vec<Credential>> {
+        let language = grammar(file).context("unsupported file type")?;
+        self.parser.set_language(&language)?;
+        let tree = match parse_source(&mut self.parser, file, source) {
+            Ok(tree) => tree,
+            Err(_) => parse(&mut self.parser, source.as_bytes(), TIME).context(INVALID)?,
+        };
+        let mut found = Vec::new();
+        visit(tree.root_node(), |node| {
+            let value = policy::credential(node, source);
+            if let Some(values) = value.and_then(|value| policy::spellings(value, source)) {
+                let line = node.start_position().row + 1;
+                found.push(Credential { line, values });
+            }
+        });
+        Ok(found)
+    }
+
     fn inspect(
         &mut self,
         file: &str,

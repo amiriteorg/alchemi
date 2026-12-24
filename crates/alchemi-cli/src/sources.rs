@@ -76,7 +76,7 @@ pub(crate) fn changed(root: &Path, revision: &str) -> Result<HashSet<String>> {
     );
     ensure!(
         git(root, &["rev-parse", "--show-prefix"])? == b"\n",
-        "--diff requires the repository root"
+        "a comparison with a commit requires the repository root"
     );
     let commit = git(
         root,

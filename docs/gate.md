@@ -198,6 +198,23 @@ the rule keeps only those. With two or more accepted imports of one file you can
 leave out `--postmortem`. Review and commit the new file in `.alchemi/rules/`.
 Reviews and gates use it once it is part of the base.
 
+## Keep credentials out of test output
+
+A decision shows no value from the source, but a test can print one. Take the
+credentials of the change out of its output before you store it or send it to
+an agent.
+
+```sh
+npm test 2>&1 | alchemi redact . --base "$BASE" > test.log
+```
+
+Each value reads `[credential from src/api.ts:12]` then. The command knows the
+literals that `alchemi.security.credential-literal` reports in the changed
+scripts, committed or not, and 16 characters in a row of a longer one. It takes
+up to 1 MiB of text. Keep nothing if it fails: it then exits with 2 and prints
+no text. Python, Rust, `.env` files and values that the program encoded are
+[not covered](decisions/0245-credentials-in-output.md#limits).
+
 ## What a pass does not show
 
 The gate applies static rules. It never runs the project, so keep the
@@ -208,5 +225,6 @@ depend on a value in the source. Paths can still be private.
 See [how a decision is made](decisions/0232-commit-gate.md),
 [when a finding closes](decisions/0233-repair-evidence.md),
 [what a plan adds](decisions/0237-part-rules.md),
-[what a boundary rule can see](decisions/0244-boundary-rules.md) and
-[what a server keeps](decisions/0236-base-server.md).
+[what a boundary rule can see](decisions/0244-boundary-rules.md),
+[what a server keeps](decisions/0236-base-server.md) and
+[which credentials leave a text](decisions/0245-credentials-in-output.md).

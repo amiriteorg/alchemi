@@ -21,6 +21,10 @@
   `alchemi serve` keeps the base in memory, so only the first part reads it.
   Its memory has a limit, and a run without a working server decides by itself.
 
+- [Keep credentials out of test output](docs/gate.md#keep-credentials-out-of-test-output).
+  `alchemi redact` puts the place of each credential that a change holds where
+  a test printed its value, also when the test runner cut it short.
+
 - [Close a finding only with evidence](docs/decisions/0233-repair-evidence.md).
   The gate refuses a repair that deletes, skips or loosens a test, changes the
   review settings or hides the file, and names what to restore.

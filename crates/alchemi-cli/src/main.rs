@@ -9,6 +9,7 @@ mod init;
 mod inspect;
 mod patch;
 mod reading;
+mod redact;
 mod report;
 mod rules;
 mod sandbox;
@@ -113,6 +114,8 @@ enum Command {
     /// Keep the bases of many gate runs in memory, for one user and on one local socket.
     #[cfg(unix)]
     Serve(audit::change::gate::serve::Args),
+    /// Replace each credential that a change adds in a text from standard input, such as test output.
+    Redact(redact::Args),
     /// Compare declared behavior with isolated examples and review the repository.
     Audit(Box<audit::Args>),
     /// Explore local pages and exercise visible controls on mobile and desktop without a contract.
@@ -211,6 +214,7 @@ fn run() -> Result<ExitCode> {
         Command::Gate(args) => audit::change::gate::run(*args),
         #[cfg(unix)]
         Command::Serve(args) => audit::change::gate::serve::run(args),
+        Command::Redact(args) => redact::run(args),
         Command::Audit(args) => audit::run(*args),
         Command::Explore(args) => audit::explore::run(args),
         Command::Compare(args) => audit::compare::run(*args),

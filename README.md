@@ -125,7 +125,9 @@ script. It says who introduced each finding, follows it through repairs and
 refuses one that only loosens a test. See [the guide](docs/gate.md). With the
 plan of a team it also checks [what the parts agreed on](docs/gate.md#check-what-the-parts-agreed-on).
 `alchemi serve` lets many of these runs [share the base](docs/gate.md#check-many-parts-at-once)
-that they compare with.
+that they compare with. `alchemi redact` takes the credentials of a change
+[out of test output](docs/gate.md#keep-credentials-out-of-test-output) before
+anybody stores it.
 
 ```sh
 alchemi gate . --base "$BASE" --head integration --owner integration \
