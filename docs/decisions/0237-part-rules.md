@@ -35,7 +35,8 @@ that helps tests, unless a contract names it.
 owns and changed. Follow the imports of its tests and stop where a test
 replaces a module as a whole. The rule stays silent if a test, or a file that
 helps it, could run the code in a way that imports don't show: it starts a
-program, calls a server or names the file in a string.
+program, calls a server or names the file in a string. A docstring only talks
+about a file, unless it has examples for `doctest`.
 
 Code can also load a module without an import statement. If it shows how the
 name starts, as in ``import(`./pages/${name}`)``, `import.meta.glob("./*.ts")`

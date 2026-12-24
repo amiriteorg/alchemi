@@ -488,13 +488,16 @@ fn mock(call: Node, source: &str, out: &mut Uses) -> bool {
 }
 
 /// Is this string the title of a test, a module that the imports show already
-/// or a key? Those say nothing about a file.
+/// or a docstring? Those say nothing about a file.
 fn label(string: Node, source: &str) -> bool {
     let Some(parent) = string.parent() else {
         return false;
     };
-    if matches!(parent.kind(), "import_statement" | "export_statement") {
-        return true;
+    match parent.kind() {
+        "import_statement" | "export_statement" => return true,
+        // Nothing uses such a string, except for the examples in it.
+        "expression_statement" => return !text(string, source).contains(">>>"),
+        _ => {}
     }
     let Some(call) = parent
         .parent()
@@ -1028,5 +1031,14 @@ mod tests {
             uses.names.into_iter().collect::<Vec<_>>(),
             ["/app/a.py", "app.routes"]
         );
+        for (python, found) in [
+            ("\"\"\"Tests for app.routes.\"\"\"\n", false),
+            ("def test_a():\n    '''See app/routes.py.'''\n", false),
+            ("\"\"\"\n>>> run('app.routes')\n\"\"\"\n", true),
+            ("name = \"app.routes\"\n", true),
+        ] {
+            let uses = Reader::default().uses("test_a.py", python).unwrap();
+            assert_eq!(!uses.names.is_empty(), found, "{python}");
+        }
     }
 }

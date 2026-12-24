@@ -1694,6 +1694,9 @@ fn python_parts_follow_the_same_rules() {
         ("store = __import__(f\"yaml.{name}\")", &store),
         ("pytest_plugins = [\"app.db.store\"]", &[]),
         ("pytest_plugins = [\"tests.kit\"]", &[]),
+        // A docstring only talks about a file, unless it has examples.
+        ("\"\"\"Tests for app.db.store.\"\"\"", &store),
+        ("\"\"\"\n>>> from app.db.store import save\n\"\"\"", &[]),
     ] {
         let test = format!(
             "{line}\nfrom app.db.pool import pool\n\n\ndef test_pool():\n    assert pool() == []\n"
