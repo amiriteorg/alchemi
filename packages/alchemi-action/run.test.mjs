@@ -108,6 +108,19 @@ function fixture(t, name, file, original, edit) {
   return { env, pull, comments, writes, logs, push, event, git, act, request };
 }
 
+// An event that the Action rejects would replace a good result with a failure.
+test("both workflows ask only for pull request events that the Action accepts", async (t) => {
+  const p = fixture(t, "events", "cart.js", "export const x=1;", "export const x=2;");
+  p.env.ALCHEMI_PUBLISH = "false";
+  for (const workflow of ["../../.github/workflows/alchemi.yml", "example.yml"]) {
+    const [, types] = /^ {2}pull_request:\n {4}types: \[(.+)\]$/m.exec(read(new URL(workflow, import.meta.url)));
+    for (const action of types.split(", ")) {
+      writeFileSync(p.env.GITHUB_EVENT_PATH, JSON.stringify({ action, pull_request: p.pull }));
+      assert.equal(await run(p.env, offline, () => {}), 0, workflow + " " + action);
+    }
+  }
+});
+
 for (const [name, file, original, edit] of [
   ["shop", "cart.js", "export const x=1;", "export const x=1;\ndebugger;"],
   [
