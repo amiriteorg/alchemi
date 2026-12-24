@@ -92,6 +92,36 @@ fn anchors(files: &Tree, issues: &[Issue], wanted: &BTreeSet<usize>) -> HashMap<
         .collect()
 }
 
+/// The lines whose statement an earlier version of the file had too, wherever
+/// it was.
+pub(super) fn older(
+    file: &str,
+    lines: &BTreeSet<usize>,
+    before: &str,
+    after: &str,
+) -> BTreeSet<usize> {
+    if before == after {
+        return lines.clone();
+    }
+    let mut locator = Locator::default();
+    let now = locator.anchors(file, after, lines);
+    // Only a line with the same text can start the same statement.
+    let rows = || (1..).zip(after.lines().map(str::trim));
+    let texts: BTreeSet<_> = rows()
+        .filter(|(n, _)| lines.contains(n))
+        .map(|(_, row)| row)
+        .collect();
+    let places = (1..)
+        .zip(before.lines())
+        .filter(|(_, row)| texts.contains(row.trim()));
+    let then = locator.anchors(file, before, &places.map(|(n, _)| n).collect());
+    let then: BTreeSet<_> = then.values().map(|anchor| &anchor.statement).collect();
+    let same = now
+        .iter()
+        .filter(|(_, anchor)| then.contains(&anchor.statement));
+    same.map(|(line, _)| *line).collect()
+}
+
 /// An exportable identity for each wanted finding. It covers the rule, the file
 /// and the shape of the code, never a line number or a value from the source.
 /// Equal code in one place has an equal site.
@@ -330,6 +360,25 @@ mod tests {
 
     const A: &str = "function a() {\n  try { one(); } catch {}\n}\n";
     const B: &str = "function b() {\n  try { one(); } catch {}\n}\n";
+
+    #[test]
+    fn a_statement_is_as_old_as_the_first_version_that_had_it() {
+        let after = "import a from 'a';\nimport {\n  b,\n  c,\n} from 'b';\nimport {\n  d,\n} from 'd';\n  import e from 'e';\n";
+        let old = |before: &str, lines: &[usize]| {
+            let lines = lines.iter().copied().collect();
+            Vec::from_iter(older("a.ts", &lines, before, after))
+        };
+        // The order doesn't matter, and an equal first line is not enough.
+        let before = "import {\n  b,\n  c\n} from 'b';\n\nimport {\n  x,\n} from 'd';\n  import a from 'a';\n";
+        assert_eq!(old(before, &[1, 2, 6, 9]), [1]);
+        let before =
+            "import {\n  b,\n  c,\n} from 'b'; // Moved.\nimport a from 'x';\nimport e from 'e';\n";
+        assert_eq!(old(before, &[1, 2, 6, 9]), [2, 9]);
+        assert_eq!(old(after, &[1, 9]), [1, 9]);
+        assert!(old("", &[1, 9]).is_empty());
+        // A line without a statement is no older than its own version.
+        assert!(old("\n", &[40]).is_empty());
+    }
 
     #[test]
     fn two_of_line_scope_and_statement_must_agree() {

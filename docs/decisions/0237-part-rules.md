@@ -15,10 +15,10 @@ changes. They stay opt-in until the Arena shows how often they are wrong.
 **`parts.private-import`.** A part added an import of a file in the scope of
 another part, and no contract names that file. Files that other code already
 used at the base are open to everybody. So is what a common step added before
-the parts started. A scaffold often leaves a function in a file of each part.
-Everybody may use the names that it left there, but not those that the part
-added later. An import that only names types is fine, because it disappears
-when the code runs. Tests may share what was written to help tests.
+that part delivered anything. A scaffold often leaves a function in a file of
+each part. Everybody may use the names that it left there, but not those that
+the part added later. An import that only names types is fine, because it
+disappears when the code runs. Tests may share what was written to help tests.
 A name such as `@/db/client` is only another way to write a path, but what a
 package or a `tsconfig.json` offers under its own name is for everybody. See
 [ADR 0242](0242-names-to-sources.md).
@@ -56,11 +56,14 @@ A file is a test if its path says so, if the plan lists it or if it takes a
 test runner such as `vitest` or `pytest` from outside of the project. Settings
 can choose any name for a test, for example `price.story.ts`.
 
-**Who answers.** A private import belongs to the part that wrote it. Whoever
-joins the parts may use the files of all of them. A placeholder and a missing
-test belong to the part that promised the code, also on the integrated branch.
-As long as that part has not delivered, they appear as a number in `waiting`
-and do not fail the parts that came first.
+**Who answers.** A private import belongs to the part that wrote it. A part
+sees only the scaffold, so an import can lead nowhere until the parts are
+together. It still belongs to the part that wrote the statement. Whoever joins
+the parts may use the files of all of them, and that opens no file to others.
+
+A placeholder and a missing test belong to the part that promised the code, also
+on the integrated branch. As long as that part has not delivered, they appear as
+a number in `waiting` and do not fail the parts that came first.
 
 A scaffold can also leave a function that no part has to write, because it needs
 all of them. Such a placeholder waits too, under the name of whoever left it.

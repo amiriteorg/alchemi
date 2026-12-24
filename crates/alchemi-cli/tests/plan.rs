@@ -1355,6 +1355,18 @@ fn a_file_that_the_scaffold_adds_is_there_for_everybody() {
     );
     let report = team.part("api", &plan, None);
     assert_eq!(tasks(&report), [], "{report:#}");
+    // Several steps can come before the parts.
+    let types = team.repo.git(&["rev-parse", "scaffold~1"]);
+    let origins = [
+        format!("types={types}"),
+        format!("scaffold={}", team.scaffold),
+    ];
+    let text = plan.to_string();
+    let mut args = vec!["--base", &team.base, "--head", "api", "--owner", "api"];
+    args.extend(["--plan", &text]);
+    args.extend(origins.iter().flat_map(|origin| ["--origin", origin]));
+    let report = team.repo.gate(&args);
+    assert_eq!(tasks(&report), [], "{report:#}");
     // The scaffold itself may join files as it likes.
     team.repo.git(&["checkout", "-q", "scaffold"]);
     let scaffold = team.repo.commit(&[(
@@ -1487,6 +1499,96 @@ fn what_a_part_adds_to_a_file_of_the_scaffold_is_its_own() {
             );
         }
     }
+}
+
+/// A part only sees what it builds on. Some of its imports lead nowhere until
+/// the parts are together.
+#[test]
+fn an_import_that_only_the_whole_can_follow_belongs_to_its_writer() {
+    let secret = "import { secret } from '../db/secret';\n";
+    let plan = json!({"parts": [
+        {"id": "api", "scope": ["src/api/", "app/api/"]},
+        {"id": "db", "scope": ["src/db/", "app/db/"]}
+    ]});
+    let team = Team::with(
+        &[
+            (
+                "tsconfig.json",
+                r#"{"compilerOptions": {"paths": {"@/*": ["./src/*"]}}}"#,
+            ),
+            ("src/jobs/old.ts", secret),
+            ("app/__init__.py", "NAME = 1\n"),
+            ("app/db/__init__.py", "NAME = 1\n"),
+            ("app/api/__init__.py", "NAME = 1\n"),
+        ],
+        &[("src/jobs/new.ts", secret)],
+    );
+    team.deliver(
+        "db",
+        &[
+            (
+                "src/db/secret.ts",
+                "export const secret = 1;\nexport const other = 2;\n",
+            ),
+            ("app/db/secret.py", "SECRET = 1\n"),
+        ],
+    );
+    team.deliver(
+        "api",
+        &[
+            ("src/api/a.ts", secret),
+            ("src/api/b.ts", "import { secret } from '@/db/secret';\n"),
+            ("src/api/c.ts", secret),
+            ("app/api/d.py", "from app.db.secret import SECRET\n"),
+        ],
+    );
+    let private = |report: &Value| {
+        let list = tasks(report).into_iter().filter(|task| task.1 == PRIVATE);
+        let list = list.map(|(owner, _, file, line)| (owner.to_owned(), file.to_owned(), line));
+        list.collect::<Vec<_>>()
+    };
+    let wanted = |line| {
+        let list = [
+            ("app/api/d.py", 1),
+            ("src/api/a.ts", line),
+            ("src/api/b.ts", 1),
+        ];
+        list.map(|(file, line)| ("api".to_owned(), file.to_owned(), line))
+    };
+    assert_eq!(private(&team.part("api", &plan, None)), []);
+    team.whole(&["api", "db"], &plan);
+    // Whoever joins the parts may use all of them, also in a part's file.
+    let other = "import { secret, other } from '../db/secret';\n";
+    let joined = team.repo.commit(&[
+        ("src/api/a.ts", &format!("// Moved.\n{secret}")),
+        ("src/api/c.ts", other),
+        ("src/jobs/main.ts", secret),
+    ]);
+    let report = team.ask(&["api", "db"], &plan);
+    assert_eq!(private(&report), wanted(2));
+    let mut list = report["tasks"].as_array().unwrap().iter();
+    let task = list.find(|task| task["rule"] == PRIVATE).unwrap();
+    assert_eq!(check(&team, task), 1);
+    // A later step lists the one that joined them.
+    team.repo
+        .commit(&[("src/api/a.ts", &format!("// Moved.\n\n{secret}"))]);
+    let origins = [
+        format!("scaffold={}", team.scaffold),
+        "api=api".to_owned(),
+        "db=db".to_owned(),
+        format!("joined={joined}"),
+    ];
+    let text = plan.to_string();
+    let mut args = vec!["--base", &team.base, "--head", "whole", "--plan", &text];
+    args.extend(origins.iter().flat_map(|origin| ["--origin", origin]));
+    assert_eq!(private(&team.repo.gate(&args)), wanted(3));
+    // Whoever joins the parts can also write what one of them left out.
+    team.whole(&["api"], &plan);
+    team.repo.commit(&[
+        ("src/db/secret.ts", "export const secret = 1;\n"),
+        ("app/db/secret.py", "SECRET = 1\n"),
+    ]);
+    assert_eq!(private(&team.ask(&["api"], &plan)), []);
 }
 
 #[test]

@@ -190,12 +190,25 @@ pub(super) struct Source {
     pub issue: usize,
 }
 
-/// More would not fit the set of ancestors below.
+/// More would not fit the sets of listed commits below.
 pub(super) const MAX_NODES: usize = 128;
+
+fn positions(set: u128) -> impl Iterator<Item = usize> {
+    (0..MAX_NODES).filter(move |n| set & (1 << n) != 0)
+}
+
+/// The nearest listed commits that one builds on. They already know what came
+/// before.
+fn nearest(below: &[u128], n: usize) -> impl Iterator<Item = usize> {
+    let covered = positions(below[n]).fold(0, |all, m| all | below[m]);
+    positions(below[n] & !covered)
+}
 
 pub(super) struct Trail<'a> {
     /// The listed commits in the operator's order, then the head.
     pub nodes: Vec<Node<'a>>,
+    /// The set of listed commits that each one builds on, one bit per position.
+    below: Vec<u128>,
     /// The listed commit of the step that already passed.
     since: Option<usize>,
     /// Every new finding at the head with its source.
@@ -216,30 +229,27 @@ impl<'a> Trail<'a> {
         nodes: Vec<Node<'a>>,
         since: Option<usize>,
     ) -> Self {
-        // One bit per listed commit that a commit builds on.
-        let mut below = HashMap::<&str, u128>::new();
+        let mut sets = HashMap::<&str, u128>::new();
+        let mut below = vec![0; nodes.len()];
         let mut order = Vec::new();
         for (id, parents) in history {
             let mut set = parents
                 .iter()
-                .filter_map(|parent| below.get(parent.as_str()))
+                .filter_map(|parent| sets.get(parent.as_str()))
                 .fold(0, |all, one| all | one);
             // Two owners of one commit are read in the listed order.
             for (n, _) in nodes.iter().enumerate().filter(|(_, x)| x.commit.id == *id) {
-                order.push((n, set));
+                order.push(n);
+                below[n] = set;
                 set |= 1 << n;
             }
-            below.insert(id, set);
+            sets.insert(id, set);
         }
-        let ancestors: BTreeMap<_, _> = order.iter().copied().collect();
         // A new finding without an entry here is inherited from the base in
         // small steps, although a direct comparison no longer shows it.
         let mut sources = vec![BTreeMap::<usize, Source>::new(); nodes.len()];
-        for (n, set) in order {
-            let listed = |set: u128| (0..nodes.len()).filter(move |m| set & (1 << m) != 0);
-            // Ask only the nearest commits. They already know what came before.
-            let covered = listed(set).fold(0, |all, m| all | ancestors[&m]);
-            let near: Vec<_> = listed(set & !covered)
+        for n in order {
+            let near: Vec<_> = nearest(&below, n)
                 .map(|m| {
                     let moved = nodes[m].commit.follow(&nodes[n].commit);
                     let source = |i| sources[m].get(&i).copied();
@@ -264,6 +274,7 @@ impl<'a> Trail<'a> {
         Self {
             inherited: head - found.len(),
             nodes,
+            below,
             since,
             found,
             answers: BTreeMap::new(),
@@ -280,6 +291,7 @@ impl<'a> Trail<'a> {
         let listed = |part: &str| part == joiner || listed.contains(part);
         let joined = plan.part(&joiner).is_none() && plan.parts.iter().all(|p| listed(&p.id));
         let head = self.head().clone();
+        let writers = self.writers(base);
         for (j, source) in std::mem::take(&mut self.found) {
             let Some(duty) = head.duties.get(&j) else {
                 self.found.push((j, source));
@@ -291,12 +303,14 @@ impl<'a> Trail<'a> {
             // A part answers for its own code, and so does whoever joins them.
             let own = part || self.last(source) && due;
             let owner = match &duty.about {
-                // What a common step before the parts added is for everybody,
-                // and the one after them has to join them.
+                // What a common step added before that part started is for
+                // everybody, and the one after the parts has to join them.
                 About::Import(file, names) => {
-                    let common = |node: &Node| {
+                    let started = |n: usize| duty.part.as_ref() == Some(&self.nodes[n].owner);
+                    let common = |(n, node): (usize, &Node)| {
                         let now = node.commit.files.get(file);
                         plan.part(&node.owner).is_none()
+                            && !positions(self.below[n]).any(started)
                             && now.is_some_and(|now| match (base.get(file), names) {
                                 (None, None) => true,
                                 (None, Some(names)) => contracts::offers(file, now, names),
@@ -304,8 +318,12 @@ impl<'a> Trail<'a> {
                                 (Some(old), Some(names)) => contracts::added(old, now, names),
                             })
                     };
-                    let others = duty.part.as_ref() != Some(&author);
-                    (part && others && !self.nodes[..last].iter().any(common)).then_some(author)
+                    let open = self.nodes.iter().enumerate().any(common);
+                    let writer = writers[&source].map(|n| self.nodes[n].owner.clone());
+                    writer.filter(|writer| {
+                        let others = duty.part.as_ref() != Some(writer);
+                        !open && others && plan.part(writer).is_some()
+                    })
                 }
                 About::Failure if own => None,
                 _ if own => Some(author),
@@ -322,6 +340,43 @@ impl<'a> Trail<'a> {
                 self.found.push((j, source));
             }
         }
+    }
+
+    /// Which commit wrote each import that is a finding, `None` for the base.
+    /// It can have led to nothing before the parts came together.
+    fn writers<'t>(&'t self, base: &'t Tree) -> BTreeMap<Source, Option<usize>> {
+        let import = |duty: &Duty| matches!(duty.about, About::Import(..));
+        let duties = &self.head().duties;
+        let found = self.found.iter();
+        let found = found.filter(|(j, _)| duties.get(j).is_some_and(import));
+        let mut read = BTreeMap::new();
+        let mut writer = |source: Source| {
+            let commit = &self.nodes[source.node].commit;
+            let Issue { file, line, .. } = &commit.issues[source.issue];
+            let mut had = |files: &'t Tree| {
+                let (Some(then), Some(now)) = (files.get(file), commit.files.get(file)) else {
+                    return false;
+                };
+                // One look at a file is enough for all of its imports.
+                let older = read.entry((source.node, file, then)).or_insert_with(|| {
+                    let all = commit.duties.iter().filter(|(_, duty)| import(duty));
+                    let all = all.map(|(&i, _)| &commit.issues[i]);
+                    let lines = all.filter(|i| i.file == *file).map(|i| i.line).collect();
+                    identity::older(file, &lines, then, now)
+                });
+                older.contains(line)
+            };
+            let mut writer = source.node;
+            loop {
+                let mut near = nearest(&self.below, writer);
+                match near.find(|&n| had(&self.nodes[n].commit.files)) {
+                    Some(n) => writer = n,
+                    None if self.below[writer] == 0 && had(base) => return None,
+                    None => return Some(writer),
+                }
+            }
+        };
+        found.map(|&(_, source)| (source, writer(source))).collect()
     }
 
     /// What the step that already passed was asked about, with how it changed
@@ -509,6 +564,77 @@ mod tests {
             assert_eq!(trail.found.len(), 1);
             assert_eq!(trail.told().len(), told);
         }
+    }
+
+    #[test]
+    fn an_import_belongs_to_the_last_step_that_wrote_it() {
+        const IMPORT: &str = "import { b } from '../db/b';\n";
+        const OTHER: &str = "import { c } from '../db/c';\n";
+        // Only the numbered lines lead somewhere yet.
+        let commit = |id: &str, source: &str, lines: &[usize]| {
+            let issue = |&line: &usize| Issue {
+                dependency: None,
+                end_line: None,
+                priority: Priority::Review,
+                rule: "parts.private-import".into(),
+                file: "api/a.js".into(),
+                line,
+                title: String::new(),
+                evidence: "x".into(),
+                action: String::new(),
+            };
+            let duty = || Duty {
+                part: Some("db".into()),
+                about: About::Import("db/b.js".into(), None),
+                plan: Plan::default(),
+            };
+            Rc::new(Commit {
+                id: id.into(),
+                files: Tree::alone(&[("api/a.js", source)]),
+                links: BTreeMap::new(),
+                fresh: (0..lines.len()).collect(),
+                issues: lines.iter().map(issue).collect(),
+                existing: 0,
+                duties: (0..lines.len()).map(|n| (n, duty())).collect(),
+            })
+        };
+        let step = |id: &str, parents: &[&str]| {
+            let parents = parents.iter().map(|parent| (*parent).to_owned());
+            (id.to_owned(), parents.collect())
+        };
+        let history = [step("s1", &["b"]), step("s2", &["s1"]), step("s3", &["s2"])];
+        let writers = |base: &str, commits: [Rc<Commit<'static>>; 3]| {
+            let nodes = commits.map(|commit| Node {
+                owner: commit.id.clone(),
+                commit,
+            });
+            let trail = Trail::new(&history, nodes.into(), None);
+            let writers = trail.writers(&Tree::alone(&[("api/a.js", base)]));
+            writers.into_values().collect::<Vec<_>>()
+        };
+        for (base, first, second, writer) in [
+            ("", "", "", Some(2)),
+            ("", "", IMPORT, Some(1)),
+            ("", IMPORT, IMPORT, Some(0)),
+            // The second step removed it, and the third one wrote it again.
+            ("", IMPORT, "", Some(2)),
+            (IMPORT, IMPORT, IMPORT, None),
+            (IMPORT, "", IMPORT, Some(1)),
+        ] {
+            let commits = [
+                commit("s1", first, &[]),
+                commit("s2", second, &[]),
+                commit("s3", IMPORT, &[1]),
+            ];
+            assert_eq!(writers(base, commits), [writer]);
+        }
+        // The second step wrote the other one, and it led somewhere at once.
+        let commits = [
+            commit("s1", IMPORT, &[]),
+            commit("s2", &format!("{OTHER}{IMPORT}"), &[1]),
+            commit("s3", &format!("{IMPORT}{OTHER}"), &[1, 2]),
+        ];
+        assert_eq!(writers("", commits), [Some(1), Some(0)]);
     }
 
     #[test]
