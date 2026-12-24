@@ -5,6 +5,7 @@ mod python;
 pub mod trace;
 mod workspace;
 mod xcodegen;
+mod yaml;
 
 use alchemi_core::audit::Impact;
 use serde::{Deserialize, Serialize};
