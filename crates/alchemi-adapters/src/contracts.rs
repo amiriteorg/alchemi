@@ -1,7 +1,7 @@
 //! What one file shows about work that several parts share: code that only
 //! stands in for an implementation, code that does something, and how a test
 //! uses the modules it names. Messages are read here and never leave.
-use crate::{callee, focused::function, review::specifier, sites, visit};
+use crate::{above, callee, focused::function, review::specifier, sites, visit};
 use std::collections::BTreeSet;
 use tree_sitter::{Node, Parser, Tree};
 
@@ -210,17 +210,13 @@ fn helper(function: Node, failure: Node, source: &str) -> bool {
     passes
 }
 
-fn ancestor<'t>(node: Node<'t>, wanted: impl Fn(Node) -> bool) -> Option<Node<'t>> {
-    std::iter::successors(node.parent(), |n| n.parent()).find(|n| wanted(*n))
-}
-
 fn callable(node: Node) -> bool {
     function(node) || node.kind() == "function_definition"
 }
 
 /// Does this call only wrap the function it gets, such as Effect.fn("a")(b)?
-fn wraps(arguments: Node, source: &str) -> bool {
-    let Some(target) = arguments.parent().and_then(callee) else {
+fn wraps(call: Node, arguments: Node, source: &str) -> bool {
+    let Some(target) = callee(call) else {
         return false;
     };
     match target.kind() {
@@ -234,19 +230,24 @@ fn wraps(arguments: Node, source: &str) -> bool {
 
 /// A callback or a helper inside another function. If it only fails, that is a
 /// step of working code. A member of an object or a class is no such step.
-fn step(node: Node, source: &str) -> bool {
-    let outer = ancestor(node, |n| class(n) || callable(n));
+fn step(root: Node, node: Node, source: &str) -> bool {
+    let outer = above(root, node).find(|n| class(*n) || callable(*n));
     if outer.is_none_or(class) || node.kind() == "method_definition" {
         return false;
     }
-    let mut at = node;
-    while let Some(parent) = at.parent() {
-        at = match parent.kind() {
+    let mut around = above(root, node);
+    while let Some(parent) = around.next() {
+        let passes = match parent.kind() {
             "pair" => return false,
-            "parenthesized_expression" | "as_expression" | "satisfies_expression" => parent,
-            "arguments" if wraps(parent, source) => parent.parent().unwrap_or(parent),
-            _ => return true,
+            "parenthesized_expression" | "as_expression" | "satisfies_expression" => true,
+            "arguments" => around
+                .next()
+                .is_some_and(|call| wraps(call, parent, source)),
+            _ => false,
         };
+        if !passes {
+            return true;
+        }
     }
     true
 }
@@ -280,12 +281,14 @@ fn bases<'a>(class: Node, source: &'a str) -> Vec<&'a str> {
     names
 }
 
-fn stub(node: Node, kind: Kind, source: &str) -> Stub {
-    let owner = ancestor(node, class);
+fn stub(root: Node, node: Node, kind: Kind, source: &str) -> Stub {
+    let around: Vec<_> = above(root, node).collect();
+    let nearest = |wanted: fn(Node) -> bool| around.iter().copied().find(|n| wanted(*n));
+    let owner = nearest(class);
     let function = if callable(node) {
         Some(node)
     } else {
-        ancestor(node, callable)
+        nearest(callable)
     };
     let decorated = function
         .and_then(|f| f.parent())
@@ -304,7 +307,7 @@ fn stub(node: Node, kind: Kind, source: &str) -> Stub {
                     .iter()
                     .any(|name| matches!(*name, "ABC" | "ABCMeta" | "Protocol"))
     };
-    let kind = if marked || owner.is_some_and(open) || ancestor(node, in_trait).is_some() {
+    let kind = if marked || owner.is_some_and(open) || nearest(in_trait).is_some() {
         Kind::Abstract
     } else {
         kind
@@ -357,7 +360,8 @@ fn runs(function: Node, source: &str) -> bool {
 fn web(tree: &Tree, source: &str, out: &mut Shared) {
     // What a placeholder contains is part of it.
     let mut until = 0;
-    visit(tree.root_node(), |node| {
+    let root = tree.root_node();
+    visit(root, |node| {
         if node.start_byte() < until {
             return;
         }
@@ -374,17 +378,18 @@ fn web(tree: &Tree, source: &str, out: &mut Shared) {
         };
         if said {
             until = node.end_byte();
-            out.stubs.push(stub(node, Kind::Said, source));
+            out.stubs.push(stub(root, node, Kind::Said, source));
         } else if callable(node) {
             match failure(node, source) {
                 None => out.code |= runs(node, source),
                 // The traversal still reaches one that says so.
                 Some(only)
-                    if admits(only, source) || helper(node, only, source) || step(node, source) => {
-                }
+                    if admits(only, source)
+                        || helper(node, only, source)
+                        || step(root, node, source) => {}
                 Some(only) => {
                     let line = only.start_position().row + 1;
-                    let found = stub(node, Kind::Fails, source);
+                    let found = stub(root, node, Kind::Fails, source);
                     out.stubs.push(Stub { line, ..found });
                 }
             }
@@ -393,7 +398,8 @@ fn web(tree: &Tree, source: &str, out: &mut Shared) {
 }
 
 fn rust(tree: &Tree, source: &str, out: &mut Shared) {
-    visit(tree.root_node(), |node| {
+    let root = tree.root_node();
+    visit(root, |node| {
         if node.kind() != "macro_invocation" {
             return;
         }
@@ -409,8 +415,8 @@ fn rust(tree: &Tree, source: &str, out: &mut Shared) {
                 && n.child_by_field_name("name")
                     .is_some_and(|name| matches!(text(name, source), "test" | "tests"))
         };
-        if said && ancestor(node, tests).is_none() {
-            out.stubs.push(stub(node, Kind::Said, source));
+        if said && !above(root, node).any(tests) {
+            out.stubs.push(stub(root, node, Kind::Said, source));
         }
     });
 }

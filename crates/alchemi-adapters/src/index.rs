@@ -157,8 +157,8 @@ impl Indexer {
         source: &str,
     ) -> Result<(Facts, Vec<alchemi_core::audit::Issue>)> {
         let mut issues = Vec::new();
-        let facts = crate::rust_links::observe(&mut self.0, source, |function| {
-            crate::rust_returns::review(function, file, source, &mut issues);
+        let facts = crate::rust_links::observe(&mut self.0, source, |root, function| {
+            crate::rust_returns::review(root, function, file, source, &mut issues);
         })?;
         Ok((facts, issues))
     }
@@ -242,7 +242,7 @@ impl Indexer {
             } else if !python
                 && !swift
                 && let Some(name) = review::specifier(node, source)
-                && (!test_links || !review::type_only(node))
+                && (!test_links || !review::type_only(tree.root_node(), node))
             {
                 names.push(name.to_owned());
             }

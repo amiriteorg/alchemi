@@ -1,5 +1,5 @@
 //! Additional audit signals collected during the same traversal as the scan rules.
-use super::{Config, Finding, Node, Result, WebSyntax};
+use super::{Config, Finding, Node, Result, WebSyntax, above};
 use alchemi_core::audit::{Issue, Priority};
 
 pub struct Import {
@@ -70,13 +70,10 @@ fn stub(node: Node, source: &str) -> Option<bool> {
 
 // An explicitly type-only reference can inform the syntax index, but it
 // cannot establish a test path to an implementation.
-pub(super) fn type_only(node: Node) -> bool {
+pub(super) fn type_only(root: Node, node: Node) -> bool {
     if node.kind() == "call_expression" {
-        let mut parent = node.parent();
-        while let Some(p) = parent.filter(|p| p.kind() == "member_expression") {
-            parent = p.parent();
-        }
-        return parent.is_some_and(|p| {
+        let mut around = above(root, node).skip_while(|p| p.kind() == "member_expression");
+        return around.next().is_some_and(|p| {
             matches!(
                 p.kind(),
                 "type_query" | "type_alias_declaration" | "type_annotation" | "type_arguments"
@@ -147,15 +144,15 @@ impl WebSyntax {
     ) -> Result<Review> {
         let mut review = Review::default();
         let test = alchemi_graph::imports::test_candidate(file);
-        review.findings = self.inspect(file, source, config, |node| {
-            review.observe(node, file, source, max_lines);
-            if test && let Some(issue) = super::web_snapshots::check(node, file, source) {
+        review.findings = self.inspect(file, source, config, |root, node| {
+            review.observe(root, node, file, source, max_lines);
+            if test && let Some(issue) = super::web_snapshots::check(root, node, file, source) {
                 review.issues.push(issue);
             }
             if packages
                 && let Some(name) = specifier(node, source)
                 && !name.starts_with('.')
-                && !type_only(node)
+                && !type_only(root, node)
             {
                 review.imports.push(Import {
                     name: name.to_owned(),
@@ -171,6 +168,7 @@ impl WebSyntax {
 impl Review {
     pub(super) fn observe(
         &mut self,
+        root: Node,
         node: Node,
         file: &str,
         source: &str,
@@ -178,7 +176,7 @@ impl Review {
     ) {
         let line = node.start_position().row + 1;
         if let Some(name) = import(node, source) {
-            let types = type_only(node);
+            let types = type_only(root, node);
             self.imports.push(Import { name, line, types });
         }
         let mut add = |priority, rule: &str, title: &str, evidence: String, action: &str| {
@@ -363,7 +361,7 @@ impl Surface {
 impl WebSyntax {
     pub fn surface(&mut self, file: &str, source: &str) -> Result<Surface> {
         let mut names = Surface::default();
-        self.inspect(file, source, &Config::default(), |n| {
+        self.inspect(file, source, &Config::default(), |_, n| {
             names.observe(n, source)
         })?;
         Ok(names)

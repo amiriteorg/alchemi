@@ -2,7 +2,7 @@
 //! Names and statements are hashed for comparison in memory. Only `shape` may
 //! enter an exported fingerprint. It drops literals and comments, so nobody can
 //! use it to test a guess for a value in the source.
-use crate::{grammar, parse_source, rust_syntax, visit};
+use crate::{above, grammar, parse_source, rust_syntax, visit};
 use alchemi_core::fingerprint;
 use std::collections::{BTreeMap, BTreeSet};
 use tree_sitter::{Node, Parser, Tree};
@@ -127,23 +127,19 @@ pub(crate) fn title<'a>(node: Node, source: &'a str) -> Option<&'a str> {
 
 fn describe(tree: &Tree, source: &str, row: &Row) -> Anchor {
     let mut anchor = Anchor::default();
-    let Some(found) = tree
-        .root_node()
-        .descendant_for_byte_range(row.start, row.end)
-    else {
+    let root = tree.root_node();
+    let Some(found) = root.descendant_for_byte_range(row.start, row.end) else {
         return anchor;
     };
     let mut names = Vec::new();
     let mut scope = Vec::new();
-    let mut node = Some(found);
-    while let Some(current) = node {
-        if let Some(name) = declared(current, source) {
+    for node in std::iter::once(found).chain(above(root, found)) {
+        if let Some(name) = declared(node, source) {
             names.push(name);
             scope.push(name);
-        } else if let Some(name) = title(current, source) {
+        } else if let Some(name) = title(node, source) {
             scope.push(name);
         }
-        node = current.parent();
     }
     names.reverse();
     // Compare tokens, so reformatting or commenting a statement keeps its identity.

@@ -310,25 +310,31 @@ fn parse_recovered(parser: &mut Parser, file: &str, source: &str) -> Result<Tree
     Ok(retry)
 }
 
-fn context(mut n: Node, source: &str) -> Option<String> {
-    while let Some(parent) = n.parent() {
-        if matches!(
+/// Everything around a node, from the inside out. `Node::parent` searches from
+/// the root, so a loop with it takes far too long in deeply nested input.
+fn above<'t>(root: Node<'t>, node: Node<'t>) -> impl Iterator<Item = Node<'t>> {
+    let next = |at: &Node<'t>| at.child_with_descendant(node).filter(|n| *n != node);
+    let first = (root != node).then_some(root);
+    let path: Vec<_> = std::iter::successors(first, next).collect();
+    path.into_iter().rev()
+}
+
+fn context(root: Node, node: Node, source: &str) -> Option<String> {
+    above(root, node).find_map(|parent| {
+        let named = matches!(
             parent.kind(),
             "function_declaration"
                 | "method_definition"
                 | "variable_declarator"
                 | "class_declaration"
-        ) && let Some(name) = parent.child_by_field_name("name")
-            && matches!(
-                name.kind(),
-                "identifier" | "property_identifier" | "type_identifier"
-            )
-        {
-            return Some(source[name.byte_range()].to_owned());
-        }
-        n = parent;
-    }
-    None
+        );
+        let name = parent.child_by_field_name("name").filter(|_| named)?;
+        matches!(
+            name.kind(),
+            "identifier" | "property_identifier" | "type_identifier"
+        )
+        .then(|| source[name.byte_range()].to_owned())
+    })
 }
 
 impl AnalyzerAdapter for WebSyntax {
@@ -336,7 +342,7 @@ impl AnalyzerAdapter for WebSyntax {
         grammar(file).is_some()
     }
     fn analyze(&mut self, file: &str, source: &str, config: &Config) -> Result<Vec<Finding>> {
-        self.inspect(file, source, config, |_| {})
+        self.inspect(file, source, config, |_, _| {})
     }
 }
 
@@ -346,16 +352,17 @@ impl WebSyntax {
         file: &str,
         source: &str,
         config: &Config,
-        mut observe: impl FnMut(Node),
+        mut observe: impl FnMut(Node, Node),
     ) -> Result<Vec<Finding>> {
         let language = grammar(file).context("unsupported file type")?;
         self.parser.set_language(&language)?;
         let tree = parse_source(&mut self.parser, file, source)?;
-        let bindings = focused::Bindings::new(tree.root_node(), file, source, config);
+        let root = tree.root_node();
+        let bindings = focused::Bindings::new(root, file, source, config);
         let mut findings = Vec::new();
         let mut counts = HashMap::<String, usize>::new();
-        visit(tree.root_node(), |node| {
-            observe(node);
+        visit(root, |node| {
+            observe(root, node);
             let Some(rule) = check(node, source, bindings.as_ref())
                 .or_else(|| policy::check(node, source, config))
             else {
@@ -364,7 +371,7 @@ impl WebSyntax {
             if config.disabled_rules.iter().any(|r| r == rule.id) {
                 return;
             }
-            let symbol = context(node, source);
+            let symbol = context(root, node, source);
             let mut tokens = vec![rule.id, file, symbol.as_deref().unwrap_or("")];
             if matches!(rule.category, Category::Security) {
                 // Keep literal values and child expressions out of policy fingerprints.

@@ -6,7 +6,7 @@ pub mod inspections;
 pub(super) use file_loads::extract as file_imports;
 
 use super::{
-    Node, Parser, Result,
+    Node, Parser, Result, Tree, above,
     challenge::Mutation,
     repair::Edit,
     review::{Import, Review},
@@ -73,23 +73,20 @@ pub(super) fn imports(
 }
 
 // Python never runs an import below "if TYPE_CHECKING:".
-fn type_checking(node: Node, source: &str) -> bool {
+fn type_checking(root: Node, node: Node, source: &str) -> bool {
     let mut at = node;
-    while let Some(parent) = at.parent() {
-        if parent.kind() == "if_statement"
-            && parent.child_by_field_name("consequence") == Some(at)
-            && let Some(test) = parent.child_by_field_name("condition")
-            && source[test.byte_range()].rsplit('.').next() == Some("TYPE_CHECKING")
-        {
-            return true;
-        }
-        at = parent;
-    }
-    false
+    above(root, node).any(|parent| {
+        let part = std::mem::replace(&mut at, parent);
+        parent.kind() == "if_statement"
+            && parent.child_by_field_name("consequence") == Some(part)
+            && parent.child_by_field_name("condition").is_some_and(|test| {
+                source[test.byte_range()].rsplit('.').next() == Some("TYPE_CHECKING")
+            })
+    })
 }
 
 impl PythonSyntax {
-    fn inspect(&mut self, source: &str, observe: impl FnMut(Node)) -> Result<()> {
+    fn tree(&mut self, source: &str) -> Result<Tree> {
         self.parser
             .set_language(&tree_sitter_python::LANGUAGE.into())?;
         let tree = crate::parse(&mut self.parser, source.as_bytes(), crate::TIME)
@@ -98,7 +95,11 @@ impl PythonSyntax {
             !tree.root_node().has_error(),
             "invalid or unsupported Python syntax"
         );
-        visit(tree.root_node(), observe);
+        Ok(tree)
+    }
+
+    fn inspect(&mut self, source: &str, observe: impl FnMut(Node)) -> Result<()> {
+        visit(self.tree(source)?.root_node(), observe);
         Ok(())
     }
 
@@ -106,7 +107,9 @@ impl PythonSyntax {
         let mut review = Review::default();
         let mut remaining = 2 * 1024 * 1024;
         let mut search = None;
-        self.inspect(source, |node| {
+        let tree = self.tree(source)?;
+        let root = tree.root_node();
+        visit(root, |node| {
             if node.kind() == "module" {
                 let links = file_imports(node, source, &mut remaining);
                 search = links.search;
@@ -120,14 +123,14 @@ impl PythonSyntax {
                 let mut names = vec![];
                 imports(node, source, &mut names, &mut remaining, &search);
                 let line = node.start_position().row + 1;
-                let types = type_checking(node, source);
+                let types = type_checking(root, node, source);
                 let names = names.into_iter();
                 review
                     .imports
                     .extend(names.map(|name| Import { name, line, types }));
             }
-            review.observe(node, file, source, max_lines);
-        })?;
+            review.observe(root, node, file, source, max_lines);
+        });
         ensure!(remaining > 0, "Python import graph exceeds size limit");
         Ok(review)
     }

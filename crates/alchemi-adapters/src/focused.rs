@@ -1,5 +1,5 @@
 //! Recognize focused calls without loading a test runner or resolving project modules.
-use super::{HashMap, Node, callee, visit};
+use super::{HashMap, Node, above, callee, visit};
 use alchemi_core::Config;
 use alchemi_graph::imports::test_candidate;
 use std::cell::OnceCell;
@@ -36,13 +36,8 @@ pub(super) fn function(node: Node) -> bool {
     )
 }
 
-fn ancestors(node: Node) -> impl Iterator<Item = Node> {
-    std::iter::successors(Some(node), |n| n.parent())
-}
-
-fn scope(node: Node, hoisted: bool) -> Node {
-    ancestors(node)
-        .skip(1)
+fn scope<'t>(root: Node<'t>, node: Node<'t>, hoisted: bool) -> Node<'t> {
+    above(root, node)
         .find(|n| {
             n.kind() == "program"
                 || function(*n)
@@ -83,13 +78,15 @@ fn jest_require(node: Node, source: &str) -> Option<()> {
 
 /// What each name means in each scope that declares it.
 struct Names<'a> {
+    root: Node<'a>,
     source: &'a str,
     names: HashMap<&'a str, HashMap<usize, Binding>>,
 }
 
 impl<'a> Names<'a> {
-    fn collect(root: Node, source: &'a str) -> Self {
+    fn collect(root: Node<'a>, source: &'a str) -> Self {
         let mut table = Self {
+            root,
             source,
             names: HashMap::new(),
         };
@@ -112,7 +109,7 @@ impl<'a> Names<'a> {
                     .and_then(|p| p.child_by_field_name("kind"))
                     .is_some_and(|k| k.kind() == "const")
                     && table.lookup(node, "require").is_none();
-                table.pattern(scope(node, variable), name, trusted);
+                table.pattern(scope(root, node, variable), name, trusted);
             }
         }
         table
@@ -174,8 +171,9 @@ impl<'a> Names<'a> {
         }
     }
 
-    fn declaration(&mut self, n: Node) -> Option<()> {
-        let owner = |hoist| scope(n, hoist);
+    fn declaration(&mut self, n: Node<'a>) -> Option<()> {
+        let root = self.root;
+        let owner = |hoist| scope(root, n, hoist);
         match n.kind() {
             "import_statement" => {
                 let module = literal(n.child_by_field_name("source")?, self.source)?;
@@ -238,9 +236,9 @@ impl<'a> Names<'a> {
         Some(())
     }
 
-    fn lookup(&self, n: Node, name: &str) -> Option<Binding> {
+    fn lookup(&self, n: Node<'a>, name: &str) -> Option<Binding> {
         let bindings = self.names.get(name)?;
-        ancestors(n).find_map(|p| bindings.get(&p.id()).copied())
+        above(self.root, n).find_map(|p| bindings.get(&p.id()).copied())
     }
 }
 

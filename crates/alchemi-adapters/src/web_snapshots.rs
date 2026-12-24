@@ -280,7 +280,7 @@ fn shortcut<'a>(node: Node<'a>, src: &str) -> Option<(Node<'a>, Node<'a>)> {
     }
 }
 
-pub(super) fn check(node: Node, file: &str, src: &str) -> Option<Issue> {
+pub(super) fn check(root: Node, node: Node, file: &str, src: &str) -> Option<Issue> {
     let (condition, other) = shortcut(node, src)?;
     let equality = unwrap(condition)?;
     if equality.kind() != "binary_expression"
@@ -304,7 +304,7 @@ pub(super) fn check(node: Node, file: &str, src: &str) -> Option<Issue> {
         return None;
     }
     names.sort_unstable();
-    let owner = context(node, src).unwrap_or_default();
+    let owner = context(root, node, src).unwrap_or_default();
     let site = fingerprint([RULE, &owner, names[0], names[1]]);
     Some(Issue {
         dependency: None,

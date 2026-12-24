@@ -142,7 +142,7 @@ fn later_check(body: Node, source: &str, after: usize) -> bool {
     }
 }
 
-pub(super) fn review(function: Node, file: &str, src: &str, issues: &mut Vec<Issue>) {
+pub(super) fn review(root: Node, function: Node, file: &str, src: &str, issues: &mut Vec<Issue>) {
     let Some(body) = test_body(function, src) else {
         return;
     };
@@ -150,17 +150,11 @@ pub(super) fn review(function: Node, file: &str, src: &str, issues: &mut Vec<Iss
         return;
     };
     // Bind to the test and enclosing modules, independent of line shifts.
-    let mut path = vec![&src[name.byte_range()]];
-    let mut parent = function.parent();
-    while let Some(node) = parent {
-        if node.kind() == "mod_item"
-            && let Some(id) = node.child_by_field_name("name")
-        {
-            path.push(&src[id.byte_range()]);
-        }
-        parent = node.parent();
-    }
-    let test_id = fingerprint(path);
+    let modules = crate::above(root, function)
+        .filter(|node| node.kind() == "mod_item")
+        .filter_map(|node| node.child_by_field_name("name"));
+    let path = std::iter::once(name).chain(modules);
+    let test_id = fingerprint(path.map(|name| &src[name.byte_range()]));
     if let Some(guard) = site(body, src)
         && !guard
             .opening

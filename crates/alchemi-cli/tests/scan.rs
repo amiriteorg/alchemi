@@ -965,6 +965,26 @@ fn tagged_templates_may_hold_invalid_escapes() {
 }
 
 #[test]
+fn a_finding_names_the_nearest_declaration() {
+    let dir = tempdir().unwrap();
+    for (code, name) in [
+        ("function a() { const b = () => { debugger; }; }", Some("b")),
+        ("class A { b() { if (c) { debugger; } } }", Some("b")),
+        ("class A { static { debugger; } }", Some("A")),
+        (
+            "function a() { const { b } = c(() => { debugger; }); }",
+            Some("a"),
+        ),
+        ("const a = function b() { debugger; };", Some("a")),
+        ("a(() => { debugger; });", None),
+    ] {
+        fs::write(dir.path().join("a.js"), code).unwrap();
+        let findings = scan(dir.path(), &[], 1);
+        assert_eq!(findings[0]["location"]["symbol"].as_str(), name, "{code}");
+    }
+}
+
+#[test]
 fn a_file_that_the_parser_never_finishes_cannot_stop_a_scan() {
     let dir = tempdir().unwrap();
     fs::write(dir.path().join("a.tsx"), "(<>&c</>A=[:t];}").unwrap();
