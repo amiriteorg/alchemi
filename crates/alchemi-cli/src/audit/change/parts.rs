@@ -124,6 +124,8 @@ pub(super) struct Sides<'a> {
     /// Files that exist after the change, but that nobody read.
     pub excluded: &'a BTreeSet<String>,
     pub old: &'a Linked,
+    /// What the ordinary rules found after the change.
+    pub issues: &'a [Issue],
     pub facts: &'a Layer<'a, Facts>,
     /// Every source file after the change.
     pub known: &'a BTreeSet<String>,
@@ -202,10 +204,12 @@ impl Sides<'_> {
         let mut reader = Reader::default();
         let mut found = Found::default();
         self.imports(&mut reader, &mut found);
-        let shared = self.placeholders(self.after, self.graph, &mut reader, &mut found);
+        let after = (self.after, self.graph, self.issues);
+        let shared = self.placeholders(after, &mut reader, &mut found);
         self.untested(&shared, &mut reader, &mut found);
         let mut old = Found::default();
-        self.placeholders(self.before, &self.old.graph, &mut reader, &mut old);
+        let before = (self.before, &self.old.graph, self.old.issues.as_slice());
+        self.placeholders(before, &mut reader, &mut old);
         (found, old)
     }
 
@@ -293,17 +297,21 @@ impl Sides<'_> {
     }
 
     /// Code of a part that still stands in for an implementation. Returns what
-    /// each file shows, because the tests need it too.
+    /// each changed file shows, because the tests need it too.
     fn placeholders<'f>(
         &'f self,
-        files: &Tree,
-        graph: &graph::Graph,
+        (files, graph, issues): (&Tree, &graph::Graph, &'f [Issue]),
         reader: &mut Reader,
         found: &mut Found,
     ) -> BTreeMap<&'f str, Shared> {
         let mut all = BTreeMap::new();
         let code = |file: &str| linked(file) || file.ends_with(".rs");
-        for file in self.changed.iter().filter(|file| code(file) && !test(file)) {
+        // An old one goes by the same rule in every commit, or it could pass
+        // for a new one that is somewhere else.
+        let old = issues.iter().filter(|issue| issue.rule == "quality.stub");
+        let old = old.map(|issue| &issue.file);
+        let listed: BTreeSet<_> = self.changed.iter().chain(old).collect();
+        for file in listed.into_iter().filter(|file| code(file) && !test(file)) {
             let (Some(part), Some(text)) = (self.plan.writer(file), files.get(file)) else {
                 continue;
             };
@@ -370,13 +378,16 @@ impl Sides<'_> {
                     },
                 ));
             }
-            all.insert(file.as_str(), shared);
+            if self.changed.contains(file) {
+                all.insert(file.as_str(), shared);
+            }
         }
         all
     }
 
     /// Contracts that no test of their own part runs.
     fn untested(&self, shared: &BTreeMap<&str, Shared>, reader: &mut Reader, found: &mut Found) {
+        let mut walker = None;
         for part in &self.plan.parts {
             let mut reach = None;
             for contract in self.plan.contracts.iter().filter(|c| c.owner == part.id) {
@@ -390,7 +401,8 @@ impl Sides<'_> {
                 if text.is_some_and(|text| text.contains("import.meta.vitest")) {
                     continue;
                 }
-                let reach = reach.get_or_insert_with(|| self.reach(part, reader));
+                let walker = walker.get_or_insert_with(|| reach::Walker::new(self));
+                let reach = reach.get_or_insert_with(|| walker.reach(part, reader));
                 let Some(reach) = reach else { continue };
                 let files = self.known.iter().filter(|f| covers(&contract.files, f));
                 let files: Vec<_> = files.collect();

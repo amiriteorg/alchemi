@@ -132,6 +132,12 @@ fn tasks(report: &Value) -> Vec<(&str, &str, &str, u64)> {
     .collect()
 }
 
+/// The contracts that the tests of their part never run.
+fn untested(report: &Value) -> Vec<(&str, &str)> {
+    let list = tasks(report).into_iter().filter(|task| task.1 == UNTESTED);
+    list.map(|(owner, _, file, _)| (owner, file)).collect()
+}
+
 /// Run the command that a task names. It starts with "alchemi gate .".
 fn check(team: &Team, task: &Value) -> i32 {
     let words: Vec<_> = task["check"]
@@ -593,7 +599,14 @@ fn a_contract_without_any_test_is_one_finding() {
 fn a_plan_changes_nothing_but_its_own_rules() {
     let team = Team::new();
     let other = json!({"parts": [{"id": "docs", "scope": ["docs/"]}]});
-    team.deliver("api", &[("src/api/routes.test.ts", ROUTES_TEST)]);
+    let page = "export const page = () => {\n  debugger;\n};\n";
+    team.deliver(
+        "api",
+        &[
+            ("src/api/routes.test.ts", ROUTES_TEST),
+            ("src/api/page.ts", page),
+        ],
+    );
     let since = format!("scaffold={}", team.scaffold);
     let args = [
         "--base", &team.base, "--head", "api", "--owner", "api", "--since", &since,
@@ -604,7 +617,41 @@ fn a_plan_changes_nothing_but_its_own_rules() {
     assert!(plain.get("plan").is_none());
     let digest = planned.as_object_mut().unwrap().remove("plan");
     assert!(digest.is_some());
+    // The rules that a plan can overrule ask again with the same one.
+    for task in planned["tasks"].as_array_mut().unwrap() {
+        if task["rule"] == "alchemi.quality.debugger" {
+            continue;
+        }
+        let check = task["check"].as_array_mut().unwrap();
+        let given: Value = serde_json::from_str(check.pop().unwrap().as_str().unwrap()).unwrap();
+        assert_eq!(
+            (check.pop().unwrap(), given),
+            (json!("--plan"), other.clone())
+        );
+    }
     assert_eq!(plain.take(), planned);
+}
+
+#[test]
+fn a_check_asks_with_the_plan_that_found_it() {
+    let team = Team::with(
+        &[("src/db/store.ts", STORE)],
+        &[("docs/a.md", "How to store an item.\n")],
+    );
+    let plan = plan();
+    // The stub moves into a fake. Without the plan it is the old one.
+    let done = "export function save() {\n  return 1;\n}\n";
+    for store in [&STORE.replace("save(", "load("), done] {
+        let moved = [("src/db/fakeStore.ts", STORE), ("src/db/store.ts", store)];
+        team.deliver("db", &moved);
+        let report = team.part("db", &plan, None);
+        let fake = ("db", "quality.stub", "src/db/fakeStore.ts", 4);
+        let at = tasks(&report).iter().position(|task| *task == fake);
+        let task = &report["tasks"][at.unwrap_or_else(|| panic!("{report:#}"))];
+        assert_eq!(check(&team, task), 1, "{store}");
+        team.deliver("db", &[("src/db/fakeStore.ts", "")]);
+        assert_eq!(check(&team, task), 0, "{store}");
+    }
 }
 
 #[test]
@@ -966,6 +1013,18 @@ fn an_old_placeholder_is_not_new_because_there_is_a_plan() {
     let report = team.part("api", &plan(), None);
     assert_eq!(tasks(&report), [], "{report:#}");
     assert_eq!(report["existing"], 1);
+
+    // Nobody touched this contract. That it has no test is not new either.
+    for (id, file, stub) in [
+        ("api", "src/api/routes.ts", ROUTES),
+        ("db", "src/db/store.ts", STORE),
+    ] {
+        let half = format!("{stub}\nexport function first() {{\n  return 1;\n}}\n");
+        let team = Team::with(&[(file, &half)], &[("docs/a.md", "The contract.\n")]);
+        team.deliver(id, &[("docs/b.md", "More about it.\n")]);
+        let report = team.part(id, &plan(), None);
+        assert_eq!(tasks(&report), [], "{report:#}");
+    }
 }
 
 #[test]
@@ -1100,9 +1159,62 @@ fn python_parts_follow_the_same_rules() {
     let report = team.part("db", &plan, Some(&report));
     assert_eq!(tasks(&report), [("db", UNTESTED, "app/db/store.py", 1)]);
     assert_eq!(report["closed"].as_array().unwrap().len(), 1);
+    // Python code can be somewhere that only the installed project shows.
+    let store = [("db", "app/db/store.py")];
+    for (line, found) in [
+        ("import yaml", &store[..]),
+        ("from ._version import version", &store),
+        ("from .store import version", &store),
+        (
+            "import typing\nif typing.TYPE_CHECKING:\n    import app.db.store",
+            &store,
+        ),
+        ("import tools.seed", &[]),
+        ("from django.test import TestCase", &[]),
+        ("store = __import__(name)", &[]),
+        ("pytest_plugins = [\"app.db.store\"]", &[]),
+        ("pytest_plugins = [\"tests.kit\"]", &[]),
+    ] {
+        let test = format!(
+            "{line}\nfrom app.db.pool import pool\n\n\ndef test_pool():\n    assert pool() == []\n"
+        );
+        team.deliver(
+            "db",
+            &[
+                ("tests/test_db.py", &test),
+                ("tests/kit.py", "from app.db.store import save\n"),
+                ("lib/tools/seed.py", "SEED = 1\n"),
+            ],
+        );
+        let report = team.part("db", &plan, None);
+        assert_eq!(untested(&report), found, "{line}");
+    }
+    // Nor does it show what a module runs that nobody read.
+    let since = format!("scaffold={}", team.scaffold);
+    let text = plan.to_string();
+    for (line, file) in [
+        ("from .vendored import run", "tests/vendored.py"),
+        ("from vendor.run import run", "lib/vendor/run.py"),
+    ] {
+        let test = format!("{line}\n\n\ndef test_run():\n    assert run() == 1\n");
+        let files = [("tests/test_db.py", test.as_str()), (file, "run = eval\n")];
+        team.deliver("db", &files);
+        let args = ["--base", &team.base, "--head", "db", "--owner", "db"];
+        let more = ["--since", &since, "--plan", &text, "--exclude", file];
+        assert_eq!(untested(&team.repo.gate(&[&args[..], &more].concat())), []);
+    }
     // Pytest loads a conftest.py without an import.
-    team.deliver("db", &[("tests/conftest.py", "import app.db.store\n")]);
-    assert_eq!(tasks(&team.part("db", &plan, None)), []);
+    team.deliver(
+        "db",
+        &[
+            (
+                "tests/test_db.py",
+                "import yaml\n\n\ndef test_yaml():\n    assert yaml.safe_load(\"1\") == 1\n",
+            ),
+            ("tests/conftest.py", "import app.db.store\n"),
+        ],
+    );
+    assert_eq!(untested(&team.part("db", &plan, None)), []);
 }
 
 #[test]
@@ -1164,6 +1276,12 @@ fn a_python_package_runs_before_its_modules() {
 #[test]
 fn a_test_that_may_run_the_contract_in_another_way_is_no_finding() {
     let team = Team::new();
+    let manifest = json!({
+        "name": "app",
+        "dependencies": {"@app/db": "workspace:*", "web": "file:../web", "react": "^19.0.0", "app": "1.0.0"},
+        "devDependencies": {"vitest": "catalog:", "@vitest/ui": "^4.0.0"}
+    });
+    team.deliver("api", &[("package.json", &manifest.to_string())]);
     let test = |body: &str| format!("{body}\ntest('lists', () => {{\n  expect(1).toBe(1);\n}});\n");
     let deliver = |body: &str| {
         team.deliver(
@@ -1174,15 +1292,23 @@ fn a_test_that_may_run_the_contract_in_another_way_is_no_finding() {
             ],
         );
     };
-    let untested = [("api", UNTESTED, "src/api/routes.ts", 1)];
+    let missed = [("api", "src/api/routes.ts")];
     for (body, found) in [
         // Nothing here leads to the contract.
-        ("import { start } from 'vitest';", &untested[..]),
-        ("import type { listRoutes } from './routes';", &untested),
-        ("describe('src/api/routes', () => {});", &untested),
+        ("import { start } from 'vitest';", &missed[..]),
+        (
+            "import { test } from 'node:test';\nimport { readFile } from 'fs/promises';\nimport ui from '@vitest/ui/server';\nimport { render } from 'react/server';\nimport x from 'jsr:@std/x';",
+            &missed,
+        ),
+        (
+            "import data from './data.json';\nimport './page.css?inline';",
+            &missed,
+        ),
+        ("import type { listRoutes } from './routes';", &missed),
+        ("describe('src/api/routes', () => {});", &missed),
         (
             "import * as routes from './routes';\nvi.mock('./routes');\n",
-            &untested,
+            &missed,
         ),
         // It keeps some or all of the real module.
         (
@@ -1198,7 +1324,23 @@ fn a_test_that_may_run_the_contract_in_another_way_is_no_finding() {
         ("await fetch('http://localhost/routes');", &[]),
         ("await fetch(address);", &[]),
         ("import { list } from '@/api/routes';", &[]),
+        (
+            "import '../item'; import { list } from '@/api/routes';",
+            &[],
+        ),
+        ("import { list } from '@api/routes';", &[]),
+        ("import { list } from '#api';", &[]),
         ("import { list } from 'src/app';", &[]),
+        ("import { list } from '@app/db';", &[]),
+        ("import { list } from 'web/routes';", &[]),
+        ("import { list } from 'app/routes';", &[]),
+        ("const { list } = await import(`./${name}`);", &[]),
+        ("const all = import.meta.glob('./*.ts');", &[]),
+        // What a build wrote, and a component that this review can't read.
+        ("import { list } from '../../dist/index.js';", &[]),
+        ("import { list } from '../../';", &[]),
+        ("import { tree } from './tree.gen';", &[]),
+        ("import Page from './Page.vue';", &[]),
         (
             "const program = new URL('./routes.ts', import.meta.url);",
             &[],
@@ -1206,14 +1348,56 @@ fn a_test_that_may_run_the_contract_in_another_way_is_no_finding() {
     ] {
         deliver(body);
         let report = team.part("api", &plan(), None);
-        assert_eq!(tasks(&report), found, "{body}");
+        assert_eq!(untested(&report), found, "{body}");
     }
+    // The same in a file that only helps the test, or one that it can't read.
+    let help = "import { start } from './testkit/start';\nimport { stop } from '../stop.spec';";
+    let calm = "export const stop = () => 1;\n";
+    team.deliver("api", &[("src/stop.spec.ts", calm)]);
+    for (kit, found) in [
+        ("export const start = () => 1;\n", &missed[..]),
+        (
+            "import { spawn } from 'child_process';\n\nexport const start = () => spawn('node');\n",
+            &[],
+        ),
+        ("export const start = () => new URL('../routes.ts');\n", &[]),
+        ("export const start = () => 1;\nconst = 2;\n", &[]),
+    ] {
+        deliver(help);
+        team.deliver("api", &[("src/api/testkit/start.ts", kit)]);
+        let report = team.part("api", &plan(), None);
+        assert_eq!(untested(&report), found, "{kit}");
+    }
+    let kit = [
+        (
+            "src/api/testkit/start.ts",
+            "export const start = () => 1;\n",
+        ),
+        (
+            "src/stop.spec.ts",
+            "import { spawn } from 'child_process';\n\nexport const stop = () => spawn('node');\n",
+        ),
+    ];
+    team.deliver("api", &kit);
+    assert_eq!(untested(&team.part("api", &plan(), None)), []);
+    team.deliver("api", &kit.map(|(file, _)| (file, "")));
+    // A string can name a module that leads there.
+    let page =
+        "import { listRoutes } from './routes';\n\nexport const page = () => listRoutes();\n";
+    team.deliver("api", &[("src/api/page.ts", page)]);
+    deliver("const worker = new Worker(new URL('./page.ts', import.meta.url));");
+    assert_eq!(untested(&team.part("api", &plan(), None)), []);
+    // Nobody knows where a file leads that this review can't read.
+    let broken = format!("{page}const = 2;\n");
+    team.deliver("api", &[("src/api/page.ts", &broken)]);
+    deliver("import { page } from './page';");
+    assert_eq!(untested(&team.part("api", &plan(), None)), []);
     // A listed test that this review doesn't read may run anything.
     deliver("import { start } from 'vitest';");
     for file in ["src/api/routes.bats", "src/api/routes.go"] {
         let mut other = plan();
         other["parts"][0]["tests"]["files"] = json!([file]);
-        assert_eq!(tasks(&team.part("api", &other, None)), []);
+        assert_eq!(untested(&team.part("api", &other, None)), []);
     }
     let since = format!("scaffold={}", team.scaffold);
     let text = plan().to_string();
@@ -1221,15 +1405,39 @@ fn a_test_that_may_run_the_contract_in_another_way_is_no_finding() {
         "--base", &team.base, "--head", "api", "--owner", "api", "--since", &since, "--plan", &text,
     ];
     let hidden = [&args[..], &["--exclude", "src/api/routes.test.ts"]].concat();
-    assert!(
-        tasks(&team.repo.gate(&hidden))
-            .iter()
-            .all(|task| task.1 != UNTESTED)
-    );
+    assert_eq!(untested(&team.repo.gate(&hidden)), []);
     // One that nobody wrote runs nothing.
     team.repo.git(&["rm", "-q", "src/api/routes.test.ts"]);
     team.deliver("api", &[]);
-    assert_eq!(tasks(&team.part("api", &plan(), None)), untested);
+    assert_eq!(untested(&team.part("api", &plan(), None)), missed);
+}
+
+#[test]
+fn jsx_runs_the_module_that_a_comment_names() {
+    let team = Team::with(
+        &[("src/app.ts", "export const app = 1;\n")],
+        &[("docs/jsx.md", "How to write a page.\n")],
+    );
+    let mut plan = plan();
+    let files = ["src/db/jsx-runtime.ts", "src/db/jsx-dev-runtime.ts"];
+    plan["contracts"] = json!(files.map(|file| json!({"files": [file], "owner": "db"})));
+    let test = |comment: &str| {
+        format!("{comment}\ntest('shows', () => {{\n  expect(<p />).toBe('<p />');\n}});\n")
+    };
+    let runtime = "export function jsx(tag: string) {\n  return `<${tag} />`;\n}\n";
+    let missed = |files: &[(&str, &str)]| {
+        team.deliver("db", files);
+        untested(&team.part("db", &plan, None)).len()
+    };
+    let plain = test("");
+    let named = test("/** @jsxImportSource . */");
+    let page = [
+        (files[0], runtime),
+        (files[1], runtime),
+        ("src/db/page.test.tsx", plain.as_str()),
+    ];
+    assert_eq!(missed(&page), 2);
+    assert_eq!(missed(&[("src/db/page.test.tsx", &named)]), 0);
 }
 
 #[test]

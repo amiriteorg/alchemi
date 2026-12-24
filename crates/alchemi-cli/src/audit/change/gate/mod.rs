@@ -636,8 +636,10 @@ impl<'a> Gate<'a> {
             command.extend(["--protect".into(), path.clone()]);
         }
         command.extend(self.args.scope.flags());
-        if let Some(duty) = duty {
-            command.extend(["--plan".into(), serde_json::to_string(&duty.plan)?]);
+        // What the plan leaves to an ordinary rule depends on all of it.
+        let whole = self.reader.plan.as_ref().filter(|_| parts::planned(rule));
+        if let Some(plan) = duty.map(|duty| &duty.plan).or(whole) {
+            command.extend(["--plan".into(), serde_json::to_string(plan)?]);
         }
         Ok(command)
     }

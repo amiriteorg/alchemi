@@ -546,6 +546,7 @@ fn delta(
             changed: &changed,
             excluded: &excluded,
             old,
+            issues: &issues,
             facts: &facts,
             known: &modules.iter().map(|m| m.file.clone()).collect(),
             build: &imports.build,

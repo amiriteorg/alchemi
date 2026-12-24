@@ -23,13 +23,24 @@ implementation. It says so in an error, or it is a function that only fails.
 The second can be meant, so it counts only if somebody else wrote it, such as
 the scaffold. Abstract methods, protocols, base classes, helpers that build
 an error and small callbacks inside working code are not placeholders. Neither
-is a fake that helps tests, unless a contract names it.
+is what Python only reads for its types below `if TYPE_CHECKING:`, nor a fake
+that helps tests, unless a contract names it.
 
 **`parts.untested-contract`.** No test of the part reaches a contract that it
 owns and changed. Follow the imports of its tests and stop where a test
-replaces a module as a whole. The rule stays silent if a test could run the
-code in a way that imports don't show: it starts a program, calls a server,
-names the file in a string or uses an alias that leads to no known file.
+replaces a module as a whole. The rule stays silent if a test, or a file that
+helps it, could run the code in a way that imports don't show: it starts a
+program, calls a server, names the file in a string or loads a module by a name
+that only shows when it runs.
+
+It also stays silent if anything on the way imports a name that could mean the
+project's own code and leads to no known file. That is an alias, a package of a
+workspace, a file that a build writes or one that this review can't read. In
+JavaScript and TypeScript a name certainly leads elsewhere only if it is a
+module of Node, has a scheme such as `node:`, or a `package.json` around the
+file takes it from elsewhere. In Python that is any name whose first part is no
+folder or module of the project, except Django, which loads what a setting
+names.
 
 **Who answers.** A private import belongs to the part that wrote it. Whoever
 joins the parts may use the files of all of them. A placeholder and a missing
@@ -38,13 +49,16 @@ As long as that part has not delivered, they appear as a number in `waiting`
 and do not fail the parts that came first.
 
 **One finding per defect.** `quality.stub` and `testing.no-import` report the
-same code with less knowledge. They give way where these rules decide.
+same code with less knowledge. They give way where these rules decide, in files
+that did not change as well. Otherwise a placeholder that moves into a fake
+would pass for the old one.
 
 **Closing.** The rules of [ADR 0233](0233-repair-evidence.md) apply. Deleting a
 placeholder that others were promised is no repair, so the gate refuses it and
 names the file that lost a name. The check of a task carries the few lines of
-the plan that it needs. A decision has the digest of its plan. If the plan
-changes, earlier findings that depend on it are `stale`.
+the plan that it needs. A task of a rule that can give way carries the whole
+plan, because any part of it can matter there. A decision has the digest of its
+plan. If the plan changes, earlier findings that depend on it are `stale`.
 
 **The operator owns the plan.** An agent that could edit it could widen its own
 scope. Scopes of two parts must not overlap. Fields that the gate doesn't know
@@ -63,7 +77,13 @@ gate never does.
 Rust has only the placeholder rule. Its paths do not lead to files here.
 Imports of a workspace package by its name count as public, and `exports` with
 conditions, `pnpm-workspace.yaml` and `paths` of a `tsconfig.json` are not
-followed. A test that uses such an alias keeps the third rule silent.
+followed. A test that leads to such a name keeps the third rule silent. In a
+pnpm workspace that is nearly every test. A Python project with its packages in
+a `src` folder has the same effect, unless its manifest names them for Hatch.
+
+Only the tests and what helps them are searched for programs, servers and names
+that only show when they run. A module of the project that loads others by such
+a name can still run a contract that this rule reports.
 
 A test that imports its contract and checks nothing counts as a test of it.
 Someone who replaces a loud placeholder with code that quietly does nothing
@@ -80,11 +100,21 @@ roll back.
 
 ## Local measurement
 
-These numbers come from the code that the rules were written with. They show
-that the rules read real code, not how they do on other projects.
+These numbers come from code that the rules were written with or corrected on.
+They show that the rules read real code, not how they do on other projects.
 
 | Rule | Compared with | Result |
 | --- | --- | --- |
 | `parts.private-import` | An independent reader on the TypeScript compiler, on 100 commits of a monorepo of 9,462 files with each touched folder as a part | It found all 23 and reported one more, a file that others already use by its package name. |
 | `parts.open-stub` | 6,649 finished files with 1.9 million lines | No file says that it is not implemented, except one test kit. 14 functions outside test code only fail. They would count if a scaffold had written them. |
-| `parts.untested-contract` | The modules that the tests of 29 packages really loaded, with 943 files as contracts | It reported 89. The tests never loaded 75. The other 14 are story files, which are tests with an unusual name. It stayed silent on 81 that no test loaded. |
+| `parts.untested-contract` | The modules that the tests of 31 packages of that monorepo really loaded, with 943 files as contracts | It reported 1 and was right. It stayed silent on 155 that no test loaded. |
+| `parts.untested-contract` | The same for hono, with 50 folders as parts and 5,700 pairs of a part and a file | It reported 4,499 of the 4,692 that the tests of the part never loaded, and none that they did load. |
+| `parts.untested-contract` | The same for click, flask and httpx, with 1,819 pairs of a test file and a module | It reported nothing. The first two keep their code in `src`, and in httpx every test loads all of it. |
+
+The first version of the third rule was wrong 305 times on hono. 60 of these
+came from imports of a folder, which [ADR 0238](0238-folder-imports.md) follows
+since, and 231 from code that [ADR 0240](0240-grammar-gaps.md) made readable.
+The other 14 came from tests with JSX, where only a comment names the module
+that runs. The rule was also wrong 14 times on the monorepo, where tests with an
+unusual name run the code. There it is right now only because it says less.
+Repeat these checks once names of workspace packages lead to their files.

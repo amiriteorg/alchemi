@@ -1,7 +1,9 @@
 //! What one file shows about work that several parts share: code that only
 //! stands in for an implementation, code that does something, and how a test
 //! uses the modules it names. Messages are read here and never leave.
-use crate::{above, callee, focused::function, review::specifier, sites, visit};
+use crate::{
+    above, callee, focused::function, python::type_checking, review::specifier, sites, visit,
+};
 use std::collections::BTreeSet;
 use tree_sitter::{Node, Parser, Tree};
 
@@ -39,7 +41,8 @@ pub struct Uses {
     pub actual: Vec<String>,
     /// Words of its strings that can name a file or a module.
     pub names: BTreeSet<String>,
-    /// It asks a server, and nobody can tell what that one runs.
+    /// It asks a server or loads a module by a name that only shows when it
+    /// runs. Nobody can tell what that is.
     pub asks: bool,
 }
 
@@ -378,7 +381,9 @@ fn web(tree: &Tree, source: &str, out: &mut Shared) {
         };
         if said {
             until = node.end_byte();
-            out.stubs.push(stub(root, node, Kind::Said, source));
+            if !type_checking(root, node, source) {
+                out.stubs.push(stub(root, node, Kind::Said, source));
+            }
         } else if callable(node) {
             match failure(node, source) {
                 None => out.code |= runs(node, source),
@@ -386,7 +391,8 @@ fn web(tree: &Tree, source: &str, out: &mut Shared) {
                 Some(only)
                     if admits(only, source)
                         || helper(node, only, source)
-                        || step(root, node, source) => {}
+                        || step(root, node, source)
+                        || type_checking(root, node, source) => {}
                 Some(only) => {
                     let line = only.start_position().row + 1;
                     let found = stub(root, node, Kind::Fails, source);
@@ -477,6 +483,17 @@ fn mock(call: Node, source: &str, out: &mut Uses) -> bool {
         _ => return false,
     }
     true
+}
+
+/// Does this load a module whose name only shows when it runs?
+fn computed(call: Node, source: &str) -> bool {
+    let Some(target) = callee(call) else {
+        return false;
+    };
+    match text(target, source) {
+        "import" | "require" => specifier(call, source).is_none(),
+        name => matches!(name, "import.meta.glob" | "require.context"),
+    }
 }
 
 /// Is this string the title of a test, a module that the imports show already
@@ -608,7 +625,12 @@ impl Reader {
                         .and_then(|list| list.named_child(0))
                         .map_or(skip, |n| n.end_byte());
                 }
-                out.asks |= callee(node).is_some_and(|n| text(n, source) == "fetch");
+                out.asks |= callee(node).is_some_and(|n| text(n, source) == "fetch")
+                    || computed(node, source);
+            }
+            "call" => {
+                let target = node.child_by_field_name("function");
+                out.asks |= target.is_some_and(|n| text(n, source) == "__import__");
             }
             "string_fragment" | "string_content"
                 if node.start_byte() >= skip
@@ -802,11 +824,21 @@ mod tests {
                 Said,
             ),
             ("def a(x: int) -> int: ...\n", Fails),
+            (
+                "if TYPE_CHECKING:\n    x = 1\nelse:\n    def a(x): ...\n",
+                Fails,
+            ),
             ("def a():\n    raise ValueError(\"part api\")\n", Fails),
         ] {
             assert_eq!(kinds("a.py", source), [kind], "{source}");
         }
-        assert_eq!(kinds("a.py", "def a():\n    pass\n"), []);
+        for source in [
+            "def a():\n    pass\n",
+            "if TYPE_CHECKING:\n    def a(x: int) -> int: ...\n",
+            "if typing.TYPE_CHECKING:\n    class A:\n        def a(self):\n            raise NotImplementedError\n",
+        ] {
+            assert_eq!(kinds("a.py", source), [], "{source}");
+        }
         let source = "fn a() { todo!(\"x\") }\nfn b() { std::unimplemented!() }\nfn c() { panic!(\"not implemented\") }\nfn d() { panic!(\"bad\") }\ntrait T { fn e() { todo!() } }\nmod tests { fn f() { todo!() } }\n";
         assert_eq!(kinds("a.rs", source), [Said, Said, Said, Abstract]);
     }
@@ -914,7 +946,27 @@ mod tests {
             ["./a"]
         );
         assert_eq!(uses("jest.unmock('./a');").actual, ["./a"]);
-        assert!(uses("await fetch('/a');").asks);
+        for source in [
+            "await fetch('/a');",
+            "await import(name);",
+            "await import(`./${name}`);",
+            "require(join(folder, name));",
+            "import.meta.glob('./*.ts');",
+            "require.context('./pages');",
+        ] {
+            assert!(uses(source).asks, "{source}");
+        }
+        for source in [
+            "await import('./a');",
+            "require('./a');",
+            "import.meta.resolve('./a');",
+            "require.resolve('./a');",
+        ] {
+            assert!(!uses(source).asks, "{source}");
+        }
+        let python = |source: &str| Reader::default().uses("test_a.py", source).unwrap();
+        assert!(python("__import__(name)\n").asks);
+        assert!(!python("load(name)\n").asks);
         let names = "import './b';\ntest('src/c.ts works', () => { spawn('node src/a.ts --x'); read('data'); });\ndescribe('d/e', () => {});\n";
         let names: Vec<_> = uses(names).names.into_iter().collect();
         assert_eq!(names, ["src/a.ts"]);

@@ -72,8 +72,8 @@ pub(super) fn imports(
     }
 }
 
-// Python never runs an import below "if TYPE_CHECKING:".
-fn type_checking(root: Node, node: Node, source: &str) -> bool {
+// Python never runs what is below "if TYPE_CHECKING:".
+pub(crate) fn type_checking(root: Node, node: Node, source: &str) -> bool {
     let mut at = node;
     above(root, node).any(|parent| {
         let part = std::mem::replace(&mut at, parent);

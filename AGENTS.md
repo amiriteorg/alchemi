@@ -28,7 +28,8 @@ See the [0.1.0 packet](docs/release-0.1.0.md) for platform scope and data handli
   Run the CLI plan tests, the 0232 suites, the CLI `parts` unit tests, the
   adapter `contracts` tests and the core `plan` tests. Take the plan from the
   operator only, change nothing without one and stay silent about tests that
-  could run a contract in a way no import shows.
+  could run a contract in a way no import shows. Treat every name that no
+  manifest takes from elsewhere as such a way.
 - [ADR 0236](docs/decisions/0236-base-server.md) covers `alchemi serve`. Run
   the 0232 and 0235 suites, the CLI serve tests, the `cache` unit tests and
   both core `heap` tests. Share nothing but a base, count all of its memory and

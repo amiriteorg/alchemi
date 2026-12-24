@@ -102,6 +102,10 @@ of them.
 Placeholders are found in JavaScript, TypeScript, Python and Rust. The other
 two rules don't read Rust. All three are opt-in, because a plan is.
 
+The third rule says nothing when it can't be sure. If a test starts a program or
+leads to a name that this review can't follow, such as a package of a pnpm
+workspace, the contract could run in a way that no import shows.
+
 ## Check many parts at once
 
 Every run reads the whole base. When many parts start from one commit, let one
