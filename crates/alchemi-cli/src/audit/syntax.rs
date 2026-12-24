@@ -107,6 +107,21 @@ pub(super) fn link(
     (modules, graph)
 }
 
+/// A file that nobody could read, and so nobody checked.
+pub(super) fn unread(file: &str, title: &str, evidence: &str) -> Issue {
+    Issue {
+        dependency: None,
+        end_line: None,
+        priority: Priority::Blocker,
+        file: file.into(),
+        line: 1,
+        rule: "syntax.parse".into(),
+        title: title.into(),
+        evidence: evidence.into(),
+        action: "Check this file with the project compiler.".into(),
+    }
+}
+
 fn disabled(rule: &str) -> Issue {
     Issue {
         dependency: None,
@@ -253,17 +268,11 @@ impl Parsers {
                         });
                         facts.imports = imports.collect();
                     }
-                    Err(_) => issues.push(Issue {
-                        dependency: None,
-                        end_line: None,
-                        priority: Priority::Blocker,
-                        file: file.to_owned(),
-                        line: 1,
-                        rule: "syntax.parse".into(),
-                        title: "Rust dependencies could not be parsed".into(),
-                        evidence: "Invalid or unsupported Rust syntax.".into(),
-                        action: "Check this file with the project compiler.".into(),
-                    }),
+                    Err(_) => issues.push(unread(
+                        file,
+                        "Rust dependencies could not be parsed",
+                        "Invalid or unsupported Rust syntax.",
+                    )),
                 }
             }
             return Some(facts);
@@ -303,22 +312,11 @@ impl Parsers {
                     issues.extend(result.issues);
                     issues.extend(result.findings.into_iter().map(diagnostic));
                 }
-                Err(_) => issues.push(Issue {
-                    dependency: None,
-                    end_line: None,
-                    priority: Priority::Blocker,
-                    file: file.to_owned(),
-                    line: 1,
-                    rule: "syntax.parse".into(),
-                    title: "Source could not be parsed".into(),
-                    evidence: if python_file {
-                        "Invalid or unsupported Python syntax."
-                    } else {
-                        "Invalid or unsupported web syntax."
-                    }
-                    .into(),
-                    action: "Check this file with the project compiler.".into(),
-                }),
+                Err(_) => {
+                    let kind = if python_file { "Python" } else { "web" };
+                    let evidence = format!("Invalid or unsupported {kind} syntax.");
+                    issues.push(unread(file, "Source could not be parsed", &evidence));
+                }
             }
         }
         Some(facts)

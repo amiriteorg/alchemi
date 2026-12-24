@@ -1,3 +1,6 @@
+mod parts;
+
+use parts::{Repo, command, finish};
 use serde_json::{Value, json};
 use std::{fs, path::Path, process::Command};
 
@@ -413,4 +416,57 @@ fn swift_static_rules_preserve_the_owner_and_leave_existing_direct_rules_narrow(
     }
     fs::write(&file, "@MainActor\nfunc view() { Slow.work() }").unwrap();
     assert_eq!(run(root, &["scan"], 1)[0]["ruleId"], rule["id"]);
+}
+
+/// Make the only finding of an inspection a local rule.
+fn install(root: &Path) -> Value {
+    let report = run(root, &["inspect"], 1);
+    let args = ["rules", "compile", "--install", "--postmortem", "INC-1"];
+    let snapshot = ["--snapshot", report["snapshotId"].as_str().unwrap()];
+    let accept = ["--accept", report["findings"][0]["id"].as_str().unwrap()];
+    run(root, &[&args[..], &snapshot, &accept].concat(), 0)
+}
+
+#[test]
+fn a_file_that_does_not_parse_is_a_finding_next_to_those_of_local_rules() {
+    let web = include_str!("../../../fixtures/rule-compiler/inventory.mjs");
+    // An ordinary finding in a file does not keep the local rules from it.
+    let loops = include_str!("../../../fixtures/rule-compiler/repeat.ts.txt");
+    let loops = format!("{loops}debugger;\n");
+    let slow = "enum Slow { static func work() { Thread.sleep(forTimeInterval: 1) } }\n@MainActor\nfunc reload() { Slow.work() }\n";
+    let repeat = "@MainActor\nfunc view() { Slow.work() }\n";
+    for (kind, seen, again) in [("ts", web, &*loops), ("swift", slow, repeat)] {
+        let [first, old, new, repeated] =
+            ["seen", "old", "new", "repeat"].map(|stem| format!("{stem}.{kind}"));
+        let repo = Repo::new(&[(&first, seen), ("a.test.ts", "test('a', () => {});\n")]);
+        let rule = install(repo.path());
+        // Neither rule reads Rust or a manifest.
+        let rust = ("old.rs", "fn main() { let x = ; }\n");
+        repo.commit(&[(&first, ""), rust, ("package.json", "{")]);
+        assert_eq!(run(repo.path(), &["scan"], 0), json!([]), "{kind}");
+        let broken = "func class = {\n";
+        let base = repo.commit(&[(&old, broken)]);
+        repo.commit(&[(&new, broken), (&repeated, again)]);
+        let mut review = command(repo.path(), env!("CARGO_BIN_EXE_alchemi"));
+        review.args(["review", "--format", "json", "--head", "HEAD", "--base"]);
+        review.arg(&base);
+        let (code, review, _) = finish(review, None);
+        assert_eq!(code, 2);
+        let review: Value = serde_json::from_str(&review).unwrap();
+        assert_eq!(review["unparsed"], json!([new, "old.rs", old]));
+        let decision = repo.gate(&["--base", &base]);
+        for list in [&review["findings"], &decision["tasks"]] {
+            let list = list.as_array().unwrap().iter();
+            let places = list
+                .filter(|f| f["rule"] == rule["id"] || f["rule"] == "syntax.parse")
+                .map(|f| json!([f["rule"], f["file"], f["line"]]));
+            assert_eq!(
+                places.collect::<Vec<_>>(),
+                [
+                    json!(["syntax.parse", new, 1]),
+                    json!([rule["id"], repeated, 2])
+                ]
+            );
+        }
+    }
 }

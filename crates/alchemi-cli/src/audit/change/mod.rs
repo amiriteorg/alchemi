@@ -438,14 +438,21 @@ impl Rules<'_> {
         syntax::read(files, self.settings())
     }
 
-    fn local(&mut self, files: &Texts) -> Result<Local> {
+    /// `facts` holds what the ordinary rules read. If they could not read a
+    /// file, they already said so.
+    fn local(&mut self, files: &Texts, facts: &BTreeMap<String, syntax::Facts>) -> Local {
         let mut found = Local::new();
-        for &(file, source) in files {
-            let findings = self
-                .policy
-                .rules
-                .local(file, source)
-                .context("cannot apply base rules")?;
+        let known = |file: &String| {
+            let mut issues = facts.get(file).into_iter().flat_map(|facts| &facts.issues);
+            issues.any(|issue| issue.rule == "syntax.parse")
+        };
+        for &(file, source) in files.iter().filter(|(file, _)| !known(file)) {
+            let Ok(findings) = self.policy.rules.local(file, source) else {
+                let text = "No local rule could read this file.";
+                let issue = syntax::unread(file, "Source could not be parsed", text);
+                found.insert(file.clone(), vec![issue]);
+                continue;
+            };
             for finding in findings {
                 // Keep shifted sites stable without cancelling a new caller in the same file.
                 let id = finding.id.clone();
@@ -454,7 +461,7 @@ impl Rules<'_> {
                 found.entry(file.clone()).or_default().push(issue);
             }
         }
-        Ok(found)
+        found
     }
 
     /// Always link the whole snapshot. A new file or manifest can change where
@@ -508,7 +515,7 @@ impl Baseline {
     fn new(snapshot: &base::Snapshot, rules: &mut Rules) -> Result<Self> {
         let texts: Vec<_> = snapshot.files.iter().collect();
         let facts = rules.read(&texts);
-        let local = rules.local(&texts)?;
+        let local = rules.local(&texts, &facts);
         let files = (&Tree::new(&snapshot.files), &snapshot.links);
         let linked = rules.link(files, &Layer::new(&facts), &Layer::new(&local), None)?;
         Ok(Self {
@@ -611,8 +618,9 @@ fn delta(
         .iter()
         .filter_map(|path| Some((path, after.get(path)?)))
         .collect();
-    let facts = Layer::updated(&base.facts, &changed, rules.read(&texts));
-    let local = Layer::updated(&base.local, &changed, rules.local(&texts)?);
+    let read = rules.read(&texts);
+    let local = Layer::updated(&base.local, &changed, rules.local(&texts, &read));
+    let facts = Layer::updated(&base.facts, &changed, read);
     let Linked {
         mut issues,
         mut imports,

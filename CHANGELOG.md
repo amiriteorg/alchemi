@@ -55,6 +55,10 @@
   broken code could fill the memory of the machine. The parser now stops at
   1 GiB for one file, and Alchemi names it.
 
+- Finish a review with [local rules](docs/decisions/0052-rule-compiler.md) when
+  a file does not parse. One such file used to stop it without a word about
+  which one. A rule for web code also no longer reads Rust files.
+
 - [Leave vendored code out of a review](README.md#leave-out-vendored-code)
   with `--exclude`, and review larger projects with `--large-snapshot`.
   The report lists what was not read. Incomplete scans and inventories now

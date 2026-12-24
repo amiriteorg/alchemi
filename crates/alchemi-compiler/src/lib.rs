@@ -15,16 +15,14 @@ enum Language {
 }
 
 fn language(file: &str) -> Option<Language> {
-    if !Indexer::supports(file) {
-        return None;
-    }
-    Some(if file.ends_with(".swift") {
-        Language::Swift
+    if file.ends_with(".swift") {
+        Some(Language::Swift)
     } else if file.ends_with(".py") {
-        Language::Python
+        Some(Language::Python)
     } else {
-        Language::Web
-    })
+        let web = WebSyntax::default().supports(file);
+        web.then_some(Language::Web)
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]

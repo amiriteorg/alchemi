@@ -55,17 +55,19 @@ its rule. `rules test` rejects an empty directory.
 
 - `scan` uses installed rules in JSON and SARIF, including diff scans.
   Without rules, source selection and built-in finding IDs stay unchanged.
-  An active Python or Swift rule adds that language to the scan.
+  An active Python or Swift rule adds that language to the scan. A rule reads
+  only files of its own language, so a web rule skips Rust and manifests.
 - MCP diff and patch previews bind cached findings to the rule set.
   Python and Swift previews are static. Only the original web inputs can
   reach npm. The optional authoring tools expose paired citations and
   tested previews without allowing installation.
 - Git review and CI read the committed comparison base's rules once for
-  both snapshots. Nightly reads the chosen head. A proposed rule can
-  take effect after merging. Static review includes Swift when a Swift
-  rule is present. With `--spec`, review keeps the existing runtime input
-  scope. Run a separate static review for Swift. Standalone `audit` and
-  repair proofs retain their own policies and contracts.
+  both snapshots. A file that does not parse is a finding there, and the
+  rules still check the other files. Nightly reads the chosen head. A
+  proposed rule can take effect after merging. Static review includes Swift
+  when a Swift rule is present. With `--spec`, review keeps the existing
+  runtime input scope. Run a separate static review for Swift. Standalone
+  `audit` and repair proofs retain their own policies and contracts.
 
 ## Evidence
 
