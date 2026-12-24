@@ -11,6 +11,11 @@ See the [0.1.0 packet](docs/release-0.1.0.md) for platform scope and data handli
 
 ## Repository map and invariants
 
+- [ADR 0246](docs/decisions/0246-rust-grammar-gaps.md) covers valid Rust that
+  the grammar rejects. Run the adapter `rust_forms` and `nested` tests and the
+  CLI review, trace and gate tests. Change only a private copy that `syn`
+  accepted, count its open tokens first and compare many real files before and
+  after a change.
 - [ADR 0245](docs/decisions/0245-credentials-in-output.md) covers `alchemi redact`.
   Run the CLI redact tests, the adapter `policy` tests and the 0045 suites. Use
   the rule's own predicate, give back the whole text or nothing, and compare

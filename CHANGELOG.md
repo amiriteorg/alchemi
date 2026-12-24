@@ -80,6 +80,12 @@
   102,174, only 645 are left, most of them with Flow types. Wrong syntax
   still leaves the review incomplete.
 
+- Read [more valid Rust](docs/decisions/0246-rust-grammar-gaps.md), such as an
+  attribute on a value, `T: Copy +` or `a as usize <= b`. Earlier versions left
+  1,852 of 43,175 files unread in a test, and now it is 82. Most of these are
+  templates or tests for odd code. Nested code in such a file can also no longer
+  end the program.
+
 - [Onboard coding agents](docs/agent-flow.md) with project instructions,
   a fresh local review before each PR and optional push and GitHub checks.
   Agents can use private project inboxes or scan the current commit offline.
