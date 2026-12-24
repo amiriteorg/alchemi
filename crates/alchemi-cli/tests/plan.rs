@@ -1239,6 +1239,8 @@ fn python_parts_follow_the_same_rules() {
         ("import tools.seed", &[]),
         ("from django.test import TestCase", &[]),
         ("store = __import__(name)", &[]),
+        ("store = __import__(f\"app.db.{name}\")", &[]),
+        ("store = __import__(f\"yaml.{name}\")", &store),
         ("pytest_plugins = [\"app.db.store\"]", &[]),
         ("pytest_plugins = [\"tests.kit\"]", &[]),
     ] {
@@ -1415,6 +1417,10 @@ fn a_test_that_may_run_the_contract_in_another_way_is_no_finding() {
         ("import { list } from 'app/routes';", &[]),
         ("const { list } = await import(`./${name}`);", &[]),
         ("const all = import.meta.glob('./*.ts');", &[]),
+        ("const { list } = await import(name);", &[]),
+        // These names show enough.
+        ("const all = import.meta.glob('./pages/*.ts');", &missed),
+        ("const { pool } = await import(`../db/${name}`);", &missed),
         // What a build wrote, and a component that this review can't read.
         ("import { list } from '../../dist/index.js';", &[]),
         ("import { list } from '../../';", &[]),
@@ -1642,4 +1648,152 @@ fn a_mock_in_one_test_hides_nothing_from_another() {
     );
     let report = team.part("api", &plan(), None);
     assert_eq!(tasks(&report), [("api", UNTESTED, "src/api/routes.ts", 1)]);
+}
+
+#[test]
+fn a_module_can_load_the_contract_without_an_import() {
+    let team = Team::new();
+    let missed = [("api", "src/api/routes.ts")];
+    let manifest = r#"{"name":"app","dependencies":{"zod":"^4.0.0"}}"#;
+    let test = |mock: &str| {
+        format!(
+            "import {{ load }} from './load';\n{mock}\ntest('loads', async () => {{\n  expect(await load('routes')).toBe(1);\n}});\n"
+        )
+    };
+    let load = |body: &str| format!("export const load = (name: string) => {body};\n");
+    team.deliver(
+        "api",
+        &[
+            ("package.json", manifest),
+            ("src/api/routes.ts", ROUTES_DONE),
+            ("src/api/routes.test.ts", &test("")),
+            ("src/api/index.ts", "export * from './routes';\n"),
+            // A folder of code can have tests. Nobody loads those with it.
+            ("src/db/other.test.ts", "import '../api/routes';\n"),
+        ],
+    );
+    for (body, found) in [
+        ("import(`./${name}.ts`)", &[][..]),
+        ("import('./' + name)", &[]),
+        ("import(`./rou${name}`)", &[]),
+        ("import(`../api/${name}.js`)", &[]),
+        ("import(`../../src/${name}.js`)", &[]),
+        ("import(`../../${name}`)", &[]),
+        ("import(new URL(`./${name}.js`, import.meta.url).href)", &[]),
+        ("[import.meta.glob('./*.ts'), name]", &[]),
+        ("[import.meta.glob(['../db/*.ts', './r*.ts']), name]", &[]),
+        ("[require.context('../api', true, /ts$/), name]", &[]),
+        (
+            "[new Worker(new URL('./routes.ts', import.meta.url)), name]",
+            &[],
+        ),
+        (
+            "[new Worker(new URL('./routes.js', import.meta.url)), name]",
+            &[],
+        ),
+        (
+            "[new Worker(new URL('routes.ts', import.meta.url)), name]",
+            &[],
+        ),
+        // Nobody can tell what these load.
+        ("import(name)", &[]),
+        ("import(`@/api/${name}`)", &[]),
+        ("import(`/src/api/${name}`)", &[]),
+        ("import(`../../../${name}`)", &[]),
+        // These lead somewhere else.
+        ("import(`./lo${name}`)", &missed),
+        ("import(`./pages/${name}.ts`)", &missed),
+        ("import(`./routes/${name}.ts`)", &missed),
+        ("import(`../db/${name}.ts`)", &missed),
+        ("import(`zod/locales/${name}.js`)", &missed),
+        ("import(`node:${name}`)", &missed),
+        ("[import.meta.glob('../db/*.ts'), name]", &missed),
+        ("[new URL('.', import.meta.url), name]", &missed),
+        ("[new URL('./routes.json', import.meta.url), name]", &missed),
+        ("[new URL('./routes.ts', name), name]", &missed),
+    ] {
+        team.deliver("api", &[("src/api/load.ts", &load(body))]);
+        let report = team.part("api", &plan(), None);
+        assert_eq!(untested(&report), found, "{body}");
+    }
+    // The test puts something else in its place.
+    let any = load("import(`./${name}`)");
+    let mocked = test("vi.mock('./routes');");
+    let tool = "def tool():\n    return 1\n";
+    team.deliver(
+        "api",
+        &[
+            ("src/api/load.ts", &any),
+            ("src/api/routes.test.ts", &mocked),
+            ("src/api/tool.py", tool),
+        ],
+    );
+    assert_eq!(untested(&team.part("api", &plan(), None)), missed);
+    // A script loads no Python.
+    let mut other = plan();
+    other["contracts"][0]["files"] = json!(["src/api/tool.py"]);
+    let report = team.part("api", &other, None);
+    assert_eq!(untested(&report), [("api", "src/api/tool.py")]);
+}
+
+#[test]
+fn a_python_package_can_load_its_modules_by_their_names() {
+    let team = Team::with(
+        &[("app/__init__.py", "VERSION = 1\n")],
+        &[("docs/a.md", "a\n")],
+    );
+    let plan = json!({
+        "contracts": [{"files": ["app/views/csv.py"], "owner": "views"}],
+        "parts": [{"id": "views", "scope": ["app/", "tests/"], "tests": {"files": ["tests/test_views.py"]}}]
+    });
+    let test = "from app.views.load import load\n\n\ndef test_load():\n    assert load(\"csv\")\n";
+    team.deliver(
+        "views",
+        &[
+            ("app/views/__init__.py", "NAME = 1\n"),
+            ("app/views/deep/__init__.py", "NAME = 1\n"),
+            (
+                "app/views/csv.py",
+                "def show(rows):\n    return \",\".join(rows)\n",
+            ),
+            ("app/other/__init__.py", "NAME = 1\n"),
+            ("app/plain/seed.py", "SEED = 1\n"),
+            ("tests/test_views.py", test),
+        ],
+    );
+    let missed = [("views", "app/views/csv.py")];
+    for (call, found) in [
+        ("import_module(f\".{name}\", __package__)", &[][..]),
+        ("import_module(f\"{__package__}.{name}\")", &[]),
+        ("import_module(\"app.views.\" + name)", &[]),
+        ("import_module(\"app.views.c%s\" % name)", &[]),
+        ("import_module(\"app.{}.csv\".format(name))", &[]),
+        ("import_module(\"app.views.csv\")", &[]),
+        ("import_module(\"..views.csv\", __package__)", &[]),
+        ("__import__(f\"app.views.{name}\")", &[]),
+        ("run_module(\"app.views.csv\")", &[]),
+        ("import_module(f\"..views.{name}\", __package__)", &[]),
+        // Nobody can tell what these load.
+        ("import_module(name)", &[]),
+        ("import_module(NAMES[name], __package__)", &[]),
+        ("import_module(f\"app.plain.{name}\")", &[]),
+        ("import_module(\"app.gone\")", &[]),
+        ("import_module(f\"....{name}\", __package__)", &[]),
+        ("spec_from_file_location(name, name)", &[]),
+        // These lead somewhere else.
+        ("import_module(f\"app.other.{name}\")", &missed),
+        ("import_module(f\"app.views.d{name}\")", &missed),
+        ("import_module(f\"..other.{name}\", __package__)", &missed),
+        ("import_module(f\".deep.{name}\", __package__)", &missed),
+        ("import_module(\"app.other\")", &missed),
+        ("import_module(f\"yaml.{name}\")", &missed),
+        ("import_module(\"yaml\")", &missed),
+    ] {
+        let load = format!(
+            "from importlib import import_module\n\n\ndef load(name):\n    return {call}\n"
+        );
+        team.deliver("views", &[("app/views/load.py", &load)]);
+        let report = team.part("views", &plan, None);
+        assert_eq!(untested(&report), found, "{call}");
+    }
 }

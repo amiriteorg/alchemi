@@ -33,8 +33,13 @@ that helps tests, unless a contract names it.
 owns and changed. Follow the imports of its tests and stop where a test
 replaces a module as a whole. The rule stays silent if a test, or a file that
 helps it, could run the code in a way that imports don't show: it starts a
-program, calls a server, names the file in a string or loads a module by a name
-that only shows when it runs.
+program, calls a server or names the file in a string.
+
+Code can also load a module without an import statement. If it shows how the
+name starts, as in ``import(`./pages/${name}`)``, `import.meta.glob("./*.ts")`
+or `import_module(f".{name}")`, every module that this can mean counts as run.
+So does the file of a worker, as in `new URL("./worker.ts", import.meta.url)`.
+If nothing of a name shows, the rule stays silent.
 
 It also stays silent if anything on the way imports a name that could mean the
 project's own code and leads to no known file. That is an alias that only a
@@ -86,9 +91,9 @@ that leads to a name which [ADR 0242](0242-names-to-sources.md) can't follow
 keeps the third rule silent. A Python project with its packages in a `src`
 folder has the same effect, unless its manifest names them for Hatch.
 
-Only the tests and what helps them are searched for programs, servers and names
-that only show when they run. A module of the project that loads others by such
-a name can still run a contract that this rule reports.
+Only the tests and what helps them are searched for programs and servers. A
+module of the project that starts a program can still run a contract that this
+rule reports.
 
 A test that imports its contract and checks nothing counts as a test of it.
 Someone who replaces a loud placeholder with code that quietly does nothing
@@ -105,8 +110,37 @@ roll back.
 
 ## Local measurement
 
-These numbers come from code that the rules were written with or corrected on.
-They show that the rules read real code, not how they do on other projects.
+**On projects that are new to the rules.** The rules of commit `5becc09` ran on
+16 public projects for the first time. The list was fixed before the first
+clone: zustand, jotai, swr, immer, redux-toolkit, fastify, Vue, Vite, requests,
+Starlette, Jinja, Werkzeug, attrs, marshmallow, clap and serde. The
+[raw numbers](../benchmarks/part-rules.json) name every commit and every
+reported placeholder.
+
+| Rule | Compared with | Result |
+| --- | --- | --- |
+| `parts.private-import` | An independent reader on the TypeScript compiler, on 360 commits of the eight web projects with each touched folder as a part | Both found the same 59. 11 of them are behind an alias. |
+| `parts.open-stub` | 361,328 lines of finished code, as if a scaffold had left all of it to a part | 49 reports. 8 name something that is really missing. That leaves 41 false ones, 0.11 in 1,000 lines. |
+| `parts.untested-contract` | The modules that 327 test files of zustand, jotai, redux-toolkit and Vue really loaded, with every module as a contract | 21,589 reports on 25,967 pairs of a test file and a module that it did not load. None was wrong. |
+| `parts.untested-contract` | The same for 123 test files of the six Python projects | 61 reports, 9 of them wrong, all in attrs. In the other five it reported nothing. |
+
+25 of the 41 false reports are functions that only fail on purpose. They count
+only if somebody else wrote them, such as the scaffold. Most of the other 16
+refuse a case with a `NotImplementedError` or `unimplemented!()`, and four are
+samples for a codemod. An operator can accept such a finding.
+
+attrs loads its own modules by a computed name. The rule follows such names
+since. It now reports 12 for attrs, and none of them is wrong. That makes attrs
+known code, so this is no new measurement.
+
+In a first comparison the independent reader was wrong about the module format
+of a file and about a name that is a type and a value. Only the reader changed.
+redux-toolkit was read without two folders, because one has a file over the size
+limit and the other one that is not UTF-8. The tests of swr, immer, fastify and
+Vite need another runner or a build, so the third rule was not measured there.
+
+**On known code.** These numbers come from code that the rules were written with
+or corrected on. They show that the rules read real code and no more than that.
 
 | Rule | Compared with | Result |
 | --- | --- | --- |

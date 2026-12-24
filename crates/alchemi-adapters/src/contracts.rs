@@ -1,6 +1,9 @@
 //! What one file shows about work that several parts share: code that only
 //! stands in for an implementation, code that does something, and how a test
 //! uses the modules it names. Messages are read here and never leave.
+mod loads;
+pub use loads::Load;
+
 use crate::{
     above, callee, focused::function, python::type_checking, review::specifier, sites, visit,
 };
@@ -41,8 +44,7 @@ pub struct Uses {
     pub actual: Vec<String>,
     /// Words of its strings that can name a file or a module.
     pub names: BTreeSet<String>,
-    /// It asks a server or loads a module by a name that only shows when it
-    /// runs. Nobody can tell what that is.
+    /// It asks a server. Nobody can tell what that runs.
     pub asks: bool,
 }
 
@@ -485,17 +487,6 @@ fn mock(call: Node, source: &str, out: &mut Uses) -> bool {
     true
 }
 
-/// Does this load a module whose name only shows when it runs?
-fn computed(call: Node, source: &str) -> bool {
-    let Some(target) = callee(call) else {
-        return false;
-    };
-    match text(target, source) {
-        "import" | "require" => specifier(call, source).is_none(),
-        name => matches!(name, "import.meta.glob" | "require.context"),
-    }
-}
-
 /// Is this string the title of a test, a module that the imports show already
 /// or a key? Those say nothing about a file.
 fn label(string: Node, source: &str) -> bool {
@@ -625,12 +616,7 @@ impl Reader {
                         .and_then(|list| list.named_child(0))
                         .map_or(skip, |n| n.end_byte());
                 }
-                out.asks |= callee(node).is_some_and(|n| text(n, source) == "fetch")
-                    || computed(node, source);
-            }
-            "call" => {
-                let target = node.child_by_field_name("function");
-                out.asks |= target.is_some_and(|n| text(n, source) == "__import__");
+                out.asks |= callee(node).is_some_and(|n| text(n, source) == "fetch");
             }
             "string_fragment" | "string_content"
                 if node.start_byte() >= skip
@@ -946,27 +932,8 @@ mod tests {
             ["./a"]
         );
         assert_eq!(uses("jest.unmock('./a');").actual, ["./a"]);
-        for source in [
-            "await fetch('/a');",
-            "await import(name);",
-            "await import(`./${name}`);",
-            "require(join(folder, name));",
-            "import.meta.glob('./*.ts');",
-            "require.context('./pages');",
-        ] {
-            assert!(uses(source).asks, "{source}");
-        }
-        for source in [
-            "await import('./a');",
-            "require('./a');",
-            "import.meta.resolve('./a');",
-            "require.resolve('./a');",
-        ] {
-            assert!(!uses(source).asks, "{source}");
-        }
-        let python = |source: &str| Reader::default().uses("test_a.py", source).unwrap();
-        assert!(python("__import__(name)\n").asks);
-        assert!(!python("load(name)\n").asks);
+        assert!(uses("await fetch('/a');").asks);
+        assert!(!uses("await get('/a');").asks);
         let names = "import './b';\ntest('src/c.ts works', () => { spawn('node src/a.ts --x'); read('data'); });\ndescribe('d/e', () => {});\n";
         let names: Vec<_> = uses(names).names.into_iter().collect();
         assert_eq!(names, ["src/a.ts"]);

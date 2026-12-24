@@ -48,7 +48,8 @@ pub fn test_candidate(path: &str) -> bool {
         || stem.ends_with(".e2e")
 }
 
-pub(super) fn relative(file: &str, import: &str) -> Option<String> {
+/// Where a path from a file leads. `None` if that is outside of the project.
+pub fn relative(file: &str, import: &str) -> Option<String> {
     let mut parts: Vec<_> = file.split('/').collect();
     parts.pop();
     for part in import.split('/') {

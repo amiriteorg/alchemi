@@ -1,8 +1,9 @@
 //! What the tests of a part run, as far as imports show it.
-use super::{Sides, linked, support};
+use super::{Sides, folder, linked, support};
 use crate::audit::{layer::Tree, syntax::Facts};
-use alchemi_adapters::contracts::{Reader, Uses};
+use alchemi_adapters::contracts::{Load, Reader, Uses};
 use alchemi_core::plan::{Part, covers};
+use alchemi_graph::imports::relative;
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -74,11 +75,19 @@ impl Sides<'_> {
     }
 }
 
+/// What runs with a file.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum Next {
+    File(String),
+    /// Every module whose path starts like this, in Python or in a script.
+    Below(String, bool),
+}
+
 /// Follows the imports of tests. A file leads to the same ones from every test.
 pub(super) struct Walker<'a> {
     sides: &'a Sides<'a>,
     names: Names<'a>,
-    edges: BTreeMap<String, Option<Rc<[String]>>>,
+    edges: BTreeMap<String, Option<Rc<[Next]>>>,
 }
 
 impl<'a> Walker<'a> {
@@ -108,7 +117,7 @@ impl<'a> Walker<'a> {
         }
         let mut files = BTreeSet::new();
         for (replaced, start) in starts {
-            files.extend(self.walk(start, &replaced)?);
+            files.extend(self.walk(start, &replaced, reader)?);
         }
         // What helps a test can start a program as well.
         let help = |file: &&String| {
@@ -134,30 +143,40 @@ impl<'a> Walker<'a> {
         &mut self,
         start: BTreeSet<String>,
         replaced: &BTreeSet<String>,
+        reader: &mut Reader,
     ) -> Option<BTreeSet<String>> {
         let mut stack: Vec<_> = start.iter().cloned().collect();
         let mut seen = start;
+        let mut folders = BTreeSet::new();
         while let Some(file) = stack.pop() {
             let next = match self.edges.get(&file) {
                 Some(next) => next.clone(),
                 None => {
-                    let next = self.edges(&file);
+                    let next = self.edges(&file, reader);
                     self.edges.insert(file, next.clone());
                     next
                 }
             };
-            for target in next?.iter() {
+            let mut visit = |target: &String| {
                 if !replaced.contains(target) && seen.insert(target.clone()) {
                     stack.push(target.clone());
+                }
+            };
+            for next in next?.iter() {
+                match next {
+                    Next::File(target) => visit(target),
+                    // Many files can lead to the same large folder.
+                    Next::Below(..) if !folders.insert(next.clone()) => {}
+                    Next::Below(start, python) => self.below(start, *python).for_each(&mut visit),
                 }
             }
         }
         Some(seen)
     }
 
-    /// The files that run with this one. `None` if it could run a file of the
-    /// project, but nobody can tell which one.
-    fn edges(&self, file: &str) -> Option<Rc<[String]>> {
+    /// What runs with this file. `None` if it could run a file of the project,
+    /// but nobody can tell which one.
+    fn edges(&self, file: &str, reader: &mut Reader) -> Option<Rc<[Next]>> {
         if !self.sides.readable(file) {
             return None;
         }
@@ -190,7 +209,62 @@ impl<'a> Walker<'a> {
         let packages = packages.map(|(n, _)| format!("{}__init__.py", &file[..=n]));
         let packages = packages.filter(|package| self.sides.known.contains(package));
         let next = next.into_iter().map(|(_, target)| target);
-        Some(next.chain(packages).collect())
+        let mut next: Vec<_> = next.chain(packages).map(Next::File).collect();
+        for load in reader.loads(file, self.sides.after.get(file)?)? {
+            next.extend(self.loaded(file, &load)?);
+        }
+        Some(next.into())
+    }
+
+    /// What code can load without an import statement. The outer `None` means
+    /// that nobody can tell.
+    fn loaded(&self, file: &str, load: &Load) -> Option<Option<Next>> {
+        let python = file.ends_with(".py");
+        let start = match load {
+            Load::Any => return None,
+            // A path need not lead to code.
+            Load::Named(path) if !python => {
+                let target = self.sides.lead(file, &format!("./{path}"));
+                return Some(target.filter(|_| linked(path)).map(Next::File));
+            }
+            Load::Named(name) => {
+                let target = self.sides.lead(file, name);
+                let clear = target.is_some() || !self.unclear(file, name);
+                return clear.then(|| target.map(Next::File));
+            }
+            Load::Starts(start) => start,
+        };
+        let path = if python && start.starts_with('.') {
+            let name = start.trim_start_matches('.');
+            let mut package = folder(file);
+            for _ in name.len() + 1..start.len() {
+                package = folder(package.strip_suffix('/')?);
+            }
+            format!("{package}{}", name.replace('.', "/"))
+        } else if python {
+            let (package, rest) = start.rsplit_once('.')?;
+            let Some(target) = self.sides.lead(file, package) else {
+                return (!self.unclear(file, package)).then_some(None);
+            };
+            format!("{}{rest}", target.strip_suffix("__init__.py")?)
+        } else if start.starts_with('.') {
+            let (path, rest) = start.rsplit_once('/')?;
+            let folder = relative(file, path)?;
+            let end = if folder.is_empty() { "" } else { "/" };
+            format!("{folder}{end}{rest}")
+        } else {
+            return self.names.foreign(file, start).then_some(None);
+        };
+        Some(Some(Next::Below(path, python)))
+    }
+
+    /// The modules whose path starts like this. A test is none.
+    fn below(&self, start: &str, python: bool) -> impl Iterator<Item = &'a String> {
+        let sides = self.sides;
+        let known = sides.known.range(start.to_owned()..);
+        let below = known.take_while(move |file| file.starts_with(start));
+        let code = below.filter(move |file| linked(file) && file.ends_with(".py") == python);
+        code.filter(|file| !sides.test(file))
     }
 
     /// Could this name lead to something of the project's own?
