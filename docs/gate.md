@@ -107,7 +107,7 @@ two rules don't read Rust. All three are opt-in, because a plan is.
 The first rule also finds a private file behind an alias such as `@/db/client`.
 What a package or a `tsconfig.json` offers under its own name is for everybody.
 So is every name that the common step put into a file. A name that the part adds
-there later is its own.
+there later is its own, and `private` in the task lists it.
 
 The third rule says nothing when it can't be sure. If a test starts a program or
 leads to a name that this review can't follow, such as an alias that only a
@@ -181,6 +181,23 @@ Take these from the operator, never from the author of the change. Keep the
 decision file where that author can't write. Someone who can remove a
 finding from it can hide how it disappeared, though not that it still exists.
 
+## Keep a private file private
+
+The plan ends with the run. If later changes should not import the file either,
+turn the finding of `parts.private-import` into a
+[local rule](../README.md#compile-a-local-rule).
+
+```sh
+alchemi rules boundary . --decision api.json --plan "$PLAN" \
+  --accept "$FINDING_ID" --postmortem run-42 --install
+```
+
+Use the decision that has the finding, not the one after its repair. The rule
+keeps the file to the scope of its part. If `private` in the task has `names`,
+the rule keeps only those. With two or more accepted imports of one file you can
+leave out `--postmortem`. Review and commit the new file in `.alchemi/rules/`.
+Reviews and gates use it once it is part of the base.
+
 ## What a pass does not show
 
 The gate applies static rules. It never runs the project, so keep the
@@ -190,5 +207,6 @@ depend on a value in the source. Paths can still be private.
 
 See [how a decision is made](decisions/0232-commit-gate.md),
 [when a finding closes](decisions/0233-repair-evidence.md),
-[what a plan adds](decisions/0237-part-rules.md) and
+[what a plan adds](decisions/0237-part-rules.md),
+[what a boundary rule can see](decisions/0244-boundary-rules.md) and
 [what a server keeps](decisions/0236-base-server.md).

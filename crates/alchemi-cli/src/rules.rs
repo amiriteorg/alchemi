@@ -1,5 +1,5 @@
 //! Host-owned replay, rule storage and activation. Installation is always explicit.
-use crate::{index, inspect, sources};
+use crate::{audit::change::gate, index, inspect, sources};
 use alchemi_compiler::{Rule, Scanner, compile};
 use alchemi_core::Config;
 use anyhow::{Context, Result, ensure};
@@ -43,6 +43,19 @@ pub enum Command {
         /// Required middleware name for the route pass.
         #[arg(long)]
         guard: Option<String>,
+        /// Create a new rule under .alchemi/rules. Never overwrite.
+        #[arg(long)]
+        install: bool,
+    },
+    /// Keep a private file private after the run. Turns accepted parts.private-import findings into a tested local rule.
+    Boundary {
+        #[arg(default_value = ".")]
+        path: PathBuf,
+        #[command(flatten)]
+        accepted: gate::Accepted,
+        /// Incident reference allowing one accepted site.
+        #[arg(long)]
+        postmortem: Option<String>,
         /// Create a new rule under .alchemi/rules. Never overwrite.
         #[arg(long)]
         install: bool,
@@ -147,6 +160,55 @@ pub fn preview(
     Ok(rule)
 }
 
+/// A rule about the private file that the accepted imports lead to.
+fn boundary(snapshot: &str, found: &[gate::Crossing], postmortem: Option<String>) -> Result<Rule> {
+    let crossings: Vec<_> = found
+        .iter()
+        .map(|one| alchemi_compiler::Crossing {
+            id: &one.id,
+            file: &one.file,
+            line: one.line,
+            target: &one.private.file,
+            names: &one.private.names,
+            within: &one.within,
+        })
+        .collect();
+    let rule = alchemi_compiler::boundary(snapshot, &crossings, postmortem)?;
+    let mut scanner = Scanner::new(std::slice::from_ref(&rule))?;
+    for one in found {
+        let seen = scanner.local(&one.file, &one.source)?;
+        ensure!(
+            seen.iter().any(|f| f.location.start_line == one.line),
+            "{}:{} names the file by a project setting, which a local rule does not read",
+            one.file,
+            one.line
+        );
+    }
+    Ok(rule)
+}
+
+/// Print a rule and, if asked to, create its file.
+fn publish(root: &Path, rule: Rule, install: bool) -> Result<()> {
+    let text = serde_json::to_string_pretty(&rule)?;
+    if install {
+        let mut rules = load(root)?;
+        ensure!(
+            rules.len() < LIMIT && text.len() < MAX_BYTES,
+            "local rule limit exceeded"
+        );
+        let name = format!("{}.json", rule.id());
+        rules.push(rule);
+        Scanner::new(&rules)?;
+        let dir = directory(root, true)?.context("missing local rule directory")?;
+        let mut file = NamedTempFile::new_in(&dir)?;
+        writeln!(file, "{text}")?;
+        file.persist_noclobber(dir.join(name))
+            .context("cannot create rule")?;
+    }
+    println!("{text}");
+    Ok(())
+}
+
 pub fn run(cmd: Command) -> Result<ExitCode> {
     match cmd {
         Command::Compile {
@@ -160,23 +222,18 @@ pub fn run(cmd: Command) -> Result<ExitCode> {
             let root = path.canonicalize()?;
             ensure!(root.is_dir(), "expected a project directory");
             let rule = preview(&root, &snapshot, &accept, postmortem, guard)?;
-            let text = serde_json::to_string_pretty(&rule)?;
-            if install {
-                let mut rules = load(&root)?;
-                ensure!(
-                    rules.len() < LIMIT && text.len() < MAX_BYTES,
-                    "local rule limit exceeded"
-                );
-                let name = format!("{}.json", rule.id());
-                rules.push(rule);
-                Scanner::new(&rules)?;
-                let dir = directory(&root, true)?.context("missing local rule directory")?;
-                let mut file = NamedTempFile::new_in(&dir)?;
-                writeln!(file, "{text}")?;
-                file.persist_noclobber(dir.join(name))
-                    .context("cannot create rule")?;
-            }
-            println!("{text}");
+            publish(&root, rule, install)?;
+        }
+        Command::Boundary {
+            path,
+            accepted,
+            postmortem,
+            install,
+        } => {
+            let root = path.canonicalize()?;
+            let (snapshot, found) = accepted.crossings(&root)?;
+            let rule = boundary(&snapshot, &found, postmortem)?;
+            publish(&root, rule, install)?;
         }
         Command::Test { path } => {
             let root = path.canonicalize()?;

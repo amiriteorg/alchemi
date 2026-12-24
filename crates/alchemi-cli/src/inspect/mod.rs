@@ -1,7 +1,10 @@
 //! Host-owned findings and citations derived from one fresh graph.
 mod local;
 use crate::{index, sources};
-use alchemi_adapters::{index::Indexer, specialists::Kind};
+use alchemi_adapters::{
+    index::{Imports, Indexer},
+    specialists::Kind,
+};
 use alchemi_core::{
     Category, Config, Finding, Layer, Location, Severity, fingerprint, report::Platform,
 };
@@ -137,7 +140,7 @@ pub fn analyze(
     let mut sites = 0;
     for (file, src) in input {
         let (facts, marks) = parser
-            .inspect(file, src, config)
+            .inspect(file, src, config, Imports::All)
             .with_context(|| format!("cannot inspect {file:?}"))?;
         sites += facts.len();
         ensure!(sites <= 500_000, "too many graph sites");

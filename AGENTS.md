@@ -11,6 +11,10 @@ See the [0.1.0 packet](docs/release-0.1.0.md) for platform scope and data handli
 
 ## Repository map and invariants
 
+- [ADR 0244](docs/decisions/0244-boundary-rules.md) covers `rules boundary`.
+  Run the compiler unit tests, the CLI rules and plan tests and the 0052 suites.
+  Read each accepted import from its commit again, take the scope from the plan
+  and refuse an import that its own file does not show.
 - [ADR 0243](docs/decisions/0243-recorded-team-runs.md) covers `arena run --parts`.
   Run the CLI Arena and plan tests and `node --test tools/arena.test.mjs`. Take
   labels from the planted code, never from a result. Keep every miss in the

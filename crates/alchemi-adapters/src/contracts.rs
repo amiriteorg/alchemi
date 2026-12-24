@@ -537,9 +537,9 @@ fn mentions(source: &str, name: &str) -> bool {
     })
 }
 
-/// Could a module offer every one of these names? It says each of them, or it
-/// hands on names that nobody can read in it.
-pub fn offers(file: &str, source: &str, names: &BTreeSet<String>) -> bool {
+/// Could a module offer this name? It says so, or it hands on names that nobody
+/// can read in it.
+pub fn offers(file: &str, source: &str, name: &str) -> bool {
     let all = |word: &str| {
         let mut rest = source.split(word).skip(1);
         rest.any(|rest| rest.trim_start().starts_with('*'))
@@ -549,13 +549,35 @@ pub fn offers(file: &str, source: &str, names: &BTreeSet<String>) -> bool {
     } else {
         all("export") || mentions(source, "exports")
     };
-    any || names.iter().all(|name| mentions(source, name))
+    any || mentions(source, name)
 }
 
-/// Did somebody add all of these names to a module?
-pub fn added(before: &str, after: &str, names: &BTreeSet<String>) -> bool {
-    let new = |name: &String| mentions(after, name) && !mentions(before, name);
-    names.iter().all(new)
+/// Did somebody add this name to a module?
+pub fn added(before: &str, after: &str, name: &str) -> bool {
+    mentions(after, name) && !mentions(before, name)
+}
+
+/// The names that one line of Python takes from a module, or `None` if it takes
+/// all of it. "from a.b import c" names "a.b" and "a.b.c", which can be a module.
+pub fn members(
+    imports: &[&str],
+    target: &str,
+    lead: impl Fn(&str) -> Option<String>,
+) -> Option<BTreeSet<String>> {
+    let modules: Vec<_> = imports
+        .iter()
+        .filter(|name| lead(name).as_deref() == Some(target))
+        .collect();
+    let inside = |import: &str| {
+        modules.iter().find_map(|module| {
+            let rest = import.strip_prefix(**module)?;
+            let dots = module.ends_with('.');
+            let name = if dots { rest } else { rest.strip_prefix('.')? };
+            lead(import).is_none().then(|| name.to_owned())
+        })
+    };
+    let names: BTreeSet<_> = imports.iter().filter_map(|import| inside(import)).collect();
+    Some(names).filter(|names| !names.is_empty())
 }
 
 impl Reader {
@@ -952,17 +974,42 @@ mod tests {
     }
 
     #[test]
-    fn a_module_offers_what_it_names_or_hands_on() {
-        let names = |list: &str| list.split(' ').map(str::to_owned).collect();
-        let web = "export const size = 1;\nexport { a as b } from './a';\n";
-        for (list, found) in [
-            ("size", true),
-            ("size b", true),
-            ("siz", false),
-            ("ize", false),
-            ("size c", false),
+    fn a_line_of_python_shows_which_names_it_takes() {
+        let lead = |name: &str| match name {
+            "a.b" | ".b" => Some("a/b.py".to_owned()),
+            "a.b.d" => Some("a/b/d.py".to_owned()),
+            "." | "a" => Some("a/__init__.py".to_owned()),
+            _ => None,
+        };
+        for (imports, names) in [
+            // from a.b import x, y
+            (&["a.b", "a.b.x", "a.b.y"][..], Some("x y")),
+            // from .b import x
+            (&[".b", ".b.x"], Some("x")),
+            // from a.b import x, d, where d is a file
+            (&["a.b", "a.b.x", "a.b.d"], Some("x")),
+            (&["a.b", "a.b.d"], None),
+            // import a.b, then from a import b
+            (&["a.b"], None),
+            (&["a", "a.b"], None),
+            (&[".", ".b"], None),
+            // from a.b import x; from c import y
+            (&["a.b", "a.b.x", "c", "c.y"], Some("x")),
+            (&["a.bc", "a.bc.x"], None),
+            // from a.b import x; from a.bc import y
+            (&["a.b", "a.b.x", "a.bc", "a.bc.y"], Some("x")),
         ] {
-            assert_eq!(offers("a.ts", web, &names(list)), found, "{list}");
+            let found = members(imports, "a/b.py", lead);
+            let found = found.map(|names| names.into_iter().collect::<Vec<_>>().join(" "));
+            assert_eq!(found.as_deref(), names, "{imports:?}");
+        }
+    }
+
+    #[test]
+    fn a_module_offers_what_it_names_or_hands_on() {
+        let web = "export const size = 1;\nexport { a as b } from './a';\n";
+        for (name, found) in [("size", true), ("b", true), ("siz", false), ("ize", false)] {
+            assert_eq!(offers("a.ts", web, name), found, "{name}");
         }
         for (file, source, found) in [
             ("a.ts", "export * from './b';", true),
@@ -978,16 +1025,15 @@ mod tests {
             ("a.ts", "const éx = 1;", false),
             ("a.ts", "// About x.", true),
         ] {
-            assert_eq!(offers(file, source, &names("x")), found, "{source}");
+            assert_eq!(offers(file, source, "x"), found, "{source}");
         }
         for (before, after, found) in [
             ("a();", "a(); b();", true),
             ("a(); b();", "a(); b();", false),
             ("a();", "a();", false),
         ] {
-            assert_eq!(added(before, after, &names("b")), found, "{after}");
+            assert_eq!(added(before, after, "b"), found, "{after}");
         }
-        assert!(!added("a();", "a(); b();", &names("a b")));
     }
 
     #[test]

@@ -57,6 +57,7 @@ version = "0.1.0"
 dependencies = [
  "alchemi-adapters",
  "alchemi-core",
+ "alchemi-graph",
  "anyhow",
  "serde",
  "serde_json",

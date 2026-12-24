@@ -13,6 +13,10 @@
   [Arena](docs/arena.md#rules-for-agent-teams) lists how often each of these
   rules is wrong, and `alchemi arena run --parts` replays two recorded team runs.
 
+- [Keep a private file private](docs/gate.md#keep-a-private-file-private) when the
+  run is over. `alchemi rules boundary` turns an accepted import into a local
+  rule for its file, or for the names that a part added to a shared one.
+
 - [Check many parts at once](docs/gate.md#check-many-parts-at-once).
   `alchemi serve` keeps the base in memory, so only the first part reads it.
   Its memory has a limit, and a run without a working server decides by itself.

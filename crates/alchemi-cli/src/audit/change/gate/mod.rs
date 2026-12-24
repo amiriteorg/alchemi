@@ -1,13 +1,14 @@
 //! Decide on one commit. Everything is read from Git again on every run. An
 //! earlier decision only names the findings to follow, never their outcome.
 pub(crate) mod arena;
+mod boundary;
 #[cfg(unix)]
 pub mod serve;
 mod tamper;
 mod trail;
 
 use super::{
-    Baseline, Rules, base, identity,
+    Baseline, Rules, Selection, base, identity,
     parts::{self, Duty},
     review_selection,
 };
@@ -16,11 +17,12 @@ use alchemi_core::{
     audit::{Budgets, Issue, Status},
     fingerprint,
     gate::{
-        After, Before, Closed, Coverage, Decision, Earlier, Known, Place, Prior, Stale, State,
-        Task, VERSION, Verdict,
+        After, Before, Closed, Coverage, Decision, Earlier, Known, Place, Prior, Private, Stale,
+        State, Task, VERSION, Verdict,
     },
 };
 use anyhow::{Context, Result, bail, ensure};
+pub use boundary::{Accepted, Crossing};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -266,6 +268,28 @@ fn ask(_: &Path, _: &Path, _: &Args, _: Option<&str>) -> Result<Answer> {
     bail!("this system has no Unix sockets")
 }
 
+/// Read the base with its own rules.
+fn load(
+    root: &Path,
+    id: &str,
+    policy: &mut base::Policy,
+    selection: Selection,
+    scope: &base::Scope,
+) -> Result<Base> {
+    let snapshot = base::Snapshot::load(root, id, selection, scope)?;
+    let mut rules = Rules {
+        policy,
+        budgets: &Budgets::default(),
+        scope,
+        build: selection.build,
+    };
+    Ok(Base {
+        baseline: Baseline::new(&snapshot, &mut rules)?,
+        id: id.into(),
+        snapshot,
+    })
+}
+
 /// Decide on one commit. The base comes from the server if one runs this.
 fn answer(
     root: &Path,
@@ -295,20 +319,7 @@ fn answer(
     ]);
     let selection = review_selection(None, &policy.rules);
     let (skipped, excluded) = args.scope.excluded(root, &base, Some(&head), selection)?;
-    let mut load = || {
-        let snapshot = base::Snapshot::load(root, &base, selection, &args.scope)?;
-        let mut rules = Rules {
-            policy: &mut policy,
-            budgets: &Budgets::default(),
-            scope: &args.scope,
-            build: selection.build,
-        };
-        Ok(Base {
-            baseline: Baseline::new(&snapshot, &mut rules)?,
-            id: base.clone(),
-            snapshot,
-        })
-    };
+    let mut load = || load(root, &base, &mut policy, selection, &args.scope);
     let origin = match shared {
         Some(shared) => shared.base(root, &base, args.scope.flags(), load)?,
         None => Arc::new(load()?),
@@ -800,6 +811,16 @@ impl<'a> Gate<'a> {
         affected.truncate(20);
         let from = origin.as_ref().unwrap_or(&seen);
         let duty = head.duties.get(&j);
+        let private = trail.private.get(&source).cloned();
+        let mut task = self.describe(issue, place);
+        if let Some(Private { names, .. }) = &private
+            && !names.is_empty()
+        {
+            task.action = format!(
+                "Private to that part: {}. Use a contract, or what this file shared from the start. If neither fits, say so.",
+                names.join(", ")
+            );
+        }
         Ok(Task {
             id,
             site: site.into(),
@@ -810,7 +831,8 @@ impl<'a> Gate<'a> {
             affected,
             seen,
             origin,
-            ..self.describe(issue, place)
+            private,
+            ..task
         })
     }
 
@@ -832,6 +854,7 @@ impl<'a> Gate<'a> {
             origin: None,
             scope: vec![],
             affected: vec![],
+            private: None,
             check: vec![],
             tampered: vec![],
         }

@@ -2586,12 +2586,16 @@ No incident service is contacted. For a route finding, supply the same
 | Repeated I/O | Direct call to the named helper in a web or Python loop |
 | Forwarding chain | Web or Python wrapper returning the call with its only argument unchanged |
 | Main actor sleep | A bare Swift call or a specific `Type.method` call inside an explicit `@MainActor` function |
+| Missing guard | Literal web route registering the handler without the selected middleware |
+| Private import | Web or Python import of the file, or of its private names, from outside of the part that owns it |
+
+A private import comes from [the gate of a team run](docs/gate.md#keep-a-private-file-private)
+and `alchemi rules boundary`.
 
 Swift local rules preserve the accepted call form. A rule for `Worker.wait()`
 does not match `wait()` or `Other.wait()`. Upgrade all readers before
 installing a [qualified rule](docs/decisions/0090-swift-static-methods.md).
-Older versions reject its new pattern shape.
-| Missing guard | Literal web route registering the handler without the selected middleware |
+Older versions reject its new pattern shape, and that of a private import.
 
 Review the generated JSON under `.alchemi/rules/` before committing it.
 Installation only creates new files. Remove the corresponding file to retire

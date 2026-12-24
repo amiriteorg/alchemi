@@ -7,7 +7,7 @@ use super::super::{
 use alchemi_adapters::contracts;
 use alchemi_core::{
     audit::{Budgets, Issue},
-    gate::Place,
+    gate::{Place, Private},
     plan::Plan,
 };
 use anyhow::Result;
@@ -16,6 +16,16 @@ use std::{
     path::Path,
     rc::Rc,
 };
+
+/// What other code may use of a file that belongs to a part.
+enum Open {
+    /// All that an import takes.
+    All,
+    /// Anything but these names, or nothing if there are none.
+    Not(Vec<String>),
+    /// Something, but the import does not show what it takes.
+    Unclear,
+}
 
 /// The commit that every other one is compared with, read once.
 pub(super) struct Base {
@@ -217,6 +227,8 @@ pub(super) struct Trail<'a> {
     pub inherited: usize,
     /// Who answers for a finding instead of the owner of its commit.
     pub answers: BTreeMap<Source, String>,
+    /// What an import should not have used, if it is clear.
+    pub private: BTreeMap<Source, Private>,
     /// How many findings this run leaves to whom, and their positions at the head.
     pub waiting: BTreeMap<String, usize>,
     pub left: BTreeSet<usize>,
@@ -278,6 +290,7 @@ impl<'a> Trail<'a> {
             since,
             found,
             answers: BTreeMap::new(),
+            private: BTreeMap::new(),
             waiting: BTreeMap::new(),
             left: BTreeSet::new(),
         }
@@ -303,27 +316,21 @@ impl<'a> Trail<'a> {
             // A part answers for its own code, and so does whoever joins them.
             let own = part || self.last(source) && due;
             let owner = match &duty.about {
-                // What a common step added before that part started is for
-                // everybody, and the one after the parts has to join them.
                 About::Import(file, names) => {
-                    let started = |n: usize| duty.part.as_ref() == Some(&self.nodes[n].owner);
-                    let common = |(n, node): (usize, &Node)| {
-                        let now = node.commit.files.get(file);
-                        plan.part(&node.owner).is_none()
-                            && !positions(self.below[n]).any(started)
-                            && now.is_some_and(|now| match (base.get(file), names) {
-                                (None, None) => true,
-                                (None, Some(names)) => contracts::offers(file, now, names),
-                                (Some(_), None) => false,
-                                (Some(old), Some(names)) => contracts::added(old, now, names),
-                            })
-                    };
-                    let open = self.nodes.iter().enumerate().any(common);
-                    let writer = writers[&source].map(|n| self.nodes[n].owner.clone());
-                    writer.filter(|writer| {
-                        let others = duty.part.as_ref() != Some(writer);
-                        !open && others && plan.part(writer).is_some()
-                    })
+                    let writer = writers[&source].map(|n| &self.nodes[n].owner);
+                    let writer = writer.filter(|writer| {
+                        duty.part.as_ref() != Some(*writer) && plan.part(writer).is_some()
+                    });
+                    let writer = writer.cloned();
+                    match self.open(plan, duty, (file, names.as_ref()), base) {
+                        Open::All => None,
+                        Open::Unclear => writer,
+                        Open::Not(names) => {
+                            let file = file.clone();
+                            self.private.insert(source, Private { file, names });
+                            writer
+                        }
+                    }
                 }
                 About::Failure if own => None,
                 _ if own => Some(author),
@@ -339,6 +346,45 @@ impl<'a> Trail<'a> {
                 self.answers.insert(source, owner);
                 self.found.push((j, source));
             }
+        }
+    }
+
+    /// What a common step added before that part started is for everybody, and
+    /// the one after the parts has to join them.
+    fn open(
+        &self,
+        plan: &Plan,
+        duty: &Duty,
+        (file, names): (&str, Option<&BTreeSet<String>>),
+        base: &Tree,
+    ) -> Open {
+        let started = |n: usize| duty.part.as_ref() == Some(&self.nodes[n].owner);
+        let old = base.get(file);
+        let mut common = vec![];
+        for (n, node) in self.nodes.iter().enumerate() {
+            let now = node.commit.files.get(file);
+            let early = !positions(self.below[n]).any(started);
+            if now != old && early && plan.part(&node.owner).is_none() {
+                common.extend(now);
+            }
+        }
+        let Some(names) = names.filter(|_| !common.is_empty()) else {
+            return match old {
+                _ if common.is_empty() => Open::Not(vec![]),
+                None => Open::All,
+                Some(_) => Open::Unclear,
+            };
+        };
+        let offered = |name: &str| {
+            common.iter().any(|now| match old {
+                None => contracts::offers(file, now, name),
+                Some(old) => contracts::added(old, now, name),
+            })
+        };
+        let own = names.iter().filter(|name| !offered(name));
+        match own.cloned().collect::<Vec<_>>() {
+            own if own.is_empty() => Open::All,
+            own => Open::Not(own),
         }
     }
 

@@ -32,6 +32,9 @@ The installed rule matches a syntax shape without graph resolution.
 Aliases can evade a match and shadowing can produce false positives.
 This yields a medium review item. It provides no runtime verdict or patch.
 
+[ADR 0244](0244-boundary-rules.md) adds a pattern for private files. Its rules
+come from a decision of `alchemi gate` instead of an inspection.
+
 ## Storage and trust
 
 Compilation prints JSON unless the operator adds `--install`. Install one

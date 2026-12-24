@@ -9,7 +9,7 @@ use crate::{
 };
 use alchemi_adapters::{
     AnalyzerAdapter, WebSyntax,
-    contracts::{Kind, Reader, Shared},
+    contracts::{self, Kind, Reader, Shared},
     review::Import,
 };
 use alchemi_core::{
@@ -20,7 +20,7 @@ use alchemi_graph::build::Build;
 use anyhow::{Context, Result, bail, ensure};
 use std::collections::{BTreeMap, BTreeSet};
 
-const PRIVATE: &str = "parts.private-import";
+pub(super) const PRIVATE: &str = "parts.private-import";
 pub(super) const STUB: &str = "parts.open-stub";
 pub(super) const UNTESTED: &str = "parts.untested-contract";
 
@@ -295,7 +295,8 @@ impl Sides<'_> {
                     continue;
                 }
                 let names = self.taken(file, *line, target, reader);
-                if self.calls_nothing(names.as_ref(), target, reader) {
+                let names = names.map(|names| self.values(names, target, reader));
+                if names.as_ref().is_some_and(BTreeSet::is_empty) {
                     continue;
                 }
                 let text = [
@@ -342,37 +343,23 @@ impl Sides<'_> {
             return reader.taken(file, self.after.get(file)?, line, module);
         }
         let imports = self.facts.get(file)?.imports.iter();
-        let here: Vec<_> = imports.filter(|import| import.line == line).collect();
-        // "from a.b import c" names "a.b" and "a.b.c", which can be a module.
-        let lead = |import: &Import| self.lead(file, &import.name);
-        let modules: Vec<_> = here
-            .iter()
-            .filter(|import| lead(import).as_deref() == Some(target))
-            .collect();
-        let inside = |import: &Import| {
-            modules.iter().find_map(|module| {
-                let rest = import.name.strip_prefix(&module.name)?;
-                let dots = module.name.ends_with('.');
-                let name = if dots { rest } else { rest.strip_prefix('.')? };
-                lead(import).is_none().then(|| name.to_owned())
-            })
-        };
-        let names: BTreeSet<_> = here.iter().filter_map(|import| inside(import)).collect();
-        Some(names).filter(|names| !names.is_empty())
+        let here = imports.filter(|import| import.line == line);
+        let names: Vec<_> = here.map(|import| import.name.as_str()).collect();
+        contracts::members(&names, target, |name| self.lead(file, name))
     }
 
-    /// Does an import of these names only name types? TypeScript drops those,
-    /// marked or not.
-    fn calls_nothing(
+    /// The names that are more than a type. TypeScript drops the others, marked
+    /// or not.
+    fn values(
         &self,
-        names: Option<&BTreeSet<String>>,
+        names: BTreeSet<String>,
         target: &str,
         reader: &mut Reader,
-    ) -> bool {
-        let (Some(names), Some(module)) = (names, self.after.get(target)) else {
-            return false;
-        };
-        reader.types(target, module).is_superset(names)
+    ) -> BTreeSet<String> {
+        match self.after.get(target) {
+            Some(module) => &names - &reader.types(target, module),
+            None => names,
+        }
     }
 
     /// Code that still stands in for an implementation. Returns what each

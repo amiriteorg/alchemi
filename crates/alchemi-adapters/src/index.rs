@@ -136,13 +136,23 @@ fn call(
     Some(())
 }
 
+/// Which imports of a file to list.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Imports {
+    All,
+    /// Only what the code loads when it runs.
+    Loaded,
+    /// What a test can load. These names can have spaces.
+    Tested,
+}
+
 impl Indexer {
     pub fn supports(file: &str) -> bool {
         language(file).is_some() || file.ends_with(".rs") || alchemi_graph::build::metadata(file)
     }
 
     pub fn extract(&mut self, file: &str, source: &str) -> Result<Facts> {
-        self.observe(file, source, false, |_, _, _| {})
+        self.observe(file, source, Imports::All, |_, _, _| {})
     }
 
     /// Static Git review only. Never persist test diagnostics in the syntax index.
@@ -160,14 +170,14 @@ impl Indexer {
 
     /// Trace only possible implementation links. Keep the normal index intact.
     pub fn test_links(&mut self, file: &str, source: &str) -> Result<Facts> {
-        self.observe(file, source, true, |_, _, _| {})
+        self.observe(file, source, Imports::Tested, |_, _, _| {})
     }
 
     pub(super) fn observe(
         &mut self,
         file: &str,
         source: &str,
-        test_links: bool,
+        imports: Imports,
         mut observe: impl FnMut(Node, &mut Facts, usize),
     ) -> Result<Facts> {
         if alchemi_graph::build::metadata(file) {
@@ -226,7 +236,11 @@ impl Indexer {
             }
             let mut names = vec![];
             if python && matches!(node.kind(), "import_statement" | "import_from_statement") {
-                python::imports(node, source, &mut names, &mut remaining, &search);
+                if imports != Imports::Loaded
+                    || !python::type_checking(tree.root_node(), node, source)
+                {
+                    python::imports(node, source, &mut names, &mut remaining, &search);
+                }
             } else if swift && node.kind() == "import_declaration" {
                 for part in node
                     .named_children(&mut node.walk())
@@ -237,7 +251,7 @@ impl Indexer {
             } else if !python
                 && !swift
                 && let Some(name) = review::specifier(node, source)
-                && (!test_links || !review::type_only(tree.root_node(), node, source))
+                && (imports == Imports::All || !review::type_only(tree.root_node(), node, source))
             {
                 names.push(name.to_owned());
             }
@@ -248,7 +262,7 @@ impl Indexer {
                     && name.chars().all(|c| {
                         c.is_alphanumeric()
                             || "_-@./$~#".contains(c)
-                            || test_links && c == ' '
+                            || imports == Imports::Tested && c == ' '
                             || python && c == ':'
                     })
                 {

@@ -1,4 +1,5 @@
 use alchemi_adapters::{AnalyzerAdapter, RULES, reports::Reports};
+pub(crate) use alchemi_core::valid_relative_path;
 use alchemi_core::{Config, Finding};
 use anyhow::{Context, Result, bail, ensure};
 use ignore::WalkBuilder;
@@ -135,13 +136,6 @@ pub fn files(
         "diagnostic references a missing, excluded or symlinked file"
     );
     Ok(paths)
-}
-
-pub(crate) fn valid_relative_path(path: &str) -> bool {
-    path.len() <= 4096
-        && !path.contains(['\\', ':'])
-        && !path.chars().any(char::is_control)
-        && path.split('/').all(|part| !matches!(part, "" | "." | ".."))
 }
 
 pub(crate) fn walk(

@@ -33,6 +33,14 @@ use sha2::{Digest, Sha256};
 mod config;
 pub use config::{Config, Stack};
 
+/// Does this name a file or folder inside of a project?
+pub fn valid_relative_path(path: &str) -> bool {
+    path.len() <= 4096
+        && !path.contains(['\\', ':'])
+        && !path.chars().any(char::is_control)
+        && path.split('/').all(|part| !matches!(part, "" | "." | ".."))
+}
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Layer {

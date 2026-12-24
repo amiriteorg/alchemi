@@ -18,8 +18,9 @@ another part, and no contract names that file. Files that other code already
 used at the base are open to everybody. So is what a common step added before
 that part delivered anything. A scaffold often leaves a function in a file of
 each part. Everybody may use the names that it left there, but not those that
-the part added later. An import that only names types is fine, because it
-disappears when the code runs. Tests may share what was written to help tests.
+the part added later. The task lists those in `private`. An import that only
+names types is fine, because it disappears when the code runs. Tests may share
+what was written to help tests.
 A name such as `@/db/client` is only another way to write a path, but what a
 package or a `tsconfig.json` offers under its own name is for everybody. See
 [ADR 0242](0242-names-to-sources.md).
@@ -96,9 +97,11 @@ can pass what its planner returned.
 
 Local rules from [ADR 0052](0052-rule-compiler.md) match one call in one file.
 They know neither the plan nor the base nor where an import leads, so these
-rules are part of the program. Coverage from a test run would show exactly
-what the tests run. It would also execute the code of the change, which this
-gate never does.
+rules are part of the program. A confirmed private import can become a local
+rule afterwards, as in [ADR 0244](0244-boundary-rules.md).
+
+Coverage from a test run would show exactly what the tests run. It would also
+execute the code of the change, which this gate never does.
 
 ## Limits
 

@@ -1,6 +1,6 @@
 //! Ephemeral syntax annotations for cross-file checks. No snippets enter the graph.
 use super::{
-    index::{Indexer, definition},
+    index::{Imports, Indexer, definition},
     policy,
 };
 use alchemi_core::Config;
@@ -101,10 +101,11 @@ impl Indexer {
         file: &str,
         src: &str,
         config: &Config,
+        imports: Imports,
     ) -> Result<(Facts, Vec<Mark>)> {
         let mut marks = vec![];
         let swift = file.ends_with(".swift");
-        let facts = self.observe(file, src, false, |node, facts, route_index| {
+        let facts = self.observe(file, src, imports, |node, facts, route_index| {
             let scope = enclosing(node);
             let owner = scope.and_then(|(n, _)| {
                 definition(n, src).map(|name| (name, n.start_position().row + 1))

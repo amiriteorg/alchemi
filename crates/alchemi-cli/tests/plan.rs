@@ -203,6 +203,9 @@ fn a_part_that_reaches_into_another_one_is_told_so() {
     let evidence = task["evidence"].as_str().unwrap();
     assert!(evidence.contains("src/db/pool.ts"), "{evidence}");
     assert!(evidence.contains("`db`"), "{evidence}");
+    assert_eq!(task["private"], json!({"file": "src/db/pool.ts"}));
+    let action = task["action"].as_str().unwrap();
+    assert!(action.starts_with("Use a contract"), "{action}");
     assert_eq!(check(&team, task), 1);
 
     // The whole shows the same finding, still as the part's own.
@@ -307,6 +310,7 @@ fn a_name_that_is_only_a_type_calls_nothing() {
         ("import { Row, Key as K } from '../db/rows';", &[][..]),
         ("export { Row } from '../db/rows';", &[]),
         ("import { Row, first } from '../db/rows';", &flagged),
+        ("import { type Key, Row } from '../db/rows';", &[]),
         ("import { Table } from '../db/rows';", &flagged),
         ("import { gone } from '../db/rows';", &flagged),
         ("import * as rows from '../db/rows';", &flagged),
@@ -1396,7 +1400,8 @@ fn what_a_part_adds_to_a_file_of_the_scaffold_is_its_own() {
     let limits = |more: &str| format!("export const limit = 3;\n{more}");
     let tools =
         |more: &str| format!("LIMIT = 3\n\n\ndef shared() -> int:\n    return LIMIT\n{more}");
-    let own = "export function lower(n: number) {\n  return n - limit;\n}\n";
+    let own =
+        "export interface Low {}\nexport function lower(n: number) {\n  return n - limit;\n}\n";
     let plan = json!({"parts": [
         {"id": "api", "scope": ["src/api/", "app/api/"]},
         {"id": "db", "scope": ["src/db/", "app/db/", "app/__init__.py"]}
@@ -1430,46 +1435,79 @@ fn what_a_part_adds_to_a_file_of_the_scaffold_is_its_own() {
     ];
     let db: Vec<_> = db.iter().map(|(file, text)| (*file, &**text)).collect();
     team.deliver("db", &db);
+    // The line of the finding, and what it says is private.
     let web = [
-        ("import { limit } from '../db/limits';", 0),
-        ("import { limit as most } from '../db/limits';", 0),
-        ("import * as limits from '../db/limits';", 0),
-        ("import { lower } from '../db/limits';", 1),
-        ("import { limit, lower } from '../db/limits';", 1),
-        ("import {\n  limit,\n  lower,\n} from '../db/limits';", 1),
-        ("export { lower as less } from '../db/limits';", 1),
-        ("import { lower } from '../db/all';", 0),
-        ("import { size } from '../db/pool';", 0),
-        ("import { pool } from '../db/pool';", 1),
-        ("import { pool, size } from '../db/pool';", 1),
-        ("import * as all from '../db/pool';", 1),
+        ("import { limit } from '../db/limits';", 0, ""),
+        ("import { limit as most } from '../db/limits';", 0, ""),
+        ("import * as limits from '../db/limits';", 0, ""),
+        (
+            "import { lower } from '../db/limits';",
+            1,
+            "limits.ts lower",
+        ),
+        (
+            "import { limit, lower } from '../db/limits';",
+            1,
+            "limits.ts lower",
+        ),
+        (
+            "import {\n  limit,\n  lower,\n} from '../db/limits';",
+            1,
+            "limits.ts lower",
+        ),
+        (
+            "export { lower as less } from '../db/limits';",
+            1,
+            "limits.ts lower",
+        ),
+        ("import { lower } from '../db/all';", 0, ""),
+        ("import { size } from '../db/pool';", 0, ""),
+        ("import { pool } from '../db/pool';", 1, "pool.ts pool"),
+        (
+            "import { pool, size, drain } from '../db/pool';",
+            1,
+            "pool.ts drain, pool",
+        ),
+        // Nobody can tell what this uses.
+        ("import * as all from '../db/pool';", 1, ""),
         // Every import answers for its own names.
         (
             "import { limit } from '../db/limits';\nimport { lower } from '../db/limits';",
             2,
+            "limits.ts lower",
         ),
         (
             "import { limit } from '../db/limits'; import { size } from '../db/pool';",
             0,
+            "",
         ),
     ];
     let python = [
-        ("from app.db.limits import LIMIT, shared", 0),
-        ("from app.db import limits", 0),
-        ("from app.db import limits, SIZE", 0),
-        ("from app.db import SIZE, NAME", 1),
-        ("from app.db.limits import *", 0),
-        ("import app.db.limits", 0),
-        ("from app.db.limits import lower", 1),
-        ("from app.db.limits import LIMIT, lower as less", 1),
-        ("from app.db.limits import (\n    LIMIT,\n    lower,\n)", 1),
-        ("from ..db.limits import lower", 1),
-        ("from ..db.limits import shared", 0),
-        ("from .. import SIZE", 0),
-        ("from .. import NAME", 1),
+        ("from app.db.limits import LIMIT, shared", 0, ""),
+        ("from app.db import limits", 0, ""),
+        ("from app.db import limits, SIZE", 0, ""),
+        ("from app.db import SIZE, NAME", 1, "__init__.py NAME"),
+        ("from app.db.limits import *", 0, ""),
+        ("import app.db.limits", 0, ""),
+        ("from app.db.limits import lower", 1, "limits.py lower"),
+        (
+            "from app.db.limits import LIMIT, lower as less",
+            1,
+            "limits.py lower",
+        ),
+        (
+            "from app.db.limits import (\n    LIMIT,\n    lower,\n)",
+            1,
+            "limits.py lower",
+        ),
+        ("from ..db.limits import lower", 1, "limits.py lower"),
+        ("from ..db.limits import shared", 0, ""),
+        ("from .. import SIZE", 0, ""),
+        ("from .. import NAME", 1, "__init__.py NAME"),
         (
             "from app.db.limits import shared\nfrom app.db.limits import lower",
             2,
+            "limits.py lower",
         ),
     ];
     let web = (0..).map(|n| format!("src/api/use{n}.ts")).zip(web);
@@ -1477,7 +1515,7 @@ fn what_a_part_adds_to_a_file_of_the_scaffold_is_its_own() {
     let files: Vec<_> = web.chain(python).collect();
     let texts: Vec<_> = files
         .iter()
-        .map(|(file, (import, _))| (&**file, format!("{import}\n")))
+        .map(|(file, (import, ..))| (&**file, format!("{import}\n")))
         .collect();
     let texts: Vec<_> = texts.iter().map(|(file, text)| (*file, &**text)).collect();
     team.deliver("api", &texts);
@@ -1489,7 +1527,7 @@ fn what_a_part_adds_to_a_file_of_the_scaffold_is_its_own() {
         let list: Vec<_> = list
             .map(|(owner, _, file, line)| (owner, file, line))
             .collect();
-        for (file, (import, line)) in &files {
+        for (file, (import, line, private)) in &files {
             let found = list.iter().filter(|found| found.1 == file);
             let wanted = (*line > 0).then_some(("api", &**file, *line));
             assert_eq!(
@@ -1497,7 +1535,35 @@ fn what_a_part_adds_to_a_file_of_the_scaffold_is_its_own() {
                 Vec::from_iter(wanted),
                 "{import}"
             );
+            let mut all = report["tasks"].as_array().unwrap().iter();
+            let here = |task: &&Value| task["file"] == **file && task["rule"] == PRIVATE;
+            let Some(task) = all.find(here) else {
+                continue;
+            };
+            let action = task["action"].as_str().unwrap();
+            if let Some((name, names)) = private.split_once(' ') {
+                let path = task["private"]["file"].as_str().unwrap();
+                assert!(path.ends_with(name), "{import}: {path}");
+                let list: Vec<_> = names.split(", ").collect();
+                assert_eq!(task["private"]["names"], json!(list), "{import}");
+                let words = format!("Private to that part: {names}. ");
+                assert!(action.starts_with(&words), "{import}: {action}");
+            } else {
+                assert_eq!(task.get("private"), None, "{import}");
+                assert!(action.starts_with("Use a contract"), "{import}: {action}");
+            }
         }
+    }
+    // A type is nobody's secret, but only the whole shows that it is one.
+    for (import, names) in [("Low, lower", Some(json!(["lower"]))), ("Low, limit", None)] {
+        let import = format!("import {{ {import} }} from '../db/limits';\n");
+        team.deliver("api", &[("src/api/types.ts", &import)]);
+        let report = team.whole(&["api", "db"], &plan);
+        let mut all = report["tasks"].as_array().unwrap().iter();
+        let here = |task: &&Value| task["file"] == "src/api/types.ts" && task["rule"] == PRIVATE;
+        let found = all.find(here);
+        let found = found.map(|task| task["private"]["names"].clone());
+        assert_eq!(found, names, "{import}");
     }
 }
 

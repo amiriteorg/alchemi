@@ -84,10 +84,22 @@ pub struct Task {
     pub scope: Vec<String>,
     /// Files that depend on this one, at most 20.
     pub affected: Vec<String>,
+    /// What an import of another part's file may not use.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub private: Option<Private>,
     /// Fails now and has to pass after the repair.
     pub check: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub tampered: Vec<Tampered>,
+}
+
+/// Code that only one part uses.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct Private {
+    pub file: String,
+    /// These names, or the whole file if there are none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub names: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -285,6 +297,7 @@ pub struct Earlier {
     pub line: usize,
     pub seen: Place,
     pub origin: Option<Place>,
+    pub private: Option<Private>,
 }
 
 #[cfg(test)]
@@ -317,6 +330,7 @@ mod tests {
             origin: None,
             scope: vec![],
             affected: vec![],
+            private: None,
             check: vec![],
             tampered,
         }
