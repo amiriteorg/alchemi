@@ -38,6 +38,22 @@ fn db(cache: &Path) -> PathBuf {
 }
 
 #[test]
+fn a_file_that_fills_the_memory_is_named() {
+    let (root, cache) = (tempdir().unwrap(), tempdir().unwrap());
+    fs::write(root.path().join("a.ts"), "a<b,".repeat(16_000)).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_alchemi"))
+        .arg("index")
+        .arg(root.path())
+        .arg("--cache")
+        .arg(cache.path())
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    let error = String::from_utf8(output.stderr).unwrap();
+    assert!(error.starts_with("alchemi: \"a.ts\" needs more"), "{error}");
+}
+
+#[test]
 fn warm_index_follows_end_to_end_and_node_test_imports() {
     let tmp = tempdir().unwrap();
     let root = tmp.path();

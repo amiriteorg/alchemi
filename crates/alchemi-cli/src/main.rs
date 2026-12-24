@@ -8,6 +8,7 @@ mod index;
 mod init;
 mod inspect;
 mod patch;
+mod reading;
 mod report;
 mod rules;
 mod sandbox;
@@ -290,7 +291,7 @@ fn scan(
         if let Some(manifest) = &mut artifacts {
             manifest.add(&file, &source)?;
         }
-        match adapter.analyze(&file, &source, &config) {
+        match reading::reading(&file, || adapter.analyze(&file, &source, &config)) {
             Ok(list) => findings.extend(list),
             Err(error) => failures.push(format!("cannot analyze {file:?}: {error:#}")),
         }
@@ -347,6 +348,7 @@ fn scan(
 }
 
 fn main() -> ExitCode {
+    reading::limit_memory();
     run().unwrap_or_else(|error| {
         eprintln!("alchemi: {error:#}");
         ExitCode::from(2)

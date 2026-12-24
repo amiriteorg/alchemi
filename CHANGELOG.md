@@ -35,7 +35,9 @@
 - Finish a review [whatever one file contains](docs/decisions/0239-one-file.md).
   Sixteen bytes of broken code in a `.tsx` file kept earlier versions busy
   without end. Alchemi now gives up on such a file, names it and reads the
-  rest. Findings in deeply nested code no longer take minutes either.
+  rest. Findings in deeply nested code no longer take minutes either. Other
+  broken code could fill the memory of the machine. The parser now stops at
+  1 GiB for one file, and Alchemi names it.
 
 - [Leave vendored code out of a review](README.md#leave-out-vendored-code)
   with `--exclude`, and review larger projects with `--large-snapshot`.

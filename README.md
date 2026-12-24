@@ -8058,7 +8058,7 @@ changed inputs. Regenerate reports for new revisions.
 
 - `--diff REV` runs at the Git root. It checks whole files changed against a commit, including staged, unstaged, and non-ignored untracked files. Deleted files are excluded. Existing findings elsewhere in a changed file can appear.
 - The scanner respects local ignore files, skips symbolic links, and excludes `.git`, `node_modules`, `target`, `dist`, and `coverage`. Supported extensions are `.js`, `.mjs`, `.cjs`, `.jsx`, `.ts`, `.mts`, `.cts`, and `.tsx`.
-- Supported files and configuration must be UTF-8 and at most 2 MiB each. Unreadable files and unsupported syntax stop the scan, and so does a file that keeps the parser busy for [too long](docs/decisions/0239-one-file.md). Use Git diff mode only in checkouts whose Git configuration you trust.
+- Supported files and configuration must be UTF-8 and at most 2 MiB each. Unreadable files and unsupported syntax stop the scan, and so does a file that needs [too much time or memory](docs/decisions/0239-one-file.md). Use Git diff mode only in checkouts whose Git configuration you trust.
 - The grammars reject some valid code, such as `<label for="email">`, `import("./store").Row` in a type or `` sql<Row>`select` ``. Alchemi replaces it in a copy of the same length in memory and accepts the copy only if it has no other error. Findings and import links keep their original positions and names. See [ADR 0240](docs/decisions/0240-grammar-gaps.md) for the forms and those that it still can't read. Existing indexes read TypeScript files once more. Use the project compiler for type checking.
 - Reports can contain paths and symbol names. Review them before sharing. `scan` never edits files or generates patches.
 

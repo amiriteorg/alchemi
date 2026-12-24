@@ -8,6 +8,7 @@ pub mod examples;
 mod focused;
 mod gaps;
 pub mod index;
+pub mod memory;
 pub mod openapi;
 mod policy;
 pub mod python;

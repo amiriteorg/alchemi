@@ -1,6 +1,7 @@
 //! Some broken code keeps the parser busy without end, such as
 //! `(<>&c</>A=[:t];}` in a file with elements. No file may stop a review, so
 //! each text has a limit.
+use crate::memory;
 use std::{
     ops::ControlFlow,
     time::{Duration, Instant},
@@ -18,7 +19,9 @@ pub(crate) fn parse(parser: &mut Parser, text: &[u8], time: Duration) -> Option<
     let start = Instant::now();
     let mut progress = |_: &ParseState| {
         reports -= 1;
-        if reports == 0 || start.elapsed() > time {
+        // The other half is for a single step, which nothing can stop.
+        let full = memory::held() > memory::LIMIT / 2;
+        if reports == 0 || full || start.elapsed() > time {
             ControlFlow::Break(())
         } else {
             ControlFlow::Continue(())

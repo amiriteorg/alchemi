@@ -6,6 +6,7 @@ use super::{
     layer::{Layer, Tree},
     parallel,
 };
+use crate::reading::reading;
 use alchemi_adapters::{AnalyzerAdapter, WebSyntax, review::Import};
 use alchemi_core::{
     Config,
@@ -66,7 +67,7 @@ pub(super) fn read(files: &[(&String, &String)], settings: Settings) -> BTreeMap
         files,
         |(_, text)| text.len(),
         Parsers::default,
-        |parsers, (file, text)| parsers.inspect(file, text, settings),
+        |parsers, (file, text)| reading(file, || parsers.inspect(file, text, settings)),
     );
     let read = files.iter().zip(facts);
     read.filter_map(|((file, _), facts)| Some(((*file).clone(), facts?)))

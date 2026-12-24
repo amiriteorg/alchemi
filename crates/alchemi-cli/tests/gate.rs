@@ -961,6 +961,18 @@ fn only_changed_files_it_cannot_read_break_the_gate() {
 }
 
 #[test]
+fn a_file_that_fills_the_memory_breaks_the_gate() {
+    let repo = base();
+    repo.commit(&[("src/big.ts", &"a<b,".repeat(16_000))]);
+    let error = "alchemi: \"src/big.ts\" needs more than 1 GiB of memory to read\n";
+    let broken = (2, String::new(), error.to_owned());
+    assert_eq!(repo.raw(&["--base", "HEAD~1"], None), broken);
+    // The server reads the base, so this time it ends as well.
+    repo.commit(&[("src/a.ts", BAD)]);
+    assert_eq!(repo.raw(&["--base", "HEAD~1"], None), broken);
+}
+
+#[test]
 fn a_part_adds_to_the_size_of_what_it_builds_on() {
     // Git stores the repeated text once. No part changes the first 60 MiB.
     let source = format!("//{}", "x".repeat(2 * 1024 * 1024 - 2));

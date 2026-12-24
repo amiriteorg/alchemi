@@ -1029,6 +1029,26 @@ fn a_file_that_the_parser_never_finishes_cannot_stop_a_scan() {
 }
 
 #[test]
+fn no_file_fills_the_memory() {
+    let dir = tempdir().unwrap();
+    // It has one reading for each start of a type, as nothing ends any.
+    fs::write(dir.path().join("a.ts"), "a<b,".repeat(16_000)).unwrap();
+    fs::write(dir.path().join("b.ts"), "debugger;").unwrap();
+    let output = run(dir.path(), &[], 2);
+    assert!(output.stdout.is_empty());
+    let error = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(
+        error,
+        "alchemi: \"a.ts\" needs more than 1 GiB of memory to read\n"
+    );
+    // The memory for this one grows step by step, so the others are read.
+    fs::write(dir.path().join("a.ts"), "A<".repeat(500_000)).unwrap();
+    let output = run(dir.path(), &[], 2);
+    let error = String::from_utf8(output.stderr).unwrap();
+    assert!(error.contains("cannot analyze \"a.ts\"") && !error.contains("GiB"));
+}
+
+#[test]
 fn one_scan_names_every_unreadable_file() {
     let dir = tempdir().unwrap();
     for n in 0..22 {

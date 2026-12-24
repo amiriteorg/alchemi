@@ -17,8 +17,9 @@ See the [0.1.0 packet](docs/release-0.1.0.md) for platform scope and data handli
   programs with the TypeScript compiler.
 - [ADR 0239](docs/decisions/0239-one-file.md) covers files that take too long.
   Run the adapter `bounded` and `nested` tests and the CLI scan, review and
-  gate tests. Give every parser call the shared limit, name each file that
-  reaches it and never search from the root once per level.
+  gate tests. Give every parser call the shared limits, name each file that
+  reaches one, count the parser's memory from the first line of `main` and
+  never search from the root once per level.
 - [ADR 0238](docs/decisions/0238-folder-imports.md) covers imports of a
   folder. Run the 0055 suites and the graph tests. Read a manifest before an
   index, never the file next to a folder, and report no entry file as missing
