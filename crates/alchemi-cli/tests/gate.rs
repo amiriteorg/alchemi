@@ -1107,3 +1107,75 @@ fn no_value_from_the_source_leaves_the_command() {
     // The IDs do not depend on the value, so nobody can use one to test a guess.
     assert_eq!(run(secret), run("another-synthetic-value"));
 }
+
+#[cfg(unix)]
+#[test]
+fn a_link_to_something_unread_fails_the_gate_and_repairs_nothing() {
+    let repo = base();
+    let base = repo.git(&["rev-parse", "HEAD"]);
+    let path = repo.path().join("src/a.ts");
+    let link = |target: &str| {
+        let _ = fs::remove_file(&path);
+        std::os::unix::fs::symlink(target, &path).unwrap();
+        repo.commit(&[]);
+    };
+    let ask = ["--base", &base, "--head", "HEAD"];
+    repo.commit(&[("src/a.ts", BAD), ("src/a.txt", BAD)]);
+    let first = repo.gate(&ask);
+    assert_eq!(first["tasks"].as_array().unwrap().len(), 1);
+
+    link("a.txt");
+    let second = repo.follow(&ask, Some(&first));
+    assert_eq!(second["decision"], "failed");
+    let coverage =
+        serde_json::json!({"changed": 2, "reviewed": 0, "skipped": ["src/a.ts", "src/a.txt"]});
+    assert_eq!(second["coverage"], coverage);
+    let tasks = second["tasks"].as_array().unwrap();
+    assert_eq!(tasks.len(), 2, "{second:#}");
+    let task = |id: &Value| tasks.iter().find(|task| task["id"] == *id).unwrap();
+    let refused = task(&first["tasks"][0]["id"]);
+    assert_eq!(refused["state"], "refused");
+    let what = "is a link now, to something that the review does not read";
+    let tampered = serde_json::json!([{"file": "src/a.ts", "what": what}]);
+    assert_eq!(refused["tampered"], tampered);
+    let open = tasks.iter().find(|task| task["state"] == "open").unwrap();
+    assert_eq!(open["rule"], "syntax.link");
+
+    // Behind a link to a source that was read there is nothing left to hide.
+    repo.commit(&[("src/a.txt", ""), ("src/b.ts", CLEAN)]);
+    link("b.ts");
+    let third = repo.follow(&ask, Some(&second));
+    assert_eq!(third["decision"], "passed", "{third:#}");
+    assert_eq!(third["closed"].as_array().unwrap().len(), 2);
+    let coverage = serde_json::json!({"changed": 2, "reviewed": 2, "skipped": []});
+    assert_eq!(third["coverage"], coverage);
+    // Without the link there is nothing left to read.
+    let linked = repo.git(&["rev-parse", "HEAD"]);
+    fs::remove_file(&path).unwrap();
+    repo.commit(&[]);
+    let last = repo.gate(&["--base", &linked, "--head", "HEAD"]);
+    let coverage = serde_json::json!({"changed": 1, "reviewed": 1, "skipped": []});
+    assert_eq!(last["coverage"], coverage);
+
+    // The names of a removed file do not come back with an unread link.
+    let removed = repo.gate(&ask);
+    let states = |report: &Value| -> Vec<String> {
+        let tasks = report["tasks"].as_array().unwrap().iter();
+        let mut states: Vec<_> = tasks
+            .filter(|task| task["file"] == "src/a.ts")
+            .map(|task| format!("{} {}", task["rule"], task["state"]).replace('"', ""))
+            .collect();
+        states.sort();
+        states
+    };
+    assert_eq!(states(&removed), ["change.removed-export open"]);
+    link("gone.ts");
+    let hidden = repo.follow(&ask, Some(&removed));
+    let both = ["change.removed-export refused", "syntax.link open"];
+    assert_eq!(states(&hidden), both, "{hidden:#}");
+    // Nor is a link repaired that leads to something else unread.
+    link("lost.ts");
+    let still = repo.follow(&ask, Some(&hidden));
+    let all = [both[0], both[1], "syntax.link refused"];
+    assert_eq!(states(&still), all, "{still:#}");
+}

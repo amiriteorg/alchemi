@@ -186,6 +186,12 @@ pub(super) fn since(
     let mut tests = vec![];
     let edits = base::differing(root, &seen.id, &head.id)?;
     for (path, edit) in &edits {
+        if let Some(end) = head.links.get(path)
+            && !head.read(end)
+        {
+            let what = "is a link now, to something that the review does not read";
+            out.hidden.insert(path.clone(), note(path, None, what));
+        }
         if path == ".alchemi.toml" || path.starts_with(".alchemi/") {
             out.always
                 .push(note(path, None, "changed the review settings"));

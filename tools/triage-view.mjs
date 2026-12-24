@@ -50,6 +50,7 @@ function mount() {
     "alchemi.security.dynamic-html":"Dynamic HTML insertion",
     "alchemi.security.dynamic-code":"Dynamic code execution",
     "syntax.parse":"Source could not be parsed","testing.unchecked-snapshot":"Unchecked snapshot",
+    "syntax.link":"Link to unread source",
     "alchemi.quality.focused-test":"Focused test","testing.skipped":"Skipped test"
   };
   const title=g=>Object.hasOwn(names,g.rule)?names[g.rule]:g.rule;

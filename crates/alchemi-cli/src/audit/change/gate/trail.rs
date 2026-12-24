@@ -1,6 +1,6 @@
 //! Follow findings through the listed commits between the base and the head.
 use super::super::{
-    Baseline, Rules, Selection, StaticOptions, Tree, base, delta, graph,
+    Baseline, Ends, Rules, Selection, StaticOptions, Tree, base, delta, graph,
     identity::{self, Change},
     parts::Duty,
 };
@@ -38,6 +38,7 @@ impl Base {
 pub(super) struct Commit<'a> {
     pub id: String,
     pub files: Tree<'a>,
+    pub links: Ends,
     pub issues: Vec<Issue>,
     /// Positions of the findings that the base does not have.
     pub fresh: BTreeSet<usize>,
@@ -61,6 +62,11 @@ impl Commit<'_> {
             let issue = &self.issues[i];
             issue.rule == rule && issue.file == file && issue.line == line
         })
+    }
+
+    /// Did the review read the file that a link ends at?
+    pub fn read(&self, end: &Option<String>) -> bool {
+        end.as_ref().is_some_and(|end| self.files.contains_key(end))
     }
 
     pub fn unreadable(&self, file: &str) -> bool {
@@ -125,10 +131,11 @@ impl<'a> Reader<'a> {
             return Ok(commit.clone());
         }
         let snapshot = &self.base.snapshot;
-        let files = snapshot.next(self.root, id, self.selection, self.scope)?;
+        let (files, links) = snapshot.next(self.root, id, self.selection, self.scope)?;
         let mut rules = Rules {
             policy: &mut self.policy,
             budgets: &Budgets::default(),
+            scope: self.scope,
             build: self.selection.build,
         };
         let options = StaticOptions {
@@ -137,10 +144,11 @@ impl<'a> Reader<'a> {
             ..Default::default()
         };
         let base = &self.base.baseline;
-        let result = delta(&snapshot.files, base, &files, &mut rules, options)?;
+        let result = delta(snapshot, base, (&files, &links), &mut rules, options)?;
         let commit = Rc::new(Commit {
             id: id.into(),
             files,
+            links: result.links,
             issues: result.issues,
             fresh: result.fresh.into_iter().collect(),
             existing: result.existing,
@@ -308,6 +316,7 @@ mod tests {
         Rc::new(Commit {
             id: id.into(),
             files: Tree::alone(&[("a.js", &source)]),
+            links: BTreeMap::new(),
             fresh: (0..names.len())
                 .filter(|&n| !base.contains(&names[n]))
                 .collect(),

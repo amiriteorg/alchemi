@@ -292,6 +292,8 @@ pub struct Build {
     outputs: BTreeMap<String, Option<String>>,
     cargo: BTreeMap<String, Cargo>,
     bin_roots: BTreeSet<String>,
+    /// The path in the project that each symbolic link ends at, if there is one.
+    pub links: BTreeMap<String, Option<String>>,
 }
 alchemi_core::heap!(Build {
     swift,
@@ -300,8 +302,27 @@ alchemi_core::heap!(Build {
     mains,
     outputs,
     cargo,
-    bin_roots
+    bin_roots,
+    links
 });
+
+/// Follow each link through others. Links are by path and hold what they name.
+pub fn follow(links: &BTreeMap<String, String>) -> BTreeMap<String, Option<String>> {
+    let end = |link: &String| {
+        let mut path = link.clone();
+        // No system follows more than 40 of them.
+        for _ in 0..=40 {
+            let Some(target) = links.get(&path) else {
+                return Some(path);
+            };
+            let inside =
+                target.len() <= 4096 && !target.starts_with('/') && !target.contains(['\\', ':']);
+            path = imports::relative(&path, target).filter(|_| inside)?;
+        }
+        None
+    };
+    links.keys().map(|link| (link.clone(), end(link))).collect()
+}
 
 impl Build {
     /// Use only manifest data from an already pinned npm workspace.
@@ -415,7 +436,17 @@ impl Build {
         Ok(build)
     }
 
+    /// The source that an import leads to. Behind a link that is where it ends.
     pub fn resolve(&self, file: &str, name: &str, known: &BTreeSet<String>) -> Option<String> {
+        let path = self.named(file, name, known)?;
+        match self.links.get(&path) {
+            Some(end) => end.clone().filter(|end| known.contains(end)),
+            None => Some(path),
+        }
+    }
+
+    /// The known path that an import names, which can be a link.
+    pub fn named(&self, file: &str, name: &str, known: &BTreeSet<String>) -> Option<String> {
         if file.ends_with(".py") {
             return self.python.resolve(file, name, known);
         }
@@ -685,6 +716,51 @@ mod tests {
         // A source that this snapshot doesn't have is no target.
         let others = BTreeSet::from(["index.ts".to_owned()]);
         assert_eq!(build.resolve("a.ts", "./built", &others), None);
+    }
+
+    #[test]
+    fn a_link_ends_at_a_path_in_the_project_or_nowhere() {
+        let long = "a/".repeat(2049);
+        let mut links: Sources = [
+            ("web/a.ts", "./b.ts"),
+            ("web/b.ts", "../lib//c.ts"),
+            ("above.ts", "../x.ts"),
+            ("root.ts", "/x.ts"),
+            ("disk.ts", "C:x.ts"),
+            ("back.ts", r"lib\x.ts"),
+            ("long.ts", &long),
+            ("one.ts", "two.ts"),
+            ("two.ts", "one.ts"),
+        ]
+        .map(|(link, target)| (link.to_owned(), target.to_owned()))
+        .into();
+        for n in 0..41 {
+            links.insert(format!("n{n}.ts"), format!("n{}.ts", n + 1));
+        }
+        let ends = follow(&links);
+        assert_eq!(ends.len(), links.len());
+        assert_eq!(ends["web/a.ts"].as_deref(), Some("lib/c.ts"));
+        assert_eq!(ends["n1.ts"].as_deref(), Some("n41.ts"));
+        for lost in [
+            "above.ts", "root.ts", "disk.ts", "back.ts", "long.ts", "one.ts", "n0.ts",
+        ] {
+            assert_eq!(ends[lost], None, "{lost}");
+        }
+
+        let build = Build {
+            links: ends,
+            ..Default::default()
+        };
+        let known = |paths: &[&str]| paths.iter().map(|p| (*p).to_owned()).collect();
+        let all = known(&["web/a.ts", "one.ts", "lib/c.ts"]);
+        let lead = |name, known| build.resolve("web/x.ts", name, known);
+        assert_eq!(lead("./a", &all).as_deref(), Some("lib/c.ts"));
+        assert_eq!(lead("../one", &all), None);
+        // The link alone says nothing about a file that nobody read.
+        let link = known(&["web/a.ts"]);
+        assert_eq!(lead("./a", &link), None);
+        let named = build.named("web/x.ts", "./a", &link);
+        assert_eq!(named.as_deref(), Some("web/a.ts"));
     }
 
     #[test]

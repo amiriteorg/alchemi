@@ -11,6 +11,10 @@ See the [0.1.0 packet](docs/release-0.1.0.md) for platform scope and data handli
 
 ## Repository map and invariants
 
+- [ADR 0241](docs/decisions/0241-linked-sources.md) covers symbolic links.
+  Run the CLI review, gate and plan tests and the graph tests. Read what a
+  link names and never the path behind it, report each new link to something
+  unread, and stop before a guest runs without a linked source.
 - [ADR 0240](docs/decisions/0240-grammar-gaps.md) covers valid scripts that
   the grammars reject. Run the 0084 suites and the adapter `gaps` tests. Change
   only a private copy, let the new tree prove each change and compare random

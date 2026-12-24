@@ -122,7 +122,7 @@ pub(super) struct Sides<'a> {
     pub after: &'a Tree<'a>,
     pub changed: &'a BTreeSet<String>,
     /// Files that exist after the change, but that nobody read.
-    pub excluded: &'a BTreeSet<String>,
+    pub unread: &'a BTreeSet<String>,
     pub old: &'a Linked,
     /// What the ordinary rules found after the change.
     pub issues: &'a [Issue],

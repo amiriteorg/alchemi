@@ -166,20 +166,22 @@ fn included(adapter: &WebSyntax, path: &str, selection: Selection) -> bool {
 // ignore rule must never turn a tracked edit into a clean comparison.
 pub(super) fn working_tree(
     root: &Path,
-    before: &Files,
+    before: &Snapshot,
     selection: Selection,
     scope: &Scope,
-) -> Result<Files> {
-    let mut paths = sources::inventory(root)?;
+) -> Result<Snapshot> {
+    let (mut paths, mut links) = sources::entries(root)?;
     paths.retain(|path| !scope.excludes(path));
     let mib = scope.limit().mib();
-    let after = super::super::selected_snapshot(root, &paths, selection, mib)?;
+    let files = super::super::selected_snapshot(root, &paths, selection, mib)?;
     let adapter = WebSyntax::default();
+    links.retain(|path| included(&adapter, path, selection) && !scope.excludes(path));
     let listing = listing(root, &["ls-files", "--stage", "-z"])?;
     let mut tracked = BTreeSet::new();
     for record in listing.split_terminator('\0') {
         let (header, path) = record.split_once('\t').context("invalid index entry")?;
-        if included(&adapter, path, selection) && !scope.excludes(path) {
+        let folder = header.starts_with("160000 ");
+        if !folder && included(&adapter, path, selection) && !scope.excludes(path) {
             ensure!(
                 header.ends_with(" 0") && sources::valid_relative_path(path),
                 "unmerged or unsupported source path"
@@ -187,18 +189,30 @@ pub(super) fn working_tree(
             tracked.insert(path);
         }
     }
-    tracked.extend(before.keys().map(String::as_str));
-    for path in tracked.into_iter().filter(|p| !after.contains_key(*p)) {
+    let known = before.files.keys().chain(before.links.keys());
+    tracked.extend(known.map(String::as_str));
+    for path in tracked.into_iter().filter(|p| !files.contains_key(*p)) {
         match root.join(path).symlink_metadata() {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Ok(entry) if entry.is_symlink() => links.push(path.to_owned()),
             _ => anyhow::bail!("a tracked source is ignored, inaccessible or nonregular"),
         }
     }
-    Ok(after)
+    let target = |path: String| {
+        ensure!(sources::valid_relative_path(&path), "unsupported link path");
+        let target = root.join(&path).read_link()?;
+        Ok((path, target.to_string_lossy().into_owned()))
+    };
+    Ok(Snapshot {
+        files,
+        links: links.into_iter().map(target).collect::<Result<_>>()?,
+        ..Default::default()
+    })
 }
 
+/// Only regular files, for those who could not tell that a link is missing.
 pub(super) fn load(root: &Path, id: &str, selection: Selection) -> Result<Files> {
-    load_scoped(root, id, selection, &Scope::default())
+    Snapshot::load(root, id, selection, &Scope::default())?.regular()
 }
 
 /// Operator limits on what a static review reads. Never load these from the
@@ -332,29 +346,37 @@ impl SnapshotLimit {
     }
 }
 
-pub(super) fn load_scoped(
-    root: &Path,
-    id: &str,
-    selection: Selection,
-    scope: &Scope,
-) -> Result<Files> {
-    Ok(Snapshot::load(root, id, selection, scope)?.files)
-}
+/// Symbolic links by path, with what each of them names. A review looks where
+/// they lead and never reads one as if it were a file.
+pub(super) type Links = BTreeMap<String, String>;
 
 /// The files of one commit, with the object that each of them came from.
-#[derive(Default)]
+#[derive(Default, PartialEq)]
 pub(super) struct Snapshot {
     pub files: Files,
+    pub links: Links,
     /// Object ID and counted size by path.
     objects: BTreeMap<String, (String, usize)>,
 }
-alchemi_core::heap!(Snapshot { files, objects });
+alchemi_core::heap!(Snapshot {
+    files,
+    links,
+    objects
+});
 
 impl Snapshot {
     pub fn load(root: &Path, id: &str, selection: Selection, scope: &Scope) -> Result<Self> {
         let tree = listing(root, &["ls-tree", "-rz", id])?;
-        let blobs = selected(&tree, selection, scope)?;
-        read_snapshot(root, blobs, FILE, scope.limit(), browser::decode, None)
+        let (blobs, links) = selected(&tree, selection, scope)?;
+        let limit = scope.limit();
+        let mut read = read_snapshot(root, blobs, FILE, limit, browser::decode, None)?;
+        read.links = targets(root, links)?;
+        Ok(read)
+    }
+
+    pub fn regular(self) -> Result<Files> {
+        ensure!(self.links.is_empty(), "expected a regular base source file");
+        Ok(self.files)
     }
 
     /// The same for another commit, but read only the objects this one lacks.
@@ -365,9 +387,9 @@ impl Snapshot {
         id: &str,
         selection: Selection,
         scope: &Scope,
-    ) -> Result<Tree<'_>> {
+    ) -> Result<(Tree<'_>, Links)> {
         let tree = listing(root, &["ls-tree", "-rz", id])?;
-        let blobs = selected(&tree, selection, scope)?;
+        let (blobs, links) = selected(&tree, selection, scope)?;
         let kept: BTreeSet<_> = blobs.iter().map(|(path, _)| *path).collect();
         let gone = self
             .files
@@ -381,37 +403,52 @@ impl Snapshot {
                 .into_iter()
                 .map(|(path, text)| (path, Some(text))),
         );
-        Ok(Tree::edited(&self.files, edits))
+        Ok((Tree::edited(&self.files, edits), targets(root, links)?))
     }
 }
 
 /// The largest file that a review reads.
 const FILE: usize = 2 * 1024 * 1024;
 
-/// The path and object of each file in a listing that this review reads.
+type Blobs<'a> = Vec<(&'a str, &'a str)>;
+
+/// What each link names. That is no source, so it can be in any encoding.
+fn targets(root: &Path, links: Blobs) -> Result<Links> {
+    if links.is_empty() {
+        return Ok(Links::new());
+    }
+    let text = |bytes: Vec<u8>, _: &str| Ok(String::from_utf8_lossy(&bytes).into_owned());
+    read_blobs_with(root, links, FILE, text)
+}
+
+/// The path and object of each file in a listing that this review reads, and
+/// the same for symbolic links.
 fn selected<'a>(
     tree: &'a str,
     selection: Selection,
     scope: &Scope,
-) -> Result<Vec<(&'a str, &'a str)>> {
+) -> Result<(Blobs<'a>, Blobs<'a>)> {
     let adapter = WebSyntax::default();
-    let mut blobs = Vec::new();
+    let (mut blobs, mut links) = (Vec::new(), Vec::new());
     for record in tree.split_terminator('\0') {
         let (header, path) = record.split_once('\t').context("invalid base tree")?;
         if !included(&adapter, path, selection) || scope.excludes(path) {
             continue;
         }
-        let (mode, oid) = header
-            .split_once(" blob ")
-            .context("unsupported base entry")?;
-        ensure!(
-            matches!(mode, "100644" | "100755") && sources::valid_relative_path(path),
-            "expected a regular base source file"
-        );
-        ensure!(blobs.len() < 20000, "review exceeds 20000 base files");
-        blobs.push((path, oid));
+        // A submodule is a folder, even one that is called "three.js".
+        let Some((mode, oid)) = header.split_once(" blob ") else {
+            continue;
+        };
+        ensure!(sources::valid_relative_path(path), "unsupported base path");
+        let count = blobs.len() + links.len();
+        ensure!(count < 20000, "review exceeds 20000 base files");
+        match mode {
+            "100644" | "100755" => blobs.push((path, oid)),
+            "120000" => links.push((path, oid)),
+            _ => anyhow::bail!("unsupported base entry"),
+        }
     }
-    Ok(blobs)
+    Ok((blobs, links))
 }
 
 pub(super) struct Policy {

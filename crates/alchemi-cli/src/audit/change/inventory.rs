@@ -1,5 +1,5 @@
 //! Reproduce static nightly findings without writing a CI bundle.
-use super::{Budgets, Files, Format, Priority, Report, base};
+use super::{Budgets, Format, Priority, Report, base};
 use anyhow::{Result, ensure};
 use serde::Serialize;
 use std::{collections::BTreeSet, io::Write, path::PathBuf, process::ExitCode};
@@ -124,7 +124,7 @@ pub fn run(args: Args) -> Result<ExitCode> {
             "incomplete comparison or head already in target"
         );
         let mut comparison = snapshot(&delta)?;
-        comparison["growth"] = growth.observations(&root, &delta, &inputs)?;
+        comparison["growth"] = growth.observations(&root, &delta, &inputs.files)?;
         comparison["impact"] = serde_json::to_value(delta.impact)?;
         comparison["targetCommit"] = target.into();
         comparison["baseCommit"] = delta.base_commit.into();
@@ -134,17 +134,18 @@ pub fn run(args: Args) -> Result<ExitCode> {
         let mut policy = base::policy(&root, &head)?;
         let selection = super::review_selection(None, &policy.rules);
         let after = base::working_tree(&root, &before, selection, &args.scope)?;
-        ensure!(!after.is_empty(), "no supported working inputs");
+        ensure!(!after.files.is_empty(), "no supported working inputs");
         let (_, excluded) = args.scope.excluded(&root, &head, None, selection)?;
         // Compare with an empty baseline just as nightly does. Delta-only
         // issues, such as a removed export, belong to the separate review.
         let mut current = super::compare(
             head.clone(),
-            &Files::new(),
+            &base::Snapshot::default(),
             &after,
             super::Rules {
                 policy: &mut policy,
                 budgets: &Budgets::default(),
+                scope: &args.scope,
                 build: selection.build,
             },
             super::StaticOptions {
@@ -159,7 +160,7 @@ pub fn run(args: Args) -> Result<ExitCode> {
             .findings
             .iter()
             .map(|f| &f.file)
-            .filter(|path| !after.contains_key(*path))
+            .filter(|path| !after.files.contains_key(*path) && !after.links.contains_key(*path))
             .collect();
         output["working"] = snapshot(&current)?;
         output["working"]["removedFiles"] = serde_json::to_value(removed)?;

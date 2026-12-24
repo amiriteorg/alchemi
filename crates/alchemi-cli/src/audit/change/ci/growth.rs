@@ -59,6 +59,10 @@ fn sizes(root: &Path, commit: &str) -> Result<BTreeMap<String, usize>> {
         {
             continue;
         }
+        // A link or a submodule adds no source of its own.
+        if header.starts_with("120000 ") || header.starts_with("160000 ") {
+            continue;
+        }
         let mut fields = header.split_ascii_whitespace();
         ensure!(
             matches!(fields.next(), Some("100644" | "100755"))

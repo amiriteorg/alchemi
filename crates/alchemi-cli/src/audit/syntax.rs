@@ -148,10 +148,12 @@ impl<'a> Links<'a> {
         unresolved: Option<&'a change::Imports>,
     ) -> Self {
         let adapter = WebSyntax::default();
+        let links = unresolved.iter().flat_map(|i| i.build.links.keys());
         let known = files
             .keys()
             .copied()
             .chain(changed.iter().flatten())
+            .chain(links)
             .filter(|p| {
                 adapter.supports(p)
                     || (python && p.ends_with(".py"))

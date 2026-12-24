@@ -98,35 +98,52 @@ impl Imports {
         }
     }
 
-    fn new(files: &Tree, full_build: bool, workspace: Option<&Files>) -> Result<Self> {
+    fn new(
+        files: &Tree,
+        links: &base::Links,
+        full_build: bool,
+        workspace: Option<&Files>,
+    ) -> Result<Self> {
+        use alchemi_graph::build::{Build, follow, metadata};
+        let links = follow(links);
         // Build metadata matters with its text and every other file with its path.
-        let files = files.all().into_iter().map(|(path, text)| {
-            let text = alchemi_graph::build::metadata(path).then(|| text.clone());
-            (path.clone(), text.unwrap_or_default())
-        });
-        let files = files.collect();
-        let build = if full_build {
-            alchemi_graph::build::Build::from_sources(&files).map_err(anyhow::Error::msg)?
+        let mut sources = Files::new();
+        for (path, text) in files.all() {
+            let text = metadata(path).then(|| text.clone());
+            sources.insert(path.clone(), text.unwrap_or_default());
+        }
+        for (link, end) in links.iter().filter(|(link, _)| metadata(link)) {
+            if let Some(text) = end.as_ref().and_then(|end| files.get(end)) {
+                sources.insert(link.clone(), text.clone());
+            }
+        }
+        let mut build = if full_build {
+            Build::from_sources(&sources).map_err(anyhow::Error::msg)?
         } else {
-            alchemi_graph::build::Build::for_contract(&files, workspace)
+            Build::for_contract(&sources, workspace)
         };
+        build.links = links;
         Ok(Self {
             build,
             ..Default::default()
         })
     }
 
+    /// `unread` holds the paths that exist, although nobody read them.
     fn introduced(
-        self,
+        &mut self,
         prior: &Imports,
         known: &BTreeSet<String>,
-        excluded: &BTreeSet<String>,
+        unread: &BTreeSet<String>,
         findings: &mut Vec<Issue>,
     ) {
         let web = WebSyntax::default();
-        for (key, lines) in self.missing.0 {
+        for (key, lines) in std::mem::take(&mut self.missing.0) {
             let count = prior.missing.0.get(&key).map_or(0, Vec::len);
             let (file, import) = key;
+            if self.build.named(&file, &import, unread).is_some() {
+                continue;
+            }
             // A build may write the entry file that a manifest names. It is
             // only missing here if the same one was there before.
             let main = self.build.main(&file, &import);
@@ -139,7 +156,6 @@ impl Imports {
                 } else if web.supports(&file)
                     && import.starts_with('.')
                     && main.is_none()
-                    && self.build.resolve(&file, &import, excluded).is_none()
                     && !import.contains(['?', '#', '\\'])
                     && (std::path::Path::new(&import).extension().is_none()
                         || web.supports(&import))
@@ -212,8 +228,33 @@ fn missing(file: &str, line: usize, old: &str) -> Issue {
     }
 }
 
-fn identity(files: &Files) -> String {
-    fingerprint(files.iter().flat_map(|(k, v)| [k.as_str(), v.as_str()]))
+/// A source that is a link to something else than another source of this review.
+fn unread_link(file: &str, end: Option<&String>) -> Issue {
+    Issue {
+        dependency: None,
+        end_line: None,
+        priority: Priority::Review,
+        rule: "syntax.link".into(),
+        file: file.into(),
+        line: 1,
+        title: "A source is a link that the review cannot follow".into(),
+        evidence: end
+            .filter(|end| sources::valid_relative_path(end))
+            .map_or_else(
+                || "It leads to no file in the project.".into(),
+                |end| format!("It leads to {end}, which this review did not read."),
+            ),
+        action: "Commit the file itself or link to a source that the review reads.".into(),
+    }
+}
+
+fn identity(snapshot: &base::Snapshot) -> String {
+    let files = snapshot.files.iter();
+    let files = files.flat_map(|(path, text)| [path.as_str(), text.as_str()]);
+    // No path has this name, so a link can't pass for a file.
+    let links = snapshot.links.iter();
+    let links = links.flat_map(|(path, target)| ["\0link", path, target]);
+    fingerprint(files.chain(links))
 }
 
 fn union(a: Vec<String>, b: Vec<String>) -> Vec<String> {
@@ -242,22 +283,41 @@ fn additions(
     (fresh, existing, resolved)
 }
 
-fn removed_exports(before: &Tree, after: &Tree, changed: &[String], issues: &mut Vec<Issue>) {
+/// The path in the project that each link of a snapshot ends at.
+type Ends = BTreeMap<String, Option<String>>;
+
+fn removed_exports(
+    before: &Tree,
+    after: &Tree,
+    links: &Ends,
+    changed: &[String],
+    issues: &mut Vec<Issue>,
+) {
     let mut web = WebSyntax::default();
     let mut py = alchemi_adapters::python::PythonSyntax::default();
     for file in changed.iter().filter(|p| !graph::test_path(p)) {
         let Some(old) = before.get(file) else {
             continue;
         };
-        let mut surface = |text: &str| {
+        let mut surface = |file: &str, text: &str| {
             if file.ends_with(".py") {
                 py.surface(text)
             } else {
                 web.surface(file, text)
             }
         };
-        let Ok(prior) = surface(old) else { continue };
-        let Ok(current) = surface(after.get(file).map_or("", String::as_str)) else {
+        let now = match links.get(file) {
+            Some(end) => end
+                .as_ref()
+                .and_then(|end| Some((end, after.get(end)?.as_str()))),
+            None => Some((file, after.get(file).map_or("", String::as_str))),
+        };
+        // Nobody knows the names behind a link to something unread.
+        let Some((path, text)) = now else { continue };
+        let Ok(prior) = surface(file, old) else {
+            continue;
+        };
+        let Ok(current) = surface(path, text) else {
             continue;
         };
         for (name, line) in prior.0 {
@@ -325,6 +385,7 @@ fn template_base(source: &str) -> Option<String> {
 struct Rules<'a> {
     policy: &'a mut base::Policy,
     budgets: &'a Budgets,
+    scope: &'a base::Scope,
     /// Read build metadata and Rust sources as well.
     build: bool,
 }
@@ -384,12 +445,12 @@ impl Rules<'_> {
     /// the imports of an unchanged file lead.
     fn link(
         &self,
-        files: &Tree,
+        (files, links): (&Tree, &base::Links),
         facts: &Layer<syntax::Facts>,
         local: &Layer<Vec<Issue>>,
         workspace: Option<&Files>,
     ) -> Result<Linked> {
-        let mut imports = Imports::new(files, self.build, workspace)?;
+        let mut imports = Imports::new(files, links, self.build, workspace)?;
         let mut issues = vec![];
         let (modules, graph) = syntax::link(
             files,
@@ -400,6 +461,12 @@ impl Rules<'_> {
             &mut issues,
         );
         issues.extend(local.all().into_values().flatten().cloned());
+        for (link, end) in &imports.build.links {
+            let seen = |end: &String| files.contains_key(end) || self.scope.excludes(end);
+            if !alchemi_graph::build::metadata(link) && !end.as_ref().is_some_and(seen) {
+                issues.push(unread_link(link, end.as_ref()));
+            }
+        }
         Ok(Linked {
             issues,
             imports,
@@ -422,12 +489,12 @@ alchemi_core::heap!(Baseline {
 });
 
 impl Baseline {
-    fn new(files: &Files, rules: &mut Rules) -> Result<Self> {
-        let texts: Vec<_> = files.iter().collect();
+    fn new(snapshot: &base::Snapshot, rules: &mut Rules) -> Result<Self> {
+        let texts: Vec<_> = snapshot.files.iter().collect();
         let facts = rules.read(&texts);
         let local = rules.local(&texts)?;
-        let (files, all) = (Tree::new(files), Layer::new(&facts));
-        let linked = rules.link(&files, &all, &Layer::new(&local), None)?;
+        let files = (&Tree::new(&snapshot.files), &snapshot.links);
+        let linked = rules.link(files, &Layer::new(&facts), &Layer::new(&local), None)?;
         Ok(Self {
             facts,
             local,
@@ -446,19 +513,21 @@ struct Delta {
     existing: usize,
     resolved: usize,
     graph: graph::Graph,
+    links: Ends,
     /// What the findings of the plan's rules are about, by position.
     duties: BTreeMap<usize, parts::Duty>,
 }
 
 fn compare(
     base_commit: String,
-    before: &Files,
-    after: &Files,
+    before: &base::Snapshot,
+    after: &base::Snapshot,
     mut rules: Rules,
     options: StaticOptions<'_>,
 ) -> Result<Report> {
     let base = Baseline::new(before, &mut rules)?;
-    let delta = delta(before, &base, &Tree::new(after), &mut rules, options)?;
+    let files = (&Tree::new(&after.files), &after.links);
+    let delta = delta(before, &base, files, &mut rules, options)?;
     let findings = delta.fresh.iter().map(|&i| delta.issues[i].clone());
     Ok(Report {
         version: 1,
@@ -482,20 +551,29 @@ fn compare(
 }
 
 fn delta(
-    before: &Files,
+    base::Snapshot {
+        files: before,
+        links: old_links,
+        ..
+    }: &base::Snapshot,
     base: &Baseline,
-    after: &Tree,
+    (after, links): (&Tree, &base::Links),
     rules: &mut Rules,
     options: StaticOptions<'_>,
 ) -> Result<Delta> {
     let StaticOptions {
         workspace,
         growth,
-        excluded,
+        excluded: mut unread,
         plan,
     } = options;
     let unchanged = Tree::new(before);
-    let changed = unchanged.changed(after);
+    let mut changed = unchanged.changed(after);
+    let both = links.keys().chain(old_links.keys());
+    changed.extend(
+        both.filter(|link| links.get(*link) != old_links.get(*link))
+            .cloned(),
+    );
     let templates: Files = changed
         .iter()
         .filter(|path| path.ends_with(".js") && after.contains_key(path))
@@ -509,7 +587,8 @@ fn delta(
         &base.linked
     } else {
         let facts = Layer::updated(&base.facts, &paths, facts);
-        relinked = rules.link(&parsed, &facts, &Layer::new(&base.local), None)?;
+        let local = Layer::new(&base.local);
+        relinked = rules.link((&parsed, old_links), &facts, &local, None)?;
         &relinked
     };
     let texts: Vec<_> = changed
@@ -520,10 +599,16 @@ fn delta(
     let local = Layer::updated(&base.local, &changed, rules.local(&texts)?);
     let Linked {
         mut issues,
-        imports,
+        mut imports,
         modules,
         graph,
-    } = rules.link(after, &facts, &local, workspace)?;
+    } = rules.link((after, links), &facts, &local, workspace)?;
+    let ends = &imports.build.links;
+    let lost = ends.iter().filter(|(_, end)| {
+        let read = |end: &String| after.contains_key(end);
+        !end.as_ref().is_some_and(read)
+    });
+    unread.extend(lost.map(|(link, _)| link.clone()));
     if let Some(growth) = growth {
         growth.measure_reach(&old.modules, &modules);
     }
@@ -544,11 +629,11 @@ fn delta(
             before: &unchanged,
             after,
             changed: &changed,
-            excluded: &excluded,
+            unread: &unread,
             old,
             issues: &issues,
             facts: &facts,
-            known: &modules.iter().map(|m| m.file.clone()).collect(),
+            known: &known(&modules, &imports),
             build: &imports.build,
             graph: &graph,
         };
@@ -556,8 +641,9 @@ fn delta(
         duties = found.merge(&mut issues);
         prior.merge(earlier.to_mut());
     }
-    let known = old.modules.iter().map(|m| m.file.clone()).collect();
-    imports.introduced(&old.imports, &known, &excluded, &mut issues);
+    let prior = known(&old.modules, &old.imports);
+    imports.introduced(&old.imports, &prior, &unread, &mut issues);
+    let links = imports.build.links;
     let a = old.graph.affected_with_relinks(&graph, changed.clone());
     let b = graph.affected_with_relinks(&old.graph, changed);
     let impact = Impact {
@@ -566,7 +652,11 @@ fn delta(
         dependents: union(a.dependents, b.dependents),
     };
     for file in &impact.changed {
-        if (graph::test_path(file) || graph::test_candidate(file)) && !after.contains_key(file) {
+        if (graph::test_path(file) || graph::test_candidate(file))
+            && before.contains_key(file)
+            && !after.contains_key(file)
+            && !links.contains_key(file)
+        {
             issues.push(Issue {
                 dependency: None,
                 end_line: None,
@@ -580,7 +670,7 @@ fn delta(
             });
         }
     }
-    removed_exports(&parsed, after, &impact.changed, &mut issues);
+    removed_exports(&parsed, after, &links, &impact.changed, &mut issues);
     let (mut fresh, existing, resolved) = additions(&earlier, &issues, &unchanged, after);
     fresh.sort_by(|&a, &b| {
         let (a, b) = (&issues[a], &issues[b]);
@@ -594,8 +684,15 @@ fn delta(
         existing,
         resolved,
         graph,
+        links,
         duties,
     })
+}
+
+/// Every path that an import can lead to, by itself or through a link.
+fn known(modules: &[Module], imports: &Imports) -> BTreeSet<String> {
+    let files = modules.iter().map(|module| &module.file);
+    files.chain(imports.build.links.keys()).cloned().collect()
 }
 
 // Name the files behind an incomplete inventory, so an agent can act on it.
@@ -777,7 +874,7 @@ fn evaluate(
     workspace: Option<&std::path::Path>,
     gate: Option<&mut quarantine::Gate>,
     growth: Option<&mut ci::Growth>,
-) -> Result<(Report, u8, Files)> {
+) -> Result<(Report, u8, base::Snapshot)> {
     let scope = &args.scope;
     ensure!(
         args.runtime.spec.is_none() || scope.is_default(),
@@ -826,13 +923,18 @@ fn evaluate(
     let mut policy = base::policy(&root, &id)?;
     let selection = review_selection(project.as_ref(), &policy.rules);
     let (skipped, excluded) = scope.excluded(&root, &id, head.as_deref(), selection)?;
-    let mut before = base::load_scoped(&root, &id, selection, scope)?;
+    let mut before = base::Snapshot::load(&root, &id, selection, scope)?;
     let mut after = match &head {
-        Some(sha) => base::load_scoped(&root, sha, selection, scope)?,
+        Some(sha) => base::Snapshot::load(&root, sha, selection, scope)?,
         None => base::working_tree(&root, &before, selection, scope)?,
     };
+    // A guest would run without the code behind a link.
     ensure!(
-        !before.is_empty() || !after.is_empty(),
+        project.is_none() || before.links.is_empty() && after.links.is_empty(),
+        "expected a regular base source file"
+    );
+    ensure!(
+        !before.files.is_empty() || !after.files.is_empty(),
         "no supported review inputs"
     );
     let budgets = project.as_ref().map_or(&defaults, |p| &p.spec.budgets);
@@ -841,12 +943,13 @@ fn evaluate(
     let rules = Rules {
         policy: &mut policy,
         budgets,
+        scope,
         build: selection.build,
     };
     let mut report = if nightly {
         let mut inventory = compare(
             id,
-            &Files::new(),
+            &base::Snapshot::default(),
             &after,
             rules,
             StaticOptions {
@@ -878,8 +981,9 @@ fn evaluate(
     if let Some(p) = project {
         // Only the ordinary audit selection may enter execution, replay or
         // proof IDs. Keep the rest for the working-tree freshness check.
-        let base_metadata = Selection::separate_metadata(&mut before, selection.browser);
-        let head_metadata = Selection::separate_metadata(&mut after, selection.browser);
+        let base_metadata = Selection::separate_metadata(&mut before.files, selection.browser);
+        let head_metadata = Selection::separate_metadata(&mut after.files, selection.browser);
+        let (before, after) = (&mut before.files, &mut after.files);
         ensure!(
             !before.is_empty() || !after.is_empty(),
             "no supported review inputs"
@@ -907,7 +1011,7 @@ fn evaluate(
                     "contract changed during review"
                 );
             } else {
-                p.check_fresh(&after)?;
+                p.check_fresh(after)?;
             }
             Ok(())
         };
@@ -916,8 +1020,8 @@ fn evaluate(
             check_inputs()?;
             Ok(audit)
         };
-        let original = Run::from_audit(&evaluate(&before)?);
-        let audit = evaluate(&after)?;
+        let original = Run::from_audit(&evaluate(before)?);
+        let audit = evaluate(after)?;
         let current = Run::from_audit(&audit);
         report.baseline_id = original.snapshot_id.clone();
         report.snapshot_id = current.snapshot_id.clone();
@@ -932,14 +1036,14 @@ fn evaluate(
             });
             check_inputs()?;
         }
-        let replay = replay::run(&p, &pair, &before, &after, &report.impact.changed)?;
+        let replay = replay::run(&p, &pair, before, after, &report.impact.changed)?;
         if replay.is_some() {
             check_inputs()?;
         }
         report.comparison = Some(pair.with_replay(replay));
         if let Some(gate) = gate {
             report.decide();
-            gate.observe(&p, &report, &before, &after, audit.test_suite())?;
+            gate.observe(&p, &report, before, after, audit.test_suite())?;
             check_inputs()?;
         }
         before.extend(base_metadata);

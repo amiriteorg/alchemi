@@ -173,12 +173,19 @@ pub(crate) fn walk(
 }
 
 pub(crate) fn inventory(root: &Path) -> Result<Vec<String>> {
-    let mut paths = Vec::new();
+    Ok(entries(root)?.0)
+}
+
+/// Every regular file and every symbolic link below a folder.
+pub(crate) fn entries(root: &Path) -> Result<(Vec<String>, Vec<String>)> {
+    let (mut files, mut links) = (Vec::new(), Vec::new());
     for item in walk(root, &[]) {
         let entry = item?;
-        if !entry.file_type().is_some_and(|kind| kind.is_file()) {
-            continue;
-        }
+        let paths = match entry.file_type() {
+            Some(kind) if kind.is_file() => &mut files,
+            Some(kind) if kind.is_symlink() => &mut links,
+            _ => continue,
+        };
         let path = entry
             .path()
             .strip_prefix(root)?
@@ -187,6 +194,6 @@ pub(crate) fn inventory(root: &Path) -> Result<Vec<String>> {
             .replace(std::path::MAIN_SEPARATOR, "/");
         paths.push(path);
     }
-    paths.sort_unstable();
-    Ok(paths)
+    files.sort_unstable();
+    Ok((files, links))
 }

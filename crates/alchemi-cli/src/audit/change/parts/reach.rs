@@ -43,7 +43,7 @@ impl Sides<'_> {
             tests.extend(self.known.iter().filter(|file| covers(own, file)));
             // A test that nobody wrote runs nothing. One that this review
             // can't read may run anything.
-            let hidden = self.excluded.iter().any(|file| covers(own, file));
+            let hidden = self.unread.iter().any(|file| covers(own, file));
             if hidden || !entry.ends_with('/') && !linked(entry) {
                 return None;
             }
@@ -193,7 +193,7 @@ impl<'a> Walker<'a> {
     /// Could this name lead to something of the project's own?
     fn unclear(&self, file: &str, name: &str) -> bool {
         let sides = self.sides;
-        if sides.build.resolve(file, name, sides.excluded).is_some() {
+        if sides.build.named(file, name, sides.unread).is_some() {
             return true;
         }
         if file.ends_with(".py") {
@@ -220,7 +220,7 @@ struct Names<'a> {
 
 impl<'a> Names<'a> {
     fn read(sides: &'a Sides) -> Self {
-        let python = sides.known.iter().chain(sides.excluded);
+        let python = sides.known.iter().chain(sides.unread);
         let python = python.filter_map(|file| file.strip_suffix(".py"));
         Self {
             python: python.flat_map(|file| file.split('/')).collect(),

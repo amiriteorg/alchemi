@@ -147,6 +147,10 @@ Add `--large-snapshot` to raise the limit from 64 to 320 MiB per snapshot.
 Up to 20,000 files of 2 MiB each still apply. `alchemi inventory` takes the
 same flags, but not `--exclude` together with `--target`.
 
+A symbolic link to another source needs no exclusion. Alchemi reads that file
+once, in its own place. If a change adds a link to something that the review
+does not read, it reports [`syntax.link`](docs/decisions/0241-linked-sources.md).
+
 ### List every static finding at a commit
 
 From the repository root, use a full local commit ID to reproduce the

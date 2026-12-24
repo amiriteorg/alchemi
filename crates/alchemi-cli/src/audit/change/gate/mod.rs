@@ -299,10 +299,11 @@ fn answer(
         let mut rules = Rules {
             policy: &mut policy,
             budgets: &Budgets::default(),
+            scope: &args.scope,
             build: selection.build,
         };
         Ok(Base {
-            baseline: Baseline::new(&snapshot.files, &mut rules)?,
+            baseline: Baseline::new(&snapshot, &mut rules)?,
             id: base.clone(),
             snapshot,
         })
@@ -778,12 +779,19 @@ impl<'a> Gate<'a> {
         changed: impl ExactSizeIterator<Item = &'p str>,
     ) -> Coverage {
         let web = WebSyntax::default();
-        let before = self.reader.base.tree();
+        let base::Snapshot { files, links, .. } = &self.reader.base.snapshot;
         let rules = &self.reader.policy.rules;
         let total = changed.len();
         let mut skipped: Vec<_> = changed
             .filter(|path| {
-                let read = head.files.contains_key(path) || before.contains_key(path);
+                let read = match head.links.get(*path) {
+                    Some(end) => head.read(end),
+                    None => {
+                        head.files.contains_key(path)
+                            || files.contains_key(*path)
+                            || links.contains_key(*path)
+                    }
+                };
                 let rules = web.supports(path)
                     || path.ends_with(".py")
                     || path.ends_with(".rs")

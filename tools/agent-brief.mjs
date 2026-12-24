@@ -18,6 +18,7 @@ const advice = new Map([
   ["change.unresolved-import",["Check path casing, aliases and generated files before changing the import.","Run the project compiler and affected tests in isolation."]],
   ["change.missing-module",["Restore the missing module or update its callers.","Run the project compiler and the importing tests in isolation."]],
   ["syntax.parse",["Check for template placeholders before editing. For generated code, inspect the rendered file with the project compiler.","Repeat the scan and report any inputs still unverified."]],
+  ["syntax.link",["Commit the file itself or point the link at a source inside the project.","Repeat the review and confirm that it reads the code behind the link."]],
   ["alchemi.security.dynamic-html",["Use a text node for plain text. Review the sanitization boundary if markup is required.","Test that user-provided text renders literally and intended formatting is preserved."]],
   ["alchemi.security.dynamic-code",["Replace evaluation of strings with explicit data parsing or a fixed set of operations.","Test allowed inputs and confirm unknown operations are rejected."]],
   ["alchemi.security.credential-literal",["Review the value privately. If genuine, notify its owner and replace it with runtime configuration.","Verify the source contains no live credential. Never paste the value into a report."]],

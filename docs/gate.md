@@ -37,7 +37,8 @@ the base already has never count. Edits outside a commit are not read.
 | `seen` | The commit that first showed the finding. A repair is measured from there. |
 
 `coverage` counts the changed files and names those that no rule reads.
-A pass covers only the reviewed ones.
+A pass covers only the reviewed ones. A new link in the place of a source fails
+the gate if it leads to something that the review does not read.
 
 ## Check the integrated branch
 

@@ -1203,6 +1203,18 @@ fn python_parts_follow_the_same_rules() {
         let more = ["--since", &since, "--plan", &text, "--exclude", file];
         assert_eq!(untested(&team.repo.gate(&[&args[..], &more].concat())), []);
     }
+    #[cfg(unix)]
+    {
+        let test = "from .vendored import run\n\n\ndef test_run():\n    assert run() == 1\n";
+        team.deliver(
+            "db",
+            &[("tests/test_db.py", test), ("tests/vendored.py", "")],
+        );
+        let link = team.repo.path().join("tests/vendored.py");
+        std::os::unix::fs::symlink("/opt/run.py", link).unwrap();
+        team.repo.commit(&[]);
+        assert_eq!(untested(&team.part("db", &plan, None)), []);
+    }
     // Pytest loads a conftest.py without an import.
     team.deliver(
         "db",

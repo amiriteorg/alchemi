@@ -27,6 +27,11 @@
   `from '..'`, also through the `main` file of its `package.json`. Modules behind
   them no longer count as untested, and a deleted index is reported.
 
+- Review projects that [link to shared sources](docs/decisions/0241-linked-sources.md).
+  One symbolic link with the name of a source, or a submodule such as
+  `vendor/three.js`, used to stop the whole review. Imports now lead through a
+  link to the file behind it. A new link to something unread is a finding.
+
 - Review [large projects](docs/decisions/0234-large-files.md) sooner. A review
   of one commit in a TypeScript monorepo of 9,462 files takes 4.3 seconds
   instead of 19.5. One large file no longer puts the whole review on a single

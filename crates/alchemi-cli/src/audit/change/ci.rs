@@ -264,7 +264,7 @@ pub fn run(args: Args) -> Result<ExitCode> {
     let mut files = vec![];
     if args.embedded_python {
         // This supplemental search must not invalidate independent CI evidence.
-        let hints = super::trace::inventory(&inputs, &report).unwrap_or_else(|_| {
+        let hints = super::trace::inventory(&inputs.files, &report).unwrap_or_else(|_| {
             br#"{"version":1,"behavior":"unverified","unavailable":true}"#.to_vec()
         });
         files.push(("python-hints.json", hints));
@@ -274,7 +274,7 @@ pub fn run(args: Args) -> Result<ExitCode> {
         let decision = growth.decision(&root, &report, code, &mut summary)?;
         exit = decision.exit;
         if args.growth_test_hints {
-            let bytes = hints::artifact(&inputs, &report, &decision, &mut summary);
+            let bytes = hints::artifact(&inputs.files, &report, &decision, &mut summary);
             files.push(("growth-tests.json", bytes));
         }
         files.push(("growth.json", decision.bytes));
