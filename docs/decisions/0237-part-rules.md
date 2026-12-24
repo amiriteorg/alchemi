@@ -60,6 +60,10 @@ test belong to the part that promised the code, also on the integrated branch.
 As long as that part has not delivered, they appear as a number in `waiting`
 and do not fail the parts that came first.
 
+A scaffold can also leave a function that no part has to write, because it needs
+all of them. Such a placeholder waits too, under the name of whoever left it.
+Once a run lists every part of the plan, it belongs to the one who joins them.
+
 **One finding per defect.** `quality.stub` and `testing.no-import` report the
 same code with less knowledge. They give way where these rules decide, in files
 that did not change as well. Otherwise a placeholder that moves into a fake
@@ -71,6 +75,9 @@ names the file that lost a name. The check of a task carries the few lines of
 the plan that it needs. A task of a rule that can give way carries the whole
 plan, because any part of it can matter there. A decision has the digest of its
 plan. If the plan changes, earlier findings that depend on it are `stale`.
+
+If an earlier finding is still there and this run leaves it to somebody else, it
+is `stale` as well. Nobody repaired it.
 
 **The operator owns the plan.** An agent that could edit it could widen its own
 scope. Scopes of two parts must not overlap. Fields that the gate doesn't know

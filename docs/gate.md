@@ -98,7 +98,8 @@ Name the common step that wrote the types and placeholders with `--since`, for
 example `--since scaffold="$SCAFFOLD_COMMIT"`. What it left open goes to the
 part that has to write it. Until that part has a commit, `waiting` counts it
 and the others can pass. Whoever integrates the parts may use the files of all
-of them.
+of them. A placeholder in a file that no part has to write is their task, as
+soon as `--origin` names every part.
 
 Placeholders are found in JavaScript, TypeScript, Python and Rust. The other
 two rules don't read Rust. All three are opt-in, because a plan is.

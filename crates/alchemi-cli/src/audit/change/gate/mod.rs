@@ -399,6 +399,7 @@ impl<'a> Gate<'a> {
             let steps = args.origin.iter().chain(&args.since);
             args.owner == part || steps.into_iter().any(|step| step.owner == part)
         };
+        let joined = plan.part(&args.owner).is_none() && plan.parts.iter().all(|p| listed(&p.id));
         let base = self.reader.base.tree();
         let head = trail.head().clone();
         for (j, source) in std::mem::take(&mut trail.found) {
@@ -408,8 +409,9 @@ impl<'a> Gate<'a> {
             };
             let author = trail.author(source).to_owned();
             let part = plan.part(&author).is_some();
+            let due = duty.part.as_deref().map_or(joined, listed);
             // A part answers for its own code, and so does whoever joins them.
-            let own = part || trail.last(source) && listed(&duty.part);
+            let own = part || trail.last(source) && due;
             let owner = match &duty.about {
                 // A common step before the parts can share a new file, and
                 // the one after them has to join them.
@@ -420,13 +422,16 @@ impl<'a> Gate<'a> {
                             && !base.contains_key(file)
                     };
                     let steps = &trail.nodes[..trail.nodes.len() - 1];
-                    (part && author != duty.part && !steps.iter().any(common)).then_some(author)
+                    let others = duty.part.as_ref() != Some(&author);
+                    (part && others && !steps.iter().any(common)).then_some(author)
                 }
                 About::Failure if own => None,
                 _ if own => Some(author),
-                _ if listed(&duty.part) => Some(duty.part.clone()),
+                _ if due => Some(duty.part.as_ref().unwrap_or(&args.owner).clone()),
                 _ => {
-                    *trail.waiting.entry(duty.part.clone()).or_default() += 1;
+                    let left = duty.part.clone().unwrap_or(author);
+                    *trail.waiting.entry(left).or_default() += 1;
+                    trail.left.insert(j);
                     None
                 }
             };
@@ -468,7 +473,9 @@ impl<'a> Gate<'a> {
         if let Some(spot) = &self.args.recheck {
             let from = self.args.from.as_deref().context("missing --from")?;
             let id = base::resolve(self.reader.root, from).context("--from")?;
-            return Ok((self.spot(spot, &id, &mut paths)?, vec![]));
+            let mut list = self.spot(spot, &id, &mut paths)?;
+            settle(&mut list, &trail.found);
+            return Ok((list, vec![]));
         }
         let Some(prior) = self.prior else {
             return Ok(Default::default());
@@ -499,7 +506,31 @@ impl<'a> Gate<'a> {
                 }),
             }
         }
-        Ok((list, stale))
+        settle(&mut list, &trail.found);
+        // One that is still there, but no longer up to its owner, is not repaired.
+        let why = |item: &Followed| {
+            let left = item.ends.iter().flatten().any(|j| trail.left.contains(j));
+            match item.now {
+                None if left && replanned => Some("the plan changed"),
+                None if left => Some("it waits for a part that this run does not list"),
+                None if item.seen.commit == trail.head().id => Some("it is not new in this run"),
+                _ => None,
+            }
+        };
+        let mut kept = vec![];
+        for item in list {
+            match why(&item) {
+                None => kept.push(item),
+                Some(why) => stale.push(Stale {
+                    id: item.id,
+                    rule: item.rule,
+                    rule_digest: item.digest,
+                    owner: item.owner,
+                    why,
+                }),
+            }
+        }
+        Ok((kept, stale))
     }
 
     fn spot(&mut self, spot: &Spot, from: &str, paths: &mut Paths) -> Result<Vec<Followed>> {
@@ -647,8 +678,7 @@ impl<'a> Gate<'a> {
 
     fn decide(&mut self, trail: &Trail) -> Result<Decision> {
         let head = trail.head().clone();
-        let (mut followed, stale) = self.followed(trail)?;
-        settle(&mut followed, &trail.found);
+        let (followed, stale) = self.followed(trail)?;
         let sites = trail.sites(&self.reader.base.tree());
         let known = self.known(trail)?;
         let edits = base::differing(self.reader.root, &self.reader.base.id, &head.id)?;

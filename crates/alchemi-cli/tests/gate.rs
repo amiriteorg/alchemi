@@ -336,6 +336,41 @@ fn two_findings_on_one_line_are_followed_separately() {
 }
 
 #[test]
+fn a_finding_that_an_origin_explains_is_not_repaired() {
+    let code = |read: &str| {
+        format!("export function load() {{\n  try {{\n    {read}\n  }} catch {{}}\n}}\n")
+    };
+    let repo = Repo::new(&[
+        ("src/a.ts", &code("read();")),
+        ("src/a.test.ts", "import './a';\n"),
+    ]);
+    // The file moves first, and then the statement changes.
+    let moved = code("read();");
+    repo.commit(&[
+        ("src/a.ts", ""),
+        ("src/b.ts", &moved),
+        ("src/a.test.ts", "import './b';\n"),
+    ]);
+    repo.commit(&[("src/b.ts", &code("write(1, 2, 3);"))]);
+    let whole = repo.gate(&["--base", "HEAD~2", "--advisory", "change.removed-export"]);
+    assert_eq!(tasks(&whole), [task("change", CATCH, "src/b.ts", 4)]);
+    // In small steps it is the one that the base had.
+    let steps = [
+        "--base",
+        "HEAD~2",
+        "--origin",
+        "one=HEAD~1",
+        "--advisory",
+        "change.removed-export",
+    ];
+    let report = repo.follow(&steps, Some(&whole));
+    assert_eq!((tasks(&report), &report["existing"]), (vec![], &1.into()));
+    assert_eq!(report["closed"], serde_json::json!([]));
+    assert_eq!(report["stale"][0]["id"], whole["tasks"][0]["id"]);
+    assert_eq!(report["stale"][0]["why"], "it is not new in this run");
+}
+
+#[test]
 fn a_part_repairs_what_the_whole_showed_and_the_whole_closes_it() {
     let repo = Repo::new(&[
         ("src/a.ts", CLEAN),

@@ -27,7 +27,8 @@ pub(super) const UNTESTED: &str = "parts.untested-contract";
 /// What a finding of these rules is about.
 pub(super) struct Duty {
     /// The part that has to write the file, or whose own file was imported.
-    pub part: String,
+    /// If no part has to write it, whoever joins them does.
+    pub part: Option<String>,
     pub about: About,
     /// The plan, as far as this one finding needs it.
     pub plan: Plan,
@@ -299,7 +300,7 @@ impl Sides<'_> {
                 found.list.push((
                     issue(PRIVATE, file, *line, text),
                     Duty {
-                        part: part.id.clone(),
+                        part: Some(part.id.clone()),
                         about: About::Import(target.clone()),
                         plan: Plan {
                             contracts,
@@ -326,8 +327,8 @@ impl Sides<'_> {
         names.iter().all(|name| types.contains(name))
     }
 
-    /// Code of a part that still stands in for an implementation. Returns what
-    /// each changed file shows, because the tests need it too.
+    /// Code that still stands in for an implementation. Returns what each
+    /// changed file shows, because the tests need it too.
     fn placeholders<'f>(
         &'f self,
         (files, graph, issues): (&Tree, &graph::Graph, &'f [Issue]),
@@ -342,11 +343,12 @@ impl Sides<'_> {
         let old = old.map(|issue| &issue.file);
         let listed: BTreeSet<_> = self.changed.iter().chain(old).collect();
         for file in listed.into_iter().filter(|file| code(file) && !test(file)) {
-            let (Some(part), Some(text)) = (self.plan.writer(file), files.get(file)) else {
+            let Some(text) = files.get(file) else {
                 continue;
             };
-            let promised = self.plan.contract(file).is_some();
-            if support(file) && !promised {
+            let writer = self.plan.writer(file);
+            let contract = self.plan.contract(file);
+            if support(file) && contract.is_none() {
                 continue;
             }
             let Some(shared) = reader.shared(file, text) else {
@@ -370,39 +372,49 @@ impl Sides<'_> {
                         About::Placeholder,
                         "This code still says that it is not implemented.",
                     ),
+                    // Nobody else had to change it, so it can be meant.
+                    Kind::Fails if writer.is_none() => continue,
                     Kind::Fails => (
                         About::Failure,
                         "This function still only fails, as it did before the part started.",
                     ),
                 };
+                let (title, who) = match writer {
+                    Some(part) => (
+                        "Code that a part has to write is still a placeholder",
+                        format!("`{}` has to write this file.", part.id),
+                    ),
+                    None => (
+                        "Nobody finished a placeholder",
+                        "No part has to write this file, so whoever joins them does.".into(),
+                    ),
+                };
                 let text = [
-                    "Code that a part has to write is still a placeholder",
-                    &format!("`{}` has to write this file. {evidence}", part.id),
+                    title,
+                    &format!("{who} {evidence}"),
                     "Implement it. Keep the names that the other parts rely on.",
                 ];
-                let own = |scope| Part {
-                    id: part.id.clone(),
-                    scope,
-                    ..Default::default()
-                };
-                let plan = if promised {
-                    Plan {
-                        contracts: vec![Contract {
+                let file = file.clone();
+                let own = writer.filter(|_| contract.is_none());
+                let plan = Plan {
+                    contracts: contract
+                        .map(|contract| Contract {
                             files: vec![file.clone()],
-                            owner: part.id.clone(),
-                        }],
-                        parts: vec![own(vec![])],
-                    }
-                } else {
-                    Plan {
-                        contracts: vec![],
-                        parts: vec![own(vec![file.clone()])],
-                    }
+                            owner: contract.owner.clone(),
+                        })
+                        .into_iter()
+                        .collect(),
+                    // A plan without any part is not valid.
+                    parts: vec![Part {
+                        id: writer.unwrap_or(&self.plan.parts[0]).id.clone(),
+                        scope: own.map(|_| file.clone()).into_iter().collect(),
+                        ..Default::default()
+                    }],
                 };
                 found.list.push((
-                    issue(STUB, file, stub.line, text),
+                    issue(STUB, &file, stub.line, text),
                     Duty {
-                        part: part.id.clone(),
+                        part: writer.map(|part| part.id.clone()),
                         about,
                         plan,
                     },
@@ -458,7 +470,7 @@ impl Sides<'_> {
                 found.list.push((
                     issue(UNTESTED, first, 1, text),
                     Duty {
-                        part: part.id.clone(),
+                        part: Some(part.id.clone()),
                         about: About::Tests,
                         plan: Plan {
                             contracts: vec![contract.clone()],

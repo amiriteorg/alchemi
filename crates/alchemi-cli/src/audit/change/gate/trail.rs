@@ -187,8 +187,9 @@ pub(super) struct Trail<'a> {
     pub inherited: usize,
     /// Who answers for a finding instead of the owner of its commit.
     pub answers: BTreeMap<Source, String>,
-    /// Findings of parts that this run does not list.
+    /// How many findings this run leaves to whom, and their positions at the head.
     pub waiting: BTreeMap<String, usize>,
+    pub left: BTreeSet<usize>,
 }
 
 impl<'a> Trail<'a> {
@@ -245,6 +246,7 @@ impl<'a> Trail<'a> {
             found,
             answers: BTreeMap::new(),
             waiting: BTreeMap::new(),
+            left: BTreeSet::new(),
         }
     }
 
