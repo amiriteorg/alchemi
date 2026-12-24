@@ -72,11 +72,7 @@ pub(super) fn parse(text: &str) -> Result<Plan> {
                 "the plan lists part {:?} twice",
                 part.id
             );
-            let inside = |a: &Part, b: &Part| {
-                let mut entries = a.scope.iter();
-                entries.find(|entry| covers(&b.scope, entry)).cloned()
-            };
-            if let Some(entry) = inside(part, other).or_else(|| inside(other, part)) {
+            if let Some(entry) = overlap(&part.scope, &other.scope) {
                 bail!(
                     "the plan has {entry:?} in the scope of both {:?} and {:?}",
                     other.id,
@@ -85,12 +81,28 @@ pub(super) fn parse(text: &str) -> Result<Plan> {
             }
         }
     }
-    for contract in &plan.contracts {
+    for (n, contract) in plan.contracts.iter().enumerate() {
         super::gate::owner(&contract.owner)
             .with_context(|| format!("contract of {:?} in the plan", contract.owner))?;
         contract.files.iter().try_for_each(path)?;
+        let earlier = plan.contracts[..n].iter();
+        for other in earlier.filter(|other| other.owner != contract.owner) {
+            if let Some(entry) = overlap(&contract.files, &other.files) {
+                bail!(
+                    "the plan has {entry:?} in contracts of both {:?} and {:?}",
+                    other.owner,
+                    contract.owner
+                );
+            }
+        }
     }
     Ok(plan)
+}
+
+/// An entry of one list that the other one covers too.
+fn overlap<'a>(one: &'a [String], two: &'a [String]) -> Option<&'a String> {
+    let inside = |a: &'a [String], b: &[String]| a.iter().find(|entry| covers(b, entry));
+    inside(one, two).or_else(|| inside(two, one))
 }
 
 /// The findings of the plan's rules in one snapshot.
@@ -379,21 +391,22 @@ impl Sides<'_> {
                         "This function still only fails, as it did before the part started.",
                     ),
                 };
-                let (title, who) = match writer {
+                // The evidence recognizes a placeholder that moved, also to a
+                // file that somebody else has to write.
+                let (title, action) = match writer {
                     Some(part) => (
-                        "Code that a part has to write is still a placeholder",
-                        format!("`{}` has to write this file.", part.id),
+                        &*format!(
+                            "Code that `{}` has to write is still a placeholder",
+                            part.id
+                        ),
+                        "Implement it. Keep the names that the other parts rely on.",
                     ),
                     None => (
                         "Nobody finished a placeholder",
-                        "No part has to write this file, so whoever joins them does.".into(),
+                        "No part has to write this file, so implement it here. Keep the names that the parts rely on.",
                     ),
                 };
-                let text = [
-                    title,
-                    &format!("{who} {evidence}"),
-                    "Implement it. Keep the names that the other parts rely on.",
-                ];
+                let text = [title, evidence, action];
                 let file = file.clone();
                 let own = writer.filter(|_| contract.is_none());
                 let plan = Plan {

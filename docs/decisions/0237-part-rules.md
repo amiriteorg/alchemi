@@ -67,7 +67,8 @@ Once a run lists every part of the plan, it belongs to the one who joins them.
 **One finding per defect.** `quality.stub` and `testing.no-import` report the
 same code with less knowledge. They give way where these rules decide, in files
 that did not change as well. Otherwise a placeholder that moves into a fake
-would pass for the old one.
+would pass for the old one. A placeholder keeps its identity when it moves to a
+file that somebody else has to write.
 
 **Closing.** The rules of [ADR 0233](0233-repair-evidence.md) apply. Deleting a
 placeholder that others were promised is no repair, so the gate refuses it and
@@ -80,8 +81,9 @@ If an earlier finding is still there and this run leaves it to somebody else, it
 is `stale` as well. Nobody repaired it.
 
 **The operator owns the plan.** An agent that could edit it could widen its own
-scope. Scopes of two parts must not overlap. Fields that the gate doesn't know
-are ignored, so a workflow can pass what its planner returned.
+scope. Scopes of two parts must not overlap, and contracts of two owners must
+not share a file. Fields that the gate doesn't know are ignored, so a workflow
+can pass what its planner returned.
 
 ## Alternatives
 

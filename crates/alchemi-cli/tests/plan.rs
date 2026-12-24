@@ -786,9 +786,16 @@ fn a_plan_can_be_a_file_that_nobody_can_change_from_inside() {
             json!({"parts": [{"id": "a", "scope": ["x/y/"]}, {"id": "b", "scope": ["x/"]}]}),
             "both",
         ),
+        (
+            json!({"parts": [{"id": "a", "scope": ["x/"]}], "contracts": [{"files": ["x/y.ts"], "owner": "a"}, {"files": ["z.ts", "x/"], "owner": "b"}]}),
+            r#""x/y.ts" in contracts of both "a" and "b""#,
+        ),
     ] {
         refused(&change.to_string(), why);
     }
+    // One owner can promise a file twice.
+    let twice = json!({"parts": plan["parts"], "contracts": [{"files": ["src/item.ts", "src/api/"], "owner": "api"}, {"files": ["src/item.ts"], "owner": "api"}]});
+    assert_eq!(ask(&twice.to_string()).0, 1);
 }
 
 #[test]
@@ -939,8 +946,7 @@ fn whoever_joins_the_parts_finishes_what_no_part_has_to_write() {
     );
     assert!(whole.get("waiting").is_none(), "{whole:#}");
     for task in whole["tasks"].as_array().unwrap() {
-        let evidence = task["evidence"].as_str().unwrap();
-        assert!(evidence.starts_with("No part has to write"), "{evidence}");
+        assert_eq!(task["title"], "Nobody finished a placeholder");
         assert_eq!(check(&team, task), 1);
     }
     let nobody = json!([{"id": "api", "scope": []}]);
@@ -1272,6 +1278,35 @@ fn an_old_placeholder_is_not_new_because_there_is_a_plan() {
         team.deliver(id, &[("docs/b.md", "More about it.\n")]);
         let report = team.part(id, &plan(), None);
         assert_eq!(tasks(&report), [], "{report:#}");
+    }
+}
+
+#[test]
+fn an_old_placeholder_can_move_to_a_file_that_somebody_else_has_to_write() {
+    let test = "import { listRoutes } from './later';\n";
+    let team = Team::with(
+        &[
+            ("src/item.ts", "export interface Item {\n  id: string;\n}\n"),
+            ("src/api/later.ts", ROUTES),
+            ("src/api/later.test.ts", test),
+        ],
+        &[("src/other.ts", "export const other = 1;\n")],
+    );
+    // One part takes it into its own files and one gives it to nobody.
+    for (id, folder) in [("db", "src/db"), ("api", "src/later")] {
+        team.deliver(
+            id,
+            &[
+                ("src/api/later.ts", ""),
+                ("src/api/later.test.ts", ""),
+                (&format!("{folder}/later.ts"), ROUTES),
+                (&format!("{folder}/later.test.ts"), test),
+            ],
+        );
+        let report = team.part(id, &plan(), None);
+        let other = |task: &(&str, &str, &str, u64)| task.1.starts_with("change.removed-");
+        assert!(tasks(&report).iter().all(other), "{report:#}");
+        assert_eq!(report["existing"], 1);
     }
 }
 
