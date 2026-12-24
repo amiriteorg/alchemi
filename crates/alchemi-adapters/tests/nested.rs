@@ -32,8 +32,8 @@ fn findings_at_every_level_of_nested_code_are_found_soon() {
     assert_eq!(review.unwrap().findings.len(), LEVELS);
 
     let code = nested("mod a{#[test]fn b(){if c{return;}assert!(d);}", "}");
-    let (_, issues) = soon("modules", || Indexer::default().review_rust("a.rs", &code)).unwrap();
-    assert_eq!(issues.len(), LEVELS);
+    let file = soon("modules", || Indexer::default().review_rust("a.rs", &code)).unwrap();
+    assert_eq!(file.issues.len(), LEVELS);
 }
 
 #[test]

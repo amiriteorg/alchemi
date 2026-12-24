@@ -2,52 +2,11 @@
 //! leads, and so do the manifests of its packages.
 mod parts;
 
-use parts::{Repo, command, finish};
+use parts::{Repo, change, changed, place};
 use serde_json::{Value, json};
 
 const LOST: &str = "change.missing-module";
 const EXPORT: &str = "change.removed-export";
-
-/// Commit a change and review it. The working tree, the commit, the gate and
-/// a server have to agree about it.
-fn change(repo: &Repo, files: &[(&str, &str)]) -> Value {
-    changed(repo, files, &[])
-}
-
-fn changed(repo: &Repo, files: &[(&str, &str)], flags: &[&str]) -> Value {
-    repo.commit(files);
-    let review = |revisions: &[&str]| {
-        let mut command = command(repo.path(), env!("CARGO_BIN_EXE_alchemi"));
-        command.args(["review", ".", "--format", "json"]);
-        let (code, out, err) = finish(
-            {
-                command.args(revisions).args(flags);
-                command
-            },
-            None,
-        );
-        let report: Value =
-            serde_json::from_str(&out).unwrap_or_else(|_| panic!("exit {code}: {err}"));
-        assert_eq!(code, i32::from(report["findings"] != json!([])));
-        report
-    };
-    let working = review(&["--base", "HEAD~1"]);
-    let committed = review(&["--base", "HEAD~1", "--head", "HEAD"]);
-    for key in ["findings", "existing", "resolved", "impact"] {
-        assert_eq!(working[key], committed[key], "{key}");
-    }
-    let gate = repo.gate(&[&["--base", "HEAD~1"], flags].concat());
-    let tasks = gate["tasks"].as_array().unwrap().iter();
-    let tasks: Vec<_> = tasks.map(place).collect();
-    let list = committed["findings"].as_array().unwrap().iter();
-    assert_eq!(list.map(place).collect::<Vec<_>>(), tasks, "{gate:#}");
-    committed
-}
-
-fn place(issue: &Value) -> (&str, &str, u64) {
-    let text = |key: &str| issue[key].as_str().unwrap();
-    (text("rule"), text("file"), issue["line"].as_u64().unwrap())
-}
 
 /// Every finding, but not that a module has no test.
 fn found(report: &Value) -> Vec<(&str, &str, u64)> {

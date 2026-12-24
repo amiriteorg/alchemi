@@ -51,7 +51,11 @@ function mount() {
     "alchemi.security.dynamic-code":"Dynamic code execution",
     "syntax.parse":"Source could not be parsed","testing.unchecked-snapshot":"Unchecked snapshot",
     "syntax.link":"Link to unread source",
-    "alchemi.quality.focused-test":"Focused test","testing.skipped":"Skipped test"
+    "alchemi.quality.focused-test":"Focused test","testing.skipped":"Skipped test",
+    "cargo.undeclared-feature":"Feature that does not exist","cargo.ungated-dependency":"Optional dependency without its feature",
+    "cargo.missing-feature":"Feature that nobody asks for","quality.panic-on-error":"Failure from outside panics",
+    "quality.dropped-error":"Failed write stays unknown","quality.unexplained-unsafe":"Unsafe code without a reason",
+    "quality.unsafe-contract":"Unsafe function without conditions"
   };
   const title=g=>Object.hasOwn(names,g.rule)?names[g.rule]:g.rule;
   const stamp=s=>s.slice(0,16).replace("T"," ")+" UTC";

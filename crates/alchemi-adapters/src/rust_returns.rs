@@ -249,7 +249,8 @@ mod nested {
 "#;
         let mut indexer = crate::index::Indexer::default();
         let plain = indexer.extract("lib.rs", src).unwrap();
-        let (facts, issues) = indexer.review_rust("lib.rs", src).unwrap();
+        let crate::index::RustFile { facts, issues, .. } =
+            indexer.review_rust("lib.rs", src).unwrap();
         assert_eq!(
             serde_json::to_value(facts).unwrap(),
             serde_json::to_value(plain).unwrap()

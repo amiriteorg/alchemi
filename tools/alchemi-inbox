@@ -100,6 +100,27 @@ PR_GUIDANCE = {
     "testing.skipped": (
         "Find why this test is skipped and restore its prerequisites.",
         "Run the test twice and check the executed test count."),
+    "cargo.undeclared-feature": (
+        "Look for a misspelled or renamed feature. Declare it in this package or name the one that was meant.",
+        "Build with that feature and confirm the code behind it compiles."),
+    "cargo.ungated-dependency": (
+        "Put the use behind the feature that adds the dependency, or make the dependency a normal one.",
+        "Build the package without default features and with each feature alone."),
+    "cargo.missing-feature": (
+        "Ask for the feature in this package's own manifest, or stop using the item.",
+        "Build this package alone. A build of the whole workspace can hide the problem."),
+    "quality.panic-on-error": (
+        "Check which file, program or text can cause the failure. Return the error to the caller.",
+        "Make the operation fail in a test and confirm the caller receives an error."),
+    "quality.dropped-error": (
+        "Return or report the failure. If it does not matter, say why next to the code.",
+        "Make the operation fail in a test and confirm somebody learns of it."),
+    "quality.unexplained-unsafe": (
+        "Check what the unsafe operation requires. Say in a SAFETY comment why that always holds here.",
+        "Test the edge cases of each requirement, with Miri where it can run the code."),
+    "quality.unsafe-contract": (
+        "Name every condition that a caller has to guarantee in a Safety section.",
+        "Check each existing caller against that section."),
     "change.removed-test": (
         "Locate equivalent coverage or restore the removed test.",
         "Reproduce the original failure with the replacement test."),

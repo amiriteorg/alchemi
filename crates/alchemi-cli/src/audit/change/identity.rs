@@ -29,6 +29,8 @@ fn whole(rule: &str) -> bool {
             | "syntax.parse"
             | "budget.module-bytes"
             | "policy.disabled"
+            | "cargo.ungated-dependency"
+            | "cargo.missing-feature"
             | parts::UNTESTED
     )
 }

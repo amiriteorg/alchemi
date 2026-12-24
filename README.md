@@ -83,6 +83,12 @@ empty strings and two identical malformed documents. Keep a valid unchanged
 document and a valid update as positive controls. This advisory can miss
 validation in a helper, so check the caller before changing the test.
 
+**What does a review of Rust code find?** Conditions on features that nobody
+declares, code that needs an optional dependency or a feature that its own
+`Cargo.toml` doesn't turn on, failed reads that end a library, failed writes that
+nobody learns of and unsafe code without a reason. [These rules](docs/decisions/0247-rust-packages.md)
+read the sources and the manifests of the project and never run Cargo.
+
 ### Review a pull request
 
 Put a trusted Alchemi binary on the runner. Provide the target and proposed commits with their history in a local repository. For a PR checkout where `HEAD` is the proposed commit, run the following at its root.

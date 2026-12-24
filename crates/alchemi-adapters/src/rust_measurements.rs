@@ -243,7 +243,7 @@ mod tests {
         Indexer::default()
             .review_rust("src/lib.rs", code)
             .unwrap()
-            .1
+            .issues
             .into_iter()
             .map(|i| i.line)
             .collect()

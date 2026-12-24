@@ -80,6 +80,13 @@
   102,174, only 645 are left, most of them with Flow types. Wrong syntax
   still leaves the review incomplete.
 
+- Review [Rust packages, errors and unsafe code](docs/decisions/0247-rust-packages.md)
+  with seven new rules. They find features that nobody declares, code that only
+  compiles because another package of the workspace turns a feature on, failures
+  that end a library or that nobody learns of, and unsafe code without a reason.
+  Old findings don't count in a review. An inventory with too many findings now
+  names the folder that has most of them.
+
 - Read [more valid Rust](docs/decisions/0246-rust-grammar-gaps.md), such as an
   attribute on a value, `T: Copy +` or `a as usize <= b`. Earlier versions left
   1,852 of 43,175 files unread in a test, and now it is 82. Most of these are

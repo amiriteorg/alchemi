@@ -1177,6 +1177,12 @@ test("standalone pull advice agrees with the MCP task builder",()=>{
   assert(Object.hasOwn(guidance,"testing.early-success"));
   assert(Object.hasOwn(guidance,"testing.zero-fallback"));
   assert(Object.hasOwn(guidance,"testing.unchecked-snapshot"));
+  const other=item({rule:"other"},"new");
+  for (const rule of ["cargo.undeclared-feature","cargo.ungated-dependency","cargo.missing-feature","quality.panic-on-error",
+    "quality.dropped-error","quality.unexplained-unsafe","quality.unsafe-contract"]) {
+    assert(Object.hasOwn(guidance,rule),rule);
+    assert.notEqual(item({rule},"new").suggestion,other.suggestion);
+  }
   for (const [rule,pair] of Object.entries(guidance)) {
     const {suggestion,verify}=item({rule},"new");
     assert.deepEqual(pair,[suggestion,verify]);

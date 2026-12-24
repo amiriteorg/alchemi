@@ -12,7 +12,10 @@ use alchemi_core::{
     Config,
     audit::{Budgets, Issue, Module, Priority},
 };
-use alchemi_graph::build::Build;
+use alchemi_graph::{
+    build::Build,
+    cargo::{Crates, Source},
+};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The settings that decide what one file shows.
@@ -32,11 +35,14 @@ pub(super) struct Facts {
     /// manifests of a snapshot tell which of them are local there.
     pub imports: Vec<Import>,
     pub issues: Vec<Issue>,
+    /// What only the whole crate can explain.
+    rust: Option<Box<Source>>,
 }
 alchemi_core::heap!(Facts {
     functions,
     imports,
-    issues
+    issues,
+    rust
 });
 
 pub(super) type Inventory = (Vec<Module>, graph::Graph);
@@ -101,10 +107,29 @@ pub(super) fn link(
             imports.missing.merge(missing);
         }
     }
+    issues.extend(crates(&files, &facts));
     let graph = graph::Graph::new(&mut modules, settings.python);
     let unreached = modules.iter().filter(|m| m.reached_by_test == Some(false));
     issues.extend(unreached.map(untested));
     (modules, graph)
+}
+
+/// What the Rust files show together with the manifests of their packages.
+fn crates(files: &BTreeMap<&String, &String>, facts: &[(&String, &Facts)]) -> Vec<Issue> {
+    let sources = facts.iter().filter_map(|(file, facts)| {
+        let source = facts.rust.as_deref()?;
+        Some((file.as_str(), source))
+    });
+    let sources: BTreeMap<&str, &Source> = sources.collect();
+    if sources.is_empty() {
+        return vec![];
+    }
+    // No other file whose name ends like this is ever selected.
+    let manifests = files.iter().filter_map(|(file, text)| {
+        let folder = file.strip_suffix("Cargo.toml")?;
+        Some((folder, text.as_str()))
+    });
+    Crates::new(&manifests.collect(), &sources).check()
 }
 
 /// A file that nobody could read, and so nobody checked.
@@ -259,14 +284,15 @@ impl Parsers {
         if file.ends_with(".rs") {
             if rust {
                 match self.rust.review_rust(file, text) {
-                    Ok((rust, warnings)) => {
-                        issues.extend(warnings);
-                        let imports = rust.imports.into_iter().map(|i| Import {
+                    Ok(rust) => {
+                        issues.extend(rust.issues);
+                        let imports = rust.facts.imports.into_iter().map(|i| Import {
                             name: i.name,
                             line: i.line,
                             types: false,
                         });
                         facts.imports = imports.collect();
+                        facts.rust = Some(Box::new(rust.source));
                     }
                     Err(_) => issues.push(unread(
                         file,

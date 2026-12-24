@@ -6,7 +6,9 @@ import {item} from "../../../tools/agent-brief.mjs";
 import {projectName,readExternal,type Brief} from "./inbox.js";
 
 const sampledRule=z.enum(["quality.empty-catch","quality.stub","testing.no-import","testing.skipped"]);
-const rule=z.enum([...sampledRule.options,"testing.early-success","testing.zero-fallback","testing.unchecked-snapshot"]);
+const rule=z.enum([...sampledRule.options,"testing.early-success","testing.zero-fallback","testing.unchecked-snapshot",
+  "cargo.undeclared-feature","cargo.ungated-dependency","cargo.missing-feature","quality.panic-on-error",
+  "quality.dropped-error","quality.unexplained-unsafe","quality.unsafe-contract"]);
 const site=z.strictObject({
   rule,file:z.string().min(1).max(300),line:z.number().int().positive(),
   decision:z.enum(["unreviewed","confirmed","false-positive","intentional","covered-elsewhere"]),

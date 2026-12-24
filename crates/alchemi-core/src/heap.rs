@@ -67,6 +67,12 @@ impl<T: Heap> Heap for Option<T> {
     }
 }
 
+impl<T: Heap> Heap for Box<T> {
+    fn heap(&self) -> usize {
+        block(size_of::<T>()) + (**self).heap()
+    }
+}
+
 impl<A: Heap, B: Heap> Heap for (A, B) {
     fn heap(&self) -> usize {
         self.0.heap() + self.1.heap()
@@ -108,6 +114,7 @@ mod tests {
         assert_eq!(block(1025), 1280);
         assert_eq!(String::with_capacity(100).heap(), block(100));
         assert_eq!((None::<String>, true).heap(), 0);
+        assert_eq!(Box::new(vec![1, 2, 3]).heap(), 32 + 32);
         let row = || Row {
             name: "x".repeat(40),
             lines: vec![1, 2, 3],

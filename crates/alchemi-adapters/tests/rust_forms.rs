@@ -1,7 +1,5 @@
 //! Valid Rust that the grammar rejects.
-use alchemi_adapters::index::Indexer;
-use alchemi_core::audit::Issue;
-use alchemi_graph::Facts;
+use alchemi_adapters::index::{Indexer, RustFile};
 use tree_sitter::Parser;
 
 const FORMS: &[&str] = &[
@@ -79,7 +77,7 @@ const AFTER: &str = "mod sibling;
 #[test] fn probe() { if !ready() { return; } assert!(ok()); }
 #[test] fn sample() -> R { let read = || get().unwrap_or(0); let a = read(); let b = a - read(); if b <= 9 { return Err(low()); } Ok(()) }";
 
-fn review(source: &str) -> anyhow::Result<(Facts, Vec<Issue>)> {
+fn review(source: &str) -> anyhow::Result<RustFile> {
     Indexer::default().review_rust("src/lib.rs", source)
 }
 
@@ -93,7 +91,8 @@ fn forms_that_the_grammar_rejects_are_read() {
         assert!(tree.root_node().has_error(), "the grammar reads {form}");
         let source = format!("{form}\n{AFTER}");
         let line = form.lines().count() + 1;
-        let (facts, issues) = review(&source).unwrap_or_else(|error| panic!("{form}: {error}"));
+        let RustFile { facts, issues, .. } =
+            review(&source).unwrap_or_else(|error| panic!("{form}: {error}"));
         let imports: Vec<_> = facts
             .imports
             .iter()

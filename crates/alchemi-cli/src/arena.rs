@@ -182,7 +182,7 @@ fn measure_rust() -> Result<Vec<Hit>> {
     let mut indexer = alchemi_adapters::index::Indexer::default();
     let mut hits = vec![];
     for &(file, source) in RUST {
-        for issue in indexer.review_rust(file, source)?.1 {
+        for issue in indexer.review_rust(file, source)?.issues {
             hits.push(Hit {
                 file: issue.file,
                 rule: issue.rule,

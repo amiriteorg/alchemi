@@ -113,17 +113,11 @@ fn dependency(call: Node, name: &str, tokens: Node, src: &str) -> Option<String>
 }
 
 pub fn extract(parser: &mut Parser, source: &str) -> Result<Facts> {
-    observe(parser, source, |_, _| {})
+    let read = crate::rust_syntax::parse(parser, source)?;
+    observe(read.tree.root_node(), source, |_, _| {})
 }
 
-pub fn observe(
-    parser: &mut Parser,
-    source: &str,
-    mut function: impl FnMut(Node, Node),
-) -> Result<Facts> {
-    parser.set_language(&tree_sitter_rust::LANGUAGE.into())?;
-    let tree = crate::rust_syntax::parse(parser, source)?;
-    let root = tree.root_node();
+pub fn observe(root: Node, source: &str, mut function: impl FnMut(Node, Node)) -> Result<Facts> {
     let mut facts = Facts::default();
     let mut add = |node: Node, name: Option<String>| {
         if let Some(name) = name.filter(|_| facts.imports.len() <= 50_000) {
@@ -216,7 +210,8 @@ fn rust_grammar_gaps_keep_dependencies_and_test_findings() {
         let source = format!(
             "{syntax}\nmod sibling;\n#[test] fn probe() {{ if !ready() {{ return; }} assert!(ok()); }}"
         );
-        let (facts, issues) = index.review_rust("src/lib.rs", &source).unwrap();
+        let crate::index::RustFile { facts, issues, .. } =
+            index.review_rust("src/lib.rs", &source).unwrap();
         assert_eq!(facts.imports.len(), 1);
         assert_eq!(facts.imports[0].line, 2);
         assert_eq!(issues.len(), 1);

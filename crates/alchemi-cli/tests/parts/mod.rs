@@ -1,7 +1,7 @@
 //! A repository that several parts work on. Every gate run is repeated with a
 //! server, which has to give the same answer.
 #![allow(dead_code)]
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::{
     fs,
     io::{BufRead, BufReader, Write},
@@ -199,4 +199,45 @@ pub fn finish(mut command: Command, input: Option<&Value>) -> (i32, String, Stri
         String::from_utf8(out.stdout).unwrap(),
         String::from_utf8(out.stderr).unwrap(),
     )
+}
+
+/// Commit a change and review it. The working tree, the commit, the gate and
+/// a server have to agree about it.
+pub fn change(repo: &Repo, files: &[(&str, &str)]) -> Value {
+    changed(repo, files, &[])
+}
+
+pub fn changed(repo: &Repo, files: &[(&str, &str)], flags: &[&str]) -> Value {
+    repo.commit(files);
+    let review = |revisions: &[&str]| {
+        let mut command = command(repo.path(), env!("CARGO_BIN_EXE_alchemi"));
+        command.args(["review", ".", "--format", "json"]);
+        let (code, out, err) = finish(
+            {
+                command.args(revisions).args(flags);
+                command
+            },
+            None,
+        );
+        let report: Value =
+            serde_json::from_str(&out).unwrap_or_else(|_| panic!("exit {code}: {err}"));
+        assert_eq!(code, i32::from(report["findings"] != json!([])));
+        report
+    };
+    let working = review(&["--base", "HEAD~1"]);
+    let committed = review(&["--base", "HEAD~1", "--head", "HEAD"]);
+    for key in ["findings", "existing", "resolved", "impact"] {
+        assert_eq!(working[key], committed[key], "{key}");
+    }
+    let gate = repo.gate(&[&["--base", "HEAD~1"], flags].concat());
+    let tasks = gate["tasks"].as_array().unwrap().iter();
+    let tasks: Vec<_> = tasks.map(place).collect();
+    let list = committed["findings"].as_array().unwrap().iter();
+    assert_eq!(list.map(place).collect::<Vec<_>>(), tasks, "{gate:#}");
+    committed
+}
+
+pub fn place(issue: &Value) -> (&str, &str, u64) {
+    let text = |key: &str| issue[key].as_str().unwrap();
+    (text("rule"), text("file"), issue["line"].as_u64().unwrap())
 }

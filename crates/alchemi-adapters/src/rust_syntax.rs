@@ -20,9 +20,27 @@ const STACK: usize = 64 << 20;
 /// It also needs about a KB of memory for each token of a file.
 const TOKENS: usize = 250_000;
 
+/// A `cfg` attribute that the tree does not show.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Hidden {
+    /// Its end. The next node is what it is on.
+    pub from: usize,
+    /// The condition itself, such as `feature = "a"`.
+    pub when: Range<usize>,
+    pub line: usize,
+}
+
+/// A file as the grammar reads it.
+pub(crate) struct Read {
+    pub tree: Tree,
+    /// In the order of the source.
+    pub hidden: Vec<Hidden>,
+}
+
 struct Shadow<'s> {
     source: &'s [u8],
     text: Vec<u8>,
+    hidden: Vec<Hidden>,
 }
 
 /// From the start of one token to the end of another.
@@ -75,15 +93,26 @@ impl Shadow<'_> {
         self.text[word.span().byte_range().start].make_ascii_uppercase();
     }
 
-    /// Take the attributes from something.
+    /// Take the attributes from something and remember its conditions.
     fn hide(&mut self, attributes: &[Attribute]) {
         for attribute in attributes {
             let sign = attribute.pound_token.span;
             let range = both(sign, attribute.bracket_token.span.close());
             // This stands for a comment, which can be anywhere.
-            if self.source[range.start] == b'#' {
-                self.blank(range);
+            if self.source[range.start] != b'#' {
+                continue;
             }
+            if let syn::Meta::List(list) = &attribute.meta
+                && list.path.is_ident("cfg")
+            {
+                let span = list.delimiter.span();
+                self.hidden.push(Hidden {
+                    from: range.end,
+                    when: span.open().byte_range().end..span.close().byte_range().start,
+                    line: sign.start().line,
+                });
+            }
+            self.blank(range);
         }
     }
 
@@ -458,29 +487,35 @@ fn bounded(tokens: TokenStream, around: usize, all: &mut usize) -> Result<()> {
     Ok(())
 }
 
-/// The text for the grammar.
-fn shadow(source: &str) -> Result<Vec<u8>> {
+/// The text for the grammar, and what it does not say.
+fn shadow(source: &str) -> Result<(Vec<u8>, Vec<Hidden>)> {
     let tokens: TokenStream = source.parse().ok().context("unsupported Rust syntax")?;
     bounded(tokens.clone(), 0, &mut 0)?;
     let file: syn::File = syn::parse2(tokens).context("unsupported Rust syntax")?;
     let mut shadow = Shadow {
         source: source.as_bytes(),
         text: source.as_bytes().to_vec(),
+        hidden: Vec::new(),
     };
     shadow.visit_file(&file);
-    Ok(shadow.text)
+    let Shadow {
+        text, mut hidden, ..
+    } = shadow;
+    hidden.sort_by_key(|one| one.from);
+    Ok((text, hidden))
 }
 
-pub(super) fn parse(parser: &mut Parser, source: &str) -> Result<Tree> {
+pub(crate) fn parse(parser: &mut Parser, source: &str) -> Result<Read> {
     parser.set_language(&tree_sitter_rust::LANGUAGE.into())?;
     let mut read =
         |text: &[u8]| crate::parse(parser, text, crate::TIME).context("Rust parse cancelled");
     let tree = read(source.as_bytes())?;
     if !tree.root_node().has_error() {
-        return Ok(tree);
+        let hidden = Vec::new();
+        return Ok(Read { tree, hidden });
     }
     // This thread also takes all that proc_macro2 keeps about the text with it.
-    let text = thread::scope(|scope| {
+    let (text, hidden) = thread::scope(|scope| {
         let thread = thread::Builder::new().stack_size(STACK);
         let thread = thread.spawn_scoped(scope, || shadow(source))?;
         let done = thread.join();
@@ -488,5 +523,5 @@ pub(super) fn parse(parser: &mut Parser, source: &str) -> Result<Tree> {
     })?;
     let tree = read(&text)?;
     ensure!(!tree.root_node().has_error(), "unsupported Rust syntax");
-    Ok(tree)
+    Ok(Read { tree, hidden })
 }

@@ -15,6 +15,7 @@ pub mod python;
 pub mod repair;
 pub mod reports;
 pub mod review;
+mod rust_code;
 mod rust_links;
 mod rust_measurements;
 pub mod rust_returns;

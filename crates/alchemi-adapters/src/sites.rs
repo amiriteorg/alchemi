@@ -176,7 +176,9 @@ pub(crate) fn parse(parser: &mut Parser, file: &str, source: &str) -> Option<Tre
         parser
             .set_language(&tree_sitter_rust::LANGUAGE.into())
             .ok()?;
-        return rust_syntax::parse(parser, source).ok();
+        return rust_syntax::parse(parser, source)
+            .ok()
+            .map(|read| read.tree);
     }
     let language = if file.ends_with(".py") {
         tree_sitter_python::LANGUAGE.into()

@@ -136,6 +136,15 @@ fn call(
     Some(())
 }
 
+/// What a review learns from one Rust file.
+pub struct RustFile {
+    pub facts: Facts,
+    /// What the file shows on its own.
+    pub issues: Vec<alchemi_core::audit::Issue>,
+    /// What only counts together with the other files of its crate.
+    pub source: alchemi_graph::cargo::Source,
+}
+
 /// Which imports of a file to list.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Imports {
@@ -156,16 +165,18 @@ impl Indexer {
     }
 
     /// Static Git review only. Never persist test diagnostics in the syntax index.
-    pub fn review_rust(
-        &mut self,
-        file: &str,
-        source: &str,
-    ) -> Result<(Facts, Vec<alchemi_core::audit::Issue>)> {
+    pub fn review_rust(&mut self, file: &str, source: &str) -> Result<RustFile> {
+        let read = crate::rust_syntax::parse(&mut self.0, source)?;
+        let root = read.tree.root_node();
         let mut issues = Vec::new();
-        let facts = crate::rust_links::observe(&mut self.0, source, |root, function| {
+        let facts = crate::rust_links::observe(root, source, |root, function| {
             crate::rust_returns::review(root, function, file, source, &mut issues);
         })?;
-        Ok((facts, issues))
+        Ok(RustFile {
+            facts,
+            issues,
+            source: crate::rust_code::read(root, source, &read.hidden),
+        })
     }
 
     /// Trace only possible implementation links. Keep the normal index intact.

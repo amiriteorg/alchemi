@@ -1,5 +1,6 @@
 //! Shared graph algorithms over local, in-memory snapshots.
 pub mod build;
+pub mod cargo;
 pub mod imports;
 mod python;
 pub mod trace;
