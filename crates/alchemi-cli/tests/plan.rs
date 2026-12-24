@@ -578,6 +578,27 @@ fn a_stub_belongs_to_the_part_that_promised_it() {
 }
 
 #[test]
+fn a_part_that_was_asked_about_its_stub_is_not_asked_again() {
+    let team = Team::new();
+    let plan = plan();
+    let first = team.deliver("api", &[("src/api/routes.test.ts", ROUTES_TEST)]);
+    let report = team.part("api", &plan, None);
+    assert_eq!(tasks(&report), [("api", STUB, "src/api/routes.ts", 4)]);
+    // The next step only answers for what is new since then.
+    team.deliver("api", &[("src/api/routes.test.ts", "import './routes';\n")]);
+    let plan = plan.to_string();
+    let since = format!("api={first}");
+    let origin = format!("scaffold={}", team.scaffold);
+    let report = team.repo.gate(&[
+        "--base", &team.base, "--head", "api", "--owner", "next", "--plan", &plan, "--origin",
+        &origin, "--since", &since,
+    ]);
+    assert_eq!(report["decision"], "passed", "{report:#}");
+    assert_eq!(report["changed"], json!([]));
+    assert_eq!(report["waiting"], json!({"db": 1}));
+}
+
+#[test]
 fn a_part_that_stands_in_for_its_own_contract_did_not_test_it() {
     let team = Team::new();
     let plan = plan();
@@ -1354,6 +1375,116 @@ fn a_file_that_the_scaffold_adds_is_there_for_everybody() {
         tasks(&report).iter().all(|task| task.1 != PRIVATE),
         "{report:#}"
     );
+}
+
+#[test]
+fn what_a_part_adds_to_a_file_of_the_scaffold_is_its_own() {
+    let limits = |more: &str| format!("export const limit = 3;\n{more}");
+    let tools =
+        |more: &str| format!("LIMIT = 3\n\n\ndef shared() -> int:\n    return LIMIT\n{more}");
+    let own = "export function lower(n: number) {\n  return n - limit;\n}\n";
+    let plan = json!({"parts": [
+        {"id": "api", "scope": ["src/api/", "app/api/"]},
+        {"id": "db", "scope": ["src/db/", "app/db/", "app/__init__.py"]}
+    ]});
+    let team = Team::with(
+        &[
+            ("src/db/pool.ts", "export const pool = [];\n"),
+            ("app/__init__.py", "NAME = 1\n"),
+            ("app/db/__init__.py", "NAME = 1\n"),
+            ("app/api/__init__.py", "NAME = 1\n"),
+        ],
+        &[
+            ("src/db/limits.ts", &limits("")),
+            ("src/db/all.ts", "export * from './limits';\n"),
+            // The scaffold offers one more name in a file that was there.
+            (
+                "src/db/pool.ts",
+                "export const pool = [];\nexport const size = 1;\n",
+            ),
+            ("app/__init__.py", "NAME = 1\nSIZE = 1\n"),
+            ("app/db/__init__.py", "NAME = 1\nSIZE = 1\n"),
+            ("app/db/limits.py", &tools("")),
+        ],
+    );
+    let db = [
+        ("src/db/limits.ts", limits(own)),
+        (
+            "app/db/limits.py",
+            tools("\n\ndef lower(n: int) -> int:\n    return n - LIMIT\n"),
+        ),
+    ];
+    let db: Vec<_> = db.iter().map(|(file, text)| (*file, &**text)).collect();
+    team.deliver("db", &db);
+    let web = [
+        ("import { limit } from '../db/limits';", 0),
+        ("import { limit as most } from '../db/limits';", 0),
+        ("import * as limits from '../db/limits';", 0),
+        ("import { lower } from '../db/limits';", 1),
+        ("import { limit, lower } from '../db/limits';", 1),
+        ("import {\n  limit,\n  lower,\n} from '../db/limits';", 1),
+        ("export { lower as less } from '../db/limits';", 1),
+        ("import { lower } from '../db/all';", 0),
+        ("import { size } from '../db/pool';", 0),
+        ("import { pool } from '../db/pool';", 1),
+        ("import { pool, size } from '../db/pool';", 1),
+        ("import * as all from '../db/pool';", 1),
+        // Every import answers for its own names.
+        (
+            "import { limit } from '../db/limits';\nimport { lower } from '../db/limits';",
+            2,
+        ),
+        (
+            "import { limit } from '../db/limits'; import { size } from '../db/pool';",
+            0,
+        ),
+    ];
+    let python = [
+        ("from app.db.limits import LIMIT, shared", 0),
+        ("from app.db import limits", 0),
+        ("from app.db import limits, SIZE", 0),
+        ("from app.db import SIZE, NAME", 1),
+        ("from app.db.limits import *", 0),
+        ("import app.db.limits", 0),
+        ("from app.db.limits import lower", 1),
+        ("from app.db.limits import LIMIT, lower as less", 1),
+        ("from app.db.limits import (\n    LIMIT,\n    lower,\n)", 1),
+        ("from ..db.limits import lower", 1),
+        ("from ..db.limits import shared", 0),
+        ("from .. import SIZE", 0),
+        ("from .. import NAME", 1),
+        (
+            "from app.db.limits import shared\nfrom app.db.limits import lower",
+            2,
+        ),
+    ];
+    let web = (0..).map(|n| format!("src/api/use{n}.ts")).zip(web);
+    let python = (0..).map(|n| format!("app/api/use{n}.py")).zip(python);
+    let files: Vec<_> = web.chain(python).collect();
+    let texts: Vec<_> = files
+        .iter()
+        .map(|(file, (import, _))| (&**file, format!("{import}\n")))
+        .collect();
+    let texts: Vec<_> = texts.iter().map(|(file, text)| (*file, &**text)).collect();
+    team.deliver("api", &texts);
+    for report in [
+        team.part("api", &plan, None),
+        team.whole(&["api", "db"], &plan),
+    ] {
+        let list = tasks(&report).into_iter().filter(|task| task.1 == PRIVATE);
+        let list: Vec<_> = list
+            .map(|(owner, _, file, line)| (owner, file, line))
+            .collect();
+        for (file, (import, line)) in &files {
+            let found = list.iter().filter(|found| found.1 == file);
+            let wanted = (*line > 0).then_some(("api", &**file, *line));
+            assert_eq!(
+                found.copied().collect::<Vec<_>>(),
+                Vec::from_iter(wanted),
+                "{import}"
+            );
+        }
+    }
 }
 
 #[test]

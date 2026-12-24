@@ -14,9 +14,11 @@ changes. They stay opt-in until the Arena shows how often they are wrong.
 
 **`parts.private-import`.** A part added an import of a file in the scope of
 another part, and no contract names that file. Files that other code already
-used at the base are open to everybody. So are those that a common step added
-before the parts started. An import that only names types is fine, because it
-disappears when the code runs. Tests may share what was written to help tests.
+used at the base are open to everybody. So is what a common step added before
+the parts started. A scaffold often leaves a function in a file of each part.
+Everybody may use the names that it left there, but not those that the part
+added later. An import that only names types is fine, because it disappears
+when the code runs. Tests may share what was written to help tests.
 A name such as `@/db/client` is only another way to write a path, but what a
 package or a `tsconfig.json` offers under its own name is for everybody. See
 [ADR 0242](0242-names-to-sources.md).
@@ -95,7 +97,9 @@ gate never does.
 
 ## Limits
 
-Rust has only the placeholder rule. Its paths do not lead to files here. A test
+Rust has only the placeholder rule. Its paths do not lead to files here. An
+import that takes a whole file of the scaffold passes, such as `import *` or
+`require`. The gate doesn't look for the names that the code uses from it. A test
 that leads to a name which [ADR 0242](0242-names-to-sources.md) can't follow
 keeps the third rule silent. A Python project with its packages in a `src`
 folder has the same effect, unless its manifest names them for Hatch.

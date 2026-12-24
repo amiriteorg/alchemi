@@ -106,6 +106,8 @@ two rules don't read Rust. All three are opt-in, because a plan is.
 
 The first rule also finds a private file behind an alias such as `@/db/client`.
 What a package or a `tsconfig.json` offers under its own name is for everybody.
+So is every name that the common step put into a file. A name that the part adds
+there later is its own.
 
 The third rule says nothing when it can't be sure. If a test starts a program or
 leads to a name that this review can't follow, such as an alias that only a

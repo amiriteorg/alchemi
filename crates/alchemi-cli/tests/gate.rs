@@ -537,16 +537,17 @@ fn a_chain_reports_each_finding_once_with_the_step_that_added_it() {
     let quiet = step("HEAD", "step-2", &since_two);
     assert_eq!(quiet["decision"], "passed");
     assert_eq!(quiet["changed"], serde_json::json!([]));
-    let last = step(
-        &third,
-        "step-3",
-        &[
-            "--origin".to_owned(),
-            format!("step-1={one}"),
-            "--since".to_owned(),
-            format!("step-2={second}"),
-        ],
-    );
+    // Nor has one after it, although another step answers for the finding.
+    let after_two = [
+        "--origin".to_owned(),
+        format!("step-1={one}"),
+        "--since".to_owned(),
+        format!("step-2={second}"),
+    ];
+    let later = step("HEAD", "step-3", &after_two);
+    assert_eq!(later["decision"], "passed", "{later:#}");
+    assert_eq!(later["changed"], serde_json::json!([]));
+    let last = step(&third, "step-3", &after_two);
     assert_eq!(tasks(&last), [task("step-3", CATCH, "src/a.ts", 7)]);
     assert_eq!(last["changed"], serde_json::json!([]));
     assert_ne!(last["tasks"][0]["id"], first["tasks"][0]["id"]);

@@ -36,8 +36,8 @@ pub(super) struct Duty {
 
 #[derive(PartialEq)]
 pub(super) enum About {
-    /// Somebody else imported this file of the part.
-    Import(String),
+    /// Somebody else imported this file of the part, or only these names.
+    Import(String, Option<BTreeSet<String>>),
     /// Code that says it is not implemented.
     Placeholder,
     /// A function that only fails. A scaffold leaves those to the parts.
@@ -266,7 +266,6 @@ impl Sides<'_> {
             let Some(facts) = self.facts.get(file) else {
                 continue;
             };
-            let python = file.ends_with(".py");
             let leads: BTreeSet<_> = facts
                 .imports
                 .iter()
@@ -292,8 +291,11 @@ impl Sides<'_> {
                     || self.plan.contract(target).is_some()
                     || help(target) && help(file)
                     || self.old.graph.importers(target).iter().any(used)
-                    || !python && self.calls_nothing(file, *line, target, reader)
                 {
+                    continue;
+                }
+                let names = self.taken(file, *line, target, reader);
+                if self.calls_nothing(names.as_ref(), target, reader) {
                     continue;
                 }
                 let text = [
@@ -313,7 +315,7 @@ impl Sides<'_> {
                     issue(PRIVATE, file, *line, text),
                     Duty {
                         part: Some(part.id.clone()),
-                        about: About::Import(target.clone()),
+                        about: About::Import(target.clone(), names),
                         plan: Plan {
                             contracts,
                             parts: vec![Part {
@@ -327,16 +329,50 @@ impl Sides<'_> {
         }
     }
 
-    /// Does this import only name types? TypeScript drops those, marked or not.
-    fn calls_nothing(&self, file: &str, line: usize, target: &str, reader: &mut Reader) -> bool {
-        let (Some(source), Some(module)) = (self.after.get(file), self.after.get(target)) else {
+    /// The names that an import takes from a file. `None` if it takes all of it.
+    fn taken(
+        &self,
+        file: &str,
+        line: usize,
+        target: &str,
+        reader: &mut Reader,
+    ) -> Option<BTreeSet<String>> {
+        if !file.ends_with(".py") {
+            let module = |name: &str| self.reach_in(file, name).as_deref() == Some(target);
+            return reader.taken(file, self.after.get(file)?, line, module);
+        }
+        let imports = self.facts.get(file)?.imports.iter();
+        let here: Vec<_> = imports.filter(|import| import.line == line).collect();
+        // "from a.b import c" names "a.b" and "a.b.c", which can be a module.
+        let lead = |import: &Import| self.lead(file, &import.name);
+        let modules: Vec<_> = here
+            .iter()
+            .filter(|import| lead(import).as_deref() == Some(target))
+            .collect();
+        let inside = |import: &Import| {
+            modules.iter().find_map(|module| {
+                let rest = import.name.strip_prefix(&module.name)?;
+                let dots = module.name.ends_with('.');
+                let name = if dots { rest } else { rest.strip_prefix('.')? };
+                lead(import).is_none().then(|| name.to_owned())
+            })
+        };
+        let names: BTreeSet<_> = here.iter().filter_map(|import| inside(import)).collect();
+        Some(names).filter(|names| !names.is_empty())
+    }
+
+    /// Does an import of these names only name types? TypeScript drops those,
+    /// marked or not.
+    fn calls_nothing(
+        &self,
+        names: Option<&BTreeSet<String>>,
+        target: &str,
+        reader: &mut Reader,
+    ) -> bool {
+        let (Some(names), Some(module)) = (names, self.after.get(target)) else {
             return false;
         };
-        let Some(names) = reader.taken(file, source, line) else {
-            return false;
-        };
-        let types = reader.types(target, module);
-        names.iter().all(|name| types.contains(name))
+        reader.types(target, module).is_superset(names)
     }
 
     /// Code that still stands in for an implementation. Returns what each

@@ -526,18 +526,54 @@ fn named<'a>(statement: Node, source: &'a str) -> Option<Vec<&'a str>> {
     (!specifiers.is_empty()).then(|| names.map(|n| text(n, source)).collect())
 }
 
+/// Does a source name this anywhere?
+fn mentions(source: &str, name: &str) -> bool {
+    let inside = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+    source.match_indices(name).any(|(at, _)| {
+        !source[..at].ends_with(inside) && !source[at + name.len()..].starts_with(inside)
+    })
+}
+
+/// Could a module offer every one of these names? It says each of them, or it
+/// hands on names that nobody can read in it.
+pub fn offers(file: &str, source: &str, names: &BTreeSet<String>) -> bool {
+    let all = |word: &str| {
+        let mut rest = source.split(word).skip(1);
+        rest.any(|rest| rest.trim_start().starts_with('*'))
+    };
+    let any = if file.ends_with(".py") {
+        all("import") || mentions(source, "__getattr__") || mentions(source, "globals")
+    } else {
+        all("export") || mentions(source, "exports")
+    };
+    any || names.iter().all(|name| mentions(source, name))
+}
+
+/// Did somebody add all of these names to a module?
+pub fn added(before: &str, after: &str, names: &BTreeSet<String>) -> bool {
+    let new = |name: &String| mentions(after, name) && !mentions(before, name);
+    names.iter().all(new)
+}
+
 impl Reader {
-    /// The names that the import on this line takes from its module. `None`
-    /// if it takes the whole module or its default.
-    pub fn taken(&mut self, file: &str, source: &str, line: usize) -> Option<BTreeSet<String>> {
+    /// The names that this line imports from a module. `None` if it takes the
+    /// whole module or its default.
+    pub fn taken(
+        &mut self,
+        file: &str,
+        source: &str,
+        line: usize,
+        module: impl Fn(&str) -> bool,
+    ) -> Option<BTreeSet<String>> {
         let tree = sites::parse(&mut self.0, file, source)?;
         let mut imports = vec![];
         visit(tree.root_node(), |node| {
-            let statement = matches!(node.kind(), "import_statement" | "export_statement")
-                && node.child_by_field_name("source").is_some();
-            let call = node.kind() == "call_expression" && specifier(node, source).is_some();
-            if node.start_position().row + 1 == line && (statement || call) {
-                imports.push(if call { None } else { named(node, source) });
+            let statement = matches!(node.kind(), "import_statement" | "export_statement");
+            if node.start_position().row + 1 == line
+                && (statement || node.kind() == "call_expression")
+                && specifier(node, source).is_some_and(&module)
+            {
+                imports.push(if statement { named(node, source) } else { None });
             }
         });
         let names: Option<Vec<_>> = imports.into_iter().collect();
@@ -868,7 +904,7 @@ mod tests {
     #[test]
     fn an_import_shows_which_names_it_takes() {
         let taken = |source: &str| {
-            let names = Reader::default().taken("a.ts", source, 2);
+            let names = Reader::default().taken("a.ts", source, 2, |name| name == "./b");
             names.map(|names| names.into_iter().collect::<Vec<_>>().join(" "))
         };
         for (line, names) in [
@@ -877,11 +913,21 @@ mod tests {
             ("export { A, B as C } from './b';", Some("A B")),
             ("import { default as A } from './b';", Some("default")),
             (
-                "import { A } from './b'; import { D } from './d';",
+                "import { A } from './b'; import { D } from './b';",
                 Some("A D"),
             ),
-            ("import { A } from './b'; import * as D from './d';", None),
-            ("import { A } from './b'; void import('./d');", None),
+            ("import { A } from './b'; import * as D from './b';", None),
+            ("import { A } from './b'; void import('./b');", None),
+            (
+                "import { A } from './b'; import { D } from './d';",
+                Some("A"),
+            ),
+            (
+                "import * as D from './d'; import { A } from './b';",
+                Some("A"),
+            ),
+            ("import {\n  A,\n  D,\n} from './b';", Some("A D")),
+            ("import { D } from './d';", None),
             ("import A, { B } from './b';", None),
             ("import * as A from './b';", None),
             ("export * from './b';", None),
@@ -900,6 +946,45 @@ mod tests {
             .into_iter()
             .collect();
         assert_eq!(types, ["A", "B"]);
+    }
+
+    #[test]
+    fn a_module_offers_what_it_names_or_hands_on() {
+        let names = |list: &str| list.split(' ').map(str::to_owned).collect();
+        let web = "export const size = 1;\nexport { a as b } from './a';\n";
+        for (list, found) in [
+            ("size", true),
+            ("size b", true),
+            ("siz", false),
+            ("ize", false),
+            ("size c", false),
+        ] {
+            assert_eq!(offers("a.ts", web, &names(list)), found, "{list}");
+        }
+        for (file, source, found) in [
+            ("a.ts", "export * from './b';", true),
+            ("a.ts", "import * as b from './b';", false),
+            ("a.js", "module.exports = require('./b');", true),
+            ("a.js", "exports[name] = 1;", true),
+            ("a.py", "from b import *", true),
+            ("a.py", "def __getattr__(name): ...", true),
+            ("a.py", "globals()[name] = 1", true),
+            ("a.py", "from b import c", false),
+            ("a.py", "x$ = 1", false),
+            ("a.ts", "const x$ = 1, _x = 2, x1 = 3;", false),
+            ("a.ts", "const éx = 1;", false),
+            ("a.ts", "// About x.", true),
+        ] {
+            assert_eq!(offers(file, source, &names("x")), found, "{source}");
+        }
+        for (before, after, found) in [
+            ("a();", "a(); b();", true),
+            ("a(); b();", "a(); b();", false),
+            ("a();", "a();", false),
+        ] {
+            assert_eq!(added(before, after, &names("b")), found, "{after}");
+        }
+        assert!(!added("a();", "a(); b();", &names("a b")));
     }
 
     #[test]

@@ -4,6 +4,7 @@ use super::super::{
     identity::{self, Change},
     parts::{About, Duty},
 };
+use alchemi_adapters::contracts;
 use alchemi_core::{
     audit::{Budgets, Issue},
     gate::Place,
@@ -290,13 +291,18 @@ impl<'a> Trail<'a> {
             // A part answers for its own code, and so does whoever joins them.
             let own = part || self.last(source) && due;
             let owner = match &duty.about {
-                // A common step before the parts can share a new file, and
-                // the one after them has to join them.
-                About::Import(file) => {
+                // What a common step before the parts added is for everybody,
+                // and the one after them has to join them.
+                About::Import(file, names) => {
                     let common = |node: &Node| {
+                        let now = node.commit.files.get(file);
                         plan.part(&node.owner).is_none()
-                            && node.commit.files.contains_key(file)
-                            && !base.contains_key(file)
+                            && now.is_some_and(|now| match (base.get(file), names) {
+                                (None, None) => true,
+                                (None, Some(names)) => contracts::offers(file, now, names),
+                                (Some(_), None) => false,
+                                (Some(old), Some(names)) => contracts::added(old, now, names),
+                            })
                     };
                     let others = duty.part.as_ref() != Some(&author);
                     (part && others && !self.nodes[..last].iter().any(common)).then_some(author)
@@ -479,6 +485,30 @@ mod tests {
         };
         assert_eq!(owners(history, steps(&["x"])), ["one"]);
         assert_eq!(owners(history, steps(&[])), ["three"]);
+    }
+
+    #[test]
+    fn a_step_was_only_asked_about_what_was_new_then() {
+        let history = [
+            ("s1".to_owned(), vec!["b".to_owned()]),
+            ("s2".to_owned(), vec!["s1".to_owned()]),
+            ("s3".to_owned(), vec!["s2".to_owned()]),
+        ];
+        // The second step repairs what the third one brings back.
+        for (base, told) in [(&[][..], 1), (&["x"], 0)] {
+            let node = |owner: &str, commit| Node {
+                owner: owner.into(),
+                commit,
+            };
+            let nodes = vec![
+                node("one", commit("s1", &["x"], base)),
+                node("two", commit("s2", &[], &[])),
+                node("three", commit("s3", &["x"], &[])),
+            ];
+            let trail = Trail::new(&history, nodes, Some(0));
+            assert_eq!(trail.found.len(), 1);
+            assert_eq!(trail.told().len(), told);
+        }
     }
 
     #[test]
