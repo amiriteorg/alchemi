@@ -394,6 +394,40 @@ fn original_failures_fixes_and_new_regressions_stay_distinct_even_with_passing_t
 }
 
 #[test]
+#[ignore = "uses the pinned Node image"]
+fn a_contract_review_misses_each_name_that_is_gone() {
+    let dir = project(&[
+        ("package.json", r#"{"private":true}"#),
+        (
+            "src/price.mjs",
+            "export const whole = 1;\nexport const half = () => whole / 2;\n",
+        ),
+        (
+            "src/shop.mjs",
+            "import { half } from './price.mjs';\nexport const price = () => half();\n",
+        ),
+    ]);
+    let p = dir.path();
+    fs::write(p.join("src/price.mjs"), "export const whole = 1;\n").unwrap();
+    fs::write(p.join("src/shop.mjs"), "export const price = () => 0.5;\n").unwrap();
+    fs::write(
+        p.join("contract.json"),
+        r#"{"version":1,"requirements":[{"id":"PRICE","title":"Price","cases":[
+        {"module":"src/shop.mjs","export":"price","args":[],"expect":0.5}]}]}"#,
+    )
+    .unwrap();
+    let missed = |report: Value| {
+        let findings = report["findings"].as_array().unwrap().iter();
+        let findings = findings.filter(|f| f["rule"] == "change.removed-export");
+        findings.map(|f| f["line"].clone()).collect::<Vec<_>>()
+    };
+    let none: [u64; 0] = [];
+    assert_eq!(missed(review(p, &[], 0)), none);
+    // It doesn't read each manifest, so it can't tell who else has the name.
+    assert_eq!(missed(live(p, "ALCHEMI_SANDBOX_IMAGE", 1)), [2]);
+}
+
+#[test]
 #[ignore = "uses the pinned Python image"]
 fn a_verified_python_fix_requires_both_snapshots_and_an_executed_requirement() {
     let dir = project(&[("amount.py", "def double(x): return x\n")]);
