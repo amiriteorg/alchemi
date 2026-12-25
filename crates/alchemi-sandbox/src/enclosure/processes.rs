@@ -292,9 +292,8 @@ mod tests {
             assert!(done.status.success() && text.contains("1 passed"), "{text}");
             return;
         }
-        let start = |script| Command::new("sh").args(["-c", script]).spawn().unwrap();
-        let (mut guest, mut orphan) = (start("exit 7"), start("exit 0"));
-        let mut other = start("exec sleep 30");
+        let start = |program| Command::new(program).arg("30").spawn().unwrap();
+        let (mut guest, mut orphan, mut other) = (start("false"), start("true"), start("sleep"));
         let until = Instant::now() + Duration::from_secs(10);
         while below().unwrap().iter().filter(|entry| entry.ended).count() < 2 {
             assert!(Instant::now() < until);
@@ -303,7 +302,7 @@ mod tests {
         let found = running(Pid::from_child(&guest)).unwrap();
         let numbers: Vec<_> = found.iter().map(|entry| entry.process.number).collect();
         assert_eq!(numbers, [other.id() as i32]);
-        assert_eq!(guest.wait().unwrap().code(), Some(7));
+        assert_eq!(guest.wait().unwrap().code(), Some(1));
         assert!(orphan.wait().is_err());
         other.kill().unwrap();
         other.wait().unwrap();

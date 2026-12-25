@@ -61,18 +61,22 @@ fn a_text_loses_the_credentials_of_the_change_and_nothing_else() {
 #[test]
 fn a_credential_is_known_in_each_way_a_program_prints_it() {
     let repo = base();
-    let source = r#"export const settings = {
+    // A scanner must not take this test for a leaked key.
+    let private = |text: &str| text.replace("KIND", "PRIVATE");
+    let source = private(
+        r#"export const settings = {
   "api-key": "tab\there \"and\" \u0041 back\\slash \x7a\u{7a} go\
 es on",
-  privateKey: `-----BEGIN PRIVATE KEY-----
+  privateKey: `-----BEGIN KIND KEY-----
     c3ludGhldGljLWtleS1vbmU=
     dHdvLXR3bw==
     b25l
-    -----END PRIVATE KEY-----
+    -----END KIND KEY-----
 `,
 };
-"#;
-    repo.commit(&[("src/a.ts", source)]);
+"#,
+    );
+    repo.commit(&[("src/a.ts", &source)]);
     let (one, two) = (
         "[credential from src/a.ts:2]",
         "[credential from src/a.ts:4]",
@@ -83,9 +87,11 @@ es on",
     assert_eq!(redact(&repo, &quoted), format!("\"{one}\""));
     // A key is printed whole, as JSON or line by line. The line that is too
     // short to look for says nothing without the others.
-    let key = "-----BEGIN PRIVATE KEY-----\n    c3ludGhldGljLWtleS1vbmU=\n    dHdvLXR3bw==\n    b25l\n    -----END PRIVATE KEY-----\n";
-    assert_eq!(redact(&repo, key), format!("{two}\n"));
-    let quoted = serde_json::to_string(key).unwrap();
+    let key = private(
+        "-----BEGIN KIND KEY-----\n    c3ludGhldGljLWtleS1vbmU=\n    dHdvLXR3bw==\n    b25l\n    -----END KIND KEY-----\n",
+    );
+    assert_eq!(redact(&repo, &key), format!("{two}\n"));
+    let quoted = serde_json::to_string(&key).unwrap();
     assert_eq!(redact(&repo, &quoted), format!("\"{two}\""));
     let lines = key.replace("    ", "+");
     assert_eq!(
