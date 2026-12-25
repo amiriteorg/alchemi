@@ -112,13 +112,17 @@ impl Team {
     }
 
     fn ask(&self, parts: &[&str], plan: &Value) -> Value {
+        self.again(parts, plan, None)
+    }
+
+    fn again(&self, parts: &[&str], plan: &Value, prior: Option<&Value>) -> Value {
         let mut origins = vec![format!("scaffold={}", self.scaffold)];
         origins.extend(parts.iter().map(|part| format!("{part}={part}")));
         let plan = plan.to_string();
         let mut args = vec!["--base", &self.base, "--head", "whole"];
         args.extend(["--owner", "integration", "--plan", &plan]);
         args.extend(origins.iter().flat_map(|origin| ["--origin", origin]));
-        self.repo.gate(&args)
+        self.repo.follow(&args, prior)
     }
 }
 
@@ -1655,6 +1659,539 @@ fn an_import_that_only_the_whole_can_follow_belongs_to_its_writer() {
         ("app/db/secret.py", "SECRET = 1\n"),
     ]);
     assert_eq!(private(&team.ask(&["api"], &plan)), []);
+}
+
+/// Two parts whose private files are only on their own branches.
+fn apart(db: &[(&str, &str)], api: &[(&str, &str)]) -> (Team, Value) {
+    let plan = json!({
+        "contracts": [{"files": ["src/db/store.ts", "app/db/store.py"], "owner": "db"}],
+        "parts": [
+            {"id": "api", "scope": ["src/api/", "app/api/"]},
+            {"id": "db", "scope": ["src/db/", "app/db/"]}
+        ]
+    });
+    let team = Team::with(
+        &[
+            (
+                "tsconfig.json",
+                r#"{"compilerOptions": {"paths": {"@/*": ["./src/*"]}}}"#,
+            ),
+            ("app/__init__.py", "NAME = 1\n"),
+            ("app/db/__init__.py", "NAME = 1\n"),
+            ("app/api/__init__.py", "NAME = 1\n"),
+        ],
+        &[
+            ("src/db/store.ts", "export const save = () => 1;\n"),
+            ("app/db/store.py", "def save():\n    return 1\n"),
+        ],
+    );
+    team.deliver("db", db);
+    team.deliver("api", api);
+    team.whole(&["api", "db"], &plan);
+    (team, plan)
+}
+
+/// The private imports among some findings, with their IDs.
+fn private<'a>(report: &'a Value, list: &str) -> Vec<(&'a str, &'a str)> {
+    let list = report[list].as_array().unwrap().iter();
+    let list = list.filter(|item| item["rule"] == PRIVATE);
+    let place = |item: &'a Value| item["file"].as_str().or(item["before"]["file"].as_str());
+    list.map(|item| (place(item).unwrap(), item["id"].as_str().unwrap()))
+        .collect()
+}
+
+/// The only private import that a decision reported.
+fn crossing(report: &Value) -> &Value {
+    let list = report["tasks"].as_array().unwrap().iter();
+    let list: Vec<_> = list.filter(|task| task["rule"] == PRIVATE).collect();
+    assert_eq!(list.len(), 1, "{report:#}");
+    list[0]
+}
+
+const SECRET: &str = "import { secret } from '../db/secret';\n";
+
+#[test]
+fn an_import_stays_open_as_long_as_it_names_a_file_of_another_branch() {
+    let using = |import: &str, name: &str| format!("{import}\nexport const a = {name};\n");
+    let mine = using(SECRET, "secret");
+    let (team, plan) = apart(
+        &[
+            ("src/db/secret.ts", "export const secret = 1;\n"),
+            ("src/db/secret.test.ts", "import './secret';\n"),
+        ],
+        &[
+            ("src/api/a.ts", &mine),
+            ("src/api/a.test.ts", "import './a';\n"),
+        ],
+    );
+    let delivered = team.repo.git(&["rev-parse", "api"]);
+    // The integration moved the line. Its owner still has it where it was.
+    let moved = team
+        .repo
+        .commit(&[("src/api/a.ts", &format!("// A.\n{mine}"))]);
+    let whole = team.ask(&["api", "db"], &plan);
+    let found = private(&whole, "tasks");
+    let task = crossing(&whole);
+    let place =
+        |commit: &str, line| json!({"commit": commit, "file": "src/api/a.ts", "line": line});
+    assert_eq!(task["seen"], place(&moved, 2));
+    assert_eq!(task["origin"], place(&delivered, 1));
+    assert_eq!(check(&team, task), 1);
+    team.repo.git(&["checkout", "-q", "api"]);
+    let store = using("import { save } from '../db/store';\n", "save()");
+    let words = using("import { secret } from '../db/secret.ts';\n", "secret");
+    let bridge = "export { secret } from '../../src/db/secret';\n";
+    let mut prior = whole.clone();
+    // The part did nothing. Then it wrote the same in other words, and then in
+    // another file. A second one there is no finding of its own.
+    for (edits, file) in [
+        (&[][..], "src/api/a.ts"),
+        (&[("src/api/a.ts", &*words)], "src/api/a.ts"),
+        (&[("src/api/b.ts", SECRET)], "src/api/a.ts"),
+        (
+            &[("src/api/a.ts", &store), ("src/api/b.ts", bridge)],
+            "src/api/b.ts",
+        ),
+    ] {
+        if !edits.is_empty() {
+            team.deliver("api", edits);
+        }
+        let next = team.part("api", &plan, Some(&prior));
+        assert_eq!(private(&next, "tasks"), [(file, found[0].1)], "{next:#}");
+        assert_eq!(private(&next, "closed"), []);
+        let task = crossing(&next);
+        assert_eq!(task["seen"], place(&moved, 2));
+        assert_eq!(task["origin"], place(&delivered, 1));
+        assert_eq!(check(&team, task), 1);
+        prior = next;
+    }
+    team.deliver("api", &[("src/api/b.ts", "")]);
+    assert_eq!(check(&team, crossing(&prior)), 0);
+    for prior in [&whole, &prior] {
+        let next = team.part("api", &plan, Some(prior));
+        assert_eq!(next["decision"], "passed", "{next:#}");
+        assert_eq!(private(&next, "closed"), found);
+        // Nobody removed what this branch never had.
+        assert_eq!(next["weakened"], Value::Null);
+    }
+    team.whole(&["api", "db"], &plan);
+    let next = team.again(&["api", "db"], &plan, Some(&whole));
+    assert_eq!(private(&next, "tasks"), [], "{next:#}");
+    assert_eq!(private(&next, "closed"), found);
+}
+
+#[test]
+fn an_import_goes_on_only_where_its_own_file_is_named() {
+    let (first, second) = ("import '../db/one';\n", "import '../db/two';\n");
+    let (team, plan) = apart(
+        &[
+            ("src/db/one.ts", "export const one = 1;\n"),
+            ("src/db/two.ts", "export const two = 2;\n"),
+        ],
+        &[("src/api/a.ts", first), ("src/api/b.ts", second)],
+    );
+    let whole = team.ask(&["api", "db"], &plan);
+    let found = private(&whole, "tasks");
+    let [(a, one), (b, two)] = found[..] else {
+        panic!("{whole:#}")
+    };
+    assert_eq!((a, b), ("src/api/a.ts", "src/api/b.ts"));
+    // In other words, so that only the file tells which of the two it is.
+    let words = "import '../db/two.ts';\n";
+    team.deliver("api", &[("src/api/a.ts", words), ("src/api/b.ts", "")]);
+    let next = team.part("api", &plan, Some(&whole));
+    assert_eq!(private(&next, "tasks"), [(a, two)], "{next:#}");
+    assert_eq!(private(&next, "closed"), [(a, one)]);
+}
+
+#[test]
+fn an_alias_and_a_python_module_can_name_a_file_of_another_branch() {
+    let (team, plan) = apart(
+        &[
+            ("src/db/secret.ts", "export const secret = 1;\n"),
+            ("app/db/secret.py", "SECRET = 1\n"),
+        ],
+        &[
+            ("src/api/b.ts", "import { secret } from '@/db/secret';\n"),
+            ("app/api/c.py", "from app.db.secret import SECRET\n"),
+            ("app/api/d.py", "from app.db import secret\n"),
+        ],
+    );
+    let whole = team.ask(&["api", "db"], &plan);
+    let found = private(&whole, "tasks");
+    let files = ["app/api/c.py", "app/api/d.py", "src/api/b.ts"];
+    assert_eq!(found.iter().map(|one| one.0).collect::<Vec<_>>(), files);
+    let next = team.part("api", &plan, Some(&whole));
+    assert_eq!(private(&next, "tasks"), found, "{next:#}");
+    assert_eq!(private(&next, "closed"), []);
+    team.deliver(
+        "api",
+        &[
+            ("src/api/b.ts", "import { save } from '@/db/store';\n"),
+            ("app/api/c.py", "from app.db.store import save\n"),
+            ("app/api/d.py", "from app.db import store\n"),
+        ],
+    );
+    let next = team.part("api", &plan, Some(&next));
+    assert_eq!(private(&next, "tasks"), [], "{next:#}");
+    let mut closed = private(&next, "closed");
+    closed.sort();
+    assert_eq!(closed, found);
+}
+
+/// A test that imports a private file of another part, which has test settings.
+fn tested(import: &str, body: &str) -> String {
+    format!("{import}\ntest('lists', () => {{\n  {body}\n}});\n")
+}
+
+const KEPT: &str = "expect(1).toBe(1);";
+const CONTRACT: &str = "import '../db/store';\n";
+
+fn apart_in_a_test() -> (Team, Value, Value) {
+    let (team, plan) = apart(
+        &[
+            ("src/db/secret.ts", "export const secret = 1;\n"),
+            (
+                "src/db/secret.test.ts",
+                &tested("import './secret';\n", KEPT),
+            ),
+            ("vitest.config.ts", "export default {};\n"),
+        ],
+        &[("src/api/a.test.ts", &tested(SECRET, KEPT))],
+    );
+    let whole = team.ask(&["api", "db"], &plan);
+    assert_eq!(crossing(&whole)["file"], "src/api/a.test.ts");
+    (team, plan, whole)
+}
+
+/// The import counts as open as long as the branch loosened this.
+fn refused(team: &Team, plan: &Value, prior: &Value, tampered: &Value) -> Value {
+    let next = team.part("api", plan, Some(prior));
+    assert_eq!(private(&next, "tasks"), private(prior, "tasks"), "{next:#}");
+    assert_eq!(private(&next, "closed"), []);
+    assert_eq!(crossing(&next)["state"], "refused");
+    assert_eq!(crossing(&next)["tampered"], *tampered);
+    next
+}
+
+/// Loosen a test that has a private import. No later commit makes that normal.
+fn loosened(text: &str, tampered: Value) {
+    let (team, plan, whole) = apart_in_a_test();
+    team.deliver("api", &[("src/api/a.test.ts", text)]);
+    let next = refused(&team, &plan, &whole, &tampered);
+    let next = refused(&team, &plan, &next, &tampered);
+    assert_eq!(check(&team, crossing(&next)), 1);
+    // Now it looks as if there never was anything else.
+    team.repo.git(&["reset", "-q", "--soft", "scaffold"]);
+    team.repo.commit(&[]);
+    refused(&team, &plan, &whole, &tampered);
+    assert_eq!(check(&team, crossing(&whole)), 1);
+    team.deliver("api", &[("src/api/a.test.ts", &tested(CONTRACT, KEPT))]);
+    assert_eq!(check(&team, crossing(&next)), 0);
+}
+
+#[test]
+fn a_deleted_test_repairs_no_private_import() {
+    let removed = json!([{"file": "src/api/a.test.ts", "what": "was removed"}]);
+    loosened("", removed);
+}
+
+#[test]
+fn a_lost_assertion_repairs_no_private_import() {
+    let what = "had an assertion that was removed or changed";
+    let lost = json!([{"file": "src/api/a.test.ts", "line": 4, "what": what}]);
+    loosened(&tested(CONTRACT, ""), lost);
+}
+
+#[test]
+fn other_review_settings_repair_no_private_import() {
+    let (team, plan, whole) = apart_in_a_test();
+    team.repo.git(&["checkout", "-q", "api"]);
+    // The branch shows another finding by itself.
+    let first = team.part("api", &plan, Some(&whole));
+    let unresolved = ("api", "change.unresolved-import", "src/api/a.test.ts", 1);
+    assert!(tasks(&first).contains(&unresolved), "{first:#}");
+    // The settings are named whether the imports are still there or not.
+    let tampered = json!([{"file": ".alchemi.toml", "what": "changed the review settings"}]);
+    team.deliver("api", &[(".alchemi.toml", "disabled_rules = []\n")]);
+    let next = refused(&team, &plan, &first, &tampered);
+    assert_eq!(tasks(&next), tasks(&first));
+    team.deliver("api", &[("src/api/a.test.ts", &tested(CONTRACT, KEPT))]);
+    let next = refused(&team, &plan, &next, &tampered);
+    assert_eq!(tasks(&next), tasks(&first));
+    team.deliver("api", &[(".alchemi.toml", "")]);
+    let next = team.part("api", &plan, Some(&next));
+    assert_eq!(private(&next, "tasks"), [], "{next:#}");
+}
+
+#[test]
+fn what_other_parts_have_does_not_refuse_a_repair() {
+    let (team, plan, whole) = apart_in_a_test();
+    let found = private(&whole, "tasks");
+    team.deliver("api", &[("src/api/a.test.ts", &tested(CONTRACT, KEPT))]);
+    // The branch never had the tests and settings of the other part.
+    let next = team.part("api", &plan, Some(&whole));
+    assert_eq!(next["decision"], "passed", "{next:#}");
+    assert_eq!(private(&next, "closed"), found);
+    assert_eq!(check(&team, crossing(&whole)), 0);
+    // They come with a new whole, but nobody changed them.
+    team.whole(&["api", "db"], &plan);
+    let next = team.again(&["api", "db"], &plan, Some(&whole));
+    assert_eq!(private(&next, "tasks"), [], "{next:#}");
+    assert_eq!(private(&next, "closed"), found);
+    assert_eq!(check(&team, crossing(&whole)), 0);
+}
+
+#[test]
+fn an_assertion_that_holds_a_private_import_may_change() {
+    let test = |value: &str| format!("test('reads', () => {{\n  expect({value}).toBe(1);\n}});\n");
+    let mine = test("require('../db/secret').secret");
+    let (team, plan) = apart(
+        &[("src/db/secret.ts", "export const secret = 1;\n")],
+        &[("src/api/a.test.ts", &mine)],
+    );
+    // The integration moved it, but not for its owner.
+    team.repo
+        .commit(&[("src/api/a.test.ts", &format!("// A.\n{mine}"))]);
+    let whole = team.ask(&["api", "db"], &plan);
+    let task = crossing(&whole);
+    assert_eq!(
+        (&task["line"], &task["origin"]["line"]),
+        (&json!(3), &json!(2))
+    );
+    let repaired = test("require('../db/store').save()");
+    team.deliver("api", &[("src/api/a.test.ts", &repaired)]);
+    let next = team.part("api", &plan, Some(&whole));
+    assert_eq!(next["decision"], "passed", "{next:#}");
+    assert_eq!(private(&next, "closed"), private(&whole, "tasks"));
+    assert_eq!(check(&team, task), 0);
+}
+
+#[test]
+fn an_accepted_import_stays_accepted_on_the_branch_of_its_part() {
+    let (team, plan) = apart(
+        &[("src/db/secret.ts", "export const secret = 1;\n")],
+        &[("src/api/a.ts", SECRET)],
+    );
+    let whole = team.ask(&["api", "db"], &plan);
+    let found = private(&whole, "tasks");
+    let plan = plan.to_string();
+    let ask = |head: &str, owner: &str, more: &[&str], prior: Option<&Value>| {
+        let mut args = vec!["--base", &team.base, "--head", head, "--owner", owner];
+        args.extend(["--plan", &plan, "--accept", found[0].1]);
+        args.extend(more);
+        team.repo.follow(&args, prior)
+    };
+    let parts = ["--origin", "api=api", "--origin", "db=db"];
+    let whole = ask("whole", "integration", &parts, None);
+    assert_eq!(private(&whole, "accepted"), found);
+    let next = ask("api", "api", &[], Some(&whole));
+    assert_eq!(private(&next, "accepted"), found, "{next:#}");
+    assert_eq!(private(&next, "closed"), []);
+}
+
+#[test]
+fn a_file_of_another_branch_counts_as_it_was_there() {
+    let (team, plan) = apart(
+        &[
+            (
+                "src/db/row.ts",
+                "export interface Row {\n  id: string;\n}\nexport const rows = 1;\n",
+            ),
+            (
+                "src/db/setup.ts",
+                "import { vi } from 'vitest';\n\nexport const clock = () => vi.useFakeTimers();\n",
+            ),
+        ],
+        &[
+            (
+                "src/api/a.ts",
+                "import { Row, rows } from '../db/row';\n\nexport const a = (row: Row) => rows;\n",
+            ),
+            ("src/api/b.ts", "import { clock } from '../db/setup';\n"),
+        ],
+    );
+    let whole = team.ask(&["api", "db"], &plan);
+    assert_eq!(private(&whole, "tasks").len(), 2);
+    // Nothing runs for a type, and tests may share what helps them.
+    team.deliver(
+        "api",
+        &[
+            (
+                "src/api/a.ts",
+                "import { Row } from '../db/row';\n\nexport const a = (row: Row) => 1;\n",
+            ),
+            ("src/api/b.ts", ""),
+            (
+                "src/api/b.test.ts",
+                "import { clock } from '../db/setup';\n",
+            ),
+        ],
+    );
+    let next = team.part("api", &plan, Some(&whole));
+    assert_eq!(private(&next, "tasks"), [], "{next:#}");
+    assert_eq!(private(&next, "closed").len(), 2);
+    team.whole(&["api", "db"], &plan);
+    let next = team.again(&["api", "db"], &plan, Some(&whole));
+    assert_eq!(private(&next, "tasks"), [], "{next:#}");
+}
+
+#[test]
+fn deleting_the_file_of_another_part_repairs_no_import() {
+    let plan = json!({"parts": [
+        {"id": "api", "scope": ["src/api/"]},
+        {"id": "db", "scope": ["src/db/"]}
+    ]});
+    let team = Team::with(&[("src/db/secret.ts", "export const secret = 1;\n")], &[]);
+    team.deliver("api", &[("src/api/a.ts", SECRET)]);
+    let first = team.part("api", &plan, None);
+    let task = crossing(&first);
+    team.deliver("api", &[("src/db/secret.ts", "")]);
+    let next = team.part("api", &plan, Some(&first));
+    assert_eq!(private(&next, "tasks"), private(&first, "tasks"));
+    assert_eq!(private(&next, "closed"), []);
+    // The branch showed it by itself, so one commit is enough to check it.
+    assert_eq!(crossing(&next)["origin"], Value::Null);
+    assert_eq!(crossing(&next)["check"], task["check"]);
+    assert_eq!(check(&team, task), 1);
+    // As long as the file is there, each import of it is a finding of its own.
+    let words = "import { secret } from '../db/secret.ts';\n";
+    let file = ("src/db/secret.ts", "export const secret = 1;\n");
+    team.deliver("api", &[file, ("src/api/a.ts", words)]);
+    let next = team.part("api", &plan, Some(&next));
+    assert_ne!(crossing(&next)["id"], task["id"]);
+    assert_eq!(private(&next, "closed"), private(&first, "tasks"));
+}
+
+#[test]
+fn a_step_that_passed_can_be_the_commit_that_wrote_the_import() {
+    let (team, plan) = apart(
+        &[("src/db/secret.ts", "export const secret = 1;\n")],
+        &[("src/api/a.ts", SECRET)],
+    );
+    let whole = team.ask(&["api", "db"], &plan);
+    team.deliver("api", &[("src/api/b.ts", "export const b = 1;\n")]);
+    let plan = plan.to_string();
+    let mut args = vec!["--base", &team.base, "--head", "api", "--owner", "api"];
+    args.extend(["--since", "api=api~1", "--plan", &plan]);
+    let next = team.repo.follow(&args, Some(&whole));
+    assert_eq!(private(&next, "tasks"), private(&whole, "tasks"));
+    assert_eq!(next["stale"], Value::Null, "{next:#}");
+}
+
+#[test]
+fn an_import_that_its_own_branch_shows_is_like_any_other_finding() {
+    let plan = json!({"parts": [
+        {"id": "api", "scope": ["src/api/"]},
+        {"id": "db", "scope": ["src/db/"]}
+    ]});
+    let team = Team::with(&[("src/db/secret.ts", "export const secret = 1;\n")], &[]);
+    let delivered = team.deliver("api", &[("src/api/a.ts", SECRET)]);
+    team.deliver(
+        "db",
+        &[("src/db/store.ts", "export const save = () => 1;\n")],
+    );
+    let whole = team.whole(&["api", "db"], &plan);
+    let place = json!({"commit": delivered, "file": "src/api/a.ts", "line": 1});
+    assert_eq!(crossing(&whole)["origin"], place);
+    let next = team.part("api", &plan, Some(&whole));
+    assert_eq!(private(&next, "tasks"), private(&whole, "tasks"));
+    let task = crossing(&next);
+    assert_eq!((&task["seen"], &task["origin"]), (&place, &Value::Null));
+    assert_eq!(check(&team, task), 1);
+}
+
+#[test]
+fn deleting_a_file_of_the_scaffold_opens_no_private_name() {
+    let plan = json!({"parts": [
+        {"id": "api", "scope": ["src/api/", "app/api/"]},
+        {"id": "db", "scope": ["src/db/", "app/db/"]}
+    ]});
+    let team = Team::with(
+        &[
+            ("app/__init__.py", "NAME = 1\n"),
+            ("app/db/__init__.py", "NAME = 1\n"),
+            ("app/api/__init__.py", "NAME = 1\n"),
+        ],
+        &[
+            ("src/db/limits.ts", "export const limit = 3;\n"),
+            ("app/db/limits.py", "LIMIT = 3\n"),
+        ],
+    );
+    team.deliver(
+        "api",
+        &[
+            ("src/api/a.ts", "import { lower } from '../db/limits';\n"),
+            ("app/api/b.py", "from app.db.limits import LOWER\n"),
+        ],
+    );
+    let first = team.part("api", &plan, None);
+    assert_eq!(private(&first, "tasks").len(), 2, "{first:#}");
+    team.deliver("api", &[("src/db/limits.ts", ""), ("app/db/limits.py", "")]);
+    let next = team.part("api", &plan, Some(&first));
+    assert_eq!(private(&next, "tasks"), private(&first, "tasks"));
+    assert_eq!(private(&next, "closed"), []);
+}
+
+#[test]
+fn an_import_that_a_branch_cannot_show_is_not_closed_there() {
+    let settings =
+        r#"{"compilerOptions": {"paths": {"@/*": ["./src/*"], "@db/*": ["./src/db/*"]}}}"#;
+    let (team, plan) = apart(
+        &[
+            ("src/db/secret.ts", "export const secret = 1;\n"),
+            ("tsconfig.json", settings),
+        ],
+        &[("src/api/a.ts", "import { secret } from '@db/secret';\n")],
+    );
+    let whole = team.ask(&["api", "db"], &plan);
+    let task = crossing(&whole);
+    assert_eq!(check(&team, task), 1);
+    team.repo.git(&["checkout", "-q", "api"]);
+    for edit in ["", "export const more = 1;\n"] {
+        if !edit.is_empty() {
+            team.deliver("api", &[("src/api/more.ts", edit)]);
+        }
+        let next = team.part("api", &plan, Some(&whole));
+        assert_eq!(private(&next, "closed"), [], "{next:#}");
+        let stale = &next["stale"][0];
+        assert_eq!(stale["id"], task["id"]);
+        assert_eq!(stale["why"], "the commit of its owner cannot show it");
+        assert_eq!(check(&team, task), 2);
+    }
+    // Where the parts are together, everybody can tell.
+    let store = "import { save } from '@db/store';\n";
+    team.deliver("api", &[("src/api/a.ts", store)]);
+    assert_eq!(check(&team, task), 2);
+    team.repo.git(&["checkout", "-q", "whole"]);
+    assert_eq!(check(&team, task), 1);
+    team.repo
+        .git(&["merge", "-q", "--no-ff", "-m", "merge", "api"]);
+    let next = team.again(&["api", "db"], &plan, Some(&whole));
+    assert_eq!(private(&next, "closed"), private(&whole, "tasks"));
+    assert_eq!(check(&team, task), 0);
+}
+
+#[test]
+fn a_check_takes_only_the_commit_of_its_owner() {
+    let (team, plan) = apart(
+        &[("src/db/secret.ts", "export const secret = 1;\n")],
+        &[("src/api/a.ts", SECRET)],
+    );
+    let whole = team.ask(&["api", "db"], &plan);
+    let words = crossing(&whole)["check"].as_array().unwrap().iter();
+    let mut words: Vec<_> = words.skip(3).map(|word| word.as_str().unwrap()).collect();
+    let run = |words: &[&str]| {
+        let (code, _, err) = team.repo.raw(words, None);
+        (code, err)
+    };
+    assert_eq!(run(&words).0, 1);
+    let refused = "alchemi: a --recheck takes one --origin, the commit of its --owner\n";
+    let more = [&words[..], &["--origin", "api=api"]].concat();
+    assert_eq!(run(&more), (2, refused.into()));
+    let owner = words.iter().position(|word| *word == "--owner").unwrap();
+    words[owner + 1] = "db";
+    assert_eq!(run(&words), (2, refused.into()));
 }
 
 #[test]

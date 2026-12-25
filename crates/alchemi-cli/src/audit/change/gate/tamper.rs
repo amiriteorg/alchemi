@@ -17,7 +17,7 @@ use std::{
     path::Path,
 };
 
-/// What changed between the commit that showed a finding and the head.
+/// What changed between the commit that a repair is measured from and the head.
 #[derive(Default)]
 pub(super) struct Changes {
     /// No repair may touch these: the review's own settings and protected files.
@@ -176,17 +176,23 @@ fn losses(
     }
 }
 
+/// Compare the commit that a repair is measured from with the head. `shown` had
+/// the findings, so a file that is still the same as there hides none of them.
 /// `own` holds the findings under repair. Their own assertions may change.
 pub(super) fn since(
     root: &Path,
-    seen: &Commit,
-    head: &Commit,
+    (seen, shown, head): (&Commit, &str, &Commit),
     protect: &[String],
     own: &BTreeSet<(&str, usize)>,
 ) -> Result<Changes> {
     let mut out = Changes::default();
     let mut tests = vec![];
-    let edits = base::differing(root, &seen.id, &head.id)?;
+    let mut edits = base::differing(root, &seen.id, &head.id)?;
+    if shown != seen.id {
+        let other = base::differing(root, shown, &head.id)?;
+        let other: BTreeSet<_> = other.into_iter().map(|(path, _)| path).collect();
+        edits.retain(|(path, _)| other.contains(path));
+    }
     for (path, edit) in &edits {
         if let Some(end) = head.links.get(path)
             && !head.read(end)

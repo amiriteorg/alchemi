@@ -2,7 +2,7 @@
 //! these. They need the plan, the base and where the imports lead.
 mod reach;
 
-use super::{Linked, Tree, graph};
+use super::{Files, Linked, Rules, Tree, graph};
 use crate::{
     audit::{layer::Layer, syntax::Facts},
     sources,
@@ -129,11 +129,38 @@ impl Found {
     }
 }
 
+/// Files that only another branch has. An import can name one all the same.
+pub(super) struct Away<'a> {
+    files: &'a Files,
+    facts: BTreeMap<String, Facts>,
+    /// Every source file, as if this branch had them too.
+    known: BTreeSet<String>,
+}
+
+impl<'a> Away<'a> {
+    /// `None` if the snapshot has all of these files itself.
+    pub fn new(
+        files: &'a Files,
+        after: &Tree,
+        known: &BTreeSet<String>,
+        rules: &Rules,
+    ) -> Option<Self> {
+        let missing = files.iter().filter(|(file, _)| !after.contains_key(file));
+        let missing: Vec<_> = missing.collect();
+        (!missing.is_empty()).then(|| Self {
+            files,
+            facts: rules.read(&missing),
+            known: known.iter().chain(files.keys()).cloned().collect(),
+        })
+    }
+}
+
 /// Both snapshots of a comparison, as far as these rules look at them.
 pub(super) struct Sides<'a> {
     pub plan: &'a Plan,
     pub before: &'a Tree<'a>,
     pub after: &'a Tree<'a>,
+    pub away: Option<&'a Away<'a>>,
     pub changed: &'a BTreeSet<String>,
     /// Files that exist after the change, but that nobody read.
     pub unread: &'a BTreeSet<String>,
@@ -247,17 +274,25 @@ impl Sides<'_> {
         let runs = |import: &Import| {
             runner(&import.name) && !import.types && self.lead(file, &import.name).is_none()
         };
-        let facts = || self.facts.get(file);
+        let away = || self.away?.facts.get(file);
+        let facts = || self.facts.get(file).or_else(away);
         test(file) || facts().is_some_and(|facts| facts.imports.iter().any(runs))
     }
 
     /// Where an import leads, unless the project offers that under its name.
+    /// If it leads nowhere, it can name a file that only another branch has.
     fn reach_in(&self, file: &str, name: &str) -> Option<String> {
-        if file.ends_with(".py") || name.starts_with('.') {
-            return self.lead(file, name);
-        }
-        let lead = self.build.lead(file, name, self.known)?;
-        lead.target.filter(|_| !lead.offered)
+        let path = file.ends_with(".py") || name.starts_with('.');
+        let lead = |known: &BTreeSet<String>| {
+            if path {
+                return Some((self.build.resolve(file, name, known)?, false));
+            }
+            let lead = self.build.lead(file, name, known)?;
+            Some((lead.target?, lead.offered))
+        };
+        let away = || lead(&self.away?.known);
+        let (target, offered) = lead(self.known).or_else(away)?;
+        (!offered).then_some(target)
     }
 
     /// Imports of a file that only one part uses and that no contract names.
@@ -345,7 +380,7 @@ impl Sides<'_> {
         let imports = self.facts.get(file)?.imports.iter();
         let here = imports.filter(|import| import.line == line);
         let names: Vec<_> = here.map(|import| import.name.as_str()).collect();
-        contracts::members(&names, target, |name| self.lead(file, name))
+        contracts::members(&names, target, |name| self.reach_in(file, name))
     }
 
     /// The names that are more than a type. TypeScript drops the others, marked
@@ -356,7 +391,8 @@ impl Sides<'_> {
         target: &str,
         reader: &mut Reader,
     ) -> BTreeSet<String> {
-        match self.after.get(target) {
+        let away = || self.away?.files.get(target);
+        match self.after.get(target).or_else(away) {
             Some(module) => &names - &reader.types(target, module),
             None => names,
         }

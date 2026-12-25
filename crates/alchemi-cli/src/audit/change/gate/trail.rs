@@ -1,6 +1,6 @@
 //! Follow findings through the listed commits between the base and the head.
 use super::super::{
-    Baseline, Ends, Rules, Selection, StaticOptions, Tree, base, delta, graph,
+    Baseline, Ends, Files, Rules, Selection, StaticOptions, Tree, base, delta, graph,
     identity::{self, Change},
     parts::{About, Duty},
 };
@@ -98,6 +98,20 @@ impl<'a> Commit<'a> {
         })
     }
 
+    /// The file of another part that an import leads to, with its text. There
+    /// is none if only another branch has the file.
+    pub fn target(&self, issue: usize) -> Option<(&String, Option<&String>)> {
+        match &self.duties.get(&issue)?.about {
+            About::Import(file, _) => Some((file, self.files.get(file))),
+            _ => None,
+        }
+    }
+
+    /// Does this commit show the finding only next to files of another branch?
+    pub fn away(&self, issue: usize) -> bool {
+        matches!(self.target(issue), Some((_, None)))
+    }
+
     /// Did the review read the file that a link ends at?
     pub fn read(&self, end: &Option<String>) -> bool {
         end.as_ref().is_some_and(|end| self.files.contains_key(end))
@@ -141,6 +155,17 @@ impl<'a> Paths<'a> {
             .or_insert_with(|| from.follow(self.head));
         paths.get(&issue).map(|(end, _)| *end)
     }
+
+    /// Every import at the head that names the same file of another branch,
+    /// however it is written. It is no finding of its own, so the earlier one
+    /// goes on there.
+    pub fn others(&self, from: &Commit, issue: usize) -> Vec<usize> {
+        let Some((target, _)) = from.target(issue) else {
+            return vec![];
+        };
+        let same = |j: &usize| matches!(self.head.target(*j), Some((file, None)) if file == target);
+        self.head.duties.keys().copied().filter(same).collect()
+    }
 }
 
 /// Reads each commit once, always against the same base and its rules.
@@ -157,13 +182,43 @@ pub(super) struct Reader<'a> {
     /// commit keeps them.
     pub head: &'a str,
     pub graph: Option<graph::Graph>,
+    /// Files that earlier findings are about. Another branch can have them.
+    pub away: Files,
+    /// Commits that lack one of these, read as if they had them all.
+    pub beside: BTreeMap<String, Rc<Commit<'a>>>,
 }
 
 impl<'a> Reader<'a> {
+    /// The commit by itself.
     pub fn commit(&mut self, id: &str) -> Result<Rc<Commit<'a>>> {
         if let Some(commit) = self.commits.get(id) {
             return Ok(commit.clone());
         }
+        let commit = self.read(id, None)?;
+        self.commits.insert(id.into(), commit.clone());
+        Ok(commit)
+    }
+
+    /// The commit next to the files that earlier findings are about.
+    pub fn beside(&mut self, id: &str) -> Result<Rc<Commit<'a>>> {
+        let files = &self.away;
+        let whole = |c: &Rc<Commit>| files.keys().all(|file| c.files.contains_key(file));
+        let known = self.commits.get(id).filter(|commit| whole(commit));
+        if let Some(commit) = known.or_else(|| self.beside.get(id)) {
+            return Ok(commit.clone());
+        }
+        if files.is_empty() {
+            return self.commit(id);
+        }
+        let files = std::mem::take(&mut self.away);
+        let commit = self.read(id, Some(&files));
+        self.away = files;
+        let commit = commit?;
+        self.beside.insert(id.into(), commit.clone());
+        Ok(commit)
+    }
+
+    fn read(&mut self, id: &str, away: Option<&Files>) -> Result<Rc<Commit<'a>>> {
         let snapshot = &self.base.snapshot;
         let next = snapshot.next(self.root, id, self.selection, self.scope)?;
         let mut rules = Rules {
@@ -175,6 +230,7 @@ impl<'a> Reader<'a> {
         let options = StaticOptions {
             excluded: self.excluded.clone(),
             plan: self.plan.as_ref(),
+            away,
             whole: Some(base::Whole {
                 root: self.root,
                 commit: Some(id),
@@ -182,12 +238,10 @@ impl<'a> Reader<'a> {
             ..Default::default()
         };
         let (commit, graph) = Commit::new(id, self.base, next, &mut rules, options)?;
-        let commit = Rc::new(commit);
         if id == self.head {
             self.graph = Some(graph);
         }
-        self.commits.insert(id.into(), commit.clone());
-        Ok(commit)
+        Ok(Rc::new(commit))
     }
 }
 
@@ -233,6 +287,9 @@ pub(super) struct Trail<'a> {
     pub answers: BTreeMap<Source, String>,
     /// What an import should not have used, if it is clear.
     pub private: BTreeMap<Source, Private>,
+    /// Where a part wrote an import that leads somewhere only since a later
+    /// listed commit.
+    pub written: BTreeMap<Source, Place>,
     /// How many findings this run leaves to whom, and their positions at the head.
     pub waiting: BTreeMap<String, usize>,
     pub left: BTreeSet<usize>,
@@ -295,6 +352,7 @@ impl<'a> Trail<'a> {
             found,
             answers: BTreeMap::new(),
             private: BTreeMap::new(),
+            written: BTreeMap::new(),
             waiting: BTreeMap::new(),
             left: BTreeSet::new(),
         }
@@ -321,11 +379,20 @@ impl<'a> Trail<'a> {
             let own = part || self.last(source) && due;
             let owner = match &duty.about {
                 About::Import(file, names) => {
-                    let writer = writers[&source].map(|n| &self.nodes[n].owner);
-                    let writer = writer.filter(|writer| {
-                        duty.part.as_ref() != Some(*writer) && plan.part(writer).is_some()
+                    let writer = writers[&source].filter(|(n, _)| {
+                        let writer = &self.nodes[*n].owner;
+                        duty.part.as_ref() != Some(writer) && plan.part(writer).is_some()
                     });
-                    let writer = writer.cloned();
+                    if let Some((n, line)) = writer.filter(|(n, _)| *n != source.node) {
+                        let file = &self.nodes[source.node].commit.issues[source.issue].file;
+                        let place = Place {
+                            commit: self.nodes[n].commit.id.clone(),
+                            file: file.clone(),
+                            line,
+                        };
+                        self.written.insert(source, place);
+                    }
+                    let writer = writer.map(|(n, _)| self.nodes[n].owner.clone());
                     match self.open(plan, duty, (file, names.as_ref()), base) {
                         Open::All => None,
                         Open::Unclear => writer,
@@ -392,9 +459,10 @@ impl<'a> Trail<'a> {
         }
     }
 
-    /// Which commit wrote each import that is a finding, `None` for the base.
-    /// It can have led to nothing before the parts came together.
-    fn writers<'t>(&'t self, base: &'t Tree) -> BTreeMap<Source, Option<usize>> {
+    /// Which commit wrote each import that is a finding and on which line,
+    /// `None` for the base. It can have led to nothing before the parts came
+    /// together.
+    fn writers<'t>(&'t self, base: &'t Tree) -> BTreeMap<Source, Option<(usize, usize)>> {
         let import = |duty: &Duty| matches!(duty.about, About::Import(..));
         let duties = &self.head().duties;
         let found = self.found.iter();
@@ -404,9 +472,7 @@ impl<'a> Trail<'a> {
             let commit = &self.nodes[source.node].commit;
             let Issue { file, line, .. } = &commit.issues[source.issue];
             let mut had = |files: &'t Tree| {
-                let (Some(then), Some(now)) = (files.get(file), commit.files.get(file)) else {
-                    return false;
-                };
+                let (then, now) = (files.get(file)?, commit.files.get(file)?);
                 // One look at a file is enough for all of its imports.
                 let older = read.entry((source.node, file, then)).or_insert_with(|| {
                     let all = commit.duties.iter().filter(|(_, duty)| import(duty));
@@ -414,14 +480,14 @@ impl<'a> Trail<'a> {
                     let lines = all.filter(|i| i.file == *file).map(|i| i.line).collect();
                     identity::older(file, &lines, then, now)
                 });
-                older.contains(line)
+                older.get(line).copied()
             };
-            let mut writer = source.node;
+            let mut writer = (source.node, *line);
             loop {
-                let mut near = nearest(&self.below, writer);
-                match near.find(|&n| had(&self.nodes[n].commit.files)) {
-                    Some(n) => writer = n,
-                    None if self.below[writer] == 0 && had(base) => return None,
+                let mut near = nearest(&self.below, writer.0);
+                match near.find_map(|n| Some((n, had(&self.nodes[n].commit.files)?))) {
+                    Some(older) => writer = older,
+                    None if self.below[writer.0] == 0 && had(base).is_some() => return None,
                     None => return Some(writer),
                 }
             }
@@ -662,14 +728,16 @@ mod tests {
             let writers = trail.writers(&Tree::alone(&[("api/a.js", base)]));
             writers.into_values().collect::<Vec<_>>()
         };
+        let below = format!("\n{IMPORT}");
         for (base, first, second, writer) in [
-            ("", "", "", Some(2)),
-            ("", "", IMPORT, Some(1)),
-            ("", IMPORT, IMPORT, Some(0)),
+            ("", "", "", Some((2, 1))),
+            ("", "", IMPORT, Some((1, 1))),
+            ("", IMPORT, IMPORT, Some((0, 1))),
+            ("", &*below, IMPORT, Some((0, 2))),
             // The second step removed it, and the third one wrote it again.
-            ("", IMPORT, "", Some(2)),
+            ("", IMPORT, "", Some((2, 1))),
             (IMPORT, IMPORT, IMPORT, None),
-            (IMPORT, "", IMPORT, Some(1)),
+            (IMPORT, "", IMPORT, Some((1, 1))),
         ] {
             let commits = [
                 commit("s1", first, &[]),
@@ -684,7 +752,7 @@ mod tests {
             commit("s2", &format!("{OTHER}{IMPORT}"), &[1]),
             commit("s3", &format!("{IMPORT}{OTHER}"), &[1, 2]),
         ];
-        assert_eq!(writers("", commits), [Some(1), Some(0)]);
+        assert_eq!(writers("", commits), [Some((1, 1)), Some((0, 1))]);
     }
 
     #[test]

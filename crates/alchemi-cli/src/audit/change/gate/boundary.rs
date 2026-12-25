@@ -67,6 +67,8 @@ impl Accepted {
             commits: BTreeMap::new(),
             head: &head,
             graph: None,
+            away: Default::default(),
+            beside: BTreeMap::new(),
         };
         let mut found = vec![];
         for id in &self.accept {

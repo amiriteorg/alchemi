@@ -35,6 +35,7 @@ the base already has never count. Edits outside a commit are not read.
 | `scope`, `affected` | This file with its nearest tests, and the code that depends on it. |
 | `check` | A command that fails now and has to pass after the repair. Commit first, then run it. |
 | `seen` | The commit that first showed the finding. A repair is measured from there. |
+| `origin` | The commit in which its owner delivered it, if that is another one. |
 
 `coverage` counts the changed files and names those that no rule reads.
 A pass covers only the reviewed ones. A new link in the place of a source fails
@@ -104,6 +105,11 @@ soon as `--origin` names every part.
 Placeholders are found in JavaScript, TypeScript, Python and Rust. The other
 two rules don't read Rust. All three are opt-in, because a plan is.
 
+A part sees only the common step. If it imports a private file that another part
+adds, only the integrated branch shows that. Pass that decision to the next run
+of the part with `--prior`. The finding stays open until the branch no longer
+names the file, although it doesn't have it.
+
 The first rule also finds a private file behind an alias such as `@/db/client`.
 What a package or a `tsconfig.json` offers under its own name is for everybody.
 So is every name that the common step put into a file. A name that the part adds
@@ -153,7 +159,8 @@ Every finding is read from Git again. The earlier file only says which ones
 to follow, so nobody can close a finding by editing it or by saying so. A
 finding that is gone appears in `closed` with the commit where its check
 failed and the commit where it passed. `stale` lists findings that this run
-could not follow, for example because the rule changed since.
+could not follow, for example because the rule changed since, or because the
+branch of a part can't show what only the parts together do.
 
 If the check was loosened instead, the task comes back with
 `"state": "refused"` and `tampered` names what to restore.

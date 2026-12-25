@@ -8,7 +8,7 @@ mod tamper;
 mod trail;
 
 use super::{
-    Baseline, Rules, Selection, base, identity,
+    Baseline, Rules, Selection, Tree, base, identity,
     parts::{self, Duty},
     review_selection,
 };
@@ -59,7 +59,8 @@ pub struct Args {
     /// Who answers for every finding that no listed commit introduced.
     #[arg(long, default_value = "change", value_parser = owner)]
     owner: String,
-    /// A commit in this range and who delivered it. Repeat for each part.
+    /// A commit in this range and who delivered it. Repeat for each part. With
+    /// --recheck, the commit that the repair started from.
     #[arg(long, value_name = "OWNER=COMMIT")]
     origin: Vec<Origin>,
     /// Like --origin, for a step that already passed. Its findings do not decide again.
@@ -83,7 +84,7 @@ pub struct Args {
     protect: Vec<String>,
     /// Decide on this one finding only. It names the line at the --from commit.
     #[arg(long, value_name = "RULE:FILE:LINE", requires = "from",
-        conflicts_with_all = ["prior", "since", "origin", "advisory"])]
+        conflicts_with_all = ["prior", "since", "advisory"])]
     recheck: Option<Spot>,
     /// The commit whose line a --recheck names.
     #[arg(long, value_name = "COMMIT", requires = "recheck")]
@@ -155,19 +156,37 @@ struct Followed {
     rule: String,
     digest: String,
     owner: String,
-    /// The commit that showed it. A repair is measured from here.
+    /// The commit that showed it.
     seen: Place,
     /// Its position in that commit.
     issue: usize,
+    /// Where its owner had it then, if only another branch could show it.
+    origin: Option<Place>,
     /// Where the last decision saw it.
     last: Option<Place>,
     /// Its positions at the head, compared with the last decision and with `seen`.
     ends: [Option<usize>; 2],
+    /// Other places at the head where it goes on, if both are gone.
+    others: Vec<usize>,
     /// Its position at the head, if it is still there.
     now: Option<usize>,
 }
 
+/// The commit that a repair is measured from and the one that showed the finding.
+type Since<'a> = (&'a str, &'a str);
+
 impl Followed {
+    /// A repair is measured from here. What another branch has from others is
+    /// not for its owner to keep.
+    fn from(&self) -> &Place {
+        self.origin.as_ref().unwrap_or(&self.seen)
+    }
+
+    /// Both commits that decide whether a check was loosened.
+    fn since(&self) -> Since<'_> {
+        (&self.from().commit, &self.seen.commit)
+    }
+
     /// The failing side of the evidence. Somebody may have added equal code
     /// after `seen`, and only the last decision can tell the two apart.
     fn before(&self) -> &Place {
@@ -187,6 +206,9 @@ fn settle(list: &mut [Followed], found: &[(usize, Source)]) {
         for item in list.iter_mut().filter(|item| item.now.is_none()) {
             item.now = item.ends[step].filter(|j| free.remove(j));
         }
+    }
+    for item in list.iter_mut().filter(|item| item.now.is_none()) {
+        item.now = item.others.iter().copied().find(|j| free.remove(j));
     }
 }
 
@@ -211,8 +233,7 @@ impl Names {
 /// The settings of this run that every reproduction needs again.
 struct Gate<'a> {
     args: &'a Args,
-    /// The earlier decision as text.
-    prior: Option<&'a str>,
+    prior: Option<Prior>,
     reader: Reader<'a>,
     policy: String,
     /// Digest of the plan.
@@ -306,6 +327,11 @@ fn answer(
         );
     }
     let plan = args.plan.as_deref().map(parts::parse).transpose()?;
+    let prior = prior.map(earlier).transpose()?;
+    ensure!(
+        prior.as_ref().is_none_or(|prior| prior.base_commit == base),
+        "the earlier decision has another base"
+    );
     let history = base::descent(root, &base, &head)?;
     ensure!(
         base == head || history.last().is_some_and(|(id, _)| *id == head),
@@ -337,6 +363,8 @@ fn answer(
             commits: BTreeMap::new(),
             head: &head,
             graph: None,
+            away: Default::default(),
+            beside: BTreeMap::new(),
         },
         policy: digest,
         plan: args
@@ -372,7 +400,10 @@ impl<'a> Gate<'a> {
     fn trail(&mut self, history: &[(String, Vec<String>)]) -> Result<Trail<'a>> {
         let mut nodes = vec![];
         let mut since = None;
-        let steps = self.args.origin.iter().map(|step| (step, false));
+        // A recheck only measures from its origin, which can be anywhere.
+        let steps = self.args.origin.iter();
+        let steps = steps.filter(|_| self.args.recheck.is_none());
+        let steps = steps.map(|step| (step, false));
         let last = self.args.since.iter().map(|step| (step, true));
         for (origin, passed) in steps.chain(last) {
             let id = base::resolve(self.reader.root, &origin.revision)
@@ -394,9 +425,10 @@ impl<'a> Gate<'a> {
                 commit: self.reader.commit(&id)?,
             });
         }
+        self.remember(&nodes)?;
         nodes.push(Node {
             owner: self.args.owner.clone(),
-            commit: self.reader.commit(self.reader.head)?,
+            commit: self.reader.beside(self.reader.head)?,
         });
         ensure!(nodes.len() <= MAX_NODES, "too many listed commits");
         let mut trail = Trail::new(history, nodes, since);
@@ -407,6 +439,36 @@ impl<'a> Gate<'a> {
             trail.assign(plan, &listed, &self.reader.base.tree());
         }
         Ok(trail)
+    }
+
+    /// Keep the files that earlier private imports lead to. The branch of their
+    /// owner can lack one, and then the import would pass for repaired.
+    fn remember(&mut self, nodes: &[Node]) -> Result<()> {
+        let mut places = vec![];
+        if let (Some(spot), Some(from)) = (&self.args.recheck, &self.args.from) {
+            places.push((&spot.rule, from, &spot.file, spot.line));
+        }
+        if let Some(prior) = &self.prior {
+            let own =
+                |owner: &str| owner == self.args.owner || nodes.iter().any(|n| n.owner == owner);
+            let items = prior.tasks.iter().chain(&prior.accepted);
+            let items = items.filter(|item| own(&item.owner));
+            places.extend(items.map(|item| {
+                let Place { commit, file, line } = &item.seen;
+                (&item.rule, commit, file, *line)
+            }));
+        }
+        for (_, commit, file, line) in places.into_iter().filter(|p| p.0 == parts::PRIVATE) {
+            let commit = self
+                .reader
+                .commit(&base::resolve(self.reader.root, commit)?)?;
+            let issues = commit.at(parts::PRIVATE, file, line);
+            for (file, text) in issues.filter_map(|issue| commit.target(issue)) {
+                let text = text.map(|text| (file.clone(), text.clone()));
+                self.reader.away.extend(text);
+            }
+        }
+        Ok(())
     }
 
     /// A protected path that never existed is a typo, not a protection.
@@ -444,14 +506,9 @@ impl<'a> Gate<'a> {
             settle(&mut list, &trail.found);
             return Ok((list, vec![]));
         }
-        let Some(prior) = self.prior else {
+        let Some(prior) = self.prior.take() else {
             return Ok(Default::default());
         };
-        let prior = earlier(prior)?;
-        ensure!(
-            prior.base_commit == self.reader.base.id,
-            "the earlier decision has another base"
-        );
         // A decision about the whole can also hold findings of other parts.
         let owners: BTreeSet<_> = trail.nodes.iter().map(|n| n.owner.as_str()).collect();
         let mut taken = [BTreeSet::new(), BTreeSet::new()];
@@ -480,7 +537,7 @@ impl<'a> Gate<'a> {
             match item.now {
                 None if left && replanned => Some("the plan changed"),
                 None if left => Some("it waits for a part that this run does not list"),
-                None if item.seen.commit == trail.head().id => Some("it is not new in this run"),
+                None if item.from().commit == trail.head().id => Some("it is not new in this run"),
                 _ => None,
             }
         };
@@ -517,6 +574,15 @@ impl<'a> Gate<'a> {
             spot.file,
             spot.line
         );
+        let origin = match &self.args.origin[..] {
+            [] => None,
+            [one] if one.owner == self.args.owner => Some(one.revision.clone()),
+            _ => bail!("a --recheck takes one --origin, the commit of its --owner"),
+        };
+        // A head that builds on the commit of --from is measured from there.
+        let origin = origin.filter(|_| !self.range.contains(from));
+        let origin = origin.map(|one| self.started(&one, spot, &commit.files));
+        let origin = origin.transpose()?;
         let wanted = peers.iter().copied().collect();
         let before = self.reader.base.tree();
         let sites = identity::sites(&commit.issues, &wanted, &before, &commit.files);
@@ -533,11 +599,33 @@ impl<'a> Gate<'a> {
                 owner: self.args.owner.clone(),
                 seen: commit.place(issue),
                 issue,
+                origin: origin.clone(),
                 last: None,
                 ends: [None, paths.end(&commit, issue)],
+                others: paths.others(&commit, issue),
                 now: None,
             })
             .collect())
+    }
+
+    /// Where the owner of a finding had its statement when they delivered this.
+    fn started(&mut self, revision: &str, spot: &Spot, seen: &Tree) -> Result<Place> {
+        let id = base::resolve(self.reader.root, revision).context("--origin")?;
+        let commit = self.reader.beside(&id)?;
+        let (file, lines) = (&spot.file, BTreeSet::from([spot.line]));
+        let texts = commit.files.get(file).zip(seen.get(file));
+        let older = texts.map(|(then, now)| identity::older(file, &lines, then, now));
+        let line = older.and_then(|older| older.get(&spot.line).copied());
+        let line = line.filter(|&line| commit.at(&spot.rule, file, line).next().is_some());
+        // Without it nobody could tell a repair from a branch that lacks something.
+        let line = line.context(
+            "the commit of --origin cannot show this finding, so only the parts together can tell",
+        )?;
+        Ok(Place {
+            commit: id,
+            file: file.clone(),
+            line,
+        })
     }
 
     /// Find an earlier task again, or say why this run can't follow it.
@@ -551,10 +639,25 @@ impl<'a> Gate<'a> {
     ) -> Result<Result<Followed, &'static str>> {
         // Another branch can bring its owner's findings back. Measure the
         // repair from the commit that this branch contains.
-        let seen = match &item.origin {
-            Some(origin) if !self.range.contains(&item.seen.commit) => origin,
-            _ => &item.seen,
-        };
+        let mut seen = &item.seen;
+        let (mut origin, mut shown) = (None, true);
+        if let Some(place) = &item.origin
+            && !self.range.contains(&seen.commit)
+        {
+            // That commit alone may not have the file that an import leads to.
+            if item.rule == parts::PRIVATE {
+                let id = base::resolve(self.reader.root, &place.commit)?;
+                let commit = self.reader.beside(&id)?;
+                let mut issues = commit.at(&item.rule, &place.file, place.line).peekable();
+                shown = issues.peek().is_some();
+                origin = issues
+                    .all(|issue| commit.away(issue))
+                    .then(|| place.clone());
+            }
+            if origin.is_none() {
+                seen = place;
+            }
+        }
         let last = Place {
             commit: head.into(),
             file: item.file.clone(),
@@ -564,11 +667,12 @@ impl<'a> Gate<'a> {
         let places = [(item.state == State::Open).then_some(&last), Some(seen)];
         let digest = self.digest(&item.rule);
         let mut ends = [None, None];
+        let mut others = vec![];
         let mut issue = 0;
         for (n, place) in places.into_iter().enumerate() {
             let Some(place) = place else { continue };
             let id = base::resolve(self.reader.root, &place.commit)?;
-            let commit = self.reader.commit(&id)?;
+            let commit = self.reader.beside(&id)?;
             let found = commit
                 .at(&item.rule, &place.file, place.line)
                 .find(|&i| taken[n].insert((id.clone(), i)));
@@ -590,7 +694,11 @@ impl<'a> Gate<'a> {
                 );
             };
             ends[n] = paths.end(&commit, i);
+            others = paths.others(&commit, i);
             issue = i;
+        }
+        if !shown {
+            return Ok(Err("the commit of its owner cannot show it"));
         }
         Ok(Ok(Followed {
             id: item.id.clone(),
@@ -600,8 +708,10 @@ impl<'a> Gate<'a> {
             owner: item.owner.clone(),
             seen: seen.clone(),
             issue,
+            origin,
             last: (item.state == State::Open).then_some(last),
             ends,
+            others,
             now: None,
         }))
     }
@@ -610,7 +720,7 @@ impl<'a> Gate<'a> {
         &self,
         owner: &str,
         rule: &str,
-        place: &Place,
+        (place, origin): (&Place, Option<&Place>),
         duty: Option<&Duty>,
     ) -> Result<Vec<String>> {
         let spot = format!("{rule}:{}:{}", place.file, place.line);
@@ -631,6 +741,9 @@ impl<'a> Gate<'a> {
         ]
         .map(str::to_owned)
         .into();
+        if let Some(origin) = origin {
+            command.extend(["--origin".into(), format!("{owner}={}", origin.commit)]);
+        }
         for path in &self.args.protect {
             command.extend(["--protect".into(), path.clone()]);
         }
@@ -696,7 +809,8 @@ impl<'a> Gate<'a> {
         found.sort_by_key(|(j, _)| (&head.issues[*j].file, head.issues[*j].line));
         for (j, source) in found {
             let earlier = followed.iter().find(|f| f.now == Some(j));
-            if earlier.is_none() && self.args.recheck.is_some() {
+            // Nobody could check a new finding again that this branch can't show.
+            if earlier.is_none() && (self.args.recheck.is_some() || head.away(j)) {
                 continue;
             }
             let id = match earlier {
@@ -724,13 +838,11 @@ impl<'a> Gate<'a> {
             tasks.push(self.open(trail, j, source, id, &sites[&source], earlier)?);
         }
         let settings = self.repairs(&followed, &head, &mut tasks, &mut decision)?;
-        for task in &mut tasks {
+        for task in tasks.iter_mut().filter(|task| task.state == State::Open) {
             // Loosening the review itself never helps, but it is worth naming.
-            if let Some(changes) = settings.get(&task.seen.commit)
-                && task.state == State::Open
-                && !changes.always.is_empty()
-                && task.seen.commit != head.id
-            {
+            let finding = followed.iter().find(|f| f.id == task.id);
+            let changes = finding.and_then(|f| settings.get(&f.since()));
+            if let Some(changes) = changes.filter(|changes| !changes.always.is_empty()) {
                 task.state = State::Refused;
                 task.tampered = changes.always.clone();
             }
@@ -799,7 +911,10 @@ impl<'a> Gate<'a> {
         let place = head.place(j);
         let owner = trail.owner(source);
         let seen = earlier.map_or_else(|| place.clone(), |f| f.seen.clone());
-        let origin = trail.origin(source).filter(|origin| *origin != seen);
+        let written = earlier.and_then(|f| f.origin.as_ref());
+        let written = written.or_else(|| trail.written.get(&source));
+        let origin = written.cloned().or_else(|| trail.origin(source));
+        let origin = origin.filter(|origin| *origin != seen);
         let issue = &head.issues[j];
         let graph = self.reader.graph.as_ref();
         let mut scope = vec![place.file.clone()];
@@ -809,7 +924,9 @@ impl<'a> Gate<'a> {
         let changed = BTreeSet::from([place.file.clone()]);
         let mut affected = graph.map_or_else(Vec::new, |graph| graph.affected(changed).dependents);
         affected.truncate(20);
-        let from = origin.as_ref().unwrap_or(&seen);
+        // The commit of its owner doesn't show what only leads somewhere later.
+        let from = origin.as_ref().filter(|_| written.is_none());
+        let from = (from.unwrap_or(&seen), written);
         let duty = head.duties.get(&j);
         let private = trail.private.get(&source).cloned();
         let mut task = self.describe(issue, place);
@@ -861,44 +978,43 @@ impl<'a> Gate<'a> {
     }
 
     /// Close each finding that is gone, unless its own check was loosened.
-    fn repairs(
+    fn repairs<'f>(
         &mut self,
-        followed: &[Followed],
+        followed: &'f [Followed],
         head: &Rc<Commit>,
         tasks: &mut Vec<Task>,
         decision: &mut Decision,
-    ) -> Result<BTreeMap<String, Changes>> {
-        let mut settings = BTreeMap::<String, Changes>::new();
+    ) -> Result<BTreeMap<Since<'f>, Changes>> {
+        let mut settings = BTreeMap::<Since, Changes>::new();
         let mut weakened = BTreeSet::new();
-        for finding in followed {
-            let commit = &finding.seen.commit;
-            if settings.contains_key(commit) || *commit == head.id {
+        for since in followed.iter().map(Followed::since) {
+            if settings.contains_key(&since) || since.0 == head.id {
                 continue;
             }
-            let own = followed
-                .iter()
-                .filter(|f| f.seen.commit == *commit && tamper::about_tests(&f.rule, &f.seen.file))
-                .map(|f| (f.seen.file.as_str(), f.seen.line))
+            let same = || followed.iter().filter(|f| f.since() == since);
+            let own = same()
+                .map(|f| (&f.rule, f.from()))
+                .filter(|(rule, from)| tamper::about_tests(rule, &from.file))
+                .map(|(_, from)| (from.file.as_str(), from.line))
                 .collect();
-            let id = base::resolve(self.reader.root, commit)?;
-            let seen = self.reader.commit(&id)?;
-            let mut changes =
-                tamper::since(self.reader.root, &seen, head, &self.args.protect, &own)?;
-            let gone: Vec<_> = followed
-                .iter()
-                .filter(|f| f.seen.commit == *commit && f.now.is_none())
-                .filter(|f| f.rule == "quality.empty-catch")
+            let id = base::resolve(self.reader.root, since.0)?;
+            let from = self.reader.beside(&id)?;
+            let commits = (&*from, since.1, &**head);
+            let mut changes = tamper::since(self.reader.root, commits, &self.args.protect, &own)?;
+            let gone: Vec<_> = same()
+                .filter(|f| f.now.is_none() && f.rule == "quality.empty-catch")
                 .map(|f| f.issue)
                 .collect();
-            changes.excused = tamper::excused(&seen, &gone, head);
-            settings.insert(commit.clone(), changes);
+            changes.excused = tamper::excused(&from, &gone, head);
+            settings.insert(since, changes);
         }
         for finding in followed.iter().filter(|f| f.now.is_none()) {
-            let place = &finding.seen;
-            let seen = self
-                .reader
-                .commit(&base::resolve(self.reader.root, &place.commit)?)?;
-            let changes = settings.get(&place.commit).context("missing comparison")?;
+            let id = base::resolve(self.reader.root, &finding.seen.commit)?;
+            let seen = self.reader.beside(&id)?;
+            let place = finding.from();
+            let changes = settings
+                .get(&finding.since())
+                .context("missing comparison")?;
             let mut tampered = changes.always.clone();
             tampered.extend(changes.hidden.get(&place.file).cloned());
             if head.unreadable(&place.file) {
@@ -949,13 +1065,15 @@ impl<'a> Gate<'a> {
             scope.dedup();
             scope.truncate(20);
             let duty = seen.duties.get(&finding.issue);
+            let from = (&finding.seen, finding.origin.as_ref());
             let mut task = Task {
                 id: finding.id.clone(),
                 site: finding.site.clone(),
                 owner: finding.owner.clone(),
-                check: self.check(&finding.owner, &finding.rule, place, duty)?,
+                check: self.check(&finding.owner, &finding.rule, from, duty)?,
                 scope,
-                ..self.describe(&seen.issues[finding.issue], place.clone())
+                origin: finding.origin.clone(),
+                ..self.describe(&seen.issues[finding.issue], finding.seen.clone())
             };
             if tampered.iter().any(|t| Some(t) != comment) {
                 task.action =
@@ -1132,8 +1250,10 @@ mod tests {
                 line: 1,
             },
             issue: 0,
+            origin: None,
             last: None,
             ends,
+            others: vec![],
             now: None,
         };
         let found = [3, 4].map(|issue| (issue, Source { node: 0, issue }));

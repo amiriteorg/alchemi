@@ -88,6 +88,23 @@ plan. If the plan changes, earlier findings that depend on it are `stale`.
 If an earlier finding is still there and this run leaves it to somebody else, it
 is `stale` as well. Nobody repaired it.
 
+**An import that only the whole can follow.** The private file can be on the
+branch of its own part alone. Then the branch that has the import shows nothing,
+before a repair just as after it. So the gate takes such files from the commit
+that showed the finding and reads the branch as if it had them. The import stays
+open as long as the branch still names the file, in any words and in any file.
+For the same reason, deleting the private file repairs no import of it.
+
+Such a repair is measured from the commit that its owner delivered, which the
+task has in `origin`. The branch never had the tests and settings of the other
+parts, so it can't have removed them. Whatever is the same as in the commit that
+showed the finding counts as unchanged. The check of the task names both commits,
+as `--from` and `--origin`.
+
+The branch can lack more than the file, for example an alias that another part
+added. The commit of the owner then can't show the import either. Its finding is
+`stale` there, and its check ends with 2. The parts together still decide.
+
 **The operator owns the plan.** An agent that could edit it could widen its own
 scope. Scopes of two parts must not overlap, and contracts of two owners must
 not share a file. Fields that the gate doesn't know are ignored, so a workflow
@@ -111,6 +128,12 @@ import that takes a whole file of the scaffold passes, such as `import *` or
 that leads to a name which [ADR 0242](0242-names-to-sources.md) can't follow
 keeps the third rule silent. A Python project with its packages in a `src`
 folder has the same effect, unless its manifest names them for Hatch.
+
+The gate reads no other file from another branch. If a part adds one more import
+of a private file that its branch does not have, only the whole reports it.
+
+An assertion that uses a private name has to change with its import. That looks
+like a loosened test, so a person decides with `--accept`.
 
 Only the tests and what helps them are searched for programs and servers. A
 module of the project that starts a program can still run a contract that this

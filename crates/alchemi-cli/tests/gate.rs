@@ -438,6 +438,15 @@ fn a_part_repairs_what_the_whole_showed_and_the_whole_closes_it() {
     assert_eq!(part["closed"].as_array().unwrap().len(), 1);
     assert_eq!(part["closed"][0]["before"]["commit"], two.as_str());
     assert_eq!(part["closed"][0]["after"]["commit"], fixed.as_str());
+    // Its owner had it at one place, and nobody can name another one.
+    let mut edited = first.clone();
+    edited["tasks"][0]["origin"]["line"] = 1.into();
+    let args = [
+        "--base", &base, "--head", "HEAD", "--owner", "2", "--prior", "-",
+    ];
+    let (code, out, err) = repo.raw(&args, Some(&edited));
+    assert_eq!((code, out.as_str()), (2, ""));
+    assert!(err.contains("does not match its commit"), "{err}");
 
     // Until the whole takes the repair, it answers for the finding itself.
     repo.git(&["checkout", "-q", "whole"]);

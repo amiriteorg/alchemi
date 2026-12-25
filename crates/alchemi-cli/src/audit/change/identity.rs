@@ -97,16 +97,16 @@ fn anchors(files: &Tree, issues: &[Issue], wanted: &BTreeSet<usize>) -> HashMap<
         .collect()
 }
 
-/// The lines whose statement an earlier version of the file had too, wherever
-/// it was.
+/// The lines whose statement an earlier version of the file had too, and where
+/// it was then.
 pub(super) fn older(
     file: &str,
     lines: &BTreeSet<usize>,
     before: &str,
     after: &str,
-) -> BTreeSet<usize> {
+) -> BTreeMap<usize, usize> {
     if before == after {
-        return lines.clone();
+        return lines.iter().map(|&line| (line, line)).collect();
     }
     let mut locator = Locator::default();
     let now = locator.anchors(file, after, lines);
@@ -120,11 +120,14 @@ pub(super) fn older(
         .zip(before.lines())
         .filter(|(_, row)| texts.contains(row.trim()));
     let then = locator.anchors(file, before, &places.map(|(n, _)| n).collect());
-    let then: BTreeSet<_> = then.values().map(|anchor| &anchor.statement).collect();
-    let same = now
-        .iter()
-        .filter(|(_, anchor)| then.contains(&anchor.statement));
-    same.map(|(line, _)| *line).collect()
+    let mut first = BTreeMap::new();
+    for (&line, anchor) in &then {
+        let at = first.entry(&anchor.statement).or_insert(line);
+        *at = line.min(*at);
+    }
+    now.iter()
+        .filter_map(|(&line, anchor)| Some((line, *first.get(&anchor.statement)?)))
+        .collect()
 }
 
 /// An exportable identity for each wanted finding. It covers the rule, the file
@@ -389,11 +392,11 @@ mod tests {
         };
         // The order doesn't matter, and an equal first line is not enough.
         let before = "import {\n  b,\n  c\n} from 'b';\n\nimport {\n  x,\n} from 'd';\n  import a from 'a';\n";
-        assert_eq!(old(before, &[1, 2, 6, 9]), [1]);
-        let before =
-            "import {\n  b,\n  c,\n} from 'b'; // Moved.\nimport a from 'x';\nimport e from 'e';\n";
-        assert_eq!(old(before, &[1, 2, 6, 9]), [2, 9]);
-        assert_eq!(old(after, &[1, 9]), [1, 9]);
+        assert_eq!(old(before, &[1, 2, 6, 9]), [(1, 9)]);
+        // The first one counts if there were several.
+        let before = "import {\n  b,\n  c,\n} from 'b'; // Moved.\nimport a from 'x';\nimport e from 'e';\nimport e from 'e';\n";
+        assert_eq!(old(before, &[1, 2, 6, 9]), [(2, 1), (9, 6)]);
+        assert_eq!(old(after, &[1, 9]), [(1, 1), (9, 9)]);
         assert!(old("", &[1, 9]).is_empty());
         // A line without a statement is no older than its own version.
         assert!(old("\n", &[40]).is_empty());

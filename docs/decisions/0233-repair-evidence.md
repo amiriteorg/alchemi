@@ -18,7 +18,8 @@ finds it, it is gone.
 Measure the repair from the commit that first showed the finding, so a
 weakened test does not become the new normal after another attempt. On
 another branch of the same work, measure from the commit where its owner
-introduced it.
+introduced it. If only the parts together could show it, see
+[ADR 0237](0237-part-rules.md).
 
 Refuse to close a finding and name the file and line when
 

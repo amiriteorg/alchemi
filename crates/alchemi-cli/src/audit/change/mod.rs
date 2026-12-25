@@ -313,6 +313,8 @@ struct StaticOptions<'a> {
     excluded: BTreeSet<String>,
     /// What the parts of a team agreed on. It adds the rules about parts.
     plan: Option<&'a Plan>,
+    /// Files of another branch that an import can still name.
+    away: Option<&'a Files>,
     /// Where to look for a name that is gone. A comparison without it reports
     /// each one.
     whole: Option<base::Whole<'a>>,
@@ -542,6 +544,7 @@ fn delta(
         growth,
         excluded: mut unread,
         plan,
+        away,
         whole,
     } = options;
     let unchanged = Tree::new(before);
@@ -603,10 +606,12 @@ fn delta(
     let mut duties = BTreeMap::new();
     let here = known(&modules, &imports);
     if let Some(plan) = plan {
+        let away = away.and_then(|files| parts::Away::new(files, after, &here, rules));
         let sides = parts::Sides {
             plan,
             before: &unchanged,
             after,
+            away: away.as_ref(),
             changed: &changed,
             unread: &unread,
             old,
