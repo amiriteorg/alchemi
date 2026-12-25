@@ -179,11 +179,11 @@ gh workflow run release-sign.yml --repo amiriteorg/alchemi --ref main \
 
 For a release, first verify all retained bytes on trusted hosts. Use
 `eng release-check --attest` with relative artifact paths under
-`target/linux/` or `target/mac/`. Pass the final tarball, CycloneDX file,
+`target/linux/`, `target/static/` or `target/mac/`. Pass the final tarball, CycloneDX file,
 then the stapled Mac disk image when applicable, in that order. Use
 `--require-sbom` and verify the evidence chain. Confirm the statement
 contains only public metadata and independently record its SHA-256.
-Dispatch with target `linux` or `mac`, the exact digest in `digest` and
+Dispatch with target `linux`, `static` or `mac`, the exact digest in `digest` and
 the statement file's single-line base64 in `statement`. Never enter
 private evidence, credentials or binaries. Review the workflow source,
 commit and inputs before approving the environment prompt.

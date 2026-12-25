@@ -74,9 +74,12 @@ class StatementTests(unittest.TestCase):
             prepare(json.dumps(release()).encode(), "rehearsal")
 
     def test_exact_bytes_for_each_host(self):
-        for target in ("mac", "linux"):
+        for target in ("mac", "linux", "static"):
             data = (json.dumps(release(target), indent=2) + "\n").encode()
             self.assertEqual(prepare(data, target), data)
+            for other in signing.TARGETS.keys() - {target}:
+                with self.assertRaises(ValueError):
+                    prepare(data, other)
             with self.assertRaises(ValueError):
                 prepare(data, target, "f" * 40)
             with self.assertRaises(ValueError):

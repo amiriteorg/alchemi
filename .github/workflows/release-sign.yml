@@ -12,7 +12,7 @@ on:
         required: true
         type: choice
         default: rehearsal
-        options: [rehearsal, linux, mac]
+        options: [rehearsal, linux, static, mac]
       digest:
         description: Approved SHA-256 of the public statement (empty for rehearsal)
         type: string
