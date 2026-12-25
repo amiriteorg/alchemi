@@ -98,7 +98,9 @@
   that end a library or that nobody learns of, and unsafe code without a reason.
   Old findings don't count in a review. An inventory with too many findings now
   names the folder that has most of them. `alchemi arena run --cargo` checks the
-  rules with [23 planted defects](docs/arena.md#rules-for-rust-packages).
+  rules with 23 planted defects, and the
+  [Arena](docs/arena.md#rust-projects-that-were-new-to-the-rules) lists how often
+  they were right in 165 projects that they had never seen, and what they missed.
 
 - Read [more valid Rust](docs/decisions/0246-rust-grammar-gaps.md), such as an
   attribute on a value, `T: Copy +` or `a as usize <= b`. Earlier versions left

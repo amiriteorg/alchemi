@@ -113,6 +113,64 @@ terminal, and only the types tell. One author wrote the workspace, the defects
 and the rules, so this corpus guards what works now. It says little about other
 projects.
 
+### Rust projects that were new to the rules
+
+The rules of commit `9d55d5a` read 165 projects for the first time: 120 packages
+drawn from the 3,000 most downloaded ones, and the 45 workspaces with the most
+stars on GitHub. Together they have 14,701,472 lines. How to draw and judge them
+was written down before the first download, and all of the numbers are here.
+
+| Rule | Reports | Read | Worth a change | Fine as it is | Wrong | FP/KLoC |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `cargo.undeclared-feature` | 30 | 30 | 30 | 0 | 0 | 0 |
+| `cargo.ungated-dependency` | 43 | 43 | 43 | 0 | 0 | 0 |
+| `cargo.missing-feature` | 0 | 0 | 0 | 0 | 0 | 0 |
+| `quality.panic-on-error` | 109 | 109 | 68 | 22 | 19 | 0.0013 |
+| `quality.dropped-error` | 114 | 114 | 62 | 45 | 7 | 0.0005 |
+| `quality.unexplained-unsafe`, `quality.unsafe-contract` | 10365 | 100 | 99 | 0 | 1 | about 0.0063 |
+
+- **Worth a change.** The code does what the finding says, and it should not.
+- **Fine as it is.** The finding is true, and the author had a reason that the
+  rule can't see. The function belongs to a build script, for example, or the
+  dropped error came from undoing a step that had failed already.
+- **Wrong.** The code doesn't do what the finding says. In 12 of these 26 cases
+  only tests use the code.
+
+A build or a reader confirmed each finding of the first two rules. For the rules
+about unsafe code a reader took a random 100 of the 9,252 that Clippy doesn't
+have.
+
+What did they miss? For the first three rules we broke the projects, one
+manifest or one condition at a time, and compared the findings with what Cargo
+and the compiler say. For the others, Clippy knows the types or looks for the
+same.
+
+| Rule | Compared with | Found | Missed |
+| --- | --- | ---: | ---: |
+| `cargo.undeclared-feature` | features that a manifest no longer declares | 151 | 13 |
+| `cargo.ungated-dependency` | removed conditions that break some build | 77 | 17 |
+| `cargo.missing-feature` | removed requests that break the build of one package | 48 | about 186 |
+| `quality.panic-on-error`, `quality.dropped-error` | calls of `std::io` that somebody should handle | 58 | about 67 |
+| `quality.unexplained-unsafe` | reports of Clippy's `undocumented_unsafe_blocks` | 1136 | 40 |
+| `quality.unsafe-contract` | reports of Clippy's `missing_safety_doc` | 2 | 0 |
+
+**The third rule finds about one gap in five.** It says nothing about a module
+with `pub use a::*`, and many libraries hand their names on that way. In the
+projects that it was developed with, it found about half. Its number comes from
+a sample: we built every gap that the rule named and up to eight others in each
+workspace. With 95 percent certainty it missed between 146 and 244.
+
+**The two rules for errors find about half.** They miss a write to a file that
+is already open, and functions that their table doesn't have, such as
+`current_dir`. For the workspaces a reader took 127 of 1,128 calls, so their
+number is an estimate as well.
+
+One reader gave all of the labels, and it is the coding agent that wrote the
+rules.
+[ADR 0247](decisions/0247-rust-packages.md#projects-that-were-new-to-the-rules)
+describes the method. The [raw numbers](benchmarks/rust-rules.json) list every
+project with its version, every finding that somebody read and every change.
+
 ## Rules for agent teams
 
 Several agents can build one change in parts. If the gate knows

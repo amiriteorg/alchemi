@@ -60,9 +60,10 @@ of it and has a word about safety, such as "valid", "aligned" or "guaranteed".
 It can speak for several statements in a row. Code in an unsafe function can
 rely on what its callers promised, so only the function needs an explanation.
 
-**Tests.** The last four rules leave code alone that only tests something. That
-is code below `cfg(test)`, the files of tests, examples and benchmarks and a
-library that only tests use and whose folder says so, such as `test-support`.
+**Tests and build scripts.** The last four rules leave code alone that only
+tests or builds something. That is code below `cfg(test)`, the files of tests,
+examples, benchmarks and build scripts, and a library that only tests use and
+whose folder says so, such as `test-support`.
 
 A file with more findings than an inventory can hold is usually generated. The
 error now names the folder that has most of them, so an operator can exclude it.
@@ -102,6 +103,8 @@ The rules say nothing about:
 - unsafe functions that a trait declares
 - files that no target leads to, and modules behind a symbolic link
 - conditions with more than 12 names
+- a feature that a manifest doesn't declare, if the build script of the package
+  turns on any condition by itself
 
 With resolver 1 the features of tests and build scripts count for all code, as
 in Cargo. A package that others replace with `[patch]` is not judged, because
@@ -142,3 +145,43 @@ code had 990 findings there.
 
 A list of all findings takes about 20 percent more CPU time for a Rust
 workspace. That is 0.1 seconds on average, with up to 7 MB more memory.
+
+## Projects that were new to the rules
+
+The rules stayed as they are in commit `9d55d5a`. Before the first download, a
+protocol fixed the samples, what counts as the truth for each rule, and that all
+numbers get published. No project comes from the development data or shares a
+repository with it.
+
+- **120 packages.** The 3,000 most downloaded packages of crates.io in random
+  order (seed 20261224), one for each repository. 1,126,691 lines.
+- **45 workspaces.** The Rust repositories with the most stars on GitHub, no
+  larger than 200 MB, with their members in the manifest at the root. 13,574,781
+  lines.
+
+Every build ran offline in a container. A project that didn't compile there only
+counts for what needs no build.
+
+| Rule | What counts as the truth |
+| --- | --- |
+| `cargo.undeclared-feature` | `unexpected_cfgs` of rustc. For misses, take one declared feature out of each manifest. |
+| `cargo.ungated-dependency` | A build that has the conditions of the code and lacks the feature. For misses, take away one condition and build without features and with each single one. |
+| `cargo.missing-feature` | `cargo check` for one package. For misses, take away one request for a feature of another member. |
+| The rules for errors | A reader. For misses, Clippy's `disallowed_methods` names each call that returns an `io::Result`, and a reader looks at the ones that are unwrapped or dropped. |
+| The rules for unsafe code | Clippy's `undocumented_unsafe_blocks` and `missing_safety_doc`, and a reader for a random 100 of the other reports |
+
+The [Arena](../arena.md#rust-projects-that-were-new-to-the-rules) has the
+results. Three things stand out:
+
+- The first two rules made no wrong report and found nine and eight of ten gaps.
+  Most misses of the first one come from a build script that prints some
+  `rustc-cfg`, which silences the rule for the whole package.
+- The third rule finds much less than in the development data, about one gap in
+  five. Popular libraries hand their names on with `pub use a::*`, and a rule
+  that can't follow this says nothing.
+- 17 of the 114 reports about dropped errors concern a step that is undone after
+  a failure, and the function returns that failure.
+
+23 of the files didn't parse, nine of them in Tauri. One reader gave all labels
+and also wrote the rules. Whoever changes a rule because of these numbers can't
+use the same projects to show that it got better elsewhere.

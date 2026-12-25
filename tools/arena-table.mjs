@@ -66,6 +66,54 @@ export function mergedPulls() {
   ]].map(lines=>lines.join("\n"));
 }
 
+// How the rules for Rust packages did on projects that were new to them. The first
+// table has what they reported, the second what they should have.
+export function rustRules() {
+  const data = read("benchmarks/rust-rules.json");
+  const lines = [...data.crates,...data.workspaces].reduce((total,{lines})=>total+lines,0);
+  const rate = wrong => Number((1000*wrong/lines).toFixed(4));
+  const count = (rows,key,value) => rows.filter(row=>row[key]===value).length;
+  const code = names => names.map(name=>`\`${name}\``).join(", ");
+  const errors = ["quality.panic-on-error","quality.dropped-error"];
+  const unsafe = ["quality.unexplained-unsafe","quality.unsafe-contract"];
+  const reports = ["cargo.undeclared-feature","cargo.ungated-dependency","cargo.missing-feature",...errors].map(rule=>{
+    const rows = data[rule].reports;
+    const [right,fine,wrong] = ["right","fine","wrong"].map(label=>count(rows,"label",label));
+    assert.equal(right+fine+wrong,rows.length);
+    return [code([rule]),rows.length,rows.length,right,fine,wrong,rate(wrong)];
+  });
+  // Clippy has some of these too. Of the others, only a random sample was read.
+  const all = unsafe.reduce((total,rule)=>total+data[rule].reports.crates+data[rule].reports.workspaces,0);
+  const {drawnFrom,read:sample} = data.unsafeSample;
+  const wrong = count(sample,"label","wrong");
+  reports.push([code(unsafe),all,sample.length,count(sample,"label","right"),0,wrong,
+    `about ${rate(drawnFrom*wrong/sample.length)}`]);
+
+  const removed = rule => ["named","missed"].map(result=>count(data[rule].removed,"result",result));
+  const {found,missed:gaps} = data["cargo.missing-feature"].estimate;
+  const {crates,workspaces} = data.errorCalls;
+  const clippy = rule => Object.values(data[rule].clippy).reduce(([both,missed],row)=>
+    [both+row.reportedByBoth,Object.values(row.missed).reduce((total,n)=>total+n,missed)],[0,0]);
+  const misses = [
+    [code(["cargo.undeclared-feature"]),"features that a manifest no longer declares",...removed("cargo.undeclared-feature")],
+    [code(["cargo.ungated-dependency"]),"removed conditions that break some build",...removed("cargo.ungated-dependency")],
+    [code(["cargo.missing-feature"]),"removed requests that break the build of one package",found,`about ${gaps}`],
+    [code(errors),"calls of `std::io` that somebody should handle",crates.reported.right+workspaces.reported.right,
+      `about ${count(crates.read,"label","missed")+workspaces.estimate.missed}`],
+    [code(unsafe.slice(0,1)),"reports of Clippy's `undocumented_unsafe_blocks`",...clippy(unsafe[0])],
+    [code(unsafe.slice(1)),"reports of Clippy's `missing_safety_doc`",...clippy(unsafe[1])],
+  ];
+  return [[
+    "| Rule | Reports | Read | Worth a change | Fine as it is | Wrong | FP/KLoC |",
+    "| --- | ---: | ---: | ---: | ---: | ---: | ---: |",
+    ...reports.map(row=>`| ${row.join(" | ")} |`),
+  ],[
+    "| Rule | Compared with | Found | Missed |",
+    "| --- | --- | ---: | ---: |",
+    ...misses.map(row=>`| ${row.join(" | ")} |`),
+  ]].map(lines=>lines.join("\n"));
+}
+
 // How often the rules of a team plan were wrong on projects that were new to them.
 export function heldOut() {
   const data = read("benchmarks/part-rules.json");
@@ -101,7 +149,7 @@ export function heldOut() {
 }
 
 // All tables in the order of docs/arena.md.
-export const tables = () => [table(),...mergedPulls(),heldOut()];
+export const tables = () => [table(),...mergedPulls(),...rustRules(),heldOut()];
 
 if (process.argv[1] && resolve(process.argv[1])===fileURLToPath(import.meta.url)) {
   console.log(tables().join("\n\n"));
