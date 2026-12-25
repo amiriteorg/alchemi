@@ -190,7 +190,8 @@ pub fn finish(mut command: Command, input: Option<&Value>) -> (i32, String, Stri
         .unwrap();
     let mut stdin = child.stdin.take().unwrap();
     if let Some(input) = input {
-        stdin.write_all(input.to_string().as_bytes()).unwrap();
+        // It can refuse its arguments before it reads this.
+        let _ = stdin.write_all(input.to_string().as_bytes());
     }
     drop(stdin);
     let out = child.wait_with_output().unwrap();

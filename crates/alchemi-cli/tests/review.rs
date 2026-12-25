@@ -607,6 +607,10 @@ fn offline_review_separates_static_findings_and_runtime_regressions() {
 
 fn commit(p: &Path) {
     git(p, &["add", "."]);
+    commit_index(p);
+}
+
+fn commit_index(p: &Path) {
     git(
         p,
         &[
@@ -3535,7 +3539,7 @@ fn a_submodule_with_the_name_of_a_source_is_a_folder() {
     let add = |id: &str| {
         let entry = format!("160000,{id},vendor/three.js");
         git(p, &["update-index", "--add", "--cacheinfo", &entry]);
-        git(p, &["commit", "-qm", "Update the submodule"]);
+        commit_index(p);
     };
     fs::create_dir_all(p.join("vendor/three.js")).unwrap();
     add(&head);

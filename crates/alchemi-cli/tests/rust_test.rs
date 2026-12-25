@@ -1123,12 +1123,8 @@ fn read_check(root: &Path, text: &str, pin: &str, exit: i32) -> Value {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(text.as_bytes())
-        .unwrap();
+    // It can refuse its arguments before it reads this.
+    let _ = child.stdin.take().unwrap().write_all(text.as_bytes());
     let out = child.wait_with_output().unwrap();
     for stream in [&out.stdout, &out.stderr] {
         assert!(!String::from_utf8_lossy(stream).contains("PRIVATE"));
