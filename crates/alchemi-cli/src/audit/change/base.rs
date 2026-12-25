@@ -228,15 +228,13 @@ pub(crate) struct Scope {
 }
 
 impl Scope {
-    pub(super) fn large(large_snapshot: bool) -> Self {
-        Self {
-            large_snapshot,
-            ..Default::default()
-        }
+    pub(super) fn is_default(&self) -> bool {
+        self.is_whole() && !self.large_snapshot
     }
 
-    pub(super) fn is_default(&self) -> bool {
-        self.exclude.is_empty() && !self.large_snapshot
+    /// Whether nothing is left out.
+    pub(super) fn is_whole(&self) -> bool {
+        self.exclude.is_empty()
     }
 
     fn limit(&self) -> SnapshotLimit {
@@ -273,7 +271,7 @@ impl Scope {
         head: Option<&str>,
         selection: Selection,
     ) -> Result<(Vec<Excluded>, BTreeSet<String>)> {
-        if self.exclude.is_empty() {
+        if self.is_whole() {
             return Ok(Default::default());
         }
         for path in &self.exclude {
@@ -283,17 +281,23 @@ impl Scope {
             );
         }
         let adapter = WebSyntax::default();
-        let mut paths = BTreeSet::new();
-        let mut add = |list: String| {
-            paths.extend(
-                list.split_terminator('\0')
-                    .filter(|p| included(&adapter, p, selection) && self.excludes(p))
-                    .map(str::to_owned),
-            );
+        let unread = |path: &str| included(&adapter, path, selection) && self.excludes(path);
+        // Equal entries name the same bytes.
+        let committed = |id: &str| -> Result<BTreeMap<String, String>> {
+            let mut entries = BTreeMap::new();
+            for row in listing(root, &["ls-tree", "-rz", id])?.split_terminator('\0') {
+                let (entry, path) = row.split_once('\t').context("invalid source listing")?;
+                if unread(path) {
+                    entries.insert(path.to_owned(), entry.to_owned());
+                }
+            }
+            Ok(entries)
         };
-        for id in [Some(base), head].into_iter().flatten() {
-            add(listing(root, &["ls-tree", "-rz", "--name-only", id])?);
-        }
+        let before = committed(base)?;
+        // An inventory names one commit twice and has nothing to compare.
+        let after = head.filter(|id| *id != base).map(committed).transpose()?;
+        let mut paths: BTreeSet<_> = before.keys().cloned().collect();
+        paths.extend(after.iter().flat_map(|after| after.keys().cloned()));
         if head.is_none() {
             let args = [
                 "ls-files",
@@ -302,15 +306,25 @@ impl Scope {
                 "--others",
                 "--exclude-standard",
             ];
-            add(listing(root, &args)?);
+            let present = listing(root, &args)?;
+            let present = present.split_terminator('\0').filter(|path| unread(path));
+            paths.extend(present.map(str::to_owned));
         }
         let mut list = Vec::new();
         for path in &self.exclude {
-            let files = paths.iter().filter(|p| covers(path, p)).count();
-            ensure!(files > 0, "--exclude {path:?} matches no supported file");
+            let files: Vec<_> = paths.iter().filter(|p| covers(path, p)).collect();
+            ensure!(
+                !files.is_empty(),
+                "--exclude {path:?} matches no supported file"
+            );
+            let changed = after.as_ref().map(|after| {
+                let differs = |file: &&&String| before.get(**file) != after.get(**file);
+                files.iter().filter(differs).count()
+            });
             list.push(Excluded {
                 path: path.clone(),
-                files,
+                files: files.len(),
+                changed,
             });
         }
         Ok((list, paths))

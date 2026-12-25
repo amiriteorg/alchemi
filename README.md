@@ -152,8 +152,14 @@ Repeat `--exclude` for each file or directory. The report lists every
 exclusion and how many supported files it left unread. A path that matches
 nothing gives exit 2. The reviewed repository can't set exclusions itself.
 Add `--large-snapshot` to raise the limit from 64 to 320 MiB per snapshot.
-Up to 20,000 files of 2 MiB each still apply. `alchemi inventory` takes the
-same flags, but not `--exclude` together with `--target`.
+Up to 20,000 files of 2 MiB each still apply. A comparison of two commits
+also counts how many of the unread files changed.
+
+`alchemi inventory` and `alchemi ci` take the same flags. Only `--target` and
+the [source growth limits](#limit-source-growth-on-pull-requests) can't be
+combined with `--exclude`, since they count every source. The GitHub Action has
+[an input for each flag](packages/alchemi-action/README.md#leave-out-vendored-code),
+and [agents pass them too](docs/agent-flow.md#leave-out-vendored-code).
 
 A symbolic link to another source needs no exclusion. Alchemi reads that file
 once, in its own place. If a change adds a link to something that the review

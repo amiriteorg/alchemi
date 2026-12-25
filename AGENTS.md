@@ -11,6 +11,10 @@ See the [0.1.0 packet](docs/release-0.1.0.md) for platform scope and data handli
 
 ## Repository map and invariants
 
+- [ADR 0251](docs/decisions/0251-ci-scope.md) covers exclusions in CI, the
+  Action and `alchemi-flow`. Run the CLI review, gate and serve tests and
+  `make check-ci check-github-review`. Name every exclusion in every result,
+  count the changed files behind it and never read one from the reviewed files.
 - [ADR 0250](docs/decisions/0250-machine-images.md) covers the static package and
   `tools/vm_template.py`. Run `make check-package`, then `make check-enclosure`
   with a template and without `ALCHEMI_LINUX_BINARY`. Read and write files only,

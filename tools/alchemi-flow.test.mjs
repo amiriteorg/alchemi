@@ -51,6 +51,7 @@ test("agent instructions identify the correct project and require evidence befor
   assert.match(text,/Stop on a missing tool/);
   assert.match(text,/Static review alone cannot verify runtime behavior/);
   assert(!text.includes("origin/main"));
+  assert(!text.includes("exclude"));
 });
 
 test("onboarding previews and writes a portable block and pinned read-only workflow once",t=>{
@@ -254,4 +255,54 @@ test("onboarding keeps YAML front matter, CRLF and the first heading intact",t=>
   assert(updated.endsWith("Keep this.\r\n"));
   assert(!updated.replaceAll("\r\n","").includes("\n"));
   assert.deepEqual(f.check(0,"onboard","--write").changed,[]);
+});
+
+test("vendored code stays out of every review with the same flags and the agent has to name it",t=>{
+  const f=fixture(t),flags=["--exclude","vendor/lib","--exclude","gen.ts","--large-snapshot"];
+  mkdirSync(f.file("vendor/lib"),{recursive:true});
+  f.write("vendor/lib/index.js","debugger;\n");
+  f.write("gen.ts","const broken = ;\n");
+  f.write("app.js","export function run() { return 2; }\n");
+  const head=f.commit();
+  assert.equal(f.invoke("pre-pr").status,2);
+  assert.equal(f.invoke("start").status,2);
+  assert.deepEqual(f.check(0,"pre-pr",...flags).excluded,
+    [{path:"vendor/lib",files:1,changed:1},{path:"gen.ts",files:1,changed:1}]);
+  const start=f.check(1,"start",...flags);
+  assert.deepEqual(start.excluded,[{path:"vendor/lib",files:1},{path:"gen.ts",files:1}]);
+  assert(start.tasks.every(x=>x.file==="app.js"));
+
+  const args=["onboard","--write","--hook","--workflow",...flags];
+  const text=f.check(0,...args).instructions;
+  assert(text.includes("`alchemi-flow start "+flags.join(" ")+"`"));
+  assert(text.includes("`alchemi-flow pre-pr --base trunk "+flags.join(" ")+"`"));
+  assert.match(text,/Nobody has read the excluded paths/);
+  assert(f.read(".github/workflows/alchemi.yml").endsWith(`
+        with:
+          publish: 'false'
+          paused: \${{ vars.ALCHEMI_PAUSED || 'false' }}
+          large-snapshot: 'true'
+          exclude: |
+            vendor/lib
+            gen.ts
+`));
+  assert.deepEqual(f.check(0,...args).changed,[]);
+  const push=()=>spawnSync(f.file(".git/hooks/pre-push"),["origin",origin],{...f.options,
+    input:"refs/heads/feature "+f.git("rev-parse","HEAD")+" refs/heads/feature "+"0".repeat(40)+"\n"});
+  f.commit();
+  assert.equal(push().status,0);
+  f.write("app.js","export function run() { debugger; return 2; }\n");
+  assert.notEqual(f.commit(),head);
+  assert.equal(push().status,1);
+
+  // Somebody has to look at it before the scope changes.
+  for (const more of [[],["--exclude","vendor/lib"]]) assert.equal(f.invoke("onboard","--write",...more).status,2);
+  for (const path of ["","a b","-x","`id`","$(id)","a'b","a\nb"]) {
+    for (const command of ["onboard","start","pre-pr"]) {
+      const r=f.invoke(command,"--exclude="+path);
+      assert.equal(r.status,2);
+      assert.match(r.stderr,/plain repository path/);
+    }
+  }
+  assert.equal(f.invoke("pre-pr","--exclude","missing").status,2);
 });

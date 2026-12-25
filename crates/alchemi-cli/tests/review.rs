@@ -2840,12 +2840,10 @@ fn large_static_ci_reviews_both_commits_without_raising_the_file_limit() {
         serde_json::from_slice(&fs::read(output.path().join("large/review.json")).unwrap())
             .unwrap();
     assert_eq!(report["findings"][0]["file"], "a.js");
-    assert_eq!(
-        run("nightly", &["--nightly", "--large-snapshot"])
-            .status
-            .code(),
-        Some(2)
-    );
+    // An inventory has the same limits.
+    assert_eq!(run("small", &["--nightly"]).status.code(), Some(2));
+    let nightly = run("nightly", &["--nightly", "--large-snapshot"]);
+    assert_eq!(nightly.status.code(), Some(1));
     fs::write(root.join("module0.rs"), source + "x").unwrap();
     commit(root);
     let oversized = run("oversized", &flags);
@@ -3011,10 +3009,116 @@ fn operator_exclusions_are_reported_and_never_look_like_missing_code() {
     );
     commit(p);
     let head = ["--base", "HEAD^", "--head", "HEAD", "--exclude", "vendor"];
-    assert_eq!(review(p, &head, 1)["excluded"][0]["files"], 1);
+    assert_eq!(
+        review(p, &head, 1)["excluded"],
+        serde_json::json!([{"path":"vendor","files":1,"changed":1}])
+    );
     for bad in ["vendr", "../vendor", "/vendor", "", "vendor/lib/index"] {
         review(p, &["--exclude", bad], 2);
     }
+}
+
+#[test]
+fn ci_names_what_the_operator_left_out_and_counts_the_changes_there() {
+    let dir = project(&[
+        ("src/a.ts", "export const a = 1;"),
+        ("src/gen/api.ts", "export const api = 1;"),
+        ("vendor/kept.ts", "export const kept = 1;"),
+        ("vendor/edited.ts", "export const edited = 1;"),
+        ("vendor/gone.ts", "export const gone = 1;"),
+        ("vendor/notes.md", "one"),
+    ]);
+    let p = dir.path();
+    fs::write(p.join("src/a.ts"), "debugger;\nexport const a = 1;").unwrap();
+    fs::write(p.join("vendor/edited.ts"), "export const edited = ;").unwrap();
+    fs::write(p.join("vendor/new.ts"), "debugger;").unwrap();
+    fs::write(p.join("vendor/notes.md"), "two").unwrap();
+    fs::remove_file(p.join("vendor/gone.ts")).unwrap();
+    commit(p);
+    let output = tempfile::tempdir().unwrap();
+    let run = |name: &str, flags: &[&str], code| {
+        let out = output.path().join(name);
+        let result = command(p, env!("CARGO_BIN_EXE_alchemi"))
+            .args(["ci", ".", "--output"])
+            .arg(&out)
+            .args(flags)
+            .output()
+            .unwrap();
+        let error = String::from_utf8(result.stderr).unwrap();
+        assert_eq!(result.status.code(), Some(code), "{name}: {error}");
+        let file = |name: &str| fs::read_to_string(out.join(name)).unwrap_or_default();
+        let json = |name: &str| serde_json::from_str(&file(name)).unwrap_or(Value::Null);
+        let (report, sarif): (Value, Value) = (json("review.json"), json("review.sarif"));
+        assert_eq!(
+            sarif["runs"][0]["properties"]["excluded"],
+            report["excluded"]
+        );
+        (report, file("digest.md"), error)
+    };
+    let (report, digest, _) = run("all", &["--base", "HEAD^"], 2);
+    assert_eq!(report["excluded"], Value::Null);
+    assert!(!digest.contains("Not reviewed"));
+
+    let left_out = ["--exclude", "vendor/", "--exclude", "src/gen/api.ts"];
+    let compared = [&["--base", "HEAD^"], &left_out[..]].concat();
+    let (report, digest, _) = run("review", &compared, 1);
+    // Two files changed, one is new and one is gone. Notes are no source.
+    assert_eq!(
+        report["excluded"],
+        serde_json::json!([
+            {"path":"vendor/","files":4,"changed":3},
+            {"path":"src/gen/api.ts","files":1,"changed":0}
+        ])
+    );
+    assert_eq!(report["findings"].as_array().unwrap().len(), 1);
+    assert_eq!(report["findings"][0]["file"], "src/a.ts");
+    assert!(digest.contains("\nNot reviewed · `vendor/` · supported files: 4, changed: 3.\n"));
+
+    // An inventory has nothing to compare.
+    let nightly = [&["--nightly"], &left_out[..]].concat();
+    let (report, digest, _) = run("nightly", &nightly, 1);
+    assert_eq!(
+        report["excluded"][0],
+        serde_json::json!({"path":"vendor/","files":3})
+    );
+    assert!(digest.contains("\nNot reviewed · `vendor/` · supported files: 3.\n"));
+
+    let mut many = vec!["--base", "HEAD^"];
+    many.extend(["--exclude", "vendor"].repeat(12));
+    let (_, digest, _) = run("many", &many, 1);
+    assert_eq!(digest.matches("Not reviewed").count(), 10);
+    assert!(digest.contains("\n2 additional exclusions in review.json.\n"));
+
+    // Nothing is written if the scope is wrong or cannot apply.
+    for (flags, why) in [
+        (&["--exclude", "vendr"][..], "matches no supported file"),
+        (
+            &["--exclude", "vendor", "--max-source-growth-bytes", "9"],
+            "growth limits count every committed source",
+        ),
+        (
+            &[
+                "--exclude=vendor",
+                "--spec=missing.json",
+                "--docker-socket=/missing",
+                &format!("--sandbox-image=sha256:{}", "0".repeat(64)),
+            ],
+            "static reviews",
+        ),
+    ] {
+        let (report, _, error) = run("wrong", &[&["--base", "HEAD^"], flags].concat(), 2);
+        assert!(report.is_null() && error.contains(why), "{error}");
+        assert!(!output.path().join("wrong").exists());
+    }
+
+    let text = command(p, env!("CARGO_BIN_EXE_alchemi"))
+        .args(["review", ".", "--head", "HEAD"])
+        .args(&compared)
+        .output()
+        .unwrap();
+    assert!(String::from_utf8_lossy(&text.stdout).contains(
+        "Not reviewed  vendor/ (excluded by the operator, supported files: 4, changed: 3)"
+    ));
 }
 
 #[test]

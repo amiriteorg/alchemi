@@ -148,6 +148,21 @@ impl Comparison {
 pub struct Excluded {
     pub path: String,
     pub files: usize,
+    /// How many of them differ between two compared commits.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub changed: Option<usize>,
+}
+
+impl Excluded {
+    /// Both numbers for a person.
+    pub fn summary(&self) -> String {
+        let changed = self.changed.map(|n| format!(", changed: {n}"));
+        format!(
+            "supported files: {}{}",
+            self.files,
+            changed.unwrap_or_default()
+        )
+    }
 }
 
 #[derive(Serialize)]

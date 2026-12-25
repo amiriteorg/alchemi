@@ -79,9 +79,11 @@
 
 - [Leave vendored code out of a review](README.md#leave-out-vendored-code)
   with `--exclude`, and review larger projects with `--large-snapshot`.
-  The report lists what was not read. Incomplete scans and inventories now
-  name the files they could not parse, and a review names a file that is too
-  large or no UTF-8 text.
+  The report lists what was not read and how many files changed there. CI, the
+  [Action](packages/alchemi-action/README.md#leave-out-vendored-code) and
+  [`alchemi-flow`](docs/agent-flow.md#leave-out-vendored-code) take the same
+  paths. Incomplete scans and inventories now name the files they could not
+  parse, and a review names a file that is too large or no UTF-8 text.
 
 - Read [more valid JavaScript and TypeScript](docs/decisions/0240-grammar-gaps.md),
   such as `import('./a').B` in a type, `<label for="a">`, `Tea & honey` in an

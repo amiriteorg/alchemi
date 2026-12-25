@@ -760,8 +760,9 @@ fn print(r: &Report, format: Format) -> Result<()> {
             for skipped in &r.excluded {
                 writeln!(
                     out,
-                    "Not reviewed  {} (excluded by the operator, supported files: {})",
-                    skipped.path, skipped.files
+                    "Not reviewed  {} (excluded by the operator, {})",
+                    skipped.path,
+                    skipped.summary()
                 )?;
             }
             for file in &r.unparsed {

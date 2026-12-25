@@ -140,6 +140,8 @@ function summary(v, r, growth) {
     section("Project checks",Object.entries(pair.current.checks),([name,status])=>code(name)+" · "+status);
   }
   section("Incomplete syntax analysis",r.unparsed);
+  section("Not reviewed",r.excluded??[],({path,files,changed})=>code(path)+" · supported files: "+files+
+    (changed===undefined?"":", changed: "+changed));
   section("New findings",r.findings,f=>{
     const removed=f.rule.startsWith("change.removed-");
     const sha=removed?r.baseCommit:v.head;

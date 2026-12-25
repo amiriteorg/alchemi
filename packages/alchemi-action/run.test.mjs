@@ -588,3 +588,38 @@ test("large static PR snapshots require an explicit bounded setting", async (t) 
   p.env.ALCHEMI_LARGE_SNAPSHOT = "true";
   assert.equal(await p.act(), 1);
 });
+
+test("excluded paths stay unread, are named in every result and require a static PR review", async (t) => {
+  const p = fixture(t, "vendored", "a.js", "export const x=1;", "export const x=2;");
+  const vendor = join(p.env.GITHUB_WORKSPACE, "vendor/lib");
+  mkdirSync(vendor, { recursive: true });
+  writeFileSync(join(vendor, "index.js"), "debugger;");
+  p.push("export const x=3;");
+  assert.equal(await p.act(), 1);
+  assert.doesNotMatch(p.comments[0].body, /Not reviewed/);
+  // YAML leaves blank lines and may leave spaces around a path.
+  p.env.ALCHEMI_EXCLUDE = "\n  vendor/lib \n";
+  assert.equal(await p.act(), 0);
+  const line = /Not reviewed[\s`·-]+vendor\/lib` · supported files: 1, changed: 1/;
+  assert.match(p.comments[0].body, line);
+  assert.match(read(p.env.GITHUB_STEP_SUMMARY), line);
+  p.env.ALCHEMI_PUBLISH = "false";
+  for (const [change, message] of [
+    [{ ALCHEMI_EXCLUDE: "vendr" }, /No review\. Check that each excluded path/],
+    [{ ALCHEMI_EXCLUDE: "vendor\u0007" }, /Invalid excluded/],
+    [{ ALCHEMI_EXCLUDE: "vendor\n".repeat(51) }, /Invalid excluded/],
+    [{ ALCHEMI_SPEC: "/trusted/contract.json" }, /static PR/],
+    [{ GITHUB_EVENT_NAME: "schedule", GITHUB_SHA: p.pull.head.sha }, /static PR/],
+    [{ ALCHEMI_MAX_SOURCE_GROWTH_BYTES: "2" }, /growth limits/],
+  ]) {
+    await assert.rejects(run({ ...p.env, ...change }, offline), message);
+  }
+  // A program that read everything has done another review.
+  const other = join(p.env.RUNNER_TEMP, "other");
+  writeFileSync(
+    other,
+    `#!/bin/sh\nfor arg; do shift; case $arg in --exclude=*) ;; *) set -- "$@" "$arg";; esac; done\nexec '${cli}' "$@"\n`,
+    { mode: 0o700 },
+  );
+  await assert.rejects(run({ ...p.env, ALCHEMI_BIN: other }, offline), /Unexpected or stale/);
+});

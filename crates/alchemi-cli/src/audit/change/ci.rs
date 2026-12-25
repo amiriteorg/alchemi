@@ -25,9 +25,8 @@ pub struct Args {
     base: Option<String>,
     #[command(flatten)]
     limits: growth::Limits,
-    /// Allow 320 MiB per committed static review snapshot instead of 64 MiB.
-    #[arg(long, requires = "base", conflicts_with_all = ["nightly", "spec"])]
-    large_snapshot: bool,
+    #[command(flatten)]
+    scope: super::base::Scope,
     /// Full inventory of the head commit, including existing findings.
     #[arg(long)]
     nightly: bool,
@@ -98,13 +97,19 @@ fn sarif(report: &Report, scope: &str) -> Value {
         }
         results.push(item);
     }
+    let mut properties = json!({
+        "scope":scope,"headCommit":report.head_commit,"baseCommit":report.base_commit,
+        "verdict":report.verdict,"behavior":report.behavior
+    });
+    if !report.excluded.is_empty() {
+        properties["excluded"] = json!(report.excluded);
+    }
     json!({
         "$schema":"https://json.schemastore.org/sarif-2.1.0.json","version":"2.1.0",
         "runs":[{"tool":{"driver":{"name":"Alchemi","version":env!("CARGO_PKG_VERSION")}},
             "results":results,
             "invocations":[{"executionSuccessful":report.verdict!="incomplete"}],
-            "properties":{"scope":scope,"headCommit":report.head_commit,"baseCommit":report.base_commit,
-                "verdict":report.verdict,"behavior":report.behavior}
+            "properties":properties
         }]
     })
 }
@@ -165,6 +170,18 @@ fn digest(report: &Report, scope: &str) -> String {
     } else {
         text.push_str("\nStatic review only. No project tests ran.\n");
     }
+    for skipped in report.excluded.iter().take(10) {
+        let path = utf8_percent_encode(&skipped.path, PATH);
+        writeln!(text, "\nNot reviewed · `{path}` · {}.", skipped.summary()).unwrap();
+    }
+    if report.excluded.len() > 10 {
+        writeln!(
+            text,
+            "\n{} additional exclusions in review.json.",
+            report.excluded.len() - 10
+        )
+        .unwrap();
+    }
     if !report.unparsed.is_empty() {
         writeln!(
             text,
@@ -224,13 +241,17 @@ pub fn run(args: Args) -> Result<ExitCode> {
         .transpose()?;
     let root = args.path.clone();
     let mut growth = Growth::new(args.limits);
+    ensure!(
+        growth.is_none() || args.scope.is_whole(),
+        "growth limits count every committed source, remove --exclude"
+    );
     let (report, code, inputs) = super::evaluate(
         super::Args {
             path: args.path,
             base: args.base.unwrap_or_else(|| args.head.clone()),
             head: Some(args.head),
             merge_base: args.merge_base,
-            scope: super::base::Scope::large(args.large_snapshot),
+            scope: args.scope,
             runtime: args.runtime,
             format: Format::Json,
         },

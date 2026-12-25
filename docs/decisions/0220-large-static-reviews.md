@@ -12,5 +12,5 @@ analysis results can be resident together. Provision runner memory accordingly.
 
 The default stays at 64 MiB. The 20,000 file and 2 MiB per file limits,
 path accounting, policy, growth budgets and finding rules are unchanged.
-Nightly inventories and runtime contracts reject the option. A limit
-failure still prevents a clean verdict.
+Runtime contracts reject the option, and so did nightly inventories before
+[ADR 0251](0251-ci-scope.md). A limit failure still prevents a clean verdict.

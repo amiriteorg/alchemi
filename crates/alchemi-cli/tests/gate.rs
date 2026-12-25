@@ -1096,7 +1096,10 @@ fn an_earlier_decision_is_never_trusted() {
     let report = repo.follow(&without, Some(&first));
     assert_eq!(report["stale"][0]["why"], "its file is excluded");
     assert_eq!(report["closed"], serde_json::json!([]));
-    assert_eq!(report["excluded"][0]["path"], "src/a.ts");
+    assert_eq!(
+        report["excluded"],
+        serde_json::json!([{"path":"src/a.ts","files":1,"changed":1}])
+    );
 }
 
 #[test]
