@@ -44,6 +44,15 @@
   `except FileNotFoundError: pass` around one `unlink` needs none. In the gate a
   comment doesn't close a finding that an agent already got as a task.
 
+- Follow [code that moved](docs/decisions/0254-moved-code.md). A review used to
+  report every name and test that a file no longer has, also if the file was only
+  moved or split. It now looks where an import of the old path leads, and in the
+  other files that the change touched.
+
+- See [what a review says about merged pull requests](docs/arena.md#merged-pull-requests).
+  The Arena replays 524 of them and lists each finding with the reason why
+  somebody should act on it or not.
+
 - See [a new problem that replaces an old one](docs/decisions/0231-finding-identity.md)
   in the same file. Reviews used to compare counts, so fixing one empty catch
   block hid the next. Moved, renamed and reformatted code no longer counts as new.

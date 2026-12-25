@@ -272,7 +272,197 @@ fn a_file_that_depends_on_who_runs_it_is_not_missing() {
             ("packages/price/src/tax.web.ts", "export const tax = 1;\n"),
         ],
     );
-    assert_eq!(found(&report), [(EXPORT, "packages/price/src/tax.ts", 1)]);
+    assert_eq!(found(&report), []);
+}
+
+/// The lines of the names that a file has lost.
+fn lost(report: &Value, file: &str) -> Vec<u64> {
+    let list = found(report).into_iter();
+    list.map(|(rule, path, line)| {
+        assert_eq!((rule, path), (EXPORT, file), "{report:#}");
+        line
+    })
+    .collect()
+}
+
+/// The same as `change`, but always on top of the first commit.
+fn instead(repo: &Repo, files: &[(&str, &str)]) -> Value {
+    let first = repo.git(&["rev-list", "--max-parents=0", "HEAD"]);
+    repo.git(&["reset", "-q", "--hard", &first]);
+    change(repo, files)
+}
+
+const CART: &str = "import { tax } from './tax';\nexport const total = (n) => n + tax(n);\nexport function empty() {\n  return [];\n}\nexport default total;\n";
+
+#[test]
+fn a_split_module_keeps_the_names_that_an_import_still_finds() {
+    let repo = Repo::new(&[
+        (
+            "tsconfig.json",
+            r#"{"compilerOptions":{"paths":{"@/*":["./src/*"]}}}"#,
+        ),
+        ("src/tax.ts", "export const tax = (n) => 1;\n"),
+        ("src/cart.ts", CART),
+        (
+            "src/use.ts",
+            "import cart, { empty, total } from './cart';\n",
+        ),
+    ]);
+    let total = "import { tax } from '../tax';\nexport const total = (n) => n + tax(n);\n";
+    let empty = "export const { empty } = { empty: () => [] };\nexport default empty;\n";
+    let split = |index: &str| {
+        instead(
+            &repo,
+            &[
+                ("src/cart.ts", ""),
+                ("src/cart/total.ts", total),
+                ("src/cart/empty.ts", empty),
+                ("src/cart/index.ts", index),
+            ],
+        )
+    };
+    let names = "export { total, total as default } from './total';\n";
+    for (index, lines) in [
+        ("export { empty } from './empty';", vec![]),
+        ("export * from './empty.js';", vec![]),
+        ("export * from '@/cart/empty';", vec![]),
+        ("export * from './index';\nexport * from './empty';", vec![]),
+        ("import { empty } from './empty';", vec![3]),
+        (
+            "export * from './total';\nexport * from './index';",
+            vec![3],
+        ),
+    ] {
+        let report = split(&format!("{names}{index}\n"));
+        assert_eq!(lost(&report, "src/cart.ts"), lines, "{index}");
+    }
+    // A star hands on every name but the default.
+    let report = split("export * from './total';\nexport * from './empty';\n");
+    assert_eq!(lost(&report, "src/cart.ts"), [6]);
+    // The other way round, and with another ending.
+    let text = CART.replace("./tax", "../tax");
+    let repo = Repo::new(&[("src/cart/index.js", &text)]);
+    let rest = "export const total = 1;\nexport default total;\n";
+    for place in ["src/cart.tsx", "src/cart/index.ts"] {
+        let report = instead(&repo, &[("src/cart/index.js", ""), (place, rest)]);
+        assert_eq!(lost(&report, "src/cart/index.js"), [3], "{place}");
+    }
+    let types = "export interface Side { long: number }\nexport interface Area { wide: number }\n";
+    let repo = Repo::new(&[("src/shape.d.ts", types)]);
+    let side = ("src/shape.ts", "export interface Side { short: number }\n");
+    let report = instead(&repo, &[("src/shape.d.ts", ""), side]);
+    assert_eq!(lost(&report, "src/shape.d.ts"), [2]);
+}
+
+#[test]
+fn a_name_that_left_its_file_is_lost_wherever_it_went() {
+    let ui = "export const size = 1;\nexport const wide = size > 1;\n";
+    let more = format!("{ui}export const tall = 2;\n");
+    let repo = Repo::new(&[
+        ("src/ui.ts", ui),
+        ("src/theme.ts", "export const dark = true;\n"),
+    ]);
+    // No import of the old path finds the new one.
+    let moved = ("src/style.ts", more.as_str());
+    let own = ("src/ui.ts", "export const light = false;\n");
+    let report = instead(&repo, &[own, moved]);
+    assert_eq!(lost(&report, "src/ui.ts"), [1, 2]);
+    // The same if the old path is a link to something else.
+    #[cfg(unix)]
+    {
+        let first = repo.git(&["rev-list", "--max-parents=0", "HEAD"]);
+        repo.git(&["reset", "-q", "--hard", &first]);
+        let path = repo.path().join("src/ui.ts");
+        std::fs::remove_file(&path).unwrap();
+        std::os::unix::fs::symlink("theme.ts", &path).unwrap();
+        let report = change(&repo, &[moved]);
+        assert_eq!(lost(&report, "src/ui.ts"), [1, 2]);
+    }
+}
+
+#[test]
+fn a_name_counts_as_lost_if_nobody_can_see_it() {
+    let repo = Repo::new(&[
+        ("src/ui.ts", "export const size = 1;\n"),
+        ("shop/ui.py", "def size(): pass\n"),
+    ]);
+    for (file, text) in [
+        ("src/ui.ts", "export * from 'react';\n"),
+        ("src/ui.ts", "export * from './gone';\n"),
+        ("src/ui.ts", "export = { size: 1 };\n"),
+        ("src/ui.ts", "module.exports = { size: 1 };\n"),
+        ("shop/ui.py", "from tkinter import *\n"),
+        ("shop/ui.py", "def __getattr__(name): return 1\n"),
+    ] {
+        let report = instead(&repo, &[(file, text)]);
+        let list = found(&report);
+        assert!(list.contains(&(EXPORT, file, 1)), "{text} {list:?}");
+    }
+}
+
+#[test]
+fn a_file_can_move_over_another_one_or_into_a_test_folder() {
+    let page = "import { size } from '../src/ui';\nexport const wide = size > 1;\nexport default () => wide;\n";
+    let repo = Repo::new(&[
+        ("src/ui.ts", "export const size = 1;\n"),
+        ("docs/a_new.py", "def a(b: int | None): pass\n"),
+        ("docs/a.py", "def a(b: Optional[int]): pass\n"),
+        ("e2e/page.ts", page),
+    ]);
+    // The other file had the same name before, but not the same text.
+    let new = "def a(b: int | None): pass\n";
+    let report = instead(&repo, &[("docs/a_new.py", ""), ("docs/a.py", new)]);
+    assert_eq!(found(&report), []);
+    let other = "def a(b: str | None): pass\n";
+    let report = instead(&repo, &[("docs/a_new.py", ""), ("docs/a.py", other)]);
+    assert_eq!(found(&report), [(EXPORT, "docs/a_new.py", 1)]);
+    let inside = page.replace("../src", "../../src");
+    let report = instead(&repo, &[("e2e/page.ts", ""), ("test/e2e/page.ts", &inside)]);
+    let list = found(&report);
+    assert!(list.iter().all(|(rule, ..)| *rule != EXPORT), "{list:?}");
+}
+
+#[test]
+fn a_python_module_keeps_a_name_that_it_only_imports() {
+    let store = "import os\n\ndef load(path): return os.read(path)\n\ndef save(path): pass\n";
+    let repo = Repo::new(&[
+        ("shop/__init__.py", "# Shop.\n"),
+        ("shop/store.py", store),
+        ("shop/use.py", "from shop.store import load, save\n"),
+    ]);
+    // Both are written again, so neither file is the old one in a new place.
+    let load = "def load(path): return path.read_text()\n";
+    let save = "def save(path): path.touch()\n\ndef _save(path): pass\n";
+    for (module, lines) in [
+        ("from .load import load\nfrom .save import save\n", vec![]),
+        ("from shop.load import *\nfrom .save import *\n", vec![]),
+        ("from .load import load\nsave = load\n", vec![]),
+        (
+            "from .load import load as _load\nfrom .save import _save as save\n",
+            vec![3],
+        ),
+        ("from . import load as loader, save\n", vec![3]),
+    ] {
+        let parts = [("shop/load.py", load), ("shop/save.py", save)];
+        let kept = [&[("shop/store.py", module)], &parts[..]].concat();
+        let report = instead(&repo, &kept);
+        assert_eq!(lost(&report, "shop/store.py"), lines, "{module}");
+        // A package takes the place of the module in the same way.
+        let inside = module.replace("from .", "from ..");
+        let package = ("shop/store/__init__.py", inside.as_str());
+        let report = instead(
+            &repo,
+            &[&[("shop/store.py", ""), package], &parts[..]].concat(),
+        );
+        assert_eq!(lost(&report, "shop/store.py"), lines, "{inside}");
+    }
+    let repo = Repo::new(&[
+        ("shop/__init__.py", "# Shop.\n"),
+        ("shop/store/__init__.py", store),
+    ]);
+    let module = [("shop/store/__init__.py", ""), ("shop/store.py", load)];
+    let report = instead(&repo, &module);
+    assert_eq!(lost(&report, "shop/store/__init__.py"), [5]);
 }
 
 #[test]

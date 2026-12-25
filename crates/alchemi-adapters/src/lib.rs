@@ -10,6 +10,7 @@ mod gaps;
 mod handlers;
 pub mod index;
 pub mod memory;
+pub mod offers;
 pub mod openapi;
 mod policy;
 pub mod python;

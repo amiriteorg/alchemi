@@ -3,11 +3,13 @@ mod base;
 pub mod bisect;
 pub mod ci;
 pub mod command_test;
+mod exports;
 pub mod fix;
 pub mod gate;
 mod identity;
 pub mod inventory;
 mod lines;
+mod moved;
 pub mod page;
 mod parts;
 pub mod quality;
@@ -301,59 +303,6 @@ fn additions(
 
 /// The path in the project that each link of a snapshot ends at.
 type Ends = BTreeMap<String, Option<String>>;
-
-fn removed_exports(
-    before: &Tree,
-    after: &Tree,
-    links: &Ends,
-    changed: &[String],
-    issues: &mut Vec<Issue>,
-) {
-    let mut web = WebSyntax::default();
-    let mut py = alchemi_adapters::python::PythonSyntax::default();
-    for file in changed.iter().filter(|p| !graph::test_path(p)) {
-        let Some(old) = before.get(file) else {
-            continue;
-        };
-        let mut surface = |file: &str, text: &str| {
-            if file.ends_with(".py") {
-                py.surface(text)
-            } else {
-                web.surface(file, text)
-            }
-        };
-        let now = match links.get(file) {
-            Some(end) => end
-                .as_ref()
-                .and_then(|end| Some((end, after.get(end)?.as_str()))),
-            None => Some((file, after.get(file).map_or("", String::as_str))),
-        };
-        // Nobody knows the names behind a link to something unread.
-        let Some((path, text)) = now else { continue };
-        let Ok(prior) = surface(file, old) else {
-            continue;
-        };
-        let Ok(current) = surface(path, text) else {
-            continue;
-        };
-        for (name, line) in prior.0 {
-            if !current.0.contains_key(&name) {
-                issues.push(Issue {
-                    dependency: None,
-                    end_line: None,
-                    priority: Priority::Review,
-                    rule: "change.removed-export".into(),
-                    file: file.clone(),
-                    line,
-                    title: "A public declaration disappeared".into(),
-                    evidence: "This public name from the base tree is no longer declared here."
-                        .into(),
-                    action: "Check consumers and re-exports before removing the old name.".into(),
-                });
-            }
-        }
-    }
-}
 
 #[derive(Default)]
 struct StaticOptions<'a> {
@@ -668,7 +617,7 @@ fn delta(
     }
     let there = known(&old.modules, &old.imports);
     imports.introduced(&old.imports, [&there, &here], &unread, &mut issues);
-    let links = imports.build.links;
+    let links = &imports.build.links;
     let a = old.graph.affected_with_relinks(&graph, changed.clone());
     let b = graph.affected_with_relinks(&old.graph, changed);
     let impact = Impact {
@@ -676,11 +625,15 @@ fn delta(
         tests: union(a.tests, b.tests),
         dependents: union(a.dependents, b.dependents),
     };
+    let mut tests = None;
     for file in &impact.changed {
         if (graph::test_path(file) || graph::test_candidate(file))
-            && before.contains_key(file)
+            && let Some(text) = before.get(file)
             && !after.contains_key(file)
             && !links.contains_key(file)
+            && !tests
+                .get_or_insert_with(|| moved::Tests::new(&unchanged, after, &impact.changed))
+                .kept(file, text)
         {
             issues.push(Issue {
                 dependency: None,
@@ -695,7 +648,13 @@ fn delta(
             });
         }
     }
-    removed_exports(&parsed, after, &links, &impact.changed, &mut issues);
+    let sides = exports::Sides {
+        before: &parsed,
+        after,
+        build: &imports.build,
+        known: &here,
+    };
+    issues.extend(sides.removed(&impact.changed));
     let (mut fresh, existing, resolved) = additions(&earlier, &issues, &unchanged, after);
     fresh.sort_by(|&a, &b| {
         let (a, b) = (&issues[a], &issues[b]);
@@ -709,7 +668,7 @@ fn delta(
         existing,
         resolved,
         graph,
-        links,
+        links: imports.build.links,
         duties,
     })
 }

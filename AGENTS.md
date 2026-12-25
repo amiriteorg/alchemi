@@ -11,6 +11,10 @@ See the [0.1.0 packet](docs/release-0.1.0.md) for platform scope and data handli
 
 ## Repository map and invariants
 
+- [ADR 0254](docs/decisions/0254-moved-code.md) covers moved names and tests.
+  Run the adapter `offers` and `cases` tests, the CLI `moved` unit tests, the CLI
+  names, review and gate tests and the 0252 replay. Report in doubt, because a
+  change must not be able to hide what it took away.
 - [ADR 0253](docs/decisions/0253-reasons-in-handlers.md) covers empty handlers
   with a reason. Run the adapter `handlers` tests, the CLI review and gate tests
   and the 0252 replay. A comment never closes a finding that the gate has handed

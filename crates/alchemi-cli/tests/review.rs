@@ -212,6 +212,113 @@ fn removed_aliases_and_python_public_names_are_located_in_the_base() {
 }
 
 #[test]
+fn a_moved_file_takes_its_names_and_its_tests_along() {
+    let cart = "import { tax } from './tax';\nexport const total = (n: number) => n + tax(n);\nexport function empty() {\n  return [];\n}\n";
+    let test = "import { empty, total } from './cart';\ntest('adds', () => {\n  expect(total(1)).toBe(2);\n});\ntest('starts empty', () => {\n  expect(empty()).toEqual([]);\n});\n";
+    let load = "import os\n\ndef load(path):\n    return open(path).read()\n";
+    let load_test = "from tools.load import load\n\ndef test_load():\n    assert load('a') == ''\n";
+    let dir = project(&[
+        ("src/tax.ts", "export const tax = (n: number) => 1;\n"),
+        ("src/cart.ts", cart),
+        ("src/cart.test.ts", test),
+        ("tools/load.py", load),
+        ("tests/test_load.py", load_test),
+    ]);
+    let p = dir.path();
+    let files = |files: &[(&str, String)]| {
+        for (name, text) in files {
+            fs::create_dir_all(p.join(name).parent().unwrap()).unwrap();
+            fs::write(p.join(name), text).unwrap();
+        }
+        git(p, &["add", "-A"]);
+    };
+    for name in [
+        "src/cart.ts",
+        "src/cart.test.ts",
+        "tools/load.py",
+        "tests/test_load.py",
+    ] {
+        fs::remove_file(p.join(name)).unwrap();
+    }
+    // Every import changed with the folder.
+    files(&[
+        ("src/shop/basket.ts", cart.replace("./tax", "../tax")),
+        (
+            "src/shop/basket.test.ts",
+            test.replace("./cart", "./basket"),
+        ),
+        ("lib/loader.py", load.into()),
+        (
+            "tests/lib/test_loader.py",
+            load_test.replace("tools.load", "lib.loader"),
+        ),
+    ]);
+    let report = review(p, &[], 0);
+    assert_eq!(report["impact"]["changed"].as_array().unwrap().len(), 8);
+
+    // What did not come along is still named, in its earlier place.
+    let less = cart
+        .replace("./tax", "../tax")
+        .replace("export function empty", "function empty");
+    let loose = test
+        .replace("./cart", "./basket")
+        .replace(".toBe(2)", ".toBeTruthy()");
+    files(&[
+        ("src/shop/basket.ts", less),
+        ("src/shop/basket.test.ts", loose),
+        ("lib/loader.py", load.replace("def load", "def _load")),
+        (
+            "tests/lib/test_loader.py",
+            "from lib.loader import _load as load\n\ndef load_test():\n    assert load('a') == ''\n"
+                .into(),
+        ),
+    ]);
+    let report = review(p, &[], 1);
+    let list = report["findings"].as_array().unwrap().iter();
+    let lost: Vec<_> = list
+        .map(|f| {
+            (
+                f["rule"].as_str().unwrap(),
+                f["file"].as_str().unwrap(),
+                f["line"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        lost,
+        [
+            ("change.removed-test", "src/cart.test.ts", 1),
+            ("change.removed-export", "src/cart.ts", 3),
+            ("change.removed-test", "tests/test_load.py", 1),
+            ("change.removed-export", "tools/load.py", 3),
+        ]
+    );
+    // The commit gets the same answer as the working copy.
+    commit(p);
+    let committed = review(p, &["--base", "HEAD~1", "--head", "HEAD"], 1);
+    assert_eq!(committed["findings"], report["findings"]);
+}
+
+#[test]
+fn a_file_that_does_not_parse_offers_no_name() {
+    let dir = project(&[
+        ("src/ui.ts", "export const size = 1;\n"),
+        ("src/open.ts", "export const { size = 1\n"),
+    ]);
+    let p = dir.path();
+    fs::write(p.join("src/ui.ts"), "export * from './open';\n").unwrap();
+    let report = review(p, &[], 2);
+    assert_eq!(report["findings"][0]["rule"], "change.removed-export");
+    assert_eq!(report["findings"][0]["file"], "src/ui.ts");
+    // Nobody knows what a changed file offers that does not parse itself.
+    fs::write(p.join("src/ui.ts"), "export const {").unwrap();
+    let report = review(p, &[], 2);
+    let list = report["findings"].as_array().unwrap().iter();
+    let rules: Vec<_> = list.map(|f| f["rule"].as_str().unwrap()).collect();
+    assert_eq!(rules, ["syntax.parse"]);
+}
+
+#[test]
 fn newly_tracked_sources_cannot_hide_behind_ignore_rules() {
     let dir = project(&[("a.js", "export const x=1;")]);
     let p = dir.path();

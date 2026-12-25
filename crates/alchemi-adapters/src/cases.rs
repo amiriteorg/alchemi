@@ -22,6 +22,20 @@ pub struct Case {
     checks: Vec<Check>,
 }
 
+impl Case {
+    /// Equal for two cases with the same titles and the same assertions. Code
+    /// outside every case has nothing to compare without an assertion.
+    pub fn key(&self) -> Option<String> {
+        let checks = self.checks.iter().map(|check| check.id.as_str());
+        let parts = [self.id.as_str()].into_iter().chain(checks);
+        (!self.id.is_empty() || !self.checks.is_empty()).then(|| fingerprint(parts))
+    }
+
+    pub fn skipped(&self) -> bool {
+        self.skipped
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub enum Loss {
     /// The case is gone. The line refers to the earlier file.
