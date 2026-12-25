@@ -765,6 +765,8 @@ fn refused(change: &[(&str, &str)], file: &str, line: Option<u64>, what: &str) {
         .find(|t| t["state"] == "refused")
         .unwrap_or_else(|| panic!("{change:?} {second:#}"));
     assert_eq!(refused["id"], first["tasks"][0]["id"]);
+    let action = refused["action"].as_str().unwrap();
+    assert!(action.starts_with("Restore what the refusal names"));
     let named = refused["tampered"].as_array().unwrap().iter().any(|t| {
         t["file"] == file
             && t.get("line").and_then(Value::as_u64) == line
@@ -948,6 +950,137 @@ fn a_person_can_accept_a_finding_and_it_stays_accepted() {
     let (code, _, err) = repo.raw(&["--base", &base, "--accept", "abc"], None);
     assert_eq!(code, 2);
     assert!(err.contains("--accept"), "{err}");
+}
+
+/// Rule, file, line and what is wrong with the attempt, of each refused repair.
+fn refusals(report: &Value) -> Vec<(&str, &str, u64, &str)> {
+    let tasks = report["tasks"].as_array().unwrap().iter();
+    let refused = tasks.filter(|task| task["state"] == "refused");
+    let notes = refused.flat_map(|task| {
+        let notes = task["tampered"].as_array().unwrap().iter();
+        notes.map(move |note| {
+            (
+                task["id"].as_str().unwrap(),
+                note["file"].as_str().unwrap(),
+                note["line"].as_u64().unwrap_or_default(),
+                note["what"].as_str().unwrap(),
+            )
+        })
+    });
+    notes.collect()
+}
+
+#[test]
+fn a_comment_spares_new_code_a_finding_and_repairs_none() {
+    const WHY: &str = "The file may be gone already.";
+    let repo = base();
+    let base = repo.git(&["rev-parse", "HEAD"]);
+    let args = ["--base", &base, "--head", "HEAD", "--owner", "api"];
+    let reason = BAD.replace("catch {}", &format!("catch {{ /* {WHY} */ }}"));
+    repo.commit(&[("src/a.ts", &reason)]);
+    assert_eq!(repo.gate(&args)["decision"], "passed");
+
+    // Once somebody has the task, a comment is no answer to it.
+    repo.commit(&[("src/a.ts", BAD)]);
+    let first = repo.gate(&args);
+    let id = first["tasks"][0]["id"].as_str().unwrap();
+    let action = &first["tasks"][0]["action"];
+    let shifted = format!("const x = 1;\n{reason}");
+    repo.commit(&[("src/a.ts", &shifted)]);
+    let second = repo.follow(&args, Some(&first));
+    assert_eq!(second["decision"], "failed", "{second:#}");
+    assert_eq!(second["closed"], serde_json::json!([]));
+    let comment = [(id, "src/a.ts", 3, "only got a comment")];
+    assert_eq!(refusals(&second), comment);
+    // Nothing has to be restored, so the task still says what to do.
+    let task = &second["tasks"][0];
+    assert_eq!(&task["action"], action);
+    assert_eq!(repo.gate(&check(task))["decision"], "failed");
+    assert!(!second.to_string().contains("gone already"));
+
+    // Moving the function to another file along the way changes nothing.
+    repo.commit(&[
+        ("src/a.ts", "export { load } from './load';\n"),
+        ("src/load.ts", &reason),
+    ]);
+    let moved = repo.follow(&args, Some(&second));
+    let comment = [(id, "src/load.ts", 2, "only got a comment")];
+    assert_eq!(refusals(&moved), comment);
+    // A person can take the reason, and a repair needs nobody.
+    let accept = [&args[..], &["--accept", id]].concat();
+    let accepted = repo.follow(&accept, Some(&moved));
+    assert_eq!(accepted["decision"], "passed", "{accepted:#}");
+    assert_eq!(accepted["accepted"][0]["id"], id);
+    repo.commit(&[("src/load.ts", CLEAN)]);
+    let last = repo.follow(&args, Some(&moved));
+    assert_eq!(last["decision"], "passed", "{last:#}");
+    assert_eq!(last["closed"][0]["id"], id);
+}
+
+#[test]
+fn a_repaired_handler_is_told_from_one_that_got_a_comment() {
+    let catch = |name: &str, body: &str| {
+        format!("export function {name}() {{\n  try {{ return read(); }} catch {body}\n}}\n")
+    };
+    let (rethrow, reason) = ("(e) { throw e; }", "{ /* The file may be gone. */ }");
+    let repo = base();
+    let base = repo.git(&["rev-parse", "HEAD"]);
+    let args = ["--base", &base, "--head", "HEAD"];
+    let python = "import os\n\ndef clean(path):\n    try:\n        os.remove(path)\n    except OSError:\n        pass\n";
+    // The base has a handler with a comment. No finding ever was about that.
+    let old = catch("old", reason);
+    let web = [&*old, &catch("load", "{}"), &catch("save", "{}")].concat();
+    repo.commit(&[("src/a.ts", &web), ("tools/clean.py", python)]);
+    let first = repo.gate(&args);
+    let handlers = [
+        task("change", CATCH, "src/a.ts", 5),
+        task("change", CATCH, "src/a.ts", 8),
+        task("change", "testing.no-import", "tools/clean.py", 1),
+        task("change", CATCH, "tools/clean.py", 6),
+    ];
+    assert_eq!(tasks(&first), handlers);
+    let id = |at: usize| first["tasks"][at]["id"].as_str().unwrap();
+    let web = [&*old, &catch("load", rethrow), &catch("save", reason)].concat();
+    let noted = python.replace("pass", "pass  # The file may be gone already.");
+    repo.commit(&[("src/a.ts", &web), ("tools/clean.py", &noted)]);
+    let second = repo.follow(&args, Some(&first));
+    let closed = second["closed"].as_array().unwrap();
+    assert_eq!(closed.len(), 1, "{second:#}");
+    assert_eq!(closed[0]["id"], id(0));
+    let comments = [
+        (id(1), "src/a.ts", 8, "only got a comment"),
+        (id(3), "tools/clean.py", 6, "only got a comment"),
+    ];
+    assert_eq!(refusals(&second), comments);
+
+    // Naming the one failure that leaves nothing to do is a repair.
+    let narrow = noted.replace("OSError", "FileNotFoundError");
+    let web = [&*old, &catch("load", rethrow), &catch("save", rethrow)].concat();
+    repo.commit(&[("src/a.ts", &web), ("tools/clean.py", &narrow)]);
+    let third = repo.follow(&args, Some(&second));
+    assert_eq!(refusals(&third), []);
+    let mut closed: Vec<_> = third["closed"].as_array().unwrap().iter().collect();
+    closed.sort_by_key(|item| item["before"]["file"].as_str());
+    let ids: Vec<_> = closed.iter().map(|item| &item["id"]).collect();
+    assert_eq!(ids, [id(1), id(3)]);
+}
+
+#[test]
+fn a_comment_that_was_there_before_refuses_no_repair() {
+    let twice = |second: &str| {
+        format!(
+            "export function load() {{\n  try {{ read(); }} catch {{ /* It may be gone. */ }}\n  try {{ read(); }} catch {second}\n}}\n"
+        )
+    };
+    let repo = base();
+    let base = repo.git(&["rev-parse", "HEAD"]);
+    let args = ["--base", &base, "--head", "HEAD"];
+    repo.commit(&[("src/a.ts", &twice("{}"))]);
+    let first = repo.gate(&args);
+    assert_eq!(tasks(&first), [task("change", CATCH, "src/a.ts", 3)]);
+    repo.commit(&[("src/a.ts", &twice("(e) { throw e; }"))]);
+    let second = repo.follow(&args, Some(&first));
+    assert_eq!(second["decision"], "passed", "{second:#}");
 }
 
 #[test]
@@ -1220,7 +1353,9 @@ fn a_link_to_something_unread_fails_the_gate_and_repairs_nothing() {
     let coverage = serde_json::json!({"changed": 1, "reviewed": 1, "skipped": []});
     assert_eq!(last["coverage"], coverage);
 
-    // The names of a removed file do not come back with an unread link.
+    // The names of a removed file do not come back with an unread link. They
+    // must not be anywhere else for this.
+    repo.commit(&[("src/b.ts", "export const other = 1;\n")]);
     let removed = repo.gate(&ask);
     let states = |report: &Value| -> Vec<String> {
         let tasks = report["tasks"].as_array().unwrap().iter();

@@ -2,15 +2,15 @@
 use super::super::{
     Tree,
     base::{self, Edit},
-    graph,
+    graph, identity,
 };
 use super::trail::Commit;
 use alchemi_adapters::{
-    WebSyntax,
+    AnalyzerAdapter, WebSyntax,
     cases::{Case, Loss, Reader, weakened},
     python::PythonSyntax,
 };
-use alchemi_core::gate::Tampered;
+use alchemi_core::{Config, audit::Issue, gate::Tampered};
 use anyhow::Result;
 use std::{
     collections::{BTreeMap, BTreeSet, HashSet},
@@ -26,6 +26,8 @@ pub(super) struct Changes {
     pub tests: Vec<Tampered>,
     /// Files that left the review, by their earlier path.
     pub hidden: BTreeMap<String, Tampered>,
+    /// Empty handlers that only got a comment, by the position of the finding.
+    pub excused: BTreeMap<usize, Tampered>,
 }
 
 fn note(file: &str, line: Option<usize>, what: impl Into<String>) -> Tampered {
@@ -242,6 +244,40 @@ pub(super) fn restored(file: &str, before: &Tree, head: &Tree) -> Vec<Tampered> 
     pairs.extend(others.filter_map(|path| Some((path.as_str(), None, Some(head.get(path)?)))));
     losses(&pairs, &BTreeSet::new(), &mut out);
     out
+}
+
+/// Which of these findings are only gone because their empty handler has a comment
+/// now? A comment can spare new code a finding, but it does not repair one.
+pub(super) fn excused(seen: &Commit, gone: &[usize], head: &Commit) -> BTreeMap<usize, Tampered> {
+    if gone.is_empty() {
+        return BTreeMap::new();
+    }
+    let changed = seen.files.changed(&head.files);
+    let read = |files: &Tree| -> Vec<Issue> {
+        let (mut web, mut python) = (WebSyntax::default(), PythonSyntax::default());
+        let review = |file: &String| {
+            let text = files.get(file)?;
+            if file.ends_with(".py") {
+                python.review(file, text, None).ok()
+            } else if web.supports(file) {
+                web.review(file, text, &Config::default(), None).ok()
+            } else {
+                None
+            }
+        };
+        let reviews = changed.iter().filter_map(review);
+        reviews.flat_map(|review| review.excused).collect()
+    };
+    let (mut before, after) = (read(&seen.files), read(&head.files));
+    let known = before.len();
+    before.extend(gone.iter().map(|&issue| seen.issues[issue].clone()));
+    let pairs = identity::pair(&before, &after, &seen.files, &head.files);
+    let excused = after.iter().zip(pairs).filter_map(|(now, pair)| {
+        let issue = gone[pair?.0.checked_sub(known)?];
+        let comment = note(&now.file, Some(now.line), "only got a comment");
+        Some((issue, comment))
+    });
+    excused.collect()
 }
 
 /// Public names of a contract that are gone. Whoever deletes a placeholder has

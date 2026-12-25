@@ -39,6 +39,11 @@
   The gate refuses a repair that deletes, skips or loosens a test, changes the
   review settings or hides the file, and names what to restore.
 
+- Leave [empty handlers with a reason](docs/decisions/0253-reasons-in-handlers.md)
+  alone. A comment has to say more than "ignore this", and Python's
+  `except FileNotFoundError: pass` around one `unlink` needs none. In the gate a
+  comment doesn't close a finding that an agent already got as a task.
+
 - See [a new problem that replaces an old one](docs/decisions/0231-finding-identity.md)
   in the same file. Reviews used to compare counts, so fixing one empty catch
   block hid the next. Moved, renamed and reformatted code no longer counts as new.

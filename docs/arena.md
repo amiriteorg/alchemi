@@ -210,9 +210,9 @@ but each step was started by hand. Both planners first wanted to keep the task
 in one piece and were told to split it. The workflow's own check refused both
 first plans, and the planners corrected them.
 
-The gate's ordinary rules are not part of these numbers. They report three
-places in the delivered Python code, and we see no defect there. Two handlers
-ignore named errors on purpose, and tests start a `__main__.py` as a program
+The gate's ordinary rules are not part of these numbers. They report two places
+in the delivered Python code, and we see no defect there. The cleanup of a test
+ignores named errors on purpose, and tests start a `__main__.py` as a program
 instead of importing it.
 
 ### Projects that were new to the rules

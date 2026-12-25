@@ -164,6 +164,7 @@ If the check was loosened instead, the task comes back with
   assertion, changed test data, scripts or test settings. A deleted test
   file has to come back with its tests.
 - For a placeholder in a contract: a name that other parts rely on is gone.
+- For an empty error handler: a comment in it and no other change.
 
 A repair of other code may need new expectations in its tests. That does not
 refuse it, but `weakened` lists each changed assertion for a reviewer.

@@ -882,7 +882,15 @@ impl<'a> Gate<'a> {
                 .collect();
             let id = base::resolve(self.reader.root, commit)?;
             let seen = self.reader.commit(&id)?;
-            let changes = tamper::since(self.reader.root, &seen, head, &self.args.protect, &own)?;
+            let mut changes =
+                tamper::since(self.reader.root, &seen, head, &self.args.protect, &own)?;
+            let gone: Vec<_> = followed
+                .iter()
+                .filter(|f| f.seen.commit == *commit && f.now.is_none())
+                .filter(|f| f.rule == "quality.empty-catch")
+                .map(|f| f.issue)
+                .collect();
+            changes.excused = tamper::excused(&seen, &gone, head);
             settings.insert(commit.clone(), changes);
         }
         for finding in followed.iter().filter(|f| f.now.is_none()) {
@@ -904,6 +912,8 @@ impl<'a> Gate<'a> {
                 let before = self.reader.base.tree();
                 tampered.extend(tamper::restored(&place.file, &before, &head.files));
             }
+            let comment = changes.excused.get(&finding.issue);
+            tampered.extend(comment.cloned());
             let plan = self.reader.plan.as_ref();
             if finding.rule == parts::STUB
                 && plan.is_some_and(|p| p.contract(&place.file).is_some())
@@ -939,16 +949,19 @@ impl<'a> Gate<'a> {
             scope.dedup();
             scope.truncate(20);
             let duty = seen.duties.get(&finding.issue);
-            tasks.push(Task {
+            let mut task = Task {
                 id: finding.id.clone(),
                 site: finding.site.clone(),
                 owner: finding.owner.clone(),
-                action: "Restore what the refusal names, then repair the finding itself.".into(),
                 check: self.check(&finding.owner, &finding.rule, place, duty)?,
                 scope,
-                tampered,
                 ..self.describe(&seen.issues[finding.issue], place.clone())
-            });
+            };
+            if tampered.iter().any(|t| Some(t) != comment) {
+                task.action =
+                    "Restore what the refusal names, then repair the finding itself.".into();
+            }
+            tasks.push(Task { tampered, ..task });
         }
         decision.weakened = weakened.into_iter().collect();
         Ok(settings)

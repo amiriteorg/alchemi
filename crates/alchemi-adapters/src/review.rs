@@ -1,5 +1,5 @@
 //! Additional audit signals collected during the same traversal as the scan rules.
-use super::{Config, Finding, Node, Result, WebSyntax, above};
+use super::{Config, Finding, Node, Result, WebSyntax, above, handlers};
 use alchemi_core::audit::{Issue, Priority};
 
 pub struct Import {
@@ -16,6 +16,8 @@ pub struct Review {
     pub functions: usize,
     pub issues: Vec<Issue>,
     pub findings: Vec<Finding>,
+    /// Empty handlers that are no finding, because a comment gives the reason.
+    pub excused: Vec<Issue>,
 }
 
 /// The module that this code names, unless part of the name only shows when it
@@ -257,26 +259,13 @@ impl Review {
                     );
                 }
             }
-            "except_clause"
-                if node
-                    .named_children(&mut node.walk())
-                    .find(|c| c.kind() == "block")
-                    .is_some_and(|body| {
-                        body.named_children(&mut body.walk())
-                            .all(|n| n.is_extra() || n.kind() == "pass_statement")
-                    }) =>
-            {
-                if let Some(issue) = super::python::appends::partial_collection(node, file, source)
-                {
+            "except_clause" if handlers::empty(node) => {
+                let partial = super::python::appends::partial_collection(node, file, source);
+                if let Some(issue) = partial {
                     self.issues.push(issue);
-                } else {
-                    add(
-                        Priority::Review,
-                        "quality.empty-catch",
-                        "An error disappears silently",
-                        "This exception handler only passes.".into(),
-                        "Handle the failure or rethrow it and add a failure-path test.",
-                    );
+                } else if !handlers::settled(node, source) {
+                    let issue = handlers::issue(file, line, "This exception handler only passes.");
+                    self.handler(node, source, issue);
                 }
             }
             "raise_statement"
@@ -293,18 +282,9 @@ impl Review {
                     "Confirm this is an abstract interface or implement the expected result.",
                 );
             }
-            "catch_clause"
-                if node.child_by_field_name("body").is_some_and(|body| {
-                    body.named_children(&mut body.walk()).all(|n| n.is_extra())
-                }) =>
-            {
-                add(
-                    Priority::Review,
-                    "quality.empty-catch",
-                    "An error disappears silently",
-                    "The catch body has no executable statements.".into(),
-                    "Handle the failure or rethrow it and add a failure-path test.",
-                );
+            "catch_clause" if handlers::empty(node) => {
+                let evidence = "The catch body has no executable statements.";
+                self.handler(node, source, handlers::issue(file, line, evidence));
             }
             "throw_statement" if stub(node, source) == Some(true) => {
                 add(
@@ -337,6 +317,14 @@ impl Review {
                 );
             }
             _ => {}
+        }
+    }
+
+    fn handler(&mut self, node: Node, source: &str, issue: Issue) {
+        if handlers::explained(node, source) {
+            self.excused.push(issue);
+        } else {
+            self.issues.push(issue);
         }
     }
 }

@@ -7,6 +7,7 @@ mod distinct;
 pub mod examples;
 mod focused;
 mod gaps;
+mod handlers;
 pub mod index;
 pub mod memory;
 pub mod openapi;

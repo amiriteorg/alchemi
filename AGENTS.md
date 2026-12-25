@@ -11,6 +11,10 @@ See the [0.1.0 packet](docs/release-0.1.0.md) for platform scope and data handli
 
 ## Repository map and invariants
 
+- [ADR 0253](docs/decisions/0253-reasons-in-handlers.md) covers empty handlers
+  with a reason. Run the adapter `handlers` tests, the CLI review and gate tests
+  and the 0252 replay. A comment never closes a finding that the gate has handed
+  out, and no finding tells an agent that a comment would do.
 - [ADR 0252](docs/decisions/0252-merged-pulls.md) covers `tools/arena-pulls.mjs`.
   Run `make check-arena`, and replay both projects after a change to a default
   rule. Read the code before you give a finding its reason, and never lose one
