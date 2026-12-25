@@ -172,9 +172,15 @@ a sample: we built every gap that the rule named and up to eight others in each
 workspace. With 95 percent certainty it missed between 146 and 244.
 
 **The two rules for errors find about half.** They miss a write to a file that
-is already open, and functions that their table doesn't have, such as
+is already open, and functions that their table didn't have, such as
 `current_dir`. For the workspaces a reader took 127 of 1,128 calls, so their
 number is an estimate as well.
+
+**The rules have changed since,** because of these reports. In the same projects
+the two rules for errors now make 192 reports instead of 223, and 12 are wrong
+instead of 26. Whoever knows the projects can do better there, so
+[that comparison](decisions/0247-rust-packages.md#what-the-first-run-changed)
+says little about others, and the tables keep the first run.
 
 One reader gave all of the labels, and it is the coding agent that wrote the
 rules.

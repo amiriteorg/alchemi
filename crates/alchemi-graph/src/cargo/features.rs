@@ -12,6 +12,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) struct Package<'a> {
     pub folder: &'a str,
+    /// Its name says that it is for build scripts, such as "tonic-build".
+    pub builds: bool,
     pub features: Features,
     /// Features that need no declaration. `None` if any name can be one.
     pub expected: Option<BTreeSet<String>>,
@@ -40,8 +42,10 @@ pub(super) fn built_in(name: &str) -> Option<bool> {
 /// What the files of each package have in common.
 #[derive(Default)]
 pub(super) struct Shared<'a> {
-    /// Packages with a script that can turn on more than anybody sees.
+    /// Packages with a script that can turn on more than anybody sees,
     pub scripts: BTreeSet<usize>,
+    /// and those with one that can refuse a build because of its features.
+    strict: BTreeSet<usize>,
     /// The names of the modules in each package.
     pub modules: BTreeMap<usize, BTreeSet<&'a str>>,
     /// The builds of each target that end with an error on purpose.
@@ -61,6 +65,9 @@ impl<'a> Crates<'a> {
             let source = self.sources[place.file];
             if source.script {
                 shared.scripts.insert(root.package);
+            }
+            if root.kind == Kind::Script && (source.strict || !source.refused.is_empty()) {
+                shared.strict.insert(root.package);
             }
             let names = shared.modules.entry(root.package).or_default();
             names.extend(source.modules.iter().map(|module| module.name.as_str()));
@@ -134,6 +141,7 @@ impl<'a> Crates<'a> {
         let name = features.optional.get(krate)?;
         if !matches!(root.kind, Kind::Library | Kind::Macro | Kind::Program)
             || shared.scripts.contains(&root.package)
+            || shared.strict.contains(&root.package)
             || shared.modules[&root.package].contains(krate)
         {
             return None;

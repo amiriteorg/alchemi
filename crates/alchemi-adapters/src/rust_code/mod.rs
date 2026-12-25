@@ -7,6 +7,7 @@ mod reasons;
 
 use crate::rust_syntax::Hidden;
 use alchemi_graph::cargo::{Module, Scope, Source, When};
+use std::collections::BTreeSet;
 use tree_sitter::Node;
 
 /// What surrounds the code that the walk is at.
@@ -27,10 +28,14 @@ struct Frame {
 
 struct Function<'s> {
     name: &'s str,
+    /// Other packages can call it.
+    public: bool,
     /// It can give an error back.
     result: bool,
-    /// Its documentation says when it panics.
+    /// Its documentation says when it panics,
     panics: bool,
+    /// or that what it does can fail and nobody has to know.
+    tries: bool,
     /// The caller has to promise something.
     promise: bool,
 }
@@ -48,6 +53,23 @@ struct Reader<'t, 's> {
     hidden: &'s [Hidden],
     names: names::Names<'s>,
     reasons: reasons::Reasons,
+    /// The names of texts that a function has from the program itself.
+    own: BTreeSet<(Option<usize>, &'s str)>,
+    /// The depth of each block around the walk, and whether an error comes next
+    /// there. `None` for a function.
+    ends: Vec<(usize, Option<bool>)>,
+}
+
+/// Whether a script can turn on a feature that no manifest declares. It prints
+/// the name of each condition. One that it puts together can be anything.
+fn turns_on(source: &str) -> bool {
+    let word = |c: char| c.is_ascii_alphabetic() || c == '_';
+    let names = |(at, start): (usize, &str)| {
+        let name = &source[at + start.len()..];
+        name.starts_with("feature") || !name.starts_with(word)
+    };
+    source.match_indices("rustc-cfg=").any(names)
+        || source.contains("rustc-check-cfg") && source.contains("cfg(feature")
 }
 
 /// What a file shows about its crate.
@@ -69,7 +91,7 @@ pub(crate) fn read(root: Node, source: &str, hidden: &[Hidden]) -> Source {
         found: Source {
             scopes: vec![always],
             inline: vec![Module::default()],
-            script: source.contains("rustc-cfg=feature") || source.contains("rustc-check-cfg"),
+            script: turns_on(source),
             ..Source::default()
         },
         frames: vec![whole],
@@ -79,6 +101,8 @@ pub(crate) fn read(root: Node, source: &str, hidden: &[Hidden]) -> Source {
         hidden,
         names: Default::default(),
         reasons: Default::default(),
+        own: BTreeSet::new(),
+        ends: Vec::new(),
     };
     reader.walk(root);
     let Reader {
@@ -112,6 +136,9 @@ impl<'t, 's> Reader<'t, 's> {
             let node = cursor.node();
             while self.frames.len() > 1 && self.at().depth >= depth {
                 self.frames.pop();
+            }
+            while self.ends.last().is_some_and(|(at, _)| *at >= depth) {
+                self.ends.pop();
             }
             self.reasons.at(node, depth);
             if self.visit(node, depth) && cursor.goto_first_child() {
@@ -180,6 +207,16 @@ impl<'t, 's> Reader<'t, 's> {
             | "let_declaration"
             | "expression_statement"
             | "if_expression" => self.errors(node, scope),
+            "block" => {
+                let (at, around) = self.ends.last().copied().unwrap_or_default();
+                // The end of a whole function says little about one step in it.
+                let whole = around.is_none() && at + 1 == depth;
+                let own = if whole { None } else { self.fails(node) };
+                self.ends.push((depth, own.or(Some(around == Some(true)))));
+            }
+            "function_item" | "closure_expression" | "async_block" => {
+                self.ends.push((depth, None));
+            }
             "unsafe_block" | "impl_item" => self.promises(node, scope),
             "trait_item" if node.child_by_field_name("name").is_some() => {
                 let words = self.text(node).split_whitespace();
@@ -286,16 +323,22 @@ impl<'t, 's> Reader<'t, 's> {
         });
         let base = base.map_or("", |node| self.text(node));
         let mut cursor = node.walk();
-        let words = node.children(&mut cursor);
-        let mut words = words.filter(|node| node.kind() == "function_modifiers");
+        let (mut public, mut promise) = (false, false);
+        for word in node.children(&mut cursor) {
+            match word.kind() {
+                "visibility_modifier" => public = self.text(word) == "pub",
+                "function_modifiers" => promise |= self.text(word).contains("unsafe"),
+                _ => {}
+            }
+        }
+        let above = self.reasons.above(node, self.source);
         Function {
             name: name.map_or("", |node| short(self.text(node))),
+            public,
             result: base.ends_with("Result") && !base.ends_with("fmt::Result"),
-            panics: self
-                .reasons
-                .above(node, self.source)
-                .is_some_and(|run| run.panics),
-            promise: words.any(|node| self.text(node).contains("unsafe")),
+            panics: above.is_some_and(|run| run.panics),
+            tries: above.is_some_and(|run| run.tries),
+            promise,
         }
     }
 }

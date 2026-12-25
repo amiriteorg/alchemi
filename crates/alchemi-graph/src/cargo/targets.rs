@@ -53,8 +53,8 @@ pub struct Crates<'a> {
     pub(super) places: Vec<Place<'a>>,
     /// The places of each file. `None` if there are too many.
     pub(super) of: BTreeMap<&'a str, Option<Vec<usize>>>,
-    /// Packages that only help with tests.
-    helpers: BTreeSet<usize>,
+    /// Packages that only help with tests or with build scripts.
+    helpers: BTreeMap<usize, Part>,
     pub(super) work: Work,
 }
 
@@ -74,7 +74,7 @@ impl<'a> Crates<'a> {
             roots: Vec::new(),
             places: Vec::new(),
             of: BTreeMap::new(),
-            helpers: BTreeSet::new(),
+            helpers: BTreeMap::new(),
             work: Work(Work::ALL.into()),
         };
         let mut patched = BTreeSet::new();
@@ -84,10 +84,11 @@ impl<'a> Crates<'a> {
             patched.extend(paths.filter_map(|to| relative(&from, &format!("{to}/Cargo.toml"))));
         }
         for (folder, manifest) in &read {
-            if manifest.package.is_some() {
+            if let Some(package) = &manifest.package {
                 crates.targets(folder, manifest);
                 crates.packages.push(Package {
                     folder,
+                    builds: package.name.ends_with("-build"),
                     features: manifest.features(),
                     expected: manifest.expected(folder, &read),
                     links: links(folder, &read),
@@ -285,56 +286,83 @@ impl<'a> Crates<'a> {
         &self.roots[self.places[place].root]
     }
 
-    /// Whether a library has a file.
-    pub(super) fn library(&self, file: &str) -> bool {
+    /// Whether some code only exists where a condition holds.
+    fn needs(&self, file: &str, scope: usize, place: Option<usize>, name: &When) -> bool {
+        let none = |one: &When| (one == name).then_some(false);
+        let (known, _) = self.conditions(file, scope, place);
+        known.iter().any(|when| when.holds(&none) == Some(false))
+    }
+
+    /// Whether a library has some code for more than build scripts, which have no
+    /// better way to report an error than to panic.
+    pub(super) fn library(&self, file: &str, scope: usize) -> bool {
+        let script = When::Feature("build".into());
         let places = self.of.get(file).and_then(Option::as_ref);
         let mut places = places.into_iter().flatten();
-        places.any(|&place| self.root(place).kind == Kind::Library)
+        places.any(|&place| {
+            let root = self.root(place);
+            root.kind == Kind::Library
+                && self.helpers.get(&root.package) != Some(&Part::Script)
+                && !self.needs(file, scope, Some(place), &script)
+        })
     }
 
     /// Whether some code is only there to test, as far as anybody can tell.
     pub(super) fn tests(&self, file: &str, scope: usize) -> bool {
         let test = When::test();
-        let none = |name: &When| (*name == test).then_some(false);
-        let only = |place: Option<usize>| {
-            let (known, _) = self.conditions(file, scope, place);
-            known.iter().any(|when| when.holds(&none) == Some(false))
-        };
         match self.of.get(file) {
             Some(Some(places)) => places.iter().all(|&place| {
                 let root = self.root(place);
+                let helps = self.helpers.get(&root.package) == Some(&Part::Tests);
                 match root.kind {
                     Kind::Test | Kind::Script => true,
-                    Kind::Library | Kind::Macro if self.helpers.contains(&root.package) => true,
-                    _ => only(Some(place)),
+                    Kind::Library | Kind::Macro if helps => true,
+                    _ => self.needs(file, scope, Some(place), &test),
                 }
             }),
-            _ => only(None),
+            _ => self.needs(file, scope, None, &test),
         }
     }
 
-    /// Find the libraries that only help with tests, such as "dev-utils".
-    fn helpers(&self) -> BTreeSet<usize> {
+    /// Find the libraries that only help with tests, such as "dev-utils", or
+    /// with build scripts, such as "tonic-build".
+    fn helpers(&self) -> BTreeMap<usize, Part> {
         let mut only = BTreeMap::new();
         for one in &self.packages {
             let tests = said(one.folder, TESTS);
             for link in &one.links {
-                let tests = tests || link.part == Part::Tests;
-                *only.entry(link.folder.as_str()).or_insert(true) &= tests;
+                let part = if tests { Part::Tests } else { link.part };
+                let all = only.entry(link.folder.as_str()).or_insert(Some(part));
+                *all = all.filter(|all| *all == part);
             }
         }
         let packages = self.packages.iter().enumerate();
-        let packages = packages.filter(|(_, one)| {
-            // Another product can also be good for a test.
-            only.get(one.folder) == Some(&true) && said(one.folder, HELPERS)
+        let packages = packages.filter_map(|(at, one)| {
+            let part = match only.get(one.folder).copied().flatten() {
+                _ if one.builds => Part::Script,
+                // Another product can also be good for a test.
+                Some(Part::Tests) if !said(one.folder, HELPERS) => return None,
+                part => part?,
+            };
+            Some((at, part))
         });
-        packages.map(|(at, _)| at).collect()
+        packages.collect()
     }
 }
 
 /// Words in a path to code that is only there for tests.
 pub(super) const TESTS: &[&str] = &[
-    "test", "tests", "testing", "bench", "benches", "examples", "fuzz",
+    "test",
+    "tests",
+    "testing",
+    "testkit",
+    "testlib",
+    "testutil",
+    "testutils",
+    "bench",
+    "benches",
+    "examples",
+    "fuzz",
 ];
 const HELPERS: &[&str] = &[
     "dev", "util", "utils", "helper", "helpers", "mock", "mocks", "fixture", "fixtures", "support",

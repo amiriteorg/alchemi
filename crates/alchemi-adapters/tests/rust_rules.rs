@@ -110,10 +110,25 @@ fn a_feature_that_something_else_can_turn_on_is_not_reported() {
     let shared = format!("{shared}\n[lints]\nworkspace = true");
     assert!(library(&shared, &[]).is_empty());
     assert_eq!(library(&expects("\"other\""), &[]).len(), 1);
-    let expects = "fn main() { println!(\"cargo::rustc-check-cfg=cfg(a)\"); }";
-    assert!(library(manifest, &[("build.rs", expects)]).is_empty());
     let script = "fn main() { println!(\"cargo:rustc-cfg=feature=\\\"extra\\\"\"); }";
-    assert!(library(manifest, &[("build.rs", script)]).is_empty());
+    for (prints, count) in [
+        ("cargo:rustc-cfg=feature=\\\"extra\\\"", 0),
+        (
+            "cargo::rustc-check-cfg=cfg(feature, values(\\\"extra\\\"))",
+            0,
+        ),
+        // Nobody knows what this one prints.
+        ("cargo:rustc-cfg={name}", 0),
+        // A name of its own is no feature.
+        ("cargo:rustc-cfg=has_extra", 1),
+        ("cargo:rustc-cfg=_extra", 1),
+        ("cargo::rustc-check-cfg=cfg(has_extra)", 1),
+        ("cargo:rustc-env=NAME={name}", 1),
+    ] {
+        let script = format!("fn main() {{ println!(\"{prints}\"); }}");
+        let found = library(manifest, &[("build.rs", &script)]);
+        assert_eq!(found.len(), count, "{prints}");
+    }
     // Nobody compiles this script.
     let off = "[package]\nname = \"a\"\nbuild = false\n";
     assert_eq!(library(off, &[("build.rs", script)]).len(), 1);
@@ -571,6 +586,46 @@ serde = {{ version = "1", optional = true }}
 }
 
 #[test]
+fn a_script_can_refuse_a_build_because_of_its_features() {
+    let manifest = "[package]\nname = \"a\"\n[features]\nb = [\"dep:serde\"]\n[dependencies]\nserde = { version = \"1\", optional = true }";
+    let run = |name: &str, body: &str| {
+        let script = format!("fn main() {{ {body} }}");
+        let code = "#[cfg(not(feature = \"c\"))]\nuse serde::Serialize;";
+        let files = [(MANIFEST, manifest), ("src/lib.rs", code), (name, &script)];
+        let found = check(&files);
+        // No build has a feature that nobody declares.
+        let undeclared = "cargo.undeclared-feature src/lib.rs:1";
+        assert!(
+            found.iter().any(|one| one.starts_with(undeclared)),
+            "{body}"
+        );
+        let rule = "cargo.ungated-dependency";
+        let found = found.iter().filter(|one| one.starts_with(rule));
+        found.count()
+    };
+    for body in [
+        "if !cfg!(feature = \"b\") { panic!(\"Choose the feature b or c.\") }",
+        "assert!(cfg!(feature = \"b\"), \"choose one\");",
+        "assert!(std::env::var(\"CARGO_FEATURE_B\").is_ok());",
+        "assert_eq!(count, 1, \"Features exclude each other\");",
+        "assert_ne!(count, 0, \"choose a feature\");",
+        "anyhow::bail!(\"this needs a feature\");",
+        "#[cfg(not(feature = \"b\"))] compile_error!(\"choose one\");",
+    ] {
+        assert_eq!(run("build.rs", body), 0, "{body}");
+        // Other code can only refuse a build where `compile_error` says so.
+        assert_eq!(run("src/main.rs", body), 1, "{body}");
+    }
+    for body in [
+        "if cfg!(feature = \"b\") { b() } else { std::process::exit(1) }",
+        "if !path.exists() { panic!(\"There is no compiler.\") }",
+        "println!(\"cargo:warning=the feature b is off\");",
+    ] {
+        assert_eq!(run("build.rs", body), 1, "{body}");
+    }
+}
+
+#[test]
 fn a_target_can_ask_for_the_features_of_a_dependency() {
     let files = |more: &str| {
         let manifest = format!("{SERDE}\n{more}");
@@ -859,6 +914,13 @@ fn another_way_to_a_name_or_a_feature_keeps_the_rule_silent() {
     let mut files = workspace(plain, json, CORE);
     files.push(("core/build.rs", script));
     assert!(check(&files).is_empty());
+    // One that refuses a build turns on nothing.
+    let refuses = "fn main() { panic!(\"Choose a feature.\"); }";
+    for name in ["app/build.rs", "core/build.rs"] {
+        let mut files = workspace(plain, json, CORE);
+        files.push((name, refuses));
+        assert_eq!(check(&files).len(), 1, "{name}");
+    }
     let mut files = workspace(plain, "use core_parts::a::b;", "pub mod a;");
     files.extend([
         ("core/src/a.rs", "#[cfg(feature = \"std\")]\npub fn b() {}"),
@@ -1292,6 +1354,8 @@ fn a_failure_from_outside_should_not_end_the_program() {
         "std::process::Command::new(\"git\").arg(\"x\").spawn().unwrap()",
         "std::fs::OpenOptions::new().append(true).open(path).unwrap()",
         "std::fs::File::options().write(true).open(path).unwrap()",
+        "child.wait_with_output().unwrap()",
+        "std::env::current_dir().unwrap()",
         "std::fs::File::open(path).unwrap_or_else(|e| panic!(\"{e}\"))",
         "std::fs::File::open(path).unwrap_or_else(|_| { panic!(\"no\") })",
         "std::fs::File::open(path).unwrap_or_else(|_| { panic!(\"no\"); })",
@@ -1311,7 +1375,7 @@ fn a_failure_from_outside_should_not_end_the_program() {
     }
     let code = "use std::fs::{self, File};\nuse serde_json as json;\nfn a() -> Result<(), ()> {\n  fs::read(p).unwrap();\n  File::create(p).unwrap();\n  json::from_slice(b).unwrap();\n  fs::write(p, b)\n    .unwrap();\n}";
     assert_eq!(lines(PANIC, code), [4, 5, 6, 8]);
-    let code = "use serde_json::{self as json, Error};\nfn a() {\n  match json::from_str(&b) {\n    Ok(c) => c,\n    Err(d) => panic!(),\n  }\n}";
+    let code = "use serde_json::{self as json, Error};\npub fn a() {\n  match json::from_str(&b) {\n    Ok(c) => c,\n    Err(d) => panic!(),\n  }\n}";
     assert_eq!(lines(PANIC, code), [5]);
     for (kind, names) in [
         ("fs", "read read_to_string read_dir read_link metadata"),
@@ -1336,6 +1400,33 @@ fn a_failure_from_outside_should_not_end_the_program() {
             assert_eq!(lines(PANIC, &code), [1], "{code}");
         }
     }
+}
+
+#[test]
+fn a_panic_that_somebody_wrote_counts_where_a_caller_cannot_expect_it() {
+    for body in [
+        "std::fs::read(path).unwrap_or_else(|e| panic!(\"{e}\"))",
+        "match std::fs::read(path) { Ok(a) => a, Err(e) => panic!(\"{e}\") }",
+    ] {
+        for (start, found) in [
+            ("pub fn a() -> A", 1),
+            ("pub async unsafe fn a() -> A", 1),
+            ("fn a() -> Result<A, B>", 1),
+            ("fn a() -> A", 0),
+            ("async fn a() -> A", 0),
+            ("pub(crate) fn a() -> A", 0),
+            ("pub(in crate::b) fn a() -> A", 0),
+        ] {
+            let code = format!("{start} {{ {body} }}");
+            assert_eq!(lines(PANIC, &code).len(), found, "{code}");
+        }
+    }
+    // Nobody decided anything here.
+    let code = "fn a() -> A { std::fs::read(path).unwrap() }";
+    assert_eq!(lines(PANIC, code), [1]);
+    // With a condition it is about one kind of error.
+    let some = "match std::fs::read(b) { Ok(c) => c, Err(d) if d.e() => panic!(), Err(_) => f }";
+    assert!(lines(PANIC, &format!("pub fn a() {{ {some} }}")).is_empty());
 }
 
 #[test]
@@ -1392,6 +1483,14 @@ fn an_error_that_leaves_or_that_somebody_expects_is_fine() {
         "toml::from_str(DEFAULT).unwrap()",
         "toml::from_str(&DEFAULT).unwrap()",
         "toml::from_str(crate::a::DEFAULT.trim()).unwrap()",
+        "let b = r#\"{}\"#;\n  serde_json::from_str(b).unwrap()",
+        "let b: &str = \"{}\";\n  let c = b.trim();\n  serde_json::from_str(c).unwrap()",
+        "let b = include_bytes!(\"a.toml\");\n  toml::from_str(from_utf8(b).unwrap()).unwrap()",
+        "let b = include_bytes!(\"a.toml\");\n  toml::from_str(&String::from_utf8_lossy(b)).unwrap()",
+        // The program wrote the text itself.
+        "let b = toml::to_string(&c).unwrap();\n  toml::from_str(&b).unwrap()",
+        "let b = serde_json::to_vec(&c)?;\n  serde_json::from_slice(&b).unwrap()",
+        "serde_json::from_str(&serde_json::to_string(&c)?).unwrap()",
         // Somebody thought of it.
         "// The build wrote this file, so it cannot fail.\n  std::fs::read(\"a\").unwrap()",
         "std::fs::read(\"a\").unwrap() // Never fails here.",
@@ -1431,6 +1530,28 @@ fn an_error_that_leaves_or_that_somebody_expects_is_fine() {
 }
 
 #[test]
+fn a_text_from_elsewhere_can_be_wrong_whatever_its_name_is() {
+    let parse = "serde_json::from_str(&b).unwrap()";
+    for before in [
+        "let b = read();",
+        // The path of a file says nothing about its text.
+        "let b = std::fs::read_to_string(\"a.json\")?;",
+        "let b = \"{}\";\nlet b = read();",
+        "let mut b = \"{}\".to_owned();\nfile.read_to_string(&mut b)?;",
+        "let c = \"{}\";",
+        "let b = name::to_string(&c);",
+        "let b = toml::load(&c)?;",
+    ] {
+        let code = format!("pub fn a() -> Result<A, B> {{\n{before}\n{parse}\n}}");
+        let line = 3 + before.matches('\n').count();
+        assert_eq!(lines(PANIC, &code), [line], "{code}");
+    }
+    // Another function has a text of its own with this name.
+    let code = format!("fn c() {{ let b = \"{{}}\"; }}\npub fn a(b: &str) {{ {parse} }}");
+    assert_eq!(lines(PANIC, &code), [2]);
+}
+
+#[test]
 fn a_program_may_end_itself_but_a_result_is_a_promise() {
     let manifest = "[package]\nname = \"a\"";
     let run = |name: &str, code: &str| check(&[(MANIFEST, manifest), (name, code)]).len();
@@ -1447,8 +1568,9 @@ fn a_program_may_end_itself_but_a_result_is_a_promise() {
         let code = plain.replacen("()", &format!("() -> {gives}"), 1);
         assert_eq!(run("src/main.rs", &code), count, "{gives}");
     }
-    let dropped = "fn main() { let _ = std::fs::write(p, b); }";
+    let dropped = "fn main() { std::fs::read(\"a\").unwrap(); let _ = std::fs::write(p, b); }";
     assert_eq!(run("src/main.rs", dropped), 1);
+    assert_eq!(run("src/lib.rs", dropped), 2);
     // This is no test, and nobody knows what this file is.
     assert_eq!(run("src/bin/contest.rs", promise), 1);
     assert_eq!(check(&[("a.rs", promise)]).len(), 1);
@@ -1460,6 +1582,7 @@ fn a_program_may_end_itself_but_a_result_is_a_promise() {
         "benches/a.rs",
         "src/test_util.rs",
         "src/testing/mod.rs",
+        "src/testkit/a.rs",
     ] {
         assert_eq!(run(name, promise), 0, "{name}");
     }
@@ -1482,7 +1605,41 @@ fn a_program_may_end_itself_but_a_result_is_a_promise() {
 }
 
 #[test]
-fn a_package_that_only_helps_with_tests_may_panic() {
+fn a_build_script_has_no_other_way_to_report_an_error() {
+    let plain = "pub fn a() { std::fs::read(\"a\").unwrap(); }";
+    let run = |name: &str, features: &str, files: &[(&str, &str)]| {
+        let manifest = format!("[package]\nname = \"{name}\"\n[features]\n{features}");
+        check(&[&[(MANIFEST, manifest.as_str())], files].concat()).len()
+    };
+    let library = [("src/lib.rs", plain)];
+    assert_eq!(run("a", "", &library), 1);
+    assert_eq!(run("a-build", "", &library), 0);
+    assert_eq!(run("build", "", &library), 1);
+    assert_eq!(run("a-builder", "", &library), 1);
+    // This is only about the end of a program. The function could return it,
+    let promise = "pub fn a() -> Result<(), ()> { std::fs::read(\"a\").unwrap(); }";
+    assert_eq!(run("a-build", "", &[("src/lib.rs", promise)]), 1);
+    // and nobody learns of this, or why that is safe.
+    let other = "pub fn a() { let _ = std::fs::write(p, b); }\nfn b() { unsafe { c() } }";
+    assert_eq!(run("a-build", "", &[("src/lib.rs", other)]), 2);
+    // It is the same with code behind a feature for scripts, but not any other.
+    for (feature, count) in [("build", 0), ("builds", 1)] {
+        let features = format!("{feature} = []");
+        let gate = format!("#[cfg(feature = \"{feature}\")]\n");
+        let file = [("src/lib.rs", format!("{gate}{plain}"))];
+        let file = file.each_ref().map(|(name, code)| (*name, code.as_str()));
+        assert_eq!(run("a", &features, &file), count, "{feature}");
+        let module = [
+            ("src/lib.rs", format!("{gate}pub mod b;")),
+            ("src/b.rs", plain.into()),
+        ];
+        let module = module.each_ref().map(|(name, code)| (*name, code.as_str()));
+        assert_eq!(run("a", &features, &module), count, "{feature}");
+    }
+}
+
+#[test]
+fn a_package_that_only_helps_with_tests_or_builds_may_panic() {
     let code = "pub fn a() { std::fs::read(\"a\").unwrap(); }";
     let run = |helper: &str, user: &str, table: &str| {
         let depends =
@@ -1506,6 +1663,9 @@ fn a_package_that_only_helps_with_tests_may_panic() {
     assert_eq!(run("dev-utils", "app/tests/", normal), 0);
     // Another product can also be good for a test.
     assert_eq!(run("client", "app/", dev), 1);
+    // Every package that uses this one needs it for a script.
+    assert_eq!(run("client", "app/", "build-dependencies"), 0);
+    assert_eq!(run("client", "app/tests/", "build-dependencies"), 1);
     let alone = [
         ("dev-utils/Cargo.toml", "[package]\nname = \"b\""),
         ("dev-utils/src/lib.rs", code),
@@ -1563,6 +1723,9 @@ fn a_write_that_fails_in_silence_is_reported() {
         "match std::fs::write(p, b) { Ok(()) => done(), Err(_) => {} }",
         "match std::fs::write(p, b) { Ok(()) => done(), Err(_) => () }",
         "let _ = tokio::fs::copy(p, b).await;",
+        "_ = std::fs::write(p, b);",
+        "match std::fs::write(p, b) { Ok(()) => {} Err(e) if a => log(e), Err(_) => {} }",
+        "let _ = std::fs::write(p, b); // The .gitignore of the project.",
     ] {
         let code = format!("fn a() {{\n  {body}\n}}");
         assert_eq!(lines(rule, &code), [2], "{code}");
@@ -1578,17 +1741,114 @@ fn a_write_that_fails_in_silence_is_reported() {
         "if let Err(_) = std::fs::write(p, b) {} else { done(); }",
         "// Best effort.\n  let _ = std::fs::write(p, b);",
         "let _ = std::fs::write(p, b); // It does not matter.",
+        "let _ = std::fs::write(p, b); // ignored",
         "if let Err(_) = std::fs::write(p, b) {\n    // Ignore it.\n  }",
         "match std::fs::write(p, b) { Ok(()) => {} Err(e) => log(e) }",
         "std::fs::write(p, b).unwrap();",
         "if done(std::fs::write(p, b)) {}",
+        "let _ = std::fs::write(p, b).map_err(|e| log(e));",
+        "std::fs::write(p, b).map_err(|e| log(e)).ok();",
+        "match std::fs::write(p, b) { Err(e) if e.kind() == a => {} c => c? }",
+        "a = std::fs::write(p, b);",
+        "_ = std::fs::read(p);",
     ] {
         let code = format!("fn a() {{\n  {body}\n}}");
         assert!(lines(rule, &code).is_empty(), "{code}");
     }
+    let dropped = "let _ = std::fs::write(p, b);";
     for name in WARNING {
-        let code = format!("fn {name}() {{ let _ = std::fs::write(p, b); }}");
+        let code = format!("fn {name}() {{ {dropped} }}");
         assert!(lines(rule, &code).is_empty(), "{code}");
+    }
+    let code = format!("fn write_gitignore() {{ {dropped} }}");
+    assert_eq!(lines(rule, &code), [1]);
+    for (says, found) in [
+        ("Writes the log (best-effort).", 0),
+        ("Writes the log. Errors are ignored.", 0),
+        ("Writes the log. Ignore a failure.", 0),
+        ("Ignores hidden files.", 1),
+        ("Returns an error.", 1),
+        ("Writes the .gitignore, or fails.", 1),
+    ] {
+        let code = format!("/// {says}\nfn a() {{\n  b();\n  {dropped}\n}}");
+        assert_eq!(lines(rule, &code).len(), found, "{code}");
+    }
+    // An effort that ends the program is another thing.
+    let code = "/// Best effort.\npub fn a() {\n  b();\n  std::fs::read(p).unwrap();\n}";
+    assert_eq!(lines(PANIC, code), [4]);
+}
+
+#[test]
+fn undoing_a_step_after_an_error_may_fail_in_silence() {
+    let rule = "quality.dropped-error";
+    let undo = "let _ = std::fs::rename(q, p);";
+    for end in [
+        "return Err(e);",
+        "return Err(e).context(\"no\");",
+        "Err(e.into())",
+        "bail!(\"no\")",
+        "anyhow::bail!(\"no\");",
+        "return Err(e); // It is as before.",
+    ] {
+        for undo in [undo, &format!("if moved {{ {undo} }}")] {
+            let code = format!(
+                "fn a() -> A {{\n  if let Err(e) = b() {{\n    {undo}\n    {end}\n  }}\n  Ok(())\n}}"
+            );
+            assert!(lines(rule, &code).is_empty(), "{code}");
+        }
+    }
+    // A closure for an error, and a macro from any package.
+    for code in [
+        "b().or_else(|e| match e {\n    e => {\n      UNDO\n      Err(e)\n    }\n  })",
+        "if b() {\n    UNDO\n    color_eyre::eyre::bail!(\"no\");\n  }\n  Ok(())",
+    ] {
+        let code = format!("fn a() -> A {{\n  {}\n}}", code.replace("UNDO", undo));
+        assert!(lines(rule, &code).is_empty(), "{code}");
+    }
+    for (code, line) in [
+        // One step of a long function that can only fail in the end.
+        ("UNDO\n  Err(b())", 2),
+        ("if b {\n    UNDO\n  }\n  Err(b())", 3),
+        // This path leaves without the error.
+        (
+            "if let Err(e) = b() {\n    if c {\n      UNDO\n      return Ok(());\n    }\n    return Err(e);\n  }",
+            4,
+        ),
+        (
+            "for b in c {\n    if let Err(e) = b {\n      if d {\n        UNDO\n        continue;\n      }\n      return Err(e);\n    }\n  }",
+            5,
+        ),
+        (
+            "loop {\n    if b {\n      if d {\n        UNDO\n        break;\n      }\n      bail!(e);\n    }\n  }",
+            5,
+        ),
+        ("if b() {\n    UNDO\n    fail!(\"no\");\n  }\n  Ok(())", 3),
+        // The function goes on after this,
+        ("if let Err(e) = b() {\n    UNDO\n  }\n  Ok(())", 3),
+        ("if b() {\n    return Err(e);\n  }\n  UNDO\n  Ok(())", 5),
+        ("if let Err(e) = b() {\n    UNDO\n    return Error;\n  }", 3),
+        ("while { bail!(e) } {\n    UNDO\n  }\n  Ok(())", 3),
+        // or this does not run where it ends.
+        (
+            "if let Err(e) = b() {\n    let c = || { UNDO };\n    return Err(e);\n  }",
+            3,
+        ),
+        (
+            "if let Err(e) = b() {\n    let c = async { UNDO };\n    return Err(e);\n  }",
+            3,
+        ),
+        (
+            "if let Err(e) = b() {\n    fn c() { UNDO }\n    return Err(e);\n  }",
+            3,
+        ),
+        ("let b = || { UNDO };\n  Err(e)", 2),
+        ("let b = || UNDONE;\n  Err(e)", 2),
+        ("let b = async { UNDO };\n  Err(e)", 2),
+        ("fn b() { UNDO }\n  Err(e)", 2),
+    ] {
+        let code = code.replace("UNDONE", &format!("{{ {undo} }}"));
+        let code = format!("fn a() -> A {{\n  {}\n}}", code.replace("UNDO", undo));
+        assert_eq!(lines(rule, &code), [line], "{code}");
     }
 }
 
@@ -1614,6 +1874,8 @@ const B: u8 = unsafe { three() };
         "unsafe { one() } // Never null.",
         "unsafe {\n    a!(\n      // SAFETY: checked above.\n      one()\n    )\n  }",
         "/* SAFETY: checked. */ unsafe { one() }",
+        "// nosemgrep: unsafe-block The pointer is valid.\n  unsafe { one() }",
+        "unsafe { one() } // nosemgrep SAFETY: checked.",
         "// SAFETY: checked.\n  #[allow(unused)]\n  unsafe { one() }",
         "// SAFETY: both are valid.\n  let a = unsafe { one() };\n  let b = unsafe { two() };",
         "#[doc = \"This is safe because of the check.\"]\n  unsafe { one() }",
@@ -1639,6 +1901,13 @@ const B: u8 = unsafe { three() };
         // An attribute is no reason, whatever its words.
         "#[doc(alias = \"never\")]\n  unsafe { one() }",
         "#[expect(clippy::undocumented_unsafe_blocks)]\n  unsafe { one() }",
+        // Neither is what somebody tells a tool,
+        "// nosemgrep: rust.lang.security.unsafe-usage\n  unsafe { one() }",
+        "unsafe { one() } // nosemgrep:unsafe-block",
+        "/* nosemgrep: unsafe-block */\n  unsafe { one() }",
+        "// nosemgrep\n  unsafe { one() }",
+        // or a comment about something else.
+        "// Ignored in tests.\n  unsafe { one() }",
     ] {
         let code = format!("fn a() {{\n  {body}\n}}");
         assert_eq!(lines(UNSAFE, &code).len(), 1, "{code}");

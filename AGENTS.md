@@ -46,7 +46,8 @@ See the [0.1.0 packet](docs/release-0.1.0.md) for platform scope and data handli
   tests, the graph `cargo` tests, the CLI cargo, review, gate and serve tests and
   the 0181 and 0219 suites. Report only what some build surely lacks, stay silent
   about whatever nobody can see and compare a change to the features with
-  `cargo check`.
+  `cargo check`. The projects of the first run are known now, so never show with
+  them that a rule got better.
 - [ADR 0246](docs/decisions/0246-rust-grammar-gaps.md) covers valid Rust that
   the grammar rejects. Run the adapter `rust_forms` and `nested` tests and the
   CLI review, trace and gate tests. Change only a private copy that `syn`

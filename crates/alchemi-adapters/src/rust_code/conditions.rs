@@ -162,7 +162,16 @@ impl<'t, 's> Reader<'t, 's> {
         let mut cursor = node.walk();
         let mut inside = node.named_children(&mut cursor);
         let tree = inside.find(|node| node.kind() == "token_tree");
-        match name.rsplit("::").next().unwrap_or(name) {
+        let name = name.rsplit("::").next().unwrap_or(name);
+        if matches!(
+            name,
+            "panic" | "assert" | "assert_eq" | "assert_ne" | "bail"
+        ) {
+            let text = tree.map_or("", |tree| self.text(tree));
+            let words = ["feature", "Feature", "FEATURE"];
+            self.found.strict |= words.iter().any(|word| text.contains(word));
+        }
+        match name {
             "compile_error" => self.found.refused.push(scope),
             name if expressions(name) => self.mentioned(tree, scope),
             "cfg" => {

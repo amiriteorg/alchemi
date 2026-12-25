@@ -32,7 +32,8 @@ report what a build surely has and surely lacks. The second tries all
 combinations of up to 12 features and systems at once. Whatever nobody can see
 keeps both silent: a `cfg` that only a script or a flag sets, a build script
 that turns on features, code below an unknown attribute macro, `pub use a::*` or
-a macro that can write items.
+a macro that can write items. A build script that refuses some choice of
+features also keeps the second rule silent for its package.
 
 **Which features a build has.** For the third rule, follow Cargo from the
 package that has the code. Its own features count as on, since anybody can ask
@@ -46,14 +47,21 @@ each cause once in a file, and moving the code keeps the finding. A manifest can
 also break a file that nobody touched. The gate gives this to whoever changed
 the manifest.
 
-**Errors.** A table names the operations: files, sockets, programs and the
-parsers of JSON, TOML, YAML and RON. A lock, a number or a text inside of the
-program is not from outside. A function may panic if it says so, with a
-`# Panics` section, in its name or in a comment next to the call. Without that,
-a function that returns a `Result` should return the error, and so should any
-function of a library. A comment also settles a failed write. Creating a folder
-and removing something don't count there, because the next step fails anyway or
-nothing is lost.
+**Errors.** A table names the operations: files, the current folder, sockets,
+programs and the parsers of JSON, TOML, YAML and RON. A lock, a number, a text
+inside of the program or one that it just wrote is not from outside.
+
+A function may panic if it says so, with a `# Panics` section, in its name or in
+a comment next to the call. Without that, a function that returns a `Result`
+should return the error, and so should any function of a library. Whoever writes
+`panic!` instead of `unwrap` has decided that the program ends. A function
+without a `Result` may do that for its own package. Others can't know, so a
+public one still has to say it.
+
+A comment also settles a failed write, and so does documentation that calls it a
+best effort. Creating a folder and removing something don't count there, because
+the next step fails anyway or nothing is lost. Undoing a step in a branch that
+returns an error doesn't count either.
 
 **Unsafe code.** A comment counts if it is right above the statement or inside
 of it and has a word about safety, such as "valid", "aligned" or "guaranteed".
@@ -64,6 +72,11 @@ rely on what its callers promised, so only the function needs an explanation.
 tests or builds something. That is code below `cfg(test)`, the files of tests,
 examples, benchmarks and build scripts, and a library that only tests use and
 whose folder says so, such as `test-support`.
+
+A build script has no better way to report an error than to panic. So a package
+for build scripts may do that too, in a function that returns no `Result`. Its
+name ends in `-build`, or no other code of the workspace needs it. The same goes
+for code behind a feature `build`.
 
 A file with more findings than an inventory can hold is usually generated. The
 error now names the folder that has most of them, so an operator can exclude it.
@@ -104,7 +117,7 @@ The rules say nothing about:
 - files that no target leads to, and modules behind a symbolic link
 - conditions with more than 12 names
 - a feature that a manifest doesn't declare, if the build script of the package
-  turns on any condition by itself
+  can turn on features or puts the name of a condition together
 
 With resolver 1 the features of tests and build scripts count for all code, as
 in Cargo. A package that others replace with `[patch]` is not judged, because
@@ -185,3 +198,37 @@ results. Three things stand out:
 23 of the files didn't parse, nine of them in Tauri. One reader gave all labels
 and also wrote the rules. Whoever changes a rule because of these numbers can't
 use the same projects to show that it got better elsewhere.
+
+## What the first run changed
+
+Many reports about errors had a cause that a rule can see. After the first run
+was published, we changed the rules for these:
+
+- An explicit `panic!` inside of a package, a package for build scripts, a text
+  that the program wrote itself, a step that is undone after a failure and a
+  documented best effort are fine now.
+- `env::current_dir`, `Child::wait_with_output` and `_ = write()` count too.
+- A build script silences the first rule only if it can turn on a feature, not
+  for any condition. One that refuses features silences the second.
+- The name of a rule in a directive for a linter is no reason for unsafe code.
+
+The same projects show what that did. A reader also judged the 25 new reports.
+
+| Reports about errors | All | Worth a change | Fine as it is | Wrong |
+| --- | ---: | ---: | ---: | ---: |
+| First run | 223 | 130 | 67 | 26 |
+| Now | 192 | 145 | 35 | 12 |
+
+Four reports that we had called worth a change are gone. Two of these labels
+were wrong, because the documentation calls the write a best effort. The other
+two are a loss: the error that the function returns names the place of a log,
+but moving the log there can have failed.
+
+Of the removed features and conditions, the first rule finds 155 (151 before)
+and the second 79 (77). The third names 91 of the 970 removed requests, not only
+81. We read the code behind the ten new ones, but no build confirmed them.
+Nearly all are in SurrealDB, which takes too long to build. None of the earlier
+ones got lost.
+
+These projects gave the ideas, so they can't show how often the rules are right
+elsewhere. The Arena keeps the numbers of the first run.

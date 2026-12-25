@@ -21,7 +21,7 @@ pub struct Doubt {
     pub rule: Rule,
     pub line: usize,
     pub scope: usize,
-    /// It is fine in a program.
+    /// It is fine in a program and in a build script.
     pub library: bool,
     pub evidence: String,
 }
@@ -84,13 +84,12 @@ impl Crates<'_> {
             if source.doubts.is_empty() || said(file, TESTS) {
                 continue;
             }
-            let library = self.library(file);
-            let mut tests = BTreeMap::new();
+            let mut known = BTreeMap::new();
             for doubt in &source.doubts {
-                let mut only = || self.tests(file, doubt.scope);
-                if (library || !doubt.library)
-                    && !*tests.entry(doubt.scope).or_insert_with(&mut only)
-                {
+                let Doubt { scope, library, .. } = *doubt;
+                let matters =
+                    || (!library || self.library(file, scope)) && !self.tests(file, scope);
+                if *known.entry((scope, library)).or_insert_with(matters) {
                     issues.push(doubt.issue(file));
                 }
             }

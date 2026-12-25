@@ -37,6 +37,8 @@ pub struct Source {
     pub refused: Vec<usize>,
     /// It can turn on features that no manifest declares.
     pub script: bool,
+    /// It ends for a reason that has to do with features.
+    pub strict: bool,
     pub doubts: Vec<Doubt>,
 }
 alchemi_core::heap!(Source {
@@ -49,6 +51,7 @@ alchemi_core::heap!(Source {
     exported,
     refused,
     script,
+    strict,
     doubts
 });
 

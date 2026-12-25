@@ -36,6 +36,8 @@ pub(super) struct Tables {
 #[serde(rename_all = "kebab-case")]
 pub(super) struct Package {
     #[serde(default)]
+    pub name: String,
+    #[serde(default)]
     pub build: Option<Build>,
     resolver: Option<String>,
     /// A year, or a table if the workspace says it.

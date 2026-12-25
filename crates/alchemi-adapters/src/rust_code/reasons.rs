@@ -40,7 +40,6 @@ impl About {
                 "panic",
                 "unwrap",
                 "error",
-                "ignor",
                 "always",
                 "never",
                 "cannot",
@@ -58,8 +57,29 @@ impl About {
 
     pub fn told(self, text: &str) -> bool {
         let text = text.to_ascii_lowercase();
-        self.words().iter().any(|word| text.contains(word))
+        let mut words = self.words().iter();
+        words.any(|word| text.contains(word)) || self == Self::Failure && ignores(&text)
     }
+}
+
+/// Whether a text has a word such as "ignored". A file such as ".gitignore" is
+/// none.
+pub(super) fn ignores(text: &str) -> bool {
+    let mut found = text.match_indices("ignor");
+    found.any(|(at, _)| !text[..at].ends_with(char::is_alphabetic))
+}
+
+/// A comment without a directive for a tool, such as `nosemgrep: unsafe-block`.
+/// The name of a rule is no reason.
+fn without_directive(text: &str) -> &str {
+    let bare = text.trim_start_matches(['/', '*', '!', ' ']);
+    let Some(rest) = bare.strip_prefix("nosemgrep") else {
+        return text;
+    };
+    let rules = rest.strip_prefix(':').map(str::trim_start);
+    rules.map_or(rest, |rules| {
+        rules.split_once(' ').map_or("", |(_, rest)| rest)
+    })
 }
 
 /// Comments and attributes on lines that follow each other.
@@ -73,8 +93,10 @@ pub(super) struct Run {
     alone: bool,
     safety: bool,
     failure: bool,
-    /// It says when a function panics.
+    /// It says when a function panics,
     pub panics: bool,
+    /// or that nobody has to know when something in it fails.
+    pub tries: bool,
 }
 
 /// Some code that needs a reason.
@@ -127,7 +149,7 @@ impl Reasons {
     /// A comment, or an attribute between comments and what they are about.
     pub fn note(&mut self, node: Node, source: &str) {
         let (start, end) = (node.start_position(), node.end_position());
-        let text = &source[node.byte_range()];
+        let text = without_directive(&source[node.byte_range()]);
         // An attribute such as #[must_use] says nothing about the code.
         let says = node.kind() != "attribute_item" || documents(text);
         // Nobody sees here what another file says.
@@ -150,6 +172,9 @@ impl Reasons {
         run.safety |= told(About::Safety);
         run.failure |= told(About::Failure);
         run.panics |= elsewhere || text.contains("# Panics") || text.contains("track_caller");
+        let text = text.to_ascii_lowercase();
+        let fails = text.contains("error") || text.contains("fail");
+        run.tries |= text.contains("effort") || fails && ignores(&text);
     }
 
     /// The comments and attributes right in front of an item.
