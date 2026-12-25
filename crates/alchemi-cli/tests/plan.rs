@@ -1919,9 +1919,10 @@ fn other_review_settings_repair_no_private_import() {
     team.deliver("api", &[("src/api/a.test.ts", &tested(CONTRACT, KEPT))]);
     let next = refused(&team, &plan, &next, &tampered);
     assert_eq!(tasks(&next), tasks(&first));
+    // Without them again, the branch is as its owner found it.
     team.deliver("api", &[(".alchemi.toml", "")]);
     let next = team.part("api", &plan, Some(&next));
-    assert_eq!(private(&next, "tasks"), [], "{next:#}");
+    assert_eq!(next["decision"], "passed", "{next:#}");
 }
 
 #[test]

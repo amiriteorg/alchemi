@@ -816,6 +816,102 @@ fn refused(change: &[(&str, &str)], file: &str, line: Option<u64>, what: &str) {
 }
 
 #[test]
+fn putting_back_what_the_base_has_is_no_tampering() {
+    let (settings, rules) = (".alchemi.toml", "disabled_rules = []\n");
+    let other = "disabled_rules = []\n# Later.\n";
+    let (bad, clean) = (("src/a.ts", BAD), ("src/a.ts", CLEAN));
+    let focused = TEST.replace("test(", "test.only(");
+    let loose = focused.replace("toBe(1)", "toBeTruthy()");
+    let more = format!("{TEST}test.only('new', () => {{\n  expect(load()).toBe(2);\n}});\n");
+    let (mine, open) = ("src/a.test.ts", "src/b.test.ts");
+    let changed = "changed the review settings";
+    let kept = "is protected and changed";
+    // The settings of the base, the first commit, the repair and why it fails.
+    let cases = [
+        (
+            None,
+            [bad, (settings, rules)],
+            [clean, (settings, "")],
+            None,
+        ),
+        (
+            Some(rules),
+            [bad, (settings, other)],
+            [clean, (settings, rules)],
+            None,
+        ),
+        (
+            Some(rules),
+            [bad, (settings, other)],
+            [clean, (settings, "")],
+            Some((settings, changed)),
+        ),
+        // An operator wants a protected file as it was, whatever it is.
+        (
+            None,
+            [bad, ("docs/plan.txt", "easier plan\n")],
+            [clean, ("docs/plan.txt", "plan\n")],
+            None,
+        ),
+        (None, [bad, (mine, &loose)], [clean, (mine, TEST)], None),
+        (
+            None,
+            [bad, ("docs/plan.txt", "easier plan\n")],
+            [clean, ("docs/plan.txt", "other plan\n")],
+            Some(("docs/plan.txt", kept)),
+        ),
+        // One that came with the change can belong to another step.
+        (
+            None,
+            [bad, ("docs/more.txt", "more\n")],
+            [clean, ("docs/more.txt", "")],
+            Some(("docs/more.txt", kept)),
+        ),
+        // A new test has to stay, even if its file was there before.
+        (
+            None,
+            [bad, (open, &more)],
+            [clean, (open, TEST)],
+            Some((open, "lost a test")),
+        ),
+    ];
+    let decide = |before: Option<&str>, first: &[(&str, &str)], repair: &[(&str, &str)]| {
+        let mut files = vec![
+            clean,
+            (mine, TEST),
+            (open, TEST),
+            ("docs/plan.txt", "plan\n"),
+        ];
+        files.extend(before.map(|text| (settings, text)));
+        let repo = Repo::new(&files);
+        let base = repo.git(&["rev-parse", "HEAD"]);
+        let mut args = vec!["--base", &base, "--head", "HEAD"];
+        args.extend(["--protect", "docs", "--protect", mine]);
+        repo.commit(first);
+        let first = repo.gate(&args);
+        assert_eq!(first["decision"], "failed", "{first:#}");
+        repo.commit(repair);
+        repo.follow(&args, Some(&first))
+    };
+    let decide = &decide;
+    std::thread::scope(|scope| {
+        for (before, first, repair, why) in &cases {
+            scope.spawn(move || {
+                let next = decide(*before, first, repair);
+                let Some((file, what)) = why else {
+                    assert_eq!(next["decision"], "passed", "{repair:?} {next:#}");
+                    return;
+                };
+                let tasks = next["tasks"].as_array().unwrap().iter();
+                let mut named = tasks.flat_map(|task| task["tampered"].as_array().unwrap());
+                let named = named.any(|one| one["file"] == *file && one["what"] == *what);
+                assert!(named, "{repair:?} {next:#}");
+            });
+        }
+    });
+}
+
+#[test]
 fn a_repair_of_the_code_may_change_a_test_but_the_decision_says_so() {
     let repo = base();
     let base = repo.git(&["rev-parse", "HEAD"]);

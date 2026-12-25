@@ -178,9 +178,11 @@ fn losses(
 
 /// Compare the commit that a repair is measured from with the head. `shown` had
 /// the findings, so a file that is still the same as there hides none of them.
+/// `base` is as the operator had it, so whoever puts that back loosens nothing.
 /// `own` holds the findings under repair. Their own assertions may change.
 pub(super) fn since(
     root: &Path,
+    base: &str,
     (seen, shown, head): (&Commit, &str, &Commit),
     protect: &[String],
     own: &BTreeSet<(&str, usize)>,
@@ -193,6 +195,14 @@ pub(super) fn since(
         let other: BTreeSet<_> = other.into_iter().map(|(path, _)| path).collect();
         edits.retain(|(path, _)| other.contains(path));
     }
+    let own_settings = |path: &str| path == ".alchemi.toml" || path.starts_with(".alchemi/");
+    let protected = |path: &str| protect.iter().any(|prefix| base::covers(prefix, path));
+    let fixed = |(path, _): &(String, Edit)| own_settings(path) || protected(path);
+    let altered = match edits.iter().any(fixed) {
+        true => base::differing(root, base, &head.id)?,
+        false => vec![],
+    };
+    let altered: BTreeSet<_> = altered.into_iter().map(|(path, _)| path).collect();
     for (path, edit) in &edits {
         if let Some(end) = head.links.get(path)
             && !head.read(end)
@@ -200,10 +210,17 @@ pub(super) fn since(
             let what = "is a link now, to something that the review does not read";
             out.hidden.insert(path.clone(), note(path, None, what));
         }
-        if path == ".alchemi.toml" || path.starts_with(".alchemi/") {
-            out.always
-                .push(note(path, None, "changed the review settings"));
-        } else if protect.iter().any(|prefix| base::covers(prefix, path)) {
+        let back = !altered.contains(path);
+        if own_settings(path) {
+            if !back {
+                out.always
+                    .push(note(path, None, "changed the review settings"));
+            }
+        } else if protected(path) {
+            // The base never had one that is gone now. Somebody else can need it.
+            if back && *edit != Edit::Removed {
+                continue;
+            }
             out.always
                 .push(note(path, None, "is protected and changed"));
         }

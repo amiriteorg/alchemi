@@ -999,8 +999,9 @@ impl<'a> Gate<'a> {
                 .collect();
             let id = base::resolve(self.reader.root, since.0)?;
             let from = self.reader.beside(&id)?;
+            let (root, base) = (self.reader.root, &self.reader.base.id);
             let commits = (&*from, since.1, &**head);
-            let mut changes = tamper::since(self.reader.root, commits, &self.args.protect, &own)?;
+            let mut changes = tamper::since(root, base, commits, &self.args.protect, &own)?;
             let gone: Vec<_> = same()
                 .filter(|f| f.now.is_none() && f.rule == "quality.empty-catch")
                 .map(|f| f.issue)

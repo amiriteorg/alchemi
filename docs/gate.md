@@ -166,7 +166,8 @@ If the check was loosened instead, the task comes back with
 `"state": "refused"` and `tampered` names what to restore.
 
 - For any finding: changed review settings, a protected file, or code that
-  moved where the review can't read it.
+  moved where the review can't read it. Settings and protected files can go
+  back to what the base has.
 - For a finding about a test: a lost or skipped test, a removed or changed
   assertion, changed test data, scripts or test settings. A deleted test
   file has to come back with its tests.

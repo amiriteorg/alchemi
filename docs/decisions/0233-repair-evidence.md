@@ -25,6 +25,9 @@ Refuse to close a finding and name the file and line when
 
 - the review's settings or a file under `--protect` changed. The base's rules
   apply either way, so this never helps, but it would loosen the next review.
+  Putting back what the base has is no such change, since the operator chose
+  the base. A protected file that only the change added has to stay, because
+  another step can rely on it.
 - its file moved to a path that the review does not read or no longer parses.
   Only here a rename heuristic is enough, since it can only refuse.
 - it concerns a test, and a changed test file lost a test, an assertion or
