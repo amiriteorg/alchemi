@@ -4,7 +4,7 @@
 //! use it to test a guess for a value in the source.
 use crate::{above, grammar, parse_source, rust_syntax, visit};
 use alchemi_core::fingerprint;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use tree_sitter::{Node, Parser, Tree};
 
 #[derive(Clone, Default, PartialEq, Eq, Debug)]
@@ -19,8 +19,24 @@ pub struct Anchor {
     pub shape: String,
 }
 
-#[derive(Default)]
-pub struct Locator(Parser);
+/// How many steps a locator may take to start with, and for each byte that it
+/// reads. Real code needs less than one for a byte.
+const STEPS: [usize; 2] = [5_000_000, 20];
+
+pub struct Locator {
+    parser: Parser,
+    /// The steps that are left for the next files.
+    steps: usize,
+}
+
+impl Default for Locator {
+    fn default() -> Self {
+        Self {
+            parser: Parser::default(),
+            steps: STEPS[0],
+        }
+    }
+}
 
 fn identifier(node: Node) -> bool {
     matches!(
@@ -125,49 +141,82 @@ pub(crate) fn title<'a>(node: Node, source: &'a str) -> Option<&'a str> {
     matches!(first.kind(), "string" | "template_string").then(|| &source[first.byte_range()])
 }
 
-fn describe(tree: &Tree, source: &str, row: &Row) -> Anchor {
-    let mut anchor = Anchor::default();
-    let root = tree.root_node();
-    let Some(found) = root.descendant_for_byte_range(row.start, row.end) else {
-        return anchor;
-    };
-    let mut names = Vec::new();
-    let mut scope = Vec::new();
-    for node in std::iter::once(found).chain(above(root, found)) {
-        if let Some(name) = declared(node, source) {
-            names.push(name);
-            scope.push(name);
-        } else if let Some(name) = title(node, source) {
-            scope.push(name);
-        }
+/// Describes the lines of one parsed file.
+struct Reading<'t, 'a> {
+    root: Node<'t>,
+    source: &'a str,
+    /// Many lines can start in one statement, so read each of those once.
+    statements: HashMap<(usize, usize), String>,
+    steps: &'a mut usize,
+}
+
+impl<'a> Reading<'_, 'a> {
+    fn spend(&mut self, steps: usize) -> Option<()> {
+        let left = self.steps.checked_sub(steps);
+        *self.steps = left.unwrap_or(0);
+        left.map(|_| ())
     }
-    names.reverse();
-    // Compare tokens, so reformatting or commenting a statement keeps its identity.
-    let mut statement = Vec::new();
-    visit(found, |part| {
-        if part.child_count() == 0
-            && !part.is_extra()
-            && (!container(found) || row.start <= part.start_byte() && part.end_byte() <= row.end)
-        {
-            statement.push(&source[part.byte_range()]);
+
+    /// `None` once there are no steps left.
+    fn describe(&mut self, row: &Row) -> Option<Anchor> {
+        self.spend(1)?;
+        let mut anchor = Anchor::default();
+        let Some(found) = self.root.descendant_for_byte_range(row.start, row.end) else {
+            return Some(anchor);
+        };
+        let mut names = Vec::new();
+        let mut scope = Vec::new();
+        let mut depth = 0;
+        for node in std::iter::once(found).chain(above(self.root, found)) {
+            depth += 1;
+            if let Some(name) = declared(node, self.source) {
+                names.push(name);
+                scope.push(name);
+            } else if let Some(name) = title(node, self.source) {
+                scope.push(name);
+            }
         }
-    });
-    anchor.named = !scope.is_empty();
-    anchor.scope = fingerprint(scope);
-    anchor.statement = fingerprint(statement);
-    anchor.shape = fingerprint(
-        names
-            .into_iter()
-            .chain(["|"])
-            .chain(row.tokens.iter().map(String::as_str)),
-    );
-    anchor
+        self.spend(depth)?;
+        names.reverse();
+        anchor.named = !scope.is_empty();
+        anchor.scope = fingerprint(scope);
+        anchor.statement = if container(found) {
+            fingerprint(row.texts.iter().copied())
+        } else {
+            self.statement(found)?
+        };
+        let tokens = row.tokens.iter().map(String::as_str);
+        anchor.shape = fingerprint(names.into_iter().chain(["|"]).chain(tokens));
+        Some(anchor)
+    }
+
+    /// Compare tokens, so reformatting or commenting a statement keeps its identity.
+    fn statement(&mut self, node: Node) -> Option<String> {
+        let place = (node.id(), node.start_byte());
+        if let Some(known) = self.statements.get(&place) {
+            return Some(known.clone());
+        }
+        let mut steps = 0;
+        let mut texts = Vec::new();
+        visit(node, |part| {
+            steps += 1;
+            if part.child_count() == 0 && !part.is_extra() {
+                texts.push(&self.source[part.byte_range()]);
+            }
+        });
+        self.spend(steps)?;
+        let statement = fingerprint(texts);
+        self.statements.insert(place, statement.clone());
+        Some(statement)
+    }
 }
 
 #[derive(Default)]
-struct Row {
+struct Row<'a> {
     start: usize,
     end: usize,
+    texts: Vec<&'a str>,
+    /// What of the texts can leave this process.
     tokens: Vec<String>,
 }
 
@@ -193,14 +242,15 @@ pub(crate) fn parse(parser: &mut Parser, file: &str, source: &str) -> Option<Tre
 
 impl Locator {
     /// Describe the requested one-based lines. A line outside the file, a blank
-    /// line or an unreadable file yields no anchor rather than a guess.
+    /// line or an unreadable file yields no anchor rather than a guess, and so
+    /// does the rest of code that would take too long.
     pub fn anchors(
         &mut self,
         file: &str,
         source: &str,
         lines: &BTreeSet<usize>,
     ) -> BTreeMap<usize, Anchor> {
-        let Some(tree) = parse(&mut self.0, file, source) else {
+        let Some(tree) = parse(&mut self.parser, file, source) else {
             return BTreeMap::new();
         };
         let mut rows = BTreeMap::<usize, Row>::new();
@@ -214,15 +264,24 @@ impl Locator {
                 ..Row::default()
             });
             row.end = row.end.max(node.end_byte());
+            let text = &source[node.byte_range()];
+            row.texts.push(text);
             // Keywords, punctuation and names only. Every other leaf can hold a value.
             row.tokens.push(if identifier(node) || !node.is_named() {
-                source[node.byte_range()].to_owned()
+                text.to_owned()
             } else {
                 format!("<{}>", node.kind())
             });
         });
+        self.steps = self.steps.saturating_add(source.len() * STEPS[1]);
+        let mut reading = Reading {
+            root: tree.root_node(),
+            source,
+            statements: HashMap::new(),
+            steps: &mut self.steps,
+        };
         rows.into_iter()
-            .map(|(line, row)| (line, describe(&tree, source, &row)))
+            .map_while(|(line, row)| Some((line, reading.describe(&row)?)))
             .collect()
     }
 }
@@ -302,6 +361,8 @@ mod tests {
                 .anchors(".alchemi.toml", "x=1", &BTreeSet::from([1]))
                 .is_empty()
         );
+        let noted = at("a.js", "function a() {\n  // note\n  b();\n}\n", 1);
+        assert_eq!(noted, at("a.js", "function a() {\n  b();\n}\n", 1));
         // The grammar puts this comment inside the statement.
         let plain = at("a.js", "function a() {\n  try { b(); } catch {}\n}\n", 2);
         let noted = "function a() {\n  try { b(); } catch {} // note\n}\n";

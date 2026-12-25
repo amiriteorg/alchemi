@@ -61,3 +61,25 @@ fn identities_and_placeholders_in_nested_code_are_found_soon() {
     });
     assert_eq!(anchors.len(), lines.len());
 }
+
+#[test]
+fn many_lines_inside_one_statement_are_described_soon() {
+    let count = 20 * LEVELS;
+    let lines: BTreeSet<_> = (1..=count).collect();
+    for code in [
+        "a();b();\n".repeat(count),
+        format!("x=[\n{}]", "a(),b(),\n".repeat(count)),
+    ] {
+        let anchors = soon("lines", || {
+            Locator::default().anchors("a.ts", &code, &lines)
+        });
+        assert_eq!(anchors.len(), count);
+    }
+    // The first lines keep their anchors when a file would take too long.
+    let open = "function a(){b();\n".repeat(count / 2);
+    let code = format!("{open}{}", "}".repeat(count / 2));
+    let anchors = soon("levels", || {
+        Locator::default().anchors("a.ts", &code, &lines)
+    });
+    assert!(anchors.contains_key(&1) && anchors.len() < count / 2);
+}

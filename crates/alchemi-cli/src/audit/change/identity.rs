@@ -7,7 +7,10 @@
 use super::{Tree, lines, parts};
 use alchemi_adapters::sites::{Anchor, Locator};
 use alchemi_core::{audit::Issue, fingerprint};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
+    hash::Hash,
+};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Change {
@@ -155,24 +158,37 @@ struct Group {
 }
 
 impl Group {
-    /// Continue each new finding from the first unused old one that `same` accepts.
-    fn join(
+    /// Continue each new finding from the first unused old one that has the same
+    /// key and that `same` accepts. A large change can move thousands of files,
+    /// so nothing may compare every old finding with every new one.
+    fn join<K: Hash + Eq>(
         &mut self,
         pairs: &mut [Option<(usize, Change)>],
-        mut same: impl FnMut(usize, usize) -> Option<Change>,
+        from: impl Fn(usize) -> Option<K>,
+        to: impl Fn(usize) -> Option<K>,
+        same: impl Fn(usize, usize) -> Option<Change>,
     ) {
+        let mut places = HashMap::<K, VecDeque<usize>>::new();
+        for &i in &self.old {
+            if let Some(key) = from(i) {
+                places.entry(key).or_default().push_back(i);
+            }
+        }
+        let mut used = BTreeSet::new();
         self.new.retain(|&j| {
-            let found = self
-                .old
-                .iter()
-                .enumerate()
-                .find_map(|(at, &i)| Some((at, i, same(i, j)?)));
+            let Some(list) = to(j).and_then(|key| places.get_mut(&key)) else {
+                return true;
+            };
+            let mut places = list.iter().enumerate();
+            let found = places.find_map(|(at, &i)| Some((at, i, same(i, j)?)));
             if let Some((at, i, change)) = found {
-                self.old.remove(at);
+                list.remove(at);
+                used.insert(i);
                 pairs[j] = Some((i, change));
             }
             found.is_none()
         });
+        self.old.retain(|i| !used.contains(i));
     }
 
     fn done(&self) -> bool {
@@ -219,6 +235,11 @@ pub(super) fn pair(
     pairs
 }
 
+/// The declaration around a finding and its statement.
+fn names(anchor: &Anchor) -> (&str, &str) {
+    (&anchor.scope, &anchor.statement)
+}
+
 fn matches(
     old: &[Issue],
     new: &[Issue],
@@ -227,20 +248,27 @@ fn matches(
 ) -> Vec<Option<(usize, Change)>> {
     let mut pairs = vec![None; new.len()];
     let mut rest = Vec::new();
+    let mut touched = HashMap::<&str, bool>::new();
+    let from = |i: usize| old[i].file.as_str();
+    let to = |j: usize| new[j].file.as_str();
+    // The same place in both versions, or another one.
+    let place = |i: usize, j: usize| match (from(i), old[i].line) == (to(j), new[j].line) {
+        true => Change::Same,
+        false => Change::Moved,
+    };
     for mut group in groups(old, new) {
         let rule = old[group.old[0]].rule.as_str();
         // Most findings sit in files nobody touched. Settle those by position.
         let mut places = HashMap::<(&str, usize), Vec<usize>>::new();
         for &i in group.old.iter().rev() {
-            let issue = &old[i];
-            if in_base(rule) || before.get(&issue.file) == after.get(&issue.file) {
-                places.entry((&issue.file, issue.line)).or_default().push(i);
+            let edited = || before.get(from(i)) != after.get(from(i));
+            if in_base(rule) || !*touched.entry(from(i)).or_insert_with(edited) {
+                places.entry((from(i), old[i].line)).or_default().push(i);
             }
         }
         let mut used = BTreeSet::new();
         group.new.retain(|&j| {
-            let place = (new[j].file.as_str(), new[j].line);
-            let found = places.get_mut(&place).and_then(Vec::pop);
+            let found = places.get_mut(&(to(j), new[j].line)).and_then(Vec::pop);
             if let Some(i) = found {
                 pairs[j] = Some((i, Change::Same));
                 used.insert(i);
@@ -248,27 +276,17 @@ fn matches(
             found.is_none()
         });
         group.old.retain(|i| !used.contains(i));
+        let files = (|i| Some(from(i)), |j| Some(to(j)));
         if whole(rule) {
-            group.join(&mut pairs, |i, j| {
-                (old[i].file == new[j].file).then_some(Change::Same)
-            });
-            group.join(&mut pairs, |i, j| {
-                let (from, to) = (&old[i].file, &new[j].file);
-                (!after.contains_key(from)
-                    && !before.contains_key(to)
-                    && before.get(from) == after.get(to))
-                .then_some(Change::Moved)
-            });
+            group.join(&mut pairs, files.0, files.1, |_, _| Some(Change::Same));
+            // A file that moved without a change to its text.
+            let gone = |i| (!after.contains_key(from(i))).then(|| before.get(from(i)));
+            let added = |j| (!before.contains_key(to(j))).then(|| after.get(to(j)));
+            group.join(&mut pairs, gone, added, |_, _| Some(Change::Moved));
             continue;
         }
         if !group.done() && own_site(&old[group.old[0]]) {
-            group.join(&mut pairs, |i, j| {
-                (old[i].file == new[j].file).then_some(if old[i].line == new[j].line {
-                    Change::Same
-                } else {
-                    Change::Moved
-                })
-            });
+            group.join(&mut pairs, files.0, files.1, |i, j| Some(place(i, j)));
         }
         if !in_base(rule) && !group.done() {
             rest.push(group);
@@ -278,61 +296,60 @@ fn matches(
         return pairs;
     }
     let every = |side: fn(&Group) -> &Vec<usize>| rest.iter().flat_map(side).copied().collect();
-    let from = anchors(before, old, &every(|g| &g.old));
-    let to = anchors(after, new, &every(|g| &g.new));
+    let (earlier, later) = (every(|g| &g.old), every(|g| &g.new));
+    let was = anchors(before, old, &earlier);
+    let is = anchors(after, new, &later);
+    // The line of an earlier finding, if it survived the edit.
+    let files: BTreeSet<_> = earlier.iter().map(|&i| from(i)).collect();
     let mut maps = HashMap::<&str, Vec<Option<usize>>>::new();
+    let mut survived = HashMap::<usize, usize>::new();
+    for &j in later.iter().filter(|&&j| files.contains(to(j))) {
+        let kept = maps.entry(to(j)).or_insert_with(|| {
+            let texts = before.get(to(j)).zip(after.get(to(j)));
+            texts.map_or_else(Vec::new, |(a, b)| lines::kept(a, b))
+        });
+        let line = new[j].line.checked_sub(1).and_then(|line| *kept.get(line)?);
+        survived.extend(line.map(|line| (j, line + 1)));
+    }
+    let row = |i: usize| (from(i), old[i].line);
+    let kept = |j| Some((to(j), *survived.get(&j)?));
+    let (was_in, is_in) = (|i| was.get(&i).map(names), |j| is.get(&j).map(names));
     for mut group in rest {
-        // The line of an earlier finding, if it survived the edit.
-        let mut survived = |i: usize, j: usize| {
-            let (a, b) = (&old[i], &new[j]);
-            if a.file != b.file {
-                return None;
-            }
-            let kept = maps.entry(&b.file).or_insert_with(|| {
-                before
-                    .get(&b.file)
-                    .zip(after.get(&b.file))
-                    .map_or_else(Vec::new, |(a, b)| lines::kept(a, b))
-            });
-            let line = kept.get(b.line.checked_sub(1)?)?.map(|line| line + 1);
-            (line == Some(a.line)).then_some(if a.line == b.line {
-                Change::Same
-            } else {
-                Change::Moved
-            })
-        };
         // The declaration and the statement are both the same. A repeated
         // statement can survive as a line in the wrong function, so names
         // come before lines. Lines only tell equal statements apart here.
-        let equal = |i: usize, j: usize| {
-            let (x, y) = (from.get(&i)?, to.get(&j)?);
-            (x.scope == y.scope && x.statement == y.statement).then_some(x)
-        };
-        group.join(&mut pairs, |i, j| {
-            equal(i, j)?;
-            survived(i, j)
-        });
-        group.join(&mut pairs, |i, j| {
-            equal(i, j)?;
-            (old[i].file == new[j].file).then_some(Change::Moved)
-        });
+        group.join(
+            &mut pairs,
+            |i| Some((was_in(i)?, row(i))),
+            |j| Some((is_in(j)?, kept(j)?)),
+            |i, j| Some(place(i, j)),
+        );
+        group.join(
+            &mut pairs,
+            |i| Some((was_in(i)?, from(i))),
+            |j| Some((is_in(j)?, to(j))),
+            |_, _| Some(Change::Moved),
+        );
         // The line survived, and so did its declaration or its statement.
-        group.join(&mut pairs, |i, j| {
-            let moved = survived(i, j)?;
-            let (Some(x), Some(y)) = (from.get(&i), to.get(&j)) else {
-                return Some(moved);
-            };
-            match (x.statement == y.statement, x.scope == y.scope) {
-                (true, _) => Some(moved),
-                (false, true) => Some(Change::Edited),
-                (false, false) => None,
-            }
-        });
+        group.join(
+            &mut pairs,
+            |i| Some(row(i)),
+            kept,
+            |i, j| match was.get(&i).zip(is.get(&j)) {
+                Some((x, y)) if x.statement != y.statement => {
+                    (x.scope == y.scope).then_some(Change::Edited)
+                }
+                _ => Some(place(i, j)),
+            },
+        );
         // Unnamed code can only follow a file that moved.
-        group.join(&mut pairs, |i, j| {
-            let anchor = equal(i, j)?;
-            (anchor.named || !after.contains_key(&old[i].file)).then_some(Change::Moved)
-        });
+        let follows = |i| was[&i].named || !after.contains_key(from(i));
+        group.join(
+            &mut pairs,
+            |i| was_in(i).filter(|_| follows(i)),
+            is_in,
+            |_, _| Some(Change::Moved),
+        );
     }
     pairs
 }
@@ -474,6 +491,111 @@ mod tests {
             pair(&old, &[issue("b.js", 2, "x")], &before, &moved),
             [Some((0, Change::Moved))]
         );
+    }
+
+    #[test]
+    fn equal_findings_continue_in_order_and_only_once() {
+        let run = |rule: &str, old: &str, from: &[usize], new: &str, to: &[usize]| {
+            let list = |lines: &[usize]| -> Vec<_> {
+                let one = |&line: &usize| Issue {
+                    rule: rule.into(),
+                    ..issue("a.js", line, &format!("x Site {}", "a".repeat(64)))
+                };
+                lines.iter().map(one).collect()
+            };
+            let (before, after) = (files(&[("a.js", old)]), files(&[("a.js", new)]));
+            pair(&list(from), &list(to), &before, &after)
+        };
+        let moved = |i| Some((i, Change::Moved));
+        // Nothing but their order tells these apart.
+        let lines = |n: usize| "a();\n".repeat(n);
+        let pairs = run("x.guard", &lines(3), &[1, 2], &lines(4), &[3, 4]);
+        assert_eq!(pairs, [moved(0), moved(1)]);
+        let pairs = run("x.guard", &lines(3), &[1], &lines(4), &[3, 4]);
+        assert_eq!(pairs, [moved(0), None]);
+    }
+
+    #[test]
+    fn lines_tell_equal_statements_in_one_function_apart() {
+        let run = |old: &str, from: &[usize], new: &str, to: &[usize]| {
+            let list = |lines: &[usize]| -> Vec<_> {
+                lines.iter().map(|&line| issue("a.js", line, "x")).collect()
+            };
+            let (before, after) = (files(&[("a.js", old)]), files(&[("a.js", new)]));
+            pair(&list(from), &list(to), &before, &after)
+        };
+        let code = |parts: &[&str]| format!("function a() {{\n{}}}\n", parts.concat());
+        let (empty, one, two) = ("  try { a(); } catch {}\n", "  one();\n", "  two();\n");
+        let both = code(&[empty, one, empty, two]);
+        // The first of the two is gone.
+        let pairs = run(&both, &[2, 4], &code(&[one, empty, two]), &[3]);
+        assert_eq!(pairs, [Some((1, Change::Moved))]);
+        // Both keep their places next to an edit, and a third one is new.
+        let more = code(&[empty, one, empty, two, empty]);
+        let pairs = run(&both, &[2, 4], &more, &[2, 4, 6]);
+        assert_eq!(
+            pairs,
+            [Some((0, Change::Same)), Some((1, Change::Same)), None]
+        );
+    }
+
+    #[test]
+    fn a_finding_follows_its_file_only_if_that_one_is_gone() {
+        let run = |rule: &str, before: &[(&str, &str)], after: &[(&str, &str)]| {
+            let one = |file: &str| Issue {
+                rule: rule.into(),
+                ..issue(file, 1, "x")
+            };
+            pair(
+                &[one("a.js")],
+                &[one("b.js")],
+                &files(before),
+                &files(after),
+            )[0]
+        };
+        let moved = Some((0, Change::Moved));
+        let (code, other) = ("debugger;\n", "other();\n");
+        for rule in ["testing.no-import", "quality.debugger"] {
+            assert_eq!(run(rule, &[("a.js", code)], &[("b.js", code)]), moved);
+            let copied = [("a.js", other), ("b.js", code)];
+            assert_eq!(run(rule, &[("a.js", code)], &copied), None, "{rule}");
+        }
+        // The other file was there before, with a place of its own.
+        let both = [("a.js", code), ("b.js", other)];
+        assert_eq!(run("testing.no-import", &both, &[("b.js", code)]), None);
+    }
+
+    #[test]
+    fn thousands_of_findings_find_their_earlier_ones_soon() {
+        let count = 20_000;
+        let started = std::time::Instant::now();
+        let path = |folder: &str, n: usize| format!("{folder}/{n}.js");
+        let tree = |folder: &str| {
+            let files: Vec<_> = (0..count)
+                .map(|n| (path(folder, n), A.replace("one", &format!("f{n}"))))
+                .collect();
+            let files = files
+                .iter()
+                .map(|(file, text)| (file.as_str(), text.as_str()));
+            Tree::alone(&files.collect::<Vec<_>>())
+        };
+        let (before, after) = (tree("old"), tree("new"));
+        for (rule, line) in [("testing.no-import", 1), ("quality.empty-catch", 2)] {
+            let list = |folder: &str| -> Vec<_> {
+                let one = |n| Issue {
+                    rule: rule.into(),
+                    ..issue(&path(folder, n), line, "x")
+                };
+                (0..count).map(one).collect()
+            };
+            // The last file comes first now.
+            let new: Vec<_> = list("new").into_iter().rev().collect();
+            let pairs = pair(&list("old"), &new, &before, &after);
+            let expected = (0..count).rev().map(|i| Some((i, Change::Moved)));
+            assert!(pairs.into_iter().eq(expected), "{rule}");
+        }
+        let time = started.elapsed();
+        assert!(time < std::time::Duration::from_secs(60), "{time:?}");
     }
 
     #[test]
