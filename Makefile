@@ -338,6 +338,6 @@ check-image-backup:
 
 .PHONY: check-arena
 check-arena: build
-	node --test tools/arena.test.mjs
+	node --test tools/arena.test.mjs tools/arena-pulls.test.mjs
 	node tools/arena.mjs
 	node site/check.mjs

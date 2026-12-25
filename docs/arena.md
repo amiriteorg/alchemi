@@ -49,6 +49,43 @@ matches all 26. Neither scan produces extra findings. Only the default
 run contributes to the table above. Reproduce the comparison with
 `cargo test --locked -p alchemi-cli --test scan jest_globals_replay`.
 
+## Merged pull requests
+
+What does a review say about changes that were good enough to merge? We asked it
+about every pull request of two projects, each compared with the commit that it
+went into. Nearly all of those in `invincible` name a coding agent as co-author.
+That project is a fork, and pull requests that only bring in upstream's work are
+left out. Lines count JavaScript, TypeScript, Python and Rust.
+
+| Project | Merged | Added lines | No finding at first | No finding now |
+| --- | ---: | ---: | ---: | ---: |
+| [alchemi](https://github.com/amiriteorg/alchemi) | 203 | 85501 | 174 | 174 |
+| [invincible](https://github.com/amiriteorg/invincible) | 321 | 138851 | 268 | 268 |
+
+Then a reader looked at the code behind each finding:
+
+- **Worth it.** Somebody should act. No test runs the code, or an error changes
+  what the program reports and nobody hears of it.
+- **Meant.** The finding is true, and the author had a reason. A comment in the
+  empty handler gives it, a test starts the file as a program, or the file only
+  moved.
+- **Wrong.** The code doesn't do what the finding says.
+
+| Rule | Findings | Worth it | Meant | Wrong | Now |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `testing.no-import` | 87 | 39 | 48 | 0 | 87 |
+| `quality.empty-catch` | 69 | 6 | 63 | 0 | 69 |
+| `change.removed-export` | 32 | 0 | 32 | 0 | 32 |
+| `alchemi.security.credential-literal` | 10 | 0 | 3 | 7 | 10 |
+| `alchemi.security.dynamic-code` | 1 | 0 | 1 | 0 | 1 |
+| `change.removed-test` | 1 | 0 | 1 | 0 | 1 |
+| `quality.stub` | 1 | 0 | 1 | 0 | 1 |
+
+One reader gave all of the labels, and it is the coding agent that also works on
+the rules. The [raw list](benchmarks/merged-pulls.json) has every place with its
+reason, so anybody can disagree. Nobody knows what the reviews missed here.
+[ADR 0252](decisions/0252-merged-pulls.md) says how to repeat the replay.
+
 ## Rules for Rust packages
 
 A feature that only another package turns on, a file that is missing in

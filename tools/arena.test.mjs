@@ -2,7 +2,7 @@ import {readFileSync} from "node:fs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import {grade} from "./arena.mjs";
-import {heldOut,table} from "./arena-table.mjs";
+import {tables} from "./arena-table.mjs";
 
 const results=JSON.parse(readFileSync(new URL("../docs/arena.json",import.meta.url),"utf8"));
 
@@ -31,9 +31,26 @@ for (const [label,change] of Object.entries({
   });
 }
 
-test("both public tables match the raw measurements",()=>{
+test("the public tables match the raw measurements",()=>{
   const text=readFileSync(new URL("../docs/arena.md",import.meta.url),"utf8");
-  assert.equal(text.split("\n").filter(line=>line.startsWith("|")).join("\n"),table()+"\n"+heldOut());
+  assert.equal(text.split("\n").filter(line=>line.startsWith("|")).join("\n"),tables().join("\n"));
+});
+
+test("every finding in the merged pull requests has a reason",()=>{
+  const read=path=>JSON.parse(readFileSync(new URL(path,import.meta.url),"utf8"));
+  const {firstRun,reasons,repositories}=read("../docs/benchmarks/merged-pulls.json");
+  assert.match(firstRun,/^[0-9a-f]{40}$/);
+  for (const {verdict,text} of Object.values(reasons)) {
+    assert.ok(["worth","meant","wrong"].includes(verdict));
+    assert.match(text,/^[A-Z].+\.$/);
+  }
+  for (const {pulls,clean,reports} of repositories) {
+    for (const {pull,file,line,why,gone} of reports) {
+      assert.ok(reasons[why],`#${pull} ${file}:${line} needs a reason`);
+      assert.ok(!gone || reasons[why].verdict!=="worth",`#${pull} ${file}:${line} is a true finding`);
+    }
+    assert.equal(new Set(reports.filter(r=>!r.gone).map(r=>r.pull)).size,pulls-clean);
+  }
 });
 
 // Each file of an archive follows a line with its path.

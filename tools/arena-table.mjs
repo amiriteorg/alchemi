@@ -37,6 +37,35 @@ export function table() {
   return lines.join("\n");
 }
 
+// What a reader thought of each finding in the pull requests that two projects merged.
+// A report with `gone` is one that the rules no longer make.
+export function mergedPulls() {
+  const {reasons,repositories} = read("benchmarks/merged-pulls.json");
+  const projects = repositories.map(({name,pulls,lines,clean,reports})=>{
+    const found = new Set(reports.map(({pull})=>pull)).size;
+    return `| [${name.split("/")[1]}](https://github.com/${name}) | ${pulls} | ${lines} | ${pulls-found} | ${clean} |`;
+  });
+  const rules = new Map();
+  for (const {rule,why,gone} of repositories.flatMap(({reports})=>reports)) {
+    const row = rules.get(rule) ?? {rule,reports:0,worth:0,meant:0,wrong:0,now:0};
+    row.reports++;
+    row[reasons[why].verdict]++;
+    row.now += gone ? 0 : 1;
+    rules.set(rule,row);
+  }
+  const order = (a,b) => b.reports-a.reports || (a.rule<b.rule ? -1 : 1);
+  return [[
+    "| Project | Merged | Added lines | No finding at first | No finding now |",
+    "| --- | ---: | ---: | ---: | ---: |",
+    ...projects,
+  ],[
+    "| Rule | Findings | Worth it | Meant | Wrong | Now |",
+    "| --- | ---: | ---: | ---: | ---: | ---: |",
+    ...[...rules.values()].sort(order).map(r=>
+      `| \`${r.rule}\` | ${r.reports} | ${r.worth} | ${r.meant} | ${r.wrong} | ${r.now} |`),
+  ]].map(lines=>lines.join("\n"));
+}
+
 // How often the rules of a team plan were wrong on projects that were new to them.
 export function heldOut() {
   const data = read("benchmarks/part-rules.json");
@@ -71,6 +100,9 @@ export function heldOut() {
   ].join("\n");
 }
 
+// All tables in the order of docs/arena.md.
+export const tables = () => [table(),...mergedPulls(),heldOut()];
+
 if (process.argv[1] && resolve(process.argv[1])===fileURLToPath(import.meta.url)) {
-  console.log(table()+"\n\n"+heldOut());
+  console.log(tables().join("\n\n"));
 }

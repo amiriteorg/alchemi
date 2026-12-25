@@ -11,6 +11,10 @@ See the [0.1.0 packet](docs/release-0.1.0.md) for platform scope and data handli
 
 ## Repository map and invariants
 
+- [ADR 0252](docs/decisions/0252-merged-pulls.md) covers `tools/arena-pulls.mjs`.
+  Run `make check-arena`, and replay both projects after a change to a default
+  rule. Read the code before you give a finding its reason, and never lose one
+  that was worth acting on.
 - [ADR 0251](docs/decisions/0251-ci-scope.md) covers exclusions in CI, the
   Action and `alchemi-flow`. Run the CLI review, gate and serve tests and
   `make check-ci check-github-review`. Name every exclusion in every result,
