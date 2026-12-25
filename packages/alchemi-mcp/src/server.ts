@@ -115,7 +115,8 @@ const runtimeArgs: string[] = [];
 if (sandboxEnabled) {
   if (!sandboxImage || !/^sha256:[a-f0-9]{64}$/.test(sandboxImage) || !endpoint || !isAbsolute(endpoint) ||
       (values["sandbox-endpoint"] !== undefined && values["docker-socket"] !== undefined) ||
-      !["docker", "rootless", "microvm", "macos-vm"].includes(backend) ||
+      !["docker", "rootless", "microvm", "macos-vm", "enclosing-vm"].includes(backend) ||
+      (backend === "enclosing-vm" && process.platform !== "linux") ||
       (backend === "macos-vm" && (process.platform !== "darwin" || process.arch !== "arm64" || values["enable-exploration"]))) {
     console.error("Supply a supported startup backend, immutable --sandbox-image and one absolute --sandbox-endpoint or --docker-socket.");
     process.exit(2);
@@ -487,7 +488,7 @@ const scan = z.strictObject({
 });
 const bridgeScan = scan.extend({ snapshots: z.record(z.string(), id) });
 const preview = z.strictObject({
-  findingId: id, file: path, scope: z.enum(["single-file-static", "docker-npm", "rootless-npm", "microvm-npm", "macos-vm-npm"]),
+  findingId: id, file: path, scope: z.enum(["single-file-static", "docker-npm", "rootless-npm", "microvm-npm", "macos-vm-npm", "enclosing-vm-npm"]),
   applies: z.literal(true), syntaxPassed: z.literal(true), findingResolved: z.boolean(),
   newFindingsIntroduced: z.number().int().nonnegative(), remainingFindings: z.number().int().nonnegative(),
   verified: z.boolean(), buildPassed: z.boolean().nullable(), testsPassed: z.boolean().nullable(), limitations: z.string(),

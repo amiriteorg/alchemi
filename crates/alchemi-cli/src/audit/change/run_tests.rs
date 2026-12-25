@@ -919,6 +919,7 @@ fn evaluate_staged(
                 Backend::Rootless => "rootless",
                 Backend::Microvm => "microvm",
                 Backend::MacosVm => "macos-vm",
+                Backend::EnclosingVm => "enclosing-vm",
             },
             head_commit,
             framework,

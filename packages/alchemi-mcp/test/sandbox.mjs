@@ -216,4 +216,11 @@ test("backend options stay at startup and a missing engine cannot fall back", as
     assert.equal(response.isError, true);
     assert.equal(response.structuredContent, undefined);
   }
+  // Without a statement about the machine around it this one does not even scan.
+  if (process.platform === "linux") {
+    const { call } = await project(t, "/nonexistent/enclosure.json", undefined, "enclosing-vm");
+    const response = await call("check_diff", {});
+    assert.equal(response.isError, true);
+    assert.equal(response.structuredContent, undefined);
+  }
 });

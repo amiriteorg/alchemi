@@ -266,6 +266,13 @@ check-backend: build-mcp
 check-macos-vm:
 	./tools/macos-vm/check.sh
 
+# Set ALCHEMI_ENCLOSURE_ENGINE=container for real machines on Apple silicon.
+.PHONY: check-enclosure
+check-enclosure:
+	@test -n "$$ALCHEMI_LINUX_BINARY" && test -n "$$ALCHEMI_ENCLOSURE_IMAGE" || { echo "Set the static Linux binary and an image from tools/enclosure.Dockerfile"; exit 2; }
+	npm --prefix packages/alchemi-mcp run build
+	node --test tools/enclosure.test.mjs
+
 .PHONY: check-swift-build
 check-swift-build:
 	@test -n "$$ALCHEMI_MACOS_BUNDLE" && test -n "$$ALCHEMI_MACOS_IMAGE" || { echo "Set ALCHEMI_MACOS_BUNDLE and ALCHEMI_MACOS_IMAGE"; exit 2; }

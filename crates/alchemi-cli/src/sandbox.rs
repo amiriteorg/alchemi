@@ -56,6 +56,8 @@ pub enum Backend {
     Rootless,
     Microvm,
     MacosVm,
+    /// The virtual machine that this command already runs in.
+    EnclosingVm,
 }
 
 pub struct Runner {
@@ -165,7 +167,8 @@ fn bundle(
 
 impl Runner {
     pub fn new(image: String, endpoint: PathBuf, backend: Backend) -> Result<Self> {
-        use alchemi_sandbox::{Docker, Isolation, MacVm};
+        use alchemi_sandbox::{Docker, Isolation, MacVm, enclosure::Enclosure};
+        let mut boundary = None;
         let (scope, engine): (&str, Box<dyn alchemi_sandbox::Runner>) = match backend {
             Backend::Docker => (
                 "docker-npm",
@@ -183,11 +186,17 @@ impl Runner {
                 "macos-vm-npm",
                 Box::new(MacVm::new(image.clone(), endpoint)?),
             ),
+            Backend::EnclosingVm => {
+                let enclosure = Enclosure::new(image.clone(), endpoint)?;
+                boundary = Some(enclosure.boundary());
+                ("enclosing-vm-npm", Box::new(enclosure))
+            }
         };
         // Preserve historical Docker IDs. Never reuse proof from a different backend.
-        let identity = match backend {
-            Backend::Docker => image.clone(),
-            _ => fingerprint(["sandbox/v1", scope, &image]),
+        let identity = match (backend, boundary) {
+            (Backend::Docker, _) => image.clone(),
+            (_, None) => fingerprint(["sandbox/v1", scope, &image]),
+            (_, Some(boundary)) => fingerprint(["sandbox/v1", scope, &image, boundary]),
         };
         Ok(Self {
             generated: false,

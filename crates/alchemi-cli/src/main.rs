@@ -140,6 +140,14 @@ enum Command {
         #[arg(long, value_enum, requires = "sandbox_image")]
         sandbox_backend: Option<crate::sandbox::Backend>,
     },
+    /// Internal. Runs one sandbox stage in the virtual machine around this command.
+    #[cfg(target_os = "linux")]
+    #[command(hide = true, name = alchemi_sandbox::enclosure::COMMAND)]
+    EnclosedStage {
+        stage: String,
+        image: String,
+        statement: PathBuf,
+    },
     /// Check web sources and languages selected by installed rules. Exit 0 clean, 1 findings, 2 incomplete.
     Scan {
         /// Directory to scan. In diff mode use the repository root.
@@ -235,6 +243,12 @@ fn run() -> Result<ExitCode> {
                 .transpose()?;
             agent::run(&root, runner.as_ref())
         }
+        #[cfg(target_os = "linux")]
+        Command::EnclosedStage {
+            stage,
+            image,
+            statement,
+        } => alchemi_sandbox::enclosure::supervise(&stage, &image, &statement).map(ExitCode::from),
         Command::Scan {
             path,
             diff,

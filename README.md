@@ -4792,6 +4792,7 @@ No project or tool call can choose an engine.
 | `rootless` | Rootless Docker socket | cgroup v2, systemd and delegated CPU, memory, process and swap controls |
 | `microvm` | Docker socket on a Kata worker | Dedicated `io.containerd.kata.v2` runtime configured to create a VM per sandbox |
 | `macos-vm` | Stopped VM bundle directory | Experimental [Apple silicon worker](tools/macos-vm/README.md) with a pinned guest and matching installed companion |
+| `enclosing-vm` | [Statement](docs/enclosing-vm.md) about this machine | A throwaway Linux VM that Alchemi itself runs in |
 
 For example, on a provisioned rootless worker with an immutable Node
 image ID already in `ALCHEMI_SANDBOX_IMAGE`, run the proof test first.
@@ -4813,6 +4814,10 @@ For separate scanner images, use `--analyzer-backend` with the Linux
 options alongside `--analyzer-socket` and `--analyzer-image`. Browser
 journeys also require a Linux guest. [Swift builds](#check-a-swift-build)
 use a dedicated macOS VM.
+
+An agent's throwaway machine has no engine inside. With `enclosing-vm`, checks
+run right there and nothing of them stays. [Start such a machine](docs/enclosing-vm.md)
+and read what its operator has to vouch for.
 
 Trust the local engine, operator-installed binaries and pinned image.
 A Docker socket can grant control over the host. A runtime name or
@@ -7441,7 +7446,7 @@ On Linux the socket is often `/var/run/docker.sock`. Use the actual path for you
 The runner accepts one non-test source file under `src/`. It copies non-hidden JS, TS, JSX and TSX sources, the root manifest and optional root `tsconfig.json` into a snapshot capped at 1,000 files and 8 MiB. There are no checkout mounts, image pulls at verification time, or network downloads. The source and test scripts must fit this layout.
 
 - A static regression stops the run before execution.
-- A `docker-npm`, `rootless-npm`, `microvm-npm` or `macos-vm-npm` result includes the image, snapshot, diff and run IDs, duration, and individual stage outcomes. A `null` stage did not run. Only passing required stages and a successful re-scan can yield `verified: true`.
+- A `docker-npm`, `rootless-npm`, `microvm-npm`, `macos-vm-npm` or `enclosing-vm-npm` result includes the image, snapshot, diff and run IDs, duration, and individual stage outcomes. A `null` stage did not run. Only passing required stages and a successful re-scan can yield `verified: true`.
 - A failed script returns `verified: false`. An unavailable runtime, timeouts, missing required scripts and changing inputs produce a tool error. There is no host execution fallback.
 
 Verification covers this snapshot and the configured tests. It cannot establish that the tests cover every behavior. [Read the isolation and trust assumptions](docs/decisions/0004-npm-sandbox.md) before enabling it.

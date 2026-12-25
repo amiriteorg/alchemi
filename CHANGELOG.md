@@ -25,6 +25,11 @@
   `alchemi redact` puts the place of each credential that a change holds where
   a test printed its value, also when the test runner cut it short.
 
+- [Run checks inside the machine](docs/enclosing-vm.md) that an agent works in.
+  With `--sandbox-backend enclosing-vm`, browser journeys, HTTP scenarios,
+  examples and tests need no Docker there. They see neither the network that the
+  machine lacks nor the expected answers, and leave no process or file.
+
 - [Close a finding only with evidence](docs/decisions/0233-repair-evidence.md).
   The gate refuses a repair that deletes, skips or loosens a test, changes the
   review settings or hides the file, and names what to restore.

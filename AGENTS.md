@@ -11,6 +11,12 @@ See the [0.1.0 packet](docs/release-0.1.0.md) for platform scope and data handli
 
 ## Repository map and invariants
 
+- [ADR 0249](docs/decisions/0249-enclosing-vm.md) covers the `enclosing-vm`
+  backend. Run the 0048 suites, the sandbox crate tests on Linux and
+  `make check-enclosure` with a static Linux build, in Docker and with
+  `ALCHEMI_ENCLOSURE_ENGINE=container` in real machines. Take the operator's
+  statement only, count no result while something of its stage is left and keep
+  the expected answers out of a stage's reach.
 - [ADR 0248](docs/decisions/0248-rust-package-corpus.md) covers `arena run --cargo`.
   Run the CLI Arena and cargo tests and `node --test tools/arena.test.mjs`. Plant
   one defect at a time, confirm each label with `rustc` or Clippy in a container

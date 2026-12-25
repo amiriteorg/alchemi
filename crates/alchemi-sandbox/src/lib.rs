@@ -2,14 +2,16 @@
 use anyhow::{Result, bail, ensure};
 use std::{
     fs,
-    io::{Read, Seek, Write},
+    io::{self, Read, Seek, Write},
     path::PathBuf,
-    process::{Child, Command, ExitStatus, Stdio},
+    process::{Child, ChildStdout, Command, ExitStatus, Stdio},
+    sync::mpsc::{Receiver, sync_channel},
     thread,
     time::{Duration, Instant},
 };
 use tempfile::TempDir;
 
+pub mod enclosure;
 mod guest;
 
 pub trait Runner {
@@ -310,34 +312,39 @@ fn rootless(info: &[u8]) -> bool {
         .is_ok_and(|values| values.iter().any(|v| v == "name=rootless"))
 }
 
+/// Read on a thread of its own. A reply above the limit never arrives.
+fn reply(pipe: ChildStdout, limit: u64) -> io::Result<Receiver<Vec<u8>>> {
+    let (sender, receiver) = sync_channel(1);
+    thread::Builder::new().spawn(move || {
+        let mut bytes = Vec::new();
+        if pipe.take(limit + 1).read_to_end(&mut bytes).is_ok() && bytes.len() as u64 <= limit {
+            let _ = sender.send(bytes);
+        }
+    })?;
+    Ok(receiver)
+}
+
 fn run(mut command: Command, deadline: Duration, limit: u64) -> Result<(ExitStatus, Vec<u8>)> {
     let until = Instant::now() + deadline;
     if limit > 0 {
         command.stdout(Stdio::piped());
     }
     let mut child = command.spawn()?;
-    let (sender, receiver) = std::sync::mpsc::sync_channel(1);
-    if let Some(pipe) = child.stdout.take() {
-        thread::spawn(move || {
-            let mut bytes = Vec::new();
-            if pipe.take(limit + 1).read_to_end(&mut bytes).is_ok() && bytes.len() as u64 <= limit {
-                let _ = sender.send(bytes);
-            }
-        });
-    }
+    let receiver = child.stdout.take().map(|pipe| reply(pipe, limit));
+    let receiver = receiver.transpose()?;
     let status = wait(&mut child, deadline)?;
-    let bytes = if limit == 0 {
-        Vec::new()
-    } else {
-        receiver
+    let bytes = match receiver {
+        Some(receiver) => receiver
             .recv_timeout(until.saturating_duration_since(Instant::now()))
-            .map_err(|_| anyhow::anyhow!("incomplete or excessive sandbox output"))?
+            .map_err(|_| anyhow::anyhow!("incomplete or excessive sandbox output"))?,
+        None => Vec::new(),
     };
     Ok((status, bytes))
 }
 
-fn input(data: &str, stage: &str) -> Result<(std::fs::File, u64)> {
-    let limit = match stage {
+/// The largest reply of a stage. Stages with 0 only have an exit code.
+fn limit(stage: &str) -> Result<u64> {
+    Ok(match stage {
         "build" | "typecheck" | "test" => 0,
         name if workspace(name) => 0,
         "node-command" => 512,
@@ -359,14 +366,18 @@ fn input(data: &str, stage: &str) -> Result<(std::fs::File, u64)> {
         "render-html" => 8 * 1024 * 1024,
         name if analyzer(name) || uses_xcode(name) => 2 * 1024 * 1024,
         _ => bail!("unsupported stage"),
-    };
+    })
+}
+
+fn input(data: &str, stage: &str) -> Result<(std::fs::File, u64)> {
+    let limit = limit(stage)?;
     let mut stdin = tempfile::tempfile()?;
     stdin.write_all(data.as_bytes())?;
     stdin.rewind()?;
     Ok((stdin, limit))
 }
 
-fn docker_deadline(stage: &str) -> Duration {
+fn deadline(stage: &str) -> Duration {
     Duration::from_secs(match stage {
         "rust-tests-large" | "rust-tests-lean" | "rust-tests-release" | "rust-check" => 240,
         "rust-tests" | "render-browser" | "render-html" => 60,
@@ -422,7 +433,7 @@ impl Runner for Docker {
         }
         let mut command = self.stage_command(temp, stage);
         command.stdin(stdin);
-        let result = run(command, docker_deadline(stage), limit);
+        let result = run(command, deadline(stage), limit);
         if result.is_err()
             && let Ok(id) = fs::read_to_string(temp.path().join(stage))
             && id.len() == 64
@@ -706,7 +717,7 @@ mod tests {
             );
             assert!(args.contains(&"--tmpfs=/tmp:rw,noexec,nosuid,nodev,size=32m,mode=1777"));
             if timing_stage(stage) {
-                assert_eq!(docker_deadline(stage), Duration::from_secs(126));
+                assert_eq!(deadline(stage), Duration::from_secs(126));
                 assert_eq!(input("{}", stage).unwrap().1, 65536);
                 assert!(args.contains(&"--entrypoint=python3"));
                 assert_eq!(args.contains(&"--tmpfs=/fixtures:rw,exec,nosuid,nodev,size=16m,mode=0700,uid=1000,gid=1000"),stage=="python-timing-helpers");
@@ -742,14 +753,14 @@ mod tests {
                     &python_guest(include_str!("guest/suite.py")),
                     stage
                 ]));
-                assert_eq!(docker_deadline(stage), Duration::from_secs(66));
+                assert_eq!(deadline(stage), Duration::from_secs(66));
                 assert_eq!(input("{}", stage).unwrap().1, 65536);
             }
             if stage == "python-helper-tests" {
                 assert!(args.contains(
                     &"--tmpfs=/fixtures:rw,exec,nosuid,nodev,size=16m,mode=0700,uid=1000,gid=1000"
                 ));
-                assert_eq!(docker_deadline(stage), Duration::from_secs(66));
+                assert_eq!(deadline(stage), Duration::from_secs(66));
                 assert_eq!(input("{}", stage).unwrap().1, 65536);
             }
             if matches!(
@@ -783,20 +794,20 @@ mod tests {
                     limit,
                     &program
                 ]));
-                assert_eq!(docker_deadline(stage), Duration::from_secs(126));
+                assert_eq!(deadline(stage), Duration::from_secs(126));
                 assert_eq!(input("{}", stage).unwrap().1, 65536 + 32);
             }
             if stage == "python-image-tests" {
                 assert!(args.contains(&"--entrypoint=python3"));
                 let program = python_guest(include_str!("guest/suite.py"));
                 assert!(args.ends_with(&["-I", "-B", "-c", &program, "image-comparison"]));
-                assert_eq!(docker_deadline(stage), Duration::from_secs(126));
+                assert_eq!(deadline(stage), Duration::from_secs(126));
                 assert_eq!(input("{}", stage).unwrap().1, 65536);
             }
             if stage == "pytest-discovery" {
                 assert!(args.contains(&"--entrypoint=python3"));
                 assert_eq!(*args.last().unwrap(), include_str!("guest/discovery.py"));
-                assert_eq!(docker_deadline(stage), Duration::from_secs(36));
+                assert_eq!(deadline(stage), Duration::from_secs(36));
                 assert_eq!(input("{}", stage).unwrap().1, 4096);
             }
             if stage == "pytest-suite" {
@@ -808,13 +819,13 @@ mod tests {
                     include_str!("guest/discovery.py"),
                     "suite"
                 ]));
-                assert_eq!(docker_deadline(stage), Duration::from_secs(126));
+                assert_eq!(deadline(stage), Duration::from_secs(126));
                 assert_eq!(input("{}", stage).unwrap().1, 4096);
             }
             if stage == "python-generator" {
                 assert!(args.contains(&"--entrypoint=python3"));
                 assert_eq!(*args.last().unwrap(), include_str!("guest/generator.py"));
-                assert_eq!(docker_deadline(stage), Duration::from_secs(10));
+                assert_eq!(deadline(stage), Duration::from_secs(10));
                 assert_eq!(input("{}", stage).unwrap().1, 160 * 1024);
             }
             if rust_stage(stage) {
@@ -824,7 +835,7 @@ mod tests {
                     "rust-tests-large" | "rust-tests-release" => (240, 6, 3, 3),
                     _ => (60, 2, 2, 1),
                 };
-                assert_eq!(docker_deadline(stage), Duration::from_secs(seconds));
+                assert_eq!(deadline(stage), Duration::from_secs(seconds));
                 assert_eq!(input("{}", stage).unwrap().1, 65536);
                 assert!(args.contains(&"--env=CARGO_NET_OFFLINE=true"));
                 assert!(args.contains(&"--entrypoint=python3"));
