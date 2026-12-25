@@ -1,0 +1,214 @@
+-- src/render.ts --
+import { format } from "./money.ts";
+import type { Money } from "./money.ts";
+import type { Invoice, TaxSummary } from "./types.ts";
+
+/** `format` without the currency suffix. */
+function decimal(value: Money): string {
+  return format(value).slice(0, -(value.currency.length + 1));
+}
+
+/** A line break or other control character would break the columns. */
+function oneLine(text: string): string {
+  return text.replace(/[\p{Cc}\u2028\u2029]+/gu, " ");
+}
+
+/** Counts code points, so that a surrogate pair takes one column. */
+function width(text: string): number {
+  return [...text].length;
+}
+
+function taxLabel(summary: TaxSummary): string {
+  const name = { taxed: "Tax", export: "Export, no tax,", "reverse-charge": "Reverse charge" };
+  return `${name[summary.category]} ${summary.rate / 100}% on ${decimal(summary.base)}`;
+}
+
+export function renderText(invoice: Invoice): string {
+  const { customer, period, taxes } = invoice;
+  const header = [
+    invoice.number === undefined ? "Invoice" : `Invoice ${invoice.number}`,
+    `Subscription: ${invoice.subscriptionId}`,
+    `Customer: ${customer.name}`,
+    `Period: ${period.start} to ${period.end} (end not included)`,
+  ];
+  if (customer.vatId !== undefined && taxes.some((tax) => tax.category === "reverse-charge")) {
+    header.push(`Customer VAT ID: ${customer.vatId}`);
+  }
+
+  type Row = readonly [description: string, quantity: string, amount: string];
+  const heading: Row = ["Description", "Quantity", "Amount"];
+  const lines = invoice.lines.map(
+    (line): Row => [oneLine(line.description), String(line.quantity), decimal(line.amount)],
+  );
+  const sums: Row[] = [
+    ["Subtotal", "", decimal(invoice.subtotal)],
+    ...taxes.map((tax): Row => [taxLabel(tax), "", decimal(tax.tax)]),
+  ];
+  const total: Row = ["Total", "", decimal(invoice.total)];
+
+  const rows = [heading, ...lines, ...sums, total];
+  const widest = (column: number) => Math.max(...rows.map((row) => width(row[column])));
+  const widths = [widest(0), widest(1), widest(2)] as const;
+  const gap = (text: string, column: 0 | 1 | 2) => " ".repeat(widths[column] - width(text));
+  const row = ([description, quantity, amount]: Row) =>
+    `${description}${gap(description, 0)}  ${gap(quantity, 1)}${quantity}  ${gap(amount, 2)}${amount}`;
+  const rule = "-".repeat(widths[0] + widths[1] + widths[2] + 4);
+
+  return [
+    ...header.map(oneLine),
+    "",
+    row(heading),
+    rule,
+    ...lines.map(row),
+    rule,
+    ...sums.map(row),
+    // The currency follows the column, so that the total lines up with the other amounts.
+    `${row(total)} ${invoice.total.currency}`,
+    "",
+  ].join("\n");
+}
+
+function field(value: string): string {
+  return /[",\r\n]/.test(value) ? `"${value.replaceAll('"', '""')}"` : value;
+}
+
+export function renderCsv(invoice: Invoice): string {
+  const sum = (kind: string, description: string, value: Money) =>
+    [kind, description, "", "", "", decimal(value), value.currency];
+  const records = [
+    ["kind", "description", "quantity", "from", "to", "amount", "currency"],
+    ...invoice.lines.map((line) => [
+      line.kind,
+      line.description,
+      String(line.quantity),
+      line.from,
+      line.to,
+      decimal(line.amount),
+      line.amount.currency,
+    ]),
+    sum("subtotal", "", invoice.subtotal),
+    // The description tells apart the rows of an invoice with several rates.
+    ...invoice.taxes.map((tax) => sum("tax", taxLabel(tax), tax.tax)),
+    sum("total", "", invoice.total),
+  ];
+  return records.map((record) => `${record.map(field).join(",")}\r\n`).join("");
+}
+-- test/render.test.ts --
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import { money } from "../src/money.ts";
+import { renderCsv, renderText } from "../src/render.ts";
+import type { Invoice, InvoiceLine } from "../src/types.ts";
+
+function line(description: string, amount: number, currency = "EUR"): InvoiceLine {
+  return {
+    kind: amount < 0 ? "credit" : "seats",
+    description,
+    quantity: 3,
+    from: "2026-01-01",
+    to: "2026-02-01",
+    product: "software",
+    amount: money(amount, currency),
+  };
+}
+
+const invoice: Invoice = {
+  number: "INV-7",
+  subscriptionId: "sub-1",
+  customer: { name: "Acme GmbH", country: "DE", business: true, vatId: "DE123456789" },
+  sellerCountry: "DE",
+  currency: "EUR",
+  period: { index: 0, start: "2026-01-01", end: "2026-02-01" },
+  lines: [line("Team seats", 3000), line("Unused Solo seats", -5)],
+  subtotal: money(2995, "EUR"),
+  taxes: [
+    { category: "taxed", rate: 1900, base: money(2000, "EUR"), tax: money(380, "EUR") },
+    { category: "taxed", rate: 770, base: money(995, "EUR"), tax: money(77, "EUR") },
+  ],
+  total: money(3452, "EUR"),
+};
+
+test("text has a header, aligned columns and the sums", () => {
+  assert.equal(
+    renderText(invoice),
+    [
+      "Invoice INV-7",
+      "Subscription: sub-1",
+      "Customer: Acme GmbH",
+      "Period: 2026-01-01 to 2026-02-01 (end not included)",
+      "",
+      "Description        Quantity  Amount",
+      "-----------------------------------",
+      "Team seats                3   30.00",
+      "Unused Solo seats         3   -0.05",
+      "-----------------------------------",
+      "Subtotal                      29.95",
+      "Tax 19% on 20.00               3.80",
+      "Tax 7.7% on 9.95               0.77",
+      "Total                         34.52 EUR",
+      "",
+    ].join("\n"),
+  );
+});
+
+test("text stays aligned with long descriptions and a currency without a smaller unit", () => {
+  const long = "A very long description, ".repeat(5);
+  const text = renderText({
+    ...invoice,
+    number: undefined,
+    currency: "JPY",
+    lines: [line(long, 1234567, "JPY"), line("Two\r\nlines 🎉", -5, "JPY")],
+    subtotal: money(1234562, "JPY"),
+    taxes: [],
+    total: money(1234562, "JPY"),
+  });
+  const rows = text.split("\n");
+  assert.equal(rows[0], "Invoice");
+  assert.ok(!text.includes("\r"));
+  const table = rows.slice(rows.indexOf("") + 1, -1);
+  const widths = table.map((row) => [...row.replace(/ JPY$/, "")].length);
+  assert.equal(new Set(widths).size, 1);
+  assert.match(text, /Two lines 🎉 +3 +-5\n/);
+  assert.match(text, /\nTotal +1234562 JPY\n$/);
+});
+
+test("text names export and reverse charge, with the VAT ID for the latter", () => {
+  const zero = { rate: 0, base: money(2995, "EUR"), tax: money(0, "EUR") };
+  const reverse = renderText({ ...invoice, taxes: [{ category: "reverse-charge", ...zero }] });
+  assert.match(reverse, /\nReverse charge 0% on 29\.95 +0\.00\n/);
+  assert.match(reverse, /\nCustomer VAT ID: DE123456789\n/);
+
+  const exported = renderText({ ...invoice, taxes: [{ category: "export", ...zero }] });
+  assert.match(exported, /\nExport, no tax, 0% on 29\.95 +0\.00\n/);
+  assert.doesNotMatch(exported, /DE123456789/);
+});
+
+test("CSV has a header, the lines and the sums", () => {
+  assert.equal(
+    renderCsv(invoice),
+    [
+      "kind,description,quantity,from,to,amount,currency",
+      "seats,Team seats,3,2026-01-01,2026-02-01,30.00,EUR",
+      "credit,Unused Solo seats,3,2026-01-01,2026-02-01,-0.05,EUR",
+      "subtotal,,,,,29.95,EUR",
+      "tax,Tax 19% on 20.00,,,,3.80,EUR",
+      "tax,Tax 7.7% on 9.95,,,,0.77,EUR",
+      "total,,,,,34.52,EUR",
+      "",
+    ].join("\r\n"),
+  );
+});
+
+test("CSV quotes commas, quotes, CR and LF", () => {
+  for (const [description, quoted] of [
+    ["a,b", '"a,b"'],
+    ['the "big" plan', '"the ""big"" plan"'],
+    ["a\rb", '"a\rb"'],
+    ["a\nb", '"a\nb"'],
+    ["plain; text", "plain; text"],
+  ] as const) {
+    const csv = renderCsv({ ...invoice, lines: [line(description, 100)] });
+    assert.ok(csv.includes(`\r\nseats,${quoted},3,`), JSON.stringify(csv));
+  }
+});

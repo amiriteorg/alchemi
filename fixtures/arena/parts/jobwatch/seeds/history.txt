@@ -1,0 +1,30 @@
+-- tests/test_history.py --
+"""Tests for jobwatch.history: claims and the order of runs."""
+
+import unittest
+from datetime import datetime, timezone
+
+from jobwatch.model import Outcome
+from tests.fakes import MemoryStore
+
+
+def at(hour: int) -> datetime:
+    return datetime(2026, 1, 1, hour, tzinfo=timezone.utc)
+
+
+class HistoryTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.store = MemoryStore()
+
+    def test_a_job_has_one_claim_at_a_time(self) -> None:
+        handle = self.store.start_run("nightly", at(9), at(9))
+        self.assertIsNone(self.store.start_run("nightly", at(10), at(10)))
+        handle.finish(Outcome.SUCCEEDED)
+        self.assertIsNotNone(self.store.start_run("nightly", at(10), at(10)))
+
+    def test_runs_are_newest_first(self) -> None:
+        for hour in (9, 10):
+            handle = self.store.start_run("nightly", at(hour), at(hour))
+            handle.finish(Outcome.SUCCEEDED)
+        runs = self.store.runs("nightly")
+        self.assertEqual([run.due for run in runs], [at(10), at(9)])

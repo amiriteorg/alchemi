@@ -1,5 +1,7 @@
 //! Repair scoring uses the CLI proof gate for generation and again for the exact
 //! submitted diff. Only the second pass knows about the additional cases.
+pub(crate) mod packages;
+
 use super::{Files, Project, edits, repair, spec};
 use crate::sandbox::{Backend, Runner};
 use alchemi_core::{

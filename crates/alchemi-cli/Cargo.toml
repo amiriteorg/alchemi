@@ -23,6 +23,10 @@ tempfile = "3"
 # MIT wrapper, public domain SQLite. Local, transactional graph persistence.
 rusqlite = { version = "0.44", default-features = false, features = ["bundled"] }
 
+[build-dependencies]
+# Already locked for alchemi-core. Digests the analyzer sources at build time.
+sha2 = "0.10"
+
 [[bin]]
 name = "alchemi"
 path = "src/main.rs"

@@ -1,0 +1,325 @@
+-- src/invoice.ts --
+import { discountLines } from "./discount.ts";
+import { add, money } from "./money.ts";
+import { periodAt } from "./period.ts";
+import { seatLines } from "./seats.ts";
+import { taxSummaries } from "./tax.ts";
+import type { Invoice, InvoiceOptions, Subscription } from "./types.ts";
+import { usageLines } from "./usage.ts";
+
+/** `period` is the 0-based index of the subscription's period. */
+export function createInvoice(
+  subscription: Subscription,
+  period: number,
+  options: InvoiceOptions,
+): Invoice {
+  const { customer, plan: firstPlan } = subscription;
+  const { sellerCountry, taxRates, usage = 0, number } = options;
+  const billed = periodAt(subscription.start, firstPlan.interval, period);
+  const { lines, plan } = seatLines(subscription, billed);
+  if (plan !== null) lines.push(...usageLines(plan, usage, billed));
+  lines.push(...discountLines(subscription.coupons ?? [], lines, billed));
+  const taxes = taxSummaries(lines, customer, sellerCountry, taxRates);
+
+  const { currency } = firstPlan;
+  const subtotal = lines.reduce((sum, line) => add(sum, line.amount), money(0, currency));
+  const total = taxes.reduce((sum, summary) => add(sum, summary.tax), subtotal);
+  return {
+    ...(number === undefined ? {} : { number }),
+    subscriptionId: subscription.id,
+    customer,
+    sellerCountry,
+    currency,
+    period: billed,
+    lines,
+    subtotal,
+    taxes,
+    total,
+  };
+}
+-- src/money.ts --
+/** An amount in the smallest unit of its currency, such as cents. */
+export interface Money {
+  readonly amount: number;
+  readonly currency: string;
+}
+
+/** Currencies without a smaller unit. */
+const WHOLE = new Set(["JPY", "KRW", "ISK"]);
+
+export function money(amount: number, currency: string): Money {
+  if (!Number.isSafeInteger(amount)) throw new RangeError("an amount is a whole number");
+  if (!/^[A-Z]{3}$/.test(currency)) throw new RangeError("a currency has three capital letters");
+  return { amount, currency };
+}
+
+export function add(left: Money, right: Money): Money {
+  if (left.currency !== right.currency) {
+    throw new RangeError(`can't add ${right.currency} to ${left.currency}`);
+  }
+  return money(left.amount + right.amount, left.currency);
+}
+
+/** Rounds half to even, so that many small roundings don't add up. */
+export function multiply(value: Money, factor: number): Money {
+  if (!Number.isFinite(factor)) throw new RangeError("a factor is a finite number");
+  const exact = value.amount * factor;
+  const floor = Math.floor(exact);
+  const rest = exact - floor;
+  const up = rest > 0.5 || (rest === 0.5 && floor % 2 !== 0);
+  return money(up ? floor + 1 : floor, value.currency);
+}
+
+export function format(value: Money): string {
+  if (WHOLE.has(value.currency)) return `${value.amount} ${value.currency}`;
+  const sign = value.amount < 0 ? "-" : "";
+  const digits = String(Math.abs(value.amount)).padStart(3, "0");
+  return `${sign}${digits.slice(0, -2)}.${digits.slice(-2)} ${value.currency}`;
+}
+
+/** `value * numerator / denominator`, rounded half to even exactly once. */
+export function fraction(value: Money, numerator: number, denominator: number): Money {
+  money(value.amount, value.currency);
+  if (!Number.isSafeInteger(numerator) || numerator < 0) {
+    throw new RangeError("a numerator is a whole number of 0 or more");
+  }
+  if (!Number.isSafeInteger(denominator) || denominator <= 0) {
+    throw new RangeError("a denominator is a whole number above 0");
+  }
+  const exact = BigInt(value.amount) * BigInt(numerator);
+  const by = BigInt(denominator);
+  // Both truncate toward zero, so the rest has the sign of the exact value.
+  let quotient = exact / by;
+  const rest = exact % by;
+  const twice = 2n * (rest < 0n ? -rest : rest);
+  if (twice > by || (twice === by && quotient % 2n !== 0n)) quotient += exact < 0n ? -1n : 1n;
+  return money(Number(quotient), value.currency);
+}
+-- test/billing.test.ts --
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import { createInvoice, money, renderCsv, renderText } from "../src/index.ts";
+import type { InvoiceOptions, Plan, Subscription } from "../src/index.ts";
+
+const team: Plan = {
+  name: "Team",
+  currency: "EUR",
+  interval: "month",
+  product: "software",
+  seatPrice: money(1000, "EUR"),
+  includedUnits: 1000,
+  tiers: [{ size: 1000, price: 2, per: 1 }, { size: 9000, price: 1, per: 1 }, { price: 1, per: 2 }],
+};
+const business: Plan = { ...team, name: "Business", seatPrice: money(2000, "EUR"), includedUnits: 2000 };
+
+const subscription: Subscription = {
+  id: "sub-1",
+  customer: { name: "Ada GmbH", country: "DE", business: true },
+  start: "2026-01-31",
+  plan: team,
+  seats: 2,
+  changes: [{ date: "2026-03-21", plan: business }],
+  coupons: [{ code: "WELCOME", off: { percent: 10 }, periods: 2 }],
+};
+
+const bill = (period: number, usage: number) => {
+  const options: InvoiceOptions = { sellerCountry: "DE", taxRates: { DE: { software: 1900 } }, usage };
+  return createInvoice(subscription, period, options);
+};
+
+const amounts = (period: number, usage: number) => {
+  const invoice = bill(period, usage);
+  return {
+    period: [invoice.period.start, invoice.period.end],
+    lines: invoice.lines.map((line) => [line.kind, line.amount.amount]),
+    subtotal: invoice.subtotal.amount,
+    taxes: invoice.taxes.map((tax) => [tax.category, tax.rate, tax.base.amount, tax.tax.amount]),
+    total: invoice.total.amount,
+  };
+};
+
+test("bills the first period with usage, the coupon and tax", () => {
+  assert.deepEqual(amounts(0, 1500), {
+    period: ["2026-01-31", "2026-02-28"],
+    lines: [["seats", 2000], ["usage", 1000], ["discount", -300]],
+    subtotal: 2700,
+    taxes: [["taxed", 1900, 2700, 513]],
+    total: 3213,
+  });
+});
+
+test("prorates a change of plan and prices usage by the new one", () => {
+  // 10 of 31 days are left: 2000 and 4000 become 645 and 1290.
+  // 12000 billable units: 1000 at 2, 9000 at 1, 2000 at a half.
+  // The coupon is 1464.5, rounded to 1464; the tax is 2504.39.
+  assert.deepEqual(amounts(1, 14000), {
+    period: ["2026-02-28", "2026-03-31"],
+    lines: [
+      ["seats", 2000],
+      ["credit", -645],
+      ["seats", 1290],
+      ["usage", 2000],
+      ["usage", 9000],
+      ["usage", 1000],
+      ["discount", -1464],
+    ],
+    subtotal: 13181,
+    taxes: [["taxed", 1900, 13181, 2504]],
+    total: 15685,
+  });
+});
+
+test("bills the new plan once the coupon has run out", () => {
+  assert.deepEqual(amounts(2, 0), {
+    period: ["2026-03-31", "2026-04-30"],
+    lines: [["seats", 4000]],
+    subtotal: 4000,
+    taxes: [["taxed", 1900, 4000, 760]],
+    total: 4760,
+  });
+});
+
+test("renders an assembled invoice as text and CSV", () => {
+  const invoice = bill(1, 14000);
+  assert.match(renderText(invoice), /^Total +156\.85 EUR$/m);
+  assert.match(renderCsv(invoice), /^total,,,,,156\.85,EUR\r$/m);
+});
+
+test("bills nothing after a cancellation", () => {
+  const cancelled = { ...subscription, cancelledOn: "2026-02-28" };
+  const invoice = createInvoice(cancelled, 1, { sellerCountry: "DE", taxRates: {}, usage: 500 });
+  assert.deepEqual([invoice.lines, invoice.taxes, invoice.total], [[], [], money(0, "EUR")]);
+});
+-- test/money.test.ts --
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import { add, format, fraction, money, multiply } from "../src/money.ts";
+
+test("adds amounts of one currency", () => {
+  assert.deepEqual(add(money(1999, "EUR"), money(501, "EUR")), money(2500, "EUR"));
+  assert.throws(() => add(money(1, "EUR"), money(1, "USD")), RangeError);
+});
+
+test("rounds half to even", () => {
+  assert.equal(multiply(money(5, "EUR"), 0.5).amount, 2);
+  assert.equal(multiply(money(7, "EUR"), 0.5).amount, 4);
+  assert.equal(multiply(money(100, "EUR"), 0.199).amount, 20);
+});
+
+test("formats with the currency's own digits", () => {
+  assert.equal(format(money(5, "EUR")), "0.05 EUR");
+  assert.equal(format(money(-1250, "USD")), "-12.50 USD");
+  assert.equal(format(money(500, "JPY")), "500 JPY");
+});
+
+test("takes a fraction, rounding half to even once", () => {
+  const of = (amount: number, numerator: number, denominator: number) =>
+    fraction(money(amount, "EUR"), numerator, denominator).amount;
+  assert.deepEqual([of(5, 1, 2), of(7, 1, 2), of(-5, 1, 2), of(-7, 1, 2)], [2, 4, -2, -4]);
+  assert.deepEqual([of(2000, 10, 31), of(-2000, 10, 31), of(2, 1, 3), of(-2, 1, 3)], [645, -645, 1, -1]);
+  assert.equal(of(-1, 1, 3), 0);
+  // The product is beyond the safe integers; the result is not.
+  assert.equal(of(Number.MAX_SAFE_INTEGER, 1000, 1000), Number.MAX_SAFE_INTEGER);
+});
+
+test("rejects bad fractions and unsafe results", () => {
+  const value = money(100, "EUR");
+  for (const [numerator, denominator] of [[-1, 2], [0.5, 2], [1, 0], [1, -2], [1, 1.5], [2 ** 53, 1]]) {
+    assert.throws(() => fraction(value, numerator!, denominator!), RangeError);
+  }
+  assert.throws(() => fraction({ amount: 0.5, currency: "EUR" }, 1, 1), RangeError);
+  assert.throws(() => fraction(money(Number.MAX_SAFE_INTEGER, "EUR"), 2, 1), RangeError);
+});
+-- test/tax.test.ts --
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import { money } from "../src/money.ts";
+import { taxSummaries } from "../src/tax.ts";
+import type { Customer, InvoiceLine, TaxTable } from "../src/types.ts";
+
+const rates: TaxTable = {
+  DE: { pro: 1900, api: 700 },
+  FR: { pro: 2000, api: 550 },
+  GB: { pro: 2000 },
+};
+
+function line(product: string, amount: number): InvoiceLine {
+  return {
+    kind: "seats",
+    description: product,
+    quantity: 1,
+    from: "2026-01-01",
+    to: "2026-02-01",
+    product,
+    amount: money(amount, "EUR"),
+  };
+}
+
+const lines = [line("pro", 1000), line("api", 500)];
+
+function customer(country: string, business = false, vatId?: string): Customer {
+  return { name: "Test", country, business, ...(vatId === undefined ? {} : { vatId }) };
+}
+
+test("domestic sales are taxed per rate, highest rate first", () => {
+  assert.deepEqual(taxSummaries(lines, customer("DE"), "DE", rates), [
+    { category: "taxed", rate: 1900, base: money(1000, "EUR"), tax: money(190, "EUR") },
+    { category: "taxed", rate: 700, base: money(500, "EUR"), tax: money(35, "EUR") },
+  ]);
+});
+
+test("the tax of a summary is rounded once, half to even", () => {
+  const one = [line("pro", 3)];
+  const table: TaxTable = { DE: { pro: 5000 } };
+  // 3 at 50% is 1.5, rounded half to even to 2.
+  assert.deepEqual(taxSummaries(one, customer("DE"), "DE", table), [
+    { category: "taxed", rate: 5000, base: money(3, "EUR"), tax: money(2, "EUR") },
+  ]);
+});
+
+test("a customer outside the EU is an export at rate 0", () => {
+  assert.deepEqual(taxSummaries(lines, customer("US"), "DE", rates), [
+    { category: "export", rate: 0, base: money(1500, "EUR"), tax: money(0, "EUR") },
+  ]);
+});
+
+test("a business in another EU country with a VAT ID is reverse charge", () => {
+  assert.deepEqual(taxSummaries(lines, customer("FR", true, "FR12345"), "DE", rates), [
+    { category: "reverse-charge", rate: 0, base: money(1500, "EUR"), tax: money(0, "EUR") },
+  ]);
+  // Greece is GR, not EL.
+  assert.equal(
+    taxSummaries(lines, customer("GR", true, "EL123"), "DE", { ...rates, GR: {} })[0]?.category,
+    "reverse-charge",
+  );
+});
+
+test("reverse charge needs a business with a non-empty VAT ID", () => {
+  for (const c of [customer("FR", true), customer("FR", true, ""), customer("FR", false, "FR1")]) {
+    assert.deepEqual(taxSummaries(lines, c, "DE", rates), [
+      { category: "taxed", rate: 2000, base: money(1000, "EUR"), tax: money(200, "EUR") },
+      { category: "taxed", rate: 550, base: money(500, "EUR"), tax: money(28, "EUR") },
+    ]);
+  }
+});
+
+test("an EU customer of a seller outside the EU is taxed", () => {
+  assert.deepEqual(taxSummaries([line("pro", 1000)], customer("DE", true, "DE1"), "GB", rates), [
+    { category: "taxed", rate: 1900, base: money(1000, "EUR"), tax: money(190, "EUR") },
+  ]);
+});
+
+test("a missing rate is a RangeError", () => {
+  assert.throws(
+    () => taxSummaries([line("other", 100)], customer("DE"), "DE", rates),
+    RangeError,
+  );
+  assert.throws(() => taxSummaries(lines, customer("AT"), "DE", rates), RangeError);
+});
+
+test("no lines give no summaries", () => {
+  assert.deepEqual(taxSummaries([], customer("US"), "DE", rates), []);
+});

@@ -1,13 +1,51 @@
-//! Keep syntax observations local to one path. Only linking depends on other
-//! source paths. Web import collection also depends on npm workspace metadata.
-use super::{Files, browser, change, diagnostic, graph, parallel};
-use alchemi_adapters::{AnalyzerAdapter, WebSyntax};
+//! Read each file on its own, then link it to the others. What one file shows
+//! depends only on its path, its text and the settings, so it holds in every
+//! snapshot with that text. Links depend on all files and are never reused.
+use super::{
+    Files, browser, change, diagnostic, graph,
+    layer::{Layer, Tree},
+    parallel,
+};
+use crate::reading::reading;
+use alchemi_adapters::{AnalyzerAdapter, WebSyntax, review::Import};
 use alchemi_core::{
     Config,
     audit::{Budgets, Issue, Module, Priority},
 };
-use alchemi_graph::build::Build;
-use std::collections::BTreeSet;
+use alchemi_graph::{
+    build::Build,
+    cargo::{Crates, Source},
+};
+use std::collections::{BTreeMap, BTreeSet};
+
+/// The settings that decide what one file shows.
+#[derive(Clone, Copy)]
+pub(super) struct Settings<'a> {
+    pub config: &'a Config,
+    pub budgets: &'a Budgets,
+    pub python: bool,
+    pub rust: bool,
+}
+
+/// What one file shows on its own.
+#[derive(Default)]
+pub(super) struct Facts {
+    functions: usize,
+    /// Names that are no path are included, because only the settings and the
+    /// manifests of a snapshot tell which of them are local there.
+    pub imports: Vec<Import>,
+    pub issues: Vec<Issue>,
+    /// What only the whole crate can explain.
+    rust: Option<Box<Source>>,
+}
+alchemi_core::heap!(Facts {
+    functions,
+    imports,
+    issues,
+    rust
+});
+
+pub(super) type Inventory = (Vec<Module>, graph::Graph);
 
 pub(super) fn review(
     files: &Files,
@@ -17,72 +55,124 @@ pub(super) fn review(
     changed: &Option<BTreeSet<String>>,
     unresolved: Option<&mut change::Imports>,
     issues: &mut Vec<Issue>,
-) -> (Vec<Module>, graph::Graph) {
-    let links = Links::new(files, python, changed, unresolved.as_deref());
-    let files: Vec<_> = files.iter().collect();
-    let batches = parallel::ordered(
-        &files,
-        parallel::workers(files.iter().map(|(_, text)| text.len())),
-        |chunk| review_chunk(chunk, config, budgets, python, &links),
+) -> Inventory {
+    let settings = Settings {
+        config,
+        budgets,
+        python,
+        rust: unresolved.is_some(),
+    };
+    let facts = read(&files.iter().collect::<Vec<_>>(), settings);
+    let (files, facts) = (Tree::new(files), Layer::new(&facts));
+    link(&files, &facts, settings, changed, unresolved, issues)
+}
+
+/// Read each file by itself. A file without source code gets no entry.
+pub(super) fn read(files: &[(&String, &String)], settings: Settings) -> BTreeMap<String, Facts> {
+    let facts = parallel::each(
+        files,
+        |(_, text)| text.len(),
+        Parsers::default,
+        |parsers, (file, text)| reading(file, || parsers.inspect(file, text, settings)),
     );
-    finish(config, python, unresolved, issues, batches)
+    let read = files.iter().zip(facts);
+    read.filter_map(|((file, _), facts)| Some(((*file).clone(), facts?)))
+        .collect()
 }
 
-#[derive(Default)]
-struct Batch {
-    modules: Vec<Module>,
-    issues: Vec<Issue>,
-    missing: change::Missing,
-}
-
-type Inventory = (Vec<Module>, graph::Graph);
-
-fn finish(
-    config: &Config,
-    python: bool,
+/// Resolve every import within one snapshot and collect what its files show.
+pub(super) fn link(
+    files: &Tree,
+    facts: &Layer<Facts>,
+    settings: Settings,
+    changed: &Option<BTreeSet<String>>,
     mut unresolved: Option<&mut change::Imports>,
     issues: &mut Vec<Issue>,
-    batches: impl IntoIterator<Item = Batch>,
 ) -> Inventory {
+    let files = files.all();
+    let links = Links::new(&files, settings.python, changed, unresolved.as_deref());
+    let facts: Vec<_> = facts.all().into_iter().collect();
+    let linked = parallel::each(
+        &facts,
+        |_| 0,
+        || (),
+        |(), (file, facts)| facts.link(file, files[file], &links),
+    );
+    issues.extend(settings.config.disabled_rules.iter().map(|r| disabled(r)));
     let mut modules = vec![];
-    for file in &config.disabled_rules {
-        issues.push(Issue {
-            dependency: None,
-            end_line: None,
-            priority: Priority::Review,
-            file: ".alchemi.toml".into(),
-            line: 1,
-            rule: "policy.disabled".into(),
-            title: "A scan rule is disabled".into(),
-            evidence: file.clone(),
-            action: "Confirm this exception with the project owner.".into(),
-        });
-    }
-    for batch in batches {
-        modules.extend(batch.modules);
-        issues.extend(batch.issues);
+    for ((_, facts), (module, missing)) in facts.iter().zip(linked) {
+        issues.extend_from_slice(&facts.issues);
+        modules.push(module);
         if let Some(imports) = unresolved.as_deref_mut() {
-            imports.missing.merge(batch.missing);
+            imports.missing.merge(missing);
         }
     }
-    let graph = graph::Graph::new(&mut modules, python);
-    for module in &modules {
-        if module.reached_by_test == Some(false) {
-            issues.push(Issue {
-                dependency: None,
-                end_line: None,
-                priority: Priority::Review,
-                file: module.file.clone(),
-                line: 1,
-                rule: "testing.no-import".into(),
-                title: "No test import path found".into(),
-                evidence: "No recognized test reaches this module through resolved local imports."
-                    .into(),
-                action: "Check for indirect coverage or add a test of the public interface.".into(),
-            });
-        }
-    }
+    issues.extend(crates(&files, &facts));
+    let graph = graph::Graph::new(&mut modules, settings.python);
+    let unreached = modules.iter().filter(|m| m.reached_by_test == Some(false));
+    issues.extend(unreached.map(untested));
     (modules, graph)
+}
+
+/// What the Rust files show together with the manifests of their packages.
+fn crates(files: &BTreeMap<&String, &String>, facts: &[(&String, &Facts)]) -> Vec<Issue> {
+    let sources = facts.iter().filter_map(|(file, facts)| {
+        let source = facts.rust.as_deref()?;
+        Some((file.as_str(), source))
+    });
+    let sources: BTreeMap<&str, &Source> = sources.collect();
+    if sources.is_empty() {
+        return vec![];
+    }
+    // No other file whose name ends like this is ever selected.
+    let manifests = files.iter().filter_map(|(file, text)| {
+        let folder = file.strip_suffix("Cargo.toml")?;
+        Some((folder, text.as_str()))
+    });
+    Crates::new(&manifests.collect(), &sources).check()
+}
+
+/// A file that nobody could read, and so nobody checked.
+pub(super) fn unread(file: &str, title: &str, evidence: &str) -> Issue {
+    Issue {
+        dependency: None,
+        end_line: None,
+        priority: Priority::Blocker,
+        file: file.into(),
+        line: 1,
+        rule: "syntax.parse".into(),
+        title: title.into(),
+        evidence: evidence.into(),
+        action: "Check this file with the project compiler.".into(),
+    }
+}
+
+fn disabled(rule: &str) -> Issue {
+    Issue {
+        dependency: None,
+        end_line: None,
+        priority: Priority::Review,
+        file: ".alchemi.toml".into(),
+        line: 1,
+        rule: "policy.disabled".into(),
+        title: "A scan rule is disabled".into(),
+        evidence: rule.into(),
+        action: "Confirm this exception with the project owner.".into(),
+    }
+}
+
+fn untested(module: &Module) -> Issue {
+    Issue {
+        dependency: None,
+        end_line: None,
+        priority: Priority::Review,
+        file: module.file.clone(),
+        line: 1,
+        rule: "testing.no-import".into(),
+        title: "No test import path found".into(),
+        evidence: "No recognized test reaches this module through resolved local imports.".into(),
+        action: "Check for indirect coverage or add a test of the public interface.".into(),
+    }
 }
 
 struct Links<'a> {
@@ -92,15 +182,18 @@ struct Links<'a> {
 
 impl<'a> Links<'a> {
     fn new(
-        files: &Files,
+        files: &BTreeMap<&String, &String>,
         python: bool,
         changed: &Option<BTreeSet<String>>,
         unresolved: Option<&'a change::Imports>,
     ) -> Self {
         let adapter = WebSyntax::default();
+        let links = unresolved.iter().flat_map(|i| i.build.links.keys());
         let known = files
             .keys()
+            .copied()
             .chain(changed.iter().flatten())
+            .chain(links)
             .filter(|p| {
                 adapter.supports(p)
                     || (python && p.ends_with(".py"))
@@ -116,37 +209,9 @@ impl<'a> Links<'a> {
     }
 }
 
-fn review_chunk(
-    files: &[(&String, &String)],
-    config: &Config,
-    budgets: &Budgets,
-    python: bool,
-    links: &Links,
-) -> Batch {
-    let mut parsers = Parsers::default();
-    let mut batch = Batch::default();
-    for &(file, text) in files {
-        if let Some(facts) = parsers.inspect(file, text, config, budgets, python, links.build) {
-            facts.link(file, text, links, &mut batch);
-        }
-    }
-    batch
-}
-
-#[derive(Default)]
-struct Facts {
-    functions: usize,
-    imports: Vec<(String, usize)>,
-    issues: Vec<Issue>,
-}
-
 impl Facts {
-    fn link(self, file: &str, text: &str, links: &Links, batch: &mut Batch) {
-        self.resolve(file, text, links, batch);
-        batch.issues.extend(self.issues);
-    }
-
-    fn resolve(&self, file: &str, text: &str, links: &Links, batch: &mut Batch) {
+    fn link(&self, file: &str, text: &str, links: &Links) -> (Module, change::Missing) {
+        let mut missing = change::Missing::default();
         let mut module = Module {
             file: file.to_owned(),
             test: graph::test_candidate(file),
@@ -155,16 +220,30 @@ impl Facts {
             imports: vec![],
             reached_by_test: None,
         };
-
         let known = &links.known;
-        let build = links.build;
-        for (import, line) in &self.imports {
-            let target = if let Some(build) = build {
-                batch.missing.resolve(build, file, import, *line, known)
-            } else if file.ends_with(".py") {
-                graph::resolve_python(file, import, known)
-            } else {
-                graph::resolve(file, import, known)
+        let web = !file.ends_with(".py") && !file.ends_with(".rs");
+        for Import {
+            name: import,
+            line,
+            types,
+        } in &self.imports
+        {
+            let name = web && !import.starts_with('.');
+            let target = match links.build {
+                Some(build) if name => {
+                    let Some(lead) = build.lead(file, import, known) else {
+                        continue;
+                    };
+                    if lead.target.is_none() {
+                        missing.add(file, import, *line);
+                    }
+                    // Nobody runs a package by using its types.
+                    lead.target.filter(|_| !(lead.package && *types))
+                }
+                Some(build) => missing.resolve(build, file, import, *line, known),
+                None if name => None,
+                None if file.ends_with(".py") => graph::resolve_python(file, import, known),
+                None => graph::resolve(file, import, known),
             };
             if let Some(target) = target {
                 module.imports.push(target);
@@ -172,7 +251,7 @@ impl Facts {
         }
         module.imports.sort();
         module.imports.dedup();
-        batch.modules.push(module);
+        (module, missing)
     }
 }
 
@@ -184,15 +263,13 @@ struct Parsers {
 }
 
 impl Parsers {
-    fn inspect(
-        &mut self,
-        file: &str,
-        text: &str,
-        config: &Config,
-        budgets: &Budgets,
-        python: bool,
-        build: Option<&Build>,
-    ) -> Option<Facts> {
+    fn inspect(&mut self, file: &str, text: &str, settings: Settings) -> Option<Facts> {
+        let Settings {
+            config,
+            budgets,
+            python,
+            rust,
+        } = settings;
         if file.ends_with(".json")
             || file.ends_with(".swift")
             || alchemi_graph::build::metadata(file)
@@ -205,24 +282,23 @@ impl Parsers {
         let mut facts = Facts::default();
         let issues = &mut facts.issues;
         if file.ends_with(".rs") {
-            if build.is_some() {
+            if rust {
                 match self.rust.review_rust(file, text) {
-                    Ok((rust, warnings)) => {
-                        issues.extend(warnings);
-                        facts.imports =
-                            rust.imports.into_iter().map(|i| (i.name, i.line)).collect();
+                    Ok(rust) => {
+                        issues.extend(rust.issues);
+                        let imports = rust.facts.imports.into_iter().map(|i| Import {
+                            name: i.name,
+                            line: i.line,
+                            types: false,
+                        });
+                        facts.imports = imports.collect();
+                        facts.rust = Some(Box::new(rust.source));
                     }
-                    Err(_) => issues.push(Issue {
-                        dependency: None,
-                        end_line: None,
-                        priority: Priority::Blocker,
-                        file: file.to_owned(),
-                        line: 1,
-                        rule: "syntax.parse".into(),
-                        title: "Rust dependencies could not be parsed".into(),
-                        evidence: "Invalid or unsupported Rust syntax.".into(),
-                        action: "Check this file with the project compiler.".into(),
-                    }),
+                    Err(_) => issues.push(unread(
+                        file,
+                        "Rust dependencies could not be parsed",
+                        "Invalid or unsupported Rust syntax.",
+                    )),
                 }
             }
             return Some(facts);
@@ -253,196 +329,148 @@ impl Parsers {
             let result = if python_file {
                 self.py.review(file, text, limit)
             } else {
-                self.web.review_with_build(file, text, config, limit, build)
+                self.web.review_with_packages(file, text, config, limit)
             };
             match result {
                 Ok(result) => {
                     facts.functions = result.functions;
-                    facts.imports = result
-                        .imports
-                        .into_iter()
-                        .zip(result.import_lines)
-                        .collect();
+                    facts.imports = result.imports;
                     issues.extend(result.issues);
                     issues.extend(result.findings.into_iter().map(diagnostic));
                 }
-                Err(_) => issues.push(Issue {
-                    dependency: None,
-                    end_line: None,
-                    priority: Priority::Blocker,
-                    file: file.to_owned(),
-                    line: 1,
-                    rule: "syntax.parse".into(),
-                    title: "Source could not be parsed".into(),
-                    evidence: if python_file {
-                        "Invalid or unsupported Python syntax."
-                    } else {
-                        "Invalid or unsupported web syntax."
-                    }
-                    .into(),
-                    action: "Check this file with the project compiler.".into(),
-                }),
+                Err(_) => {
+                    let kind = if python_file { "Python" } else { "web" };
+                    let evidence = format!("Invalid or unsupported {kind} syntax.");
+                    issues.push(unread(file, "Source could not be parsed", &evidence));
+                }
             }
         }
         Some(facts)
     }
 }
 
-pub(super) struct Side<'a> {
-    pub files: &'a Files,
-    pub imports: &'a mut change::Imports,
-    pub issues: &'a mut Vec<Issue>,
-}
-
-/// Both snapshots use the same policy and budgets. WebSyntax consults the npm
-/// workspace when collecting bare imports, so changed manifests or a separate
-/// workspace require independent passes. Never share resolved edges.
-pub(super) fn paired(
-    base: Side<'_>,
-    head: Side<'_>,
-    config: &Config,
-    budgets: &Budgets,
-    shared_workspace: bool,
-) -> (Inventory, Inventory) {
-    if !shared_workspace || base.files.is_empty() || head.files.is_empty() {
-        let single = |side: Side<'_>| {
-            review(
-                side.files,
-                config,
-                budgets,
-                true,
-                &None,
-                Some(side.imports),
-                side.issues,
-            )
-        };
-        return (single(base), single(head));
-    }
-
-    let left = Links::new(base.files, true, &None, Some(base.imports));
-    let right = Links::new(head.files, true, &None, Some(head.imports));
-    let paths = base
-        .files
-        .keys()
-        .chain(head.files.keys())
-        .collect::<BTreeSet<_>>();
-    let inputs: Vec<_> = paths
-        .into_iter()
-        .map(|file| (file, base.files.get(file), head.files.get(file)))
-        .collect();
-    let workers = parallel::workers(
-        inputs
-            .iter()
-            .map(|(_, a, b)| a.map_or(0, String::len).max(b.map_or(0, String::len))),
-    );
-    let batches = parallel::ordered(&inputs, workers, |chunk| {
-        let mut parsers = Parsers::default();
-        let mut old = Batch::default();
-        let mut new = Batch::default();
-        for &(file, before, after) in chunk {
-            let mut inspect = |text: &String, links: &Links<'_>| {
-                parsers.inspect(file, text, config, budgets, true, links.build)
-            };
-            let unchanged = before == after;
-            if let Some(text) = before
-                && let Some(facts) = inspect(text, &left)
-            {
-                if unchanged {
-                    facts.resolve(file, text, &right, &mut new);
-                    new.issues.extend_from_slice(&facts.issues);
-                }
-                facts.link(file, text, &left, &mut old);
-            }
-            if !unchanged
-                && let Some(text) = after
-                && let Some(facts) = inspect(text, &right)
-            {
-                facts.link(file, text, &right, &mut new);
-            }
-        }
-        (old, new)
-    });
-    let (old, new): (Vec<_>, Vec<_>) = batches.into_iter().unzip();
-    (
-        finish(config, true, Some(base.imports), base.issues, old),
-        finish(config, true, Some(head.imports), head.issues, new),
-    )
-}
-
 #[cfg(test)]
 mod tests {
-    use super::change::Missing;
-    use super::parallel::ordered;
     use super::*;
-    #[test]
-    fn mixed_language_ranges_match_one_parser_including_errors_and_duplicate_imports() {
-        let files = Files::from([
-            (
-                "a.ts".into(),
-                "import './z'; import './lost';\nimport './lost';".into(),
-            ),
-            ("b.py".into(), "from gone import x\n".into()),
-            ("bad.ts".into(), "export const =".into()),
-            ("c.test.ts".into(), "test.only('x',()=>{});".into()),
-            ("d.rs".into(), "mod sibling;".into()),
-            ("e.py".into(), "def invalid(:".into()),
-            ("f.ts".into(), "import './missing';".into()),
-            ("z.ts".into(), "export const y=1;".into()),
-            ("z2.ts".into(), "debugger;".into()),
-        ]);
-        let build = alchemi_graph::build::Build::from_sources(&files).unwrap();
-        let known = files.keys().cloned().collect();
-        let links = Links {
-            known,
-            build: Some(&build),
+
+    fn sources(list: &[(&str, &str)]) -> Files {
+        list.iter()
+            .map(|(file, text)| ((*file).into(), (*text).into()))
+            .collect()
+    }
+
+    /// Everything that a linked snapshot shows, ready to compare.
+    fn linked(files: &Files, facts: &Layer<Facts>, settings: Settings) -> Linked {
+        let mut imports = change::Imports {
+            build: Build::from_sources(files).unwrap(),
+            ..Default::default()
         };
-        let pairs = files.iter().collect::<Vec<_>>();
-        let inspect = |count| {
-            let batches = ordered(&pairs, count, |chunk| {
-                review_chunk(chunk, &Config::default(), &Budgets::default(), true, &links)
-            });
-            let mut modules = vec![];
-            let mut issues = vec![];
-            let mut missing = Missing::default();
-            for batch in batches {
-                modules.extend(batch.modules);
-                issues.extend(batch.issues);
-                missing.merge(batch.missing);
-            }
-            assert_eq!(modules[0].imports, ["z.ts"]);
-            assert_eq!(
-                issues.iter().filter(|i| i.rule == "syntax.parse").count(),
-                2
-            );
-            assert!(
-                issues
-                    .iter()
-                    .any(|i| i.rule == "alchemi.quality.focused-test")
-            );
-            (serde_json::to_vec(&(modules, issues)).unwrap(), missing)
-        };
-        let single = inspect(1);
-        for n in 2..=4 {
-            assert_eq!(single, inspect(n));
+        let mut issues = vec![];
+        let (modules, _) = link(
+            &Tree::new(files),
+            facts,
+            settings,
+            &None,
+            Some(&mut imports),
+            &mut issues,
+        );
+        Linked {
+            modules: serde_json::to_value(modules).unwrap(),
+            issues: serde_json::to_value(issues).unwrap(),
+            missing: imports.missing,
+        }
+    }
+
+    #[derive(Debug, PartialEq)]
+    struct Linked {
+        modules: serde_json::Value,
+        issues: serde_json::Value,
+        missing: change::Missing,
+    }
+
+    impl Linked {
+        fn count(&self, rule: &str) -> usize {
+            let issues = self.issues.as_array().unwrap();
+            issues.iter().filter(|issue| issue["rule"] == rule).count()
+        }
+
+        fn imports(&self, file: &str) -> &serde_json::Value {
+            let mut modules = self.modules.as_array().unwrap().iter();
+            &modules.find(|module| module["file"] == file).unwrap()["imports"]
         }
     }
 
     #[test]
-    fn paired_observations_match_independent_reviews_after_relinking() {
-        let mut base = Files::from([
+    fn several_threads_match_one_parser_including_errors_and_duplicate_imports() {
+        let mut files = sources(&[
+            ("a.ts", "import './z'; import './lost';\nimport './lost';"),
+            ("b.py", "from gone import x\n"),
+            ("bad.ts", "export const ="),
+            ("c.test.ts", "test.only('x',()=>{});"),
+            ("d.rs", "mod sibling;"),
+            ("e.py", "def invalid(:"),
+            ("f.ts", "import './missing';"),
+            ("z.ts", "export const y=1;"),
+            ("z2.ts", "debugger;"),
+        ]);
+        // Spread the interesting files over several turns.
+        for i in 0..200 {
+            files.insert(format!("{}{i}.js", ["b", "d", "y"][i % 3]), "f();".into());
+        }
+        let settings = Settings {
+            config: &Config::default(),
+            budgets: &Budgets::default(),
+            python: true,
+            rust: true,
+        };
+        let pairs: Vec<_> = files.iter().collect();
+        let review = |threads| {
+            let facts = parallel::share(
+                &pairs,
+                threads,
+                |_| 1,
+                Parsers::default,
+                |parsers, (file, text)| parsers.inspect(file, text, settings).unwrap(),
+            );
+            let facts = files.keys().cloned().zip(facts).collect();
+            linked(&files, &Layer::new(&facts), settings)
+        };
+        let single = review(1);
+        assert_eq!(single.imports("a.ts"), &serde_json::json!(["z.ts"]));
+        assert_eq!(single.count("syntax.parse"), 2);
+        assert_eq!(single.count("alchemi.quality.focused-test"), 1);
+        for threads in 2..=4 {
+            assert_eq!(review(threads), single);
+        }
+    }
+
+    #[test]
+    fn an_unchanged_file_keeps_its_facts_while_its_links_change() {
+        let manifest = |dependencies: &str| {
+            format!(r#"{{"workspaces":["lib/*"],"dependencies":{{{dependencies}}}}}"#)
+        };
+        let mut base = sources(&[
             (
-                "a.test.ts".into(),
-                "import './gone';\nimport './gone';\nimport './added';".into(),
+                "a.test.ts",
+                "import './gone';\nimport './gone';\nimport './added';",
             ),
-            ("gone.ts".into(), "export const x = 1;".into()),
-            ("lib.rs".into(), "mod sibling;".into()),
-            ("sibling.rs".into(), "pub fn foo() {}".into()),
-            ("test_app.py".into(), "import util\n".into()),
-            ("util.py".into(), "def foo(): return 1\n".into()),
-            ("bad.ts".into(), "const =".into()),
-            ("bad.py".into(), "def (".into()),
-            ("same.test.ts".into(), "test.only('x',()=>{});".into()),
-            ("edited.test.ts".into(), "test('x',()=>{});".into()),
+            ("gone.ts", "export const x = 1;"),
+            ("lib.rs", "mod sibling;"),
+            ("sibling.rs", "pub fn foo() {}"),
+            ("test_app.py", "import util\n"),
+            ("util.py", "def foo(): return 1\n"),
+            ("bad.ts", "const ="),
+            ("bad.py", "def ("),
+            ("same.test.ts", "test.only('x',()=>{});"),
+            ("edited.test.ts", "test('x',()=>{});"),
+            // The manifest of the head makes this package a local one.
+            ("shop.ts", "import { tax } from 'tax';\nimport 'other';"),
+            ("package.json", &manifest("")),
+            (
+                "lib/tax/package.json",
+                r#"{"name":"tax","exports":"./index.ts"}"#,
+            ),
+            ("lib/tax/index.ts", "export const tax = 1;"),
         ]);
         for i in 0..128 {
             base.insert(format!("m{i}.js"), "export const size = 1;".into());
@@ -451,8 +479,11 @@ mod tests {
         for path in ["gone.ts", "sibling.rs", "util.py"] {
             head.remove(path);
         }
-        head.insert("added.ts".into(), "export const x = 1;".into());
-        head.insert("edited.test.ts".into(), "test.only('x',()=>{});".into());
+        head.extend(sources(&[
+            ("added.ts", "export const x = 1;"),
+            ("edited.test.ts", "test.only('x',()=>{});"),
+            ("package.json", &manifest(r#""tax":"workspace:*""#)),
+        ]));
         let config = Config {
             disabled_rules: vec!["example".into()],
             ..Config::default()
@@ -461,47 +492,37 @@ mod tests {
             max_module_bytes: Some(10),
             ..Budgets::default()
         };
-        let run = |share| {
-            let imports = |files| change::Imports {
-                build: Build::from_sources(files).unwrap(),
-                ..Default::default()
-            };
-            let (mut prior, mut current) = (imports(&base), imports(&head));
-            let (mut old, mut new) = (vec![], vec![]);
-            let ((left, _), (right, _)) = paired(
-                Side {
-                    files: &base,
-                    imports: &mut prior,
-                    issues: &mut old,
-                },
-                Side {
-                    files: &head,
-                    imports: &mut current,
-                    issues: &mut new,
-                },
-                &config,
-                &budgets,
-                share,
-            );
-            assert_eq!(left[0].imports, ["gone.ts"]);
-            assert_eq!(right[0].imports, ["added.ts"]);
-            assert_eq!(new.iter().filter(|i| i.rule == "syntax.parse").count(), 2);
-            assert_eq!(
-                new.iter().filter(|i| i.rule == "policy.disabled").count(),
-                1
-            );
-            assert_eq!(
-                new.iter()
-                    .filter(|i| i.rule == "alchemi.quality.focused-test")
-                    .count(),
-                2
-            );
-            (
-                serde_json::to_vec(&(left, right, old, new)).unwrap(),
-                prior.missing,
-                current.missing,
-            )
+        let settings = Settings {
+            config: &config,
+            budgets: &budgets,
+            python: true,
+            rust: true,
         };
-        assert_eq!(run(true), run(false));
+        let read = |files: &Files| super::read(&files.iter().collect::<Vec<_>>(), settings);
+        let known = read(&base);
+        let old = linked(&base, &Layer::new(&known), settings);
+        let changed = Tree::new(&base).changed(&Tree::new(&head));
+        assert_eq!(changed.len(), 6);
+        let edited = head.iter().filter(|(file, _)| changed.contains(*file));
+        let edited = read(&edited.map(|(k, v)| (k.clone(), v.clone())).collect());
+        let new = linked(&head, &Layer::updated(&known, &changed, edited), settings);
+
+        assert_eq!(new, linked(&head, &Layer::new(&read(&head)), settings));
+        for (file, before, after) in [
+            ("a.test.ts", "gone.ts", "added.ts"),
+            ("shop.ts", "", "lib/tax/index.ts"),
+            ("lib.rs", "sibling.rs", ""),
+            ("test_app.py", "util.py", ""),
+        ] {
+            let target = |target: &str| match target {
+                "" => serde_json::json!([]),
+                target => serde_json::json!([target]),
+            };
+            assert_eq!(old.imports(file), &target(before), "{file}");
+            assert_eq!(new.imports(file), &target(after), "{file}");
+        }
+        assert_eq!(new.count("syntax.parse"), 2);
+        assert_eq!(new.count("policy.disabled"), 1);
+        assert_eq!(new.count("alchemi.quality.focused-test"), 2);
     }
 }

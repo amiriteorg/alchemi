@@ -20,11 +20,12 @@ class ReviewBenchmark(unittest.TestCase):
                "GIT_COMMITTER_EMAIL": "test@example.invalid"}
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
-            benchmark_review.fixture(root, 2, env)
+            benchmark_review.fixture(root, 2, env, large=True)
+            self.assertGreater((root / "src/large.ts").stat().st_size, 256 * 1024)
             data, measurement = benchmark_review.measure(binary, root, env)
             report = json.loads(data)
             self.assertEqual(report["impact"]["changed"], ["src/0/item1.test.ts"])
-            self.assertEqual(report["existing"], 2)
+            self.assertEqual(report["existing"], 3)
             self.assertEqual([f["rule"] for f in report["findings"]],
                              ["alchemi.quality.focused-test"])
             self.assertGreater(measurement["ms"], 0)

@@ -19,13 +19,14 @@ test("full feedback excludes new, ambiguous, unlocated and protected sites, incl
   const at=(rule,line,file="app.ts")=>({...findings[3],rule,line,file});
   const data={...raw,findings:[...findings,findings[20],
     at("testing.early-success",49,"device.rs"),at("testing.zero-fallback",50),at("testing.unchecked-snapshot",51),
+    at("quality.unexplained-unsafe",57,"device.rs"),at("cargo.missing-feature",58,"device.rs"),
     at("testing.skipped",52,"PRIVATE_UNSAFE\n.ts"),at("testing.skipped",53,"./bad.ts"),
     at("alchemi.security.dynamic-code",54),at("unrecognized",55),at("unrecognized",56)]};
   const b=sample(data);
   const current=committedInventory(b,data,1);
   const {template,additional}=fullFeedback(b,current);
   assert.deepEqual(template.sites.map(s=>s.line),[
-    ...findings.slice(2).map(f=>f.line).filter(n=>n!==5 && n!==21),49,50,51,
+    ...findings.slice(2).map(f=>f.line).filter(n=>n!==5 && n!==21),49,50,51,57,58,
   ]);
   assert.doesNotMatch(JSON.stringify({template,additional}),/PRIVATE_|bad\.ts/);
   assert.equal(additional.filter(t=>t.line===21).length,1);
@@ -33,7 +34,7 @@ test("full feedback excludes new, ambiguous, unlocated and protected sites, incl
   assert.throws(()=>fullFeedback({...b,newFindings:3},current));
   assert.throws(()=>fullFeedback({...b,pull:{}},current));
   assert.throws(()=>committedInventory(b,{...data,working:{...data,removedFiles:[]}},1));
-  const tail={...data,findings:[...data.findings.slice(0,-1),at("unrecognized",57)]};
+  const tail={...data,findings:[...data.findings.slice(0,-1),at("unrecognized",59)]};
   assert.notEqual(committedInventory(b,tail,1).digest,template.inventorySha256);
 });
 

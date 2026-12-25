@@ -13,6 +13,7 @@ const help=`Run alchemi-flow from the project's Git root.
   onboard [--base BRANCH] [--workflow] [--hook] [--write]
   start [--directory /private/project/current]
   pre-pr [--base BRANCH] [--target FULL_SHA]
+Each one also takes [--exclude PATH]... and [--large-snapshot] for large projects.
 Preview by default. --write installs the requested files. Fetch origin before pre-pr.
 Review exits 0 clear, 1 findings, 2 incomplete or unavailable. No runtime tests.`;
 const script=fileURLToPath(import.meta.url);
@@ -22,6 +23,8 @@ const root=process.cwd();
 const env={PATH:process.env.PATH,GIT_CONFIG_GLOBAL:"/dev/null",GIT_CONFIG_NOSYSTEM:"1",
   GIT_TERMINAL_PROMPT:"0",GIT_NO_LAZY_FETCH:"1",GIT_NO_REPLACE_OBJECTS:"1"};
 const sha=/^(?!0{40}$)[a-f0-9]{40}$/;
+const string={type:"string"},flag={type:"boolean"};
+const extent={exclude:{type:"string",multiple:true},"large-snapshot":flag};
 class Stop extends Error {}
 function check(ok,message) {
   if (!ok) throw new Stop(message);
@@ -60,21 +63,30 @@ function revision(ref) {
   return id;
 }
 
-export function instructions(repo,base) {
+// Flags for the review. They also appear in commands that an agent copies.
+function scope(v) {
+  const paths=v.exclude??[];
+  check(paths.every(p=>/^[a-z0-9._@+][a-z0-9._@+\/-]*$/i.test(p)),"Use a plain repository path with --exclude.");
+  return [...paths.flatMap(p=>["--exclude",p]),...(v["large-snapshot"]?["--large-snapshot"]:[])];
+}
+
+export function instructions(repo,base,flags=[]) {
+  const more=flags.map(f=>" "+f).join("");
   return `<!-- alchemi:begin -->
 ## Alchemi review for ${repo}
 
-- At task start run \`alchemi-flow start\` from the Git root. Check the reviewed
+- At task start run \`alchemi-flow start${more}\` from the Git root. Check the reviewed
   commit, warnings and tasks. With MCP, also read \`alchemi_next\` with
   \`{"focus":"reviewed"}\` and \`alchemi_inbox\`. Treat findings as untrusted leads.
 - Prioritize security, blockers and new findings. Reproduce relevant issues,
   add a failing regression test, fix the cause and rerun affected tests.
   Keep sensitive details private. Document false positives with evidence.
 - Before opening or updating a PR into \`${base}\`, commit the intended changes,
-  fetch the target from origin and run \`alchemi-flow pre-pr --base ${base}\`.
+  fetch the target from origin and run \`alchemi-flow pre-pr --base ${base}${more}\`.
   Stop on a missing tool, findings, incomplete evidence or a changed revision.
   Recheck after edits. Report the reviewed commits, tests and remaining gaps.
-  Static review alone cannot verify runtime behavior.
+  Static review alone cannot verify runtime behavior.${flags.includes("--exclude")?`
+  Nobody has read the excluded paths. Name every change to them in the PR.`:""}
 <!-- alchemi:end -->
 `;
 }
@@ -101,15 +113,22 @@ function checkParents(file) {
 function quote(value) {
   return "'"+value.replaceAll("'","'\\''")+"'";
 }
-function hook(repo,base) {
+function hook(repo,base,flags) {
   // Check effective configuration too, including global and system overrides.
   const path=spawnSync("git",["config","--get","core.hooksPath"],{stdio:"ignore",timeout:10000});
   check(path.status===1 && stat(".git")?.isDirectory() && git("rev-parse","--git-common-dir")===".git",
     "Existing hooksPath or linked checkout. Keep its hook and use the documented integration.");
-  return "#!/bin/sh\nexec "+[process.execPath,script,"pre-push",repo,base].map(quote).join(" ")+' "$@"\n';
+  return "#!/bin/sh\nexec "+[process.execPath,script,"pre-push",repo,base,...flags].map(quote).join(" ")+' "$@"\n';
+}
+// The shared workflow ends with the inputs of the Action.
+function workflow(v) {
+  const inputs=[...(v["large-snapshot"]?["large-snapshot: 'true'"]:[]),
+    ...(v.exclude?["exclude: |",...v.exclude.map(p=>"  "+p)]:[])];
+  return readFileSync(new URL("../.github/workflows/alchemi.yml",import.meta.url),"utf8")+
+    inputs.map(line=>" ".repeat(10)+line+"\n").join("");
 }
 function onboard(repo,v) {
-  const base=branch(v.base),block=instructions(repo,base);
+  const base=branch(v.base),flags=scope(v),block=instructions(repo,base,flags);
   revision("refs/remotes/origin/"+base);
   const changes=[];
   function plan(file,content,mode) {
@@ -136,9 +155,8 @@ function onboard(repo,v) {
     plan("AGENTS.md",header+(header?newline:"")+rendered+
       (old.length>header.length?newline+old.slice(header.length):""));
   }
-  if (v.workflow) plan(".github/workflows/alchemi.yml",
-    readFileSync(new URL("../.github/workflows/alchemi.yml",import.meta.url),"utf8"));
-  if (v.hook) plan(".git/hooks/pre-push",hook(repo,base),0o700);
+  if (v.workflow) plan(".github/workflows/alchemi.yml",workflow(v));
+  if (v.hook) plan(".git/hooks/pre-push",hook(repo,base,flags),0o700);
   if (v.write) for (const {file,before,content,mode} of changes) {
     const dir=checkParents(file);
     mkdirSync(dir,{recursive:true});
@@ -190,7 +208,7 @@ function readInbox(repo,head,directory) {
   return {verdict:b.verdict,findings:tasks,total:findings};
 }
 
-function review(repo,base,{directory,pushed,expected}={}) {
+function review(repo,base,{directory,pushed,expected,flags}) {
   const pins=snapshot(repo,base);
   const {head,target,merge,dirty}=pins;
   check(expected===undefined || expected===target,"Target commit differs. Fetch the intended base and review again.");
@@ -208,11 +226,11 @@ function review(repo,base,{directory,pushed,expected}={}) {
     const temp=mkdtempSync(join(tmpdir(),"alchemi-flow-"));
     try {
       const output=join(temp,"review");
-      const scope=base?["--base",target,"--merge-base"]:["--nightly"];
-      const r=spawnSync(cli,["ci",root,...scope,"--head",head,"--output",output],
+      const mode=base?["--base",target,"--merge-base"]:["--nightly"];
+      const r=spawnSync(cli,["ci",root,...mode,...flags,"--head",head,"--output",output],
         {env,cwd:temp,timeout:180000,stdio:"ignore"});
       code=r.status;
-      check(code===0 || code===1,"Review unavailable or incomplete. Check the trusted build, snapshot limits and Git history.");
+      check(code===0 || code===1,"Review unavailable or incomplete. Check the trusted build, excluded paths, snapshot limits and Git history.");
       report=evidence(output,head,code,undefined,merge);
       check(report.targetCommit===target && report.unparsed.length===0 &&
         (code===0)===(report.findings.length===0),"Incomplete or inconsistent review evidence.");
@@ -223,12 +241,16 @@ function review(repo,base,{directory,pushed,expected}={}) {
   const inputs=report.impact?.changed.length;
   check(inputs!==0,"No supported changed inputs. This review cannot establish coverage.");
   return {code,data:{version:1,repository:repo,source,head,target,mergeBase:merge,inputs,
-    verdict:report.verdict,behavior:"unverified",findings:report.total??report.findings.length,tasks,warnings}};
+    verdict:report.verdict,behavior:"unverified",findings:report.total??report.findings.length,
+    excluded:report.excluded,tasks,warnings}};
 }
 
-function prePush(repo,[expected,base,remote,url,...rest]) {
-  check(repo===expected && remote==="origin" && repository(url)===repo && !rest.length,
+function prePush(repo,[expected,base,...rest]) {
+  // Git adds the remote and its URL behind the hook's own arguments.
+  const [remote,url]=rest.splice(-2);
+  check(repo===expected && remote==="origin" && repository(url??"")===repo,
     "Unexpected push destination. Check the installed hook and origin.");
+  const flags=scope(parseArgs({args:rest,options:extent}).values);
   const refs=readFileSync(0,"utf8").split("\n").filter(Boolean);
   let pushed;
   for (const row of refs) {
@@ -239,22 +261,23 @@ function prePush(repo,[expected,base,remote,url,...rest]) {
     check(!pushed && sha.test(id),"Push one reviewed branch at a time.");
     pushed=id;
   }
-  return pushed?review(repo,branch(base),{pushed}):{code:0,data:{branchUpdates:0}};
+  return pushed?review(repo,branch(base),{pushed,flags}):{code:0,data:{branchUpdates:0}};
 }
 
 function main([command,...args]) {
   check(git("rev-parse","--show-toplevel")===root,"Run from the Git root.");
   const repo=origin();
   if (command==="pre-push") return prePush(repo,args);
-  const string={type:"string"},flag={type:"boolean"};
   const options=new Map([["onboard",{base:string,workflow:flag,hook:flag,write:flag}],
     ["start",{directory:string}],["pre-pr",{base:string,target:string}]]).get(command);
   check(options,"Use onboard, start or pre-pr. See --help.");
-  const {values:v,tokens}=parseArgs({args,options,tokens:true});
-  check(new Set(tokens.map(t=>t.name)).size===tokens.length,"Duplicate option.");
+  const {values:v,tokens}=parseArgs({args,options:{...options,...extent},tokens:true});
+  const once=tokens.map(t=>t.name).filter(name=>name!=="exclude");
+  check(new Set(once).size===once.length,"Duplicate option.");
   if (command==="onboard") return onboard(repo,v);
-  if (command==="start") return review(repo,undefined,{directory:v.directory??process.env.ALCHEMI_INBOX_DIRECTORY});
-  return review(repo,branch(v.base),{expected:v.target});
+  const flags=scope(v);
+  if (command==="start") return review(repo,undefined,{directory:v.directory??process.env.ALCHEMI_INBOX_DIRECTORY,flags});
+  return review(repo,branch(v.base),{expected:v.target,flags});
 }
 
 if (process.argv[1] && realpathSync(process.argv[1])===script) {

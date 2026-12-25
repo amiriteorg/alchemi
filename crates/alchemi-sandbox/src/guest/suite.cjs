@@ -45,7 +45,7 @@ async function collect() {
     // File-level fallbacks (including an empty file or an early process
     // exit) lack entryFile. Neither they nor suites establish a test.
     if (summary || !d.entryFile?.startsWith("/work/") || finished.has(d.entryFile) ||
-        !Object.hasOwn(files,d.entryFile.slice(6)) || typeof d.name !== "string" ||
+        !Object.hasOwn(files,d.entryFile.slice("/work/".length)) || typeof d.name !== "string" ||
         !Number.isSafeInteger(d.testId) || d.nesting > 64) stop();
     if (type === "test:start") {
       if (d.nesting !== open.length || d.parentId !== (open.at(-1)?.testId ?? 0)) stop();
@@ -64,7 +64,7 @@ async function collect() {
       continue;
     }
     if (d.details.type !== "test" || ++counts.tests > 10000) stop();
-    const id = JSON.stringify([d.entryFile.slice(6), [...open.map(p => p.name), d.name]]);
+    const id = JSON.stringify([d.entryFile.slice("/work/".length), [...open.map(p => p.name), d.name]]);
     if (names.has(id) || id.length > 4096) stop();
     names.add(id);
     if (skipped) counts.skipped++;

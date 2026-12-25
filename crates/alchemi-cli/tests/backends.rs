@@ -173,7 +173,7 @@ fn invalid_or_unavailable_backend_cannot_fall_back() {
         assert_eq!(out.status.code(), Some(2));
         assert!(!root.join("args").exists());
     }
-    for backend in ["host", "remote", "macos-vm"] {
+    for backend in ["host", "remote", "macos-vm", "enclosing-vm"] {
         assert_eq!(
             run(root, backend, &["--sandbox-endpoint", "/trusted.sock"])
                 .status

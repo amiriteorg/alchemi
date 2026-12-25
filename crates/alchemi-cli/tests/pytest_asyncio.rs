@@ -290,12 +290,9 @@ if Path('/sys/fs/cgroup/memory.max').read_text().strip() == str(2048 << 20):
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
-        child
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(br#"{"version":1,"pythonPaths":["test_price.py"],"fixtures":{}}"#)
-            .unwrap();
+        let manifest = br#"{"version":1,"pythonPaths":["test_price.py"],"fixtures":{}}"#;
+        // It can refuse its arguments before it reads this.
+        let _ = child.stdin.take().unwrap().write_all(manifest);
         let out = child.wait_with_output().unwrap();
         let text = String::from_utf8(out.stdout).unwrap();
         let err = String::from_utf8(out.stderr).unwrap();

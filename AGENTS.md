@@ -11,6 +11,117 @@ See the [0.1.0 packet](docs/release-0.1.0.md) for platform scope and data handli
 
 ## Repository map and invariants
 
+- [ADR 0255](docs/decisions/0255-names-nobody-misses.md) covers removed names that
+  nobody can miss. Run the adapter `uses` tests, the graph `build` tests, the CLI
+  unused, names, review, gate and serve tests and the 0252 replay. Read who could
+  install or use a name from the base, look through every file of the new version
+  and report whatever nobody could check.
+- [ADR 0254](docs/decisions/0254-moved-code.md) covers moved names and tests.
+  Run the adapter `offers` and `cases` tests, the CLI `moved` unit tests, the CLI
+  names, review and gate tests and the 0252 replay. Report in doubt, because a
+  change must not be able to hide what it took away.
+- [ADR 0253](docs/decisions/0253-reasons-in-handlers.md) covers empty handlers
+  with a reason. Run the adapter `handlers` tests, the CLI review and gate tests
+  and the 0252 replay. A comment never closes a finding that the gate has handed
+  out, and no finding tells an agent that a comment would do.
+- [ADR 0252](docs/decisions/0252-merged-pulls.md) covers `tools/arena-pulls.mjs`.
+  Run `make check-arena`, and replay both projects after a change to a default
+  rule. Read the code before you give a finding its reason, and never lose one
+  that was worth acting on.
+- [ADR 0251](docs/decisions/0251-ci-scope.md) covers exclusions in CI, the
+  Action and `alchemi-flow`. Run the CLI review, gate and serve tests and
+  `make check-ci check-github-review`. Name every exclusion in every result,
+  count the changed files behind it and never read one from the reviewed files.
+- [ADR 0250](docs/decisions/0250-machine-images.md) covers the static package and
+  `tools/vm_template.py`. Run `make check-package`, then `make check-enclosure`
+  with a template and without `ALCHEMI_LINUX_BINARY`. Read and write files only,
+  check every byte against its digest and keep the same output for the same input.
+- [ADR 0249](docs/decisions/0249-enclosing-vm.md) covers the `enclosing-vm`
+  backend. Run the 0048 suites, the sandbox crate tests on Linux and
+  `make check-enclosure` with a static Linux build, in Docker and with
+  `ALCHEMI_ENCLOSURE_ENGINE=container` in real machines. Take the operator's
+  statement only, count no result while something of its stage is left and keep
+  the expected answers out of a stage's reach.
+- [ADR 0248](docs/decisions/0248-rust-package-corpus.md) covers `arena run --cargo`.
+  Run the CLI Arena and cargo tests and `node --test tools/arena.test.mjs`. Plant
+  one defect at a time, confirm each label with `rustc` or Clippy in a container
+  and keep every miss in the public document.
+- [ADR 0247](docs/decisions/0247-rust-packages.md) covers the rules for Rust
+  packages, errors and unsafe code. Run the adapter `rust_rules` and `rust_forms`
+  tests, the graph `cargo` tests, the CLI cargo, review, gate and serve tests and
+  the 0181 and 0219 suites. Report only what some build surely lacks, stay silent
+  about whatever nobody can see and compare a change to the features with
+  `cargo check`. The projects of the first run are known now, so never show with
+  them that a rule got better.
+- [ADR 0246](docs/decisions/0246-rust-grammar-gaps.md) covers valid Rust that
+  the grammar rejects. Run the adapter `rust_forms` and `nested` tests and the
+  CLI review, trace and gate tests. Change only a private copy that `syn`
+  accepted, count its open tokens first and compare many real files before and
+  after a change.
+- [ADR 0245](docs/decisions/0245-credentials-in-output.md) covers `alchemi redact`.
+  Run the CLI redact tests, the adapter `policy` tests and the 0045 suites. Use
+  the rule's own predicate, give back the whole text or nothing, and compare
+  random programs with what Node prints.
+- [ADR 0244](docs/decisions/0244-boundary-rules.md) covers `rules boundary`.
+  Run the compiler unit tests, the CLI rules and plan tests and the 0052 suites.
+  Read each accepted import from its commit again, take the scope from the plan
+  and refuse an import that its own file does not show.
+- [ADR 0243](docs/decisions/0243-recorded-team-runs.md) covers `arena run --parts`.
+  Run the CLI Arena and plan tests and `node --test tools/arena.test.mjs`. Take
+  labels from the planted code, never from a result. Keep every miss in the
+  public document and compare only runs with the same corpus ID.
+- [ADR 0242](docs/decisions/0242-names-to-sources.md) covers path aliases,
+  workspace packages and build outputs. Run the CLI names, review, index, trace
+  and plan tests, the 0055 and 0085 suites and the graph tests. Follow only what
+  the project's own files say, report a lost module only when nothing can take
+  its place and compare random settings with TypeScript, Node, npm and pnpm.
+- [ADR 0241](docs/decisions/0241-linked-sources.md) covers symbolic links.
+  Run the CLI review, gate and plan tests and the graph tests. Read what a
+  link names and never the path behind it, report each new link to something
+  unread, and stop before a guest runs without a linked source.
+- [ADR 0240](docs/decisions/0240-grammar-gaps.md) covers valid scripts that
+  the grammars reject. Run the 0084 suites and the adapter `gaps` tests. Change
+  only a private copy, let the new tree prove each change and compare random
+  programs with the TypeScript compiler.
+- [ADR 0239](docs/decisions/0239-one-file.md) covers files that take too long.
+  Run the adapter `bounded` and `nested` tests and the CLI scan, review and
+  gate tests. Give every parser call the shared limits, name each file that
+  reaches one, count the parser's memory from the first line of `main` and
+  never search from the root once per level.
+- [ADR 0238](docs/decisions/0238-folder-imports.md) covers imports of a
+  folder. Run the 0055 suites and the graph tests. Read a manifest before an
+  index, never the file next to a folder, and report no entry file as missing
+  that a build could write.
+- [ADR 0237](docs/decisions/0237-part-rules.md) covers `alchemi gate --plan`.
+  Run the CLI plan tests, the 0232 suites, the CLI `parts` unit tests, the
+  adapter `contracts` tests and the core `plan` tests. Take the plan from the
+  operator only, change nothing without one and stay silent about tests that
+  could run a contract in a way no import shows. Treat every name that no
+  manifest takes from elsewhere as such a way.
+- [ADR 0236](docs/decisions/0236-base-server.md) covers `alchemi serve`. Run
+  the 0232 and 0235 suites, the CLI serve tests, the `cache` unit tests and
+  both core `heap` tests. Share nothing but a base, count all of its memory and
+  let the client decide by itself whenever the server gives no decision.
+- [ADR 0235](docs/decisions/0235-read-the-base-once.md) covers reading a base
+  once per gate run. Run the 0232 and 0222 suites and the CLI `layer` and
+  `syntax` unit tests. Reuse only what one file shows, link every snapshot
+  again and count every file toward the limits.
+- [ADR 0234](docs/decisions/0234-large-files.md) covers threads in source
+  review. Run the 0222 suites. Keep one syntax tree over 256 KiB at a time,
+  the input order of results and the failure of the whole review on a panic.
+- [ADR 0233](docs/decisions/0233-repair-evidence.md) covers closing a
+  finding. Run the 0232 suites and the adapter `cases` tests. Read both
+  commits again, never trust an earlier outcome and name each loosened
+  check by file and line without its text.
+- [ADR 0232](docs/decisions/0232-commit-gate.md) covers `alchemi gate`.
+  Run the CLI gate tests, the 0231 suites and the core `gate` tests. Keep
+  the review's comparison shared, take rules and owners from the operator
+  only and keep literals out of IDs.
+- [ADR 0231](docs/decisions/0231-finding-identity.md) covers finding
+  identity in Git reviews. Run the CLI identity, review, rules and index
+  tests plus the adapter `sites` tests. Use each earlier finding once,
+  keep rule-owned sites authoritative and never export a literal's hash.
+
 - [ADR 0228](docs/decisions/0228-agent-onboarding.md) covers project
   onboarding. Run `make check-agent-flow check-ci` and the full profile.
   Preserve local policy, owner-controlled routes and fresh commit checks.
@@ -29,8 +140,8 @@ See the [0.1.0 packet](docs/release-0.1.0.md) for platform scope and data handli
   Keep scope independent of discovery and preserve history-only callers.
 
 - [ADR 0223](docs/decisions/0223-paired-syntax.md) covers syntax reuse within
-  one comparison. Run the 0222 suites and the paired inventory tests. Preserve
-  independent import resolution and reparse after workspace manifest changes.
+  one comparison. Run the 0222 and 0235 suites. Preserve independent import
+  resolution and link again after every workspace manifest change.
 - [ADR 0222](docs/decisions/0222-parallel-review.md) covers bounded parallel
   source review. Run its unit tests, the audit and Git review suites below
   and the full profile. Preserve file order, duplicate import locations and

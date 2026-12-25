@@ -1,0 +1,770 @@
+-- jobwatch/clock.py --
+"""Points in time, always in UTC and to the second."""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+
+FORMAT = "%Y-%m-%dT%H:%M:%SZ"
+
+
+class ClockError(ValueError):
+    """A text that is no point in time."""
+
+
+def now() -> datetime:
+    return datetime.now(timezone.utc).replace(microsecond=0)
+
+
+def parse(text: str) -> datetime:
+    try:
+        return datetime.strptime(text, FORMAT).replace(tzinfo=timezone.utc)
+    except ValueError as error:
+        raise ClockError(f"not a time like 2026-01-31T08:00:00Z: {text!r}") from error
+
+
+def show(moment: datetime) -> str:
+    if moment.tzinfo is None:
+        raise ClockError("a time needs its time zone")
+    # Not strftime: on Linux it writes the year 1 as `1`, which parse refuses.
+    utc = moment.astimezone(timezone.utc).replace(tzinfo=None)
+    return utc.isoformat(timespec="seconds") + "Z"
+-- jobwatch/history.py --
+"""The history of runs, kept in SQLite.
+
+Safe with several processes at once (transactions and a busy timeout). A claim
+is an exclusive `fcntl.flock` on a per-job lock file beside the database, with
+a file name that is safe for any job name; `RunHandle.lock_fd` is its
+descriptor. The runner passes that descriptor to the job's processes, so a
+crashed jobwatch keeps the claim until they exit. `finish` closes the parent's
+descriptor without an explicit LOCK_UN. Times are stored in `clock.show` form
+and output is cut to the last OUTPUT_LIMIT characters.
+
+The lock file holds the number of the run that claimed it, written after that
+run is stored. `recover` uses it to leave alone the run that holds a claim
+which is still live, and to mark the older runs that no longer hold anything.
+"""
+
+from __future__ import annotations
+
+import errno
+import fcntl
+import hashlib
+import os
+import sqlite3
+import threading
+from contextlib import contextmanager
+from datetime import datetime
+from pathlib import Path
+from typing import Dict, Iterator, List, Optional, Tuple, Union
+
+from jobwatch import clock
+from jobwatch.model import OUTPUT_LIMIT, Attempt, Outcome, Run, RunHandle
+
+BUSY_TIMEOUT = 60.0  # seconds a statement waits for another process's transaction
+SCHEMA_VERSION = 1
+_TABLES = frozenset({"watched", "runs", "attempts"})
+_LOCKED_ERRNOS = frozenset({errno.EAGAIN, errno.EWOULDBLOCK, errno.EACCES})
+_SCHEMA = (
+    "CREATE TABLE watched (job TEXT PRIMARY KEY, first_seen TEXT NOT NULL)",
+    "CREATE TABLE runs (id INTEGER PRIMARY KEY, job TEXT NOT NULL, "
+    "due TEXT NOT NULL, outcome TEXT)",
+    "CREATE INDEX runs_by_job ON runs (job, due, id)",
+    "CREATE TABLE attempts (run_id INTEGER NOT NULL REFERENCES runs (id) "
+    "ON DELETE CASCADE, number INTEGER NOT NULL, started TEXT NOT NULL, "
+    "ended TEXT, outcome TEXT, exit_code INTEGER, output TEXT NOT NULL DEFAULT '', "
+    "PRIMARY KEY (run_id, number))",
+)
+
+
+class HistoryError(RuntimeError):
+    """The file cannot be opened or is not a history."""
+
+
+def _clip(output: str) -> str:
+    """The last OUTPUT_LIMIT characters, with what SQLite cannot store replaced."""
+    return output[-OUTPUT_LIMIT:].encode("utf-8", "replace").decode("utf-8")
+
+
+def _try_lock(fd: int) -> bool:
+    """Take the exclusive claim without waiting; False if someone holds it."""
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError as error:
+        if error.errno in _LOCKED_ERRNOS:
+            return False
+        raise
+    return True
+
+
+class History:
+    """Implements `jobwatch.model.Store`; creates the file and schema if absent."""
+
+    def __init__(self, path: Union[str, Path]) -> None:
+        self._path = Path(path)
+        self._lock = threading.RLock()
+        self._conn: Optional[sqlite3.Connection] = None
+        try:
+            conn = sqlite3.connect(
+                str(self._path),
+                timeout=BUSY_TIMEOUT,
+                isolation_level=None,  # transactions are opened explicitly
+                check_same_thread=False,  # guarded by self._lock
+            )
+        except sqlite3.Error as error:
+            raise HistoryError(f"cannot open history {self._path}: {error}") from error
+        self._conn = conn
+        try:
+            conn.execute("PRAGMA foreign_keys = ON")
+            conn.execute("PRAGMA journal_mode = WAL")
+            self._prepare()
+        except sqlite3.Error as error:
+            conn.close()
+            self._conn = None
+            raise HistoryError(f"{self._path} is not a history: {error}") from error
+        except HistoryError:
+            conn.close()
+            self._conn = None
+            raise
+
+    def _prepare(self) -> None:
+        """Create the schema in an empty file, or check that this is a history."""
+        with self._tx() as conn:
+            version = conn.execute("PRAGMA user_version").fetchone()[0]
+            names = {
+                row[0]
+                for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
+            }
+            if version == 0 and not names:
+                for statement in _SCHEMA:
+                    conn.execute(statement)
+                conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+            elif version != SCHEMA_VERSION or not _TABLES <= names:
+                raise HistoryError(f"{self._path} is not a history")
+
+    def _connection(self) -> sqlite3.Connection:
+        if self._conn is None:
+            raise HistoryError(f"history {self._path} is closed")
+        return self._conn
+
+    @contextmanager
+    def _tx(self) -> Iterator[sqlite3.Connection]:
+        """A write transaction, taken at once so that other writers wait for it."""
+        with self._lock:
+            conn = self._connection()
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+                try:
+                    yield conn
+                except BaseException:
+                    conn.execute("ROLLBACK")
+                    raise
+                conn.execute("COMMIT")
+            except sqlite3.Error as error:
+                raise HistoryError(f"history {self._path}: {error}") from error
+
+    @contextmanager
+    def _read(self) -> Iterator[sqlite3.Connection]:
+        with self._lock:
+            conn = self._connection()
+            try:
+                yield conn
+            except sqlite3.Error as error:
+                raise HistoryError(f"history {self._path}: {error}") from error
+
+    def _lock_path(self, job: str) -> Path:
+        digest = hashlib.sha256(job.encode("utf-8", "surrogatepass")).hexdigest()
+        return self._path.with_name(f"{self._path.name}.{digest}.lock")
+
+    def _open_lock(self, job: str) -> int:
+        path = self._lock_path(job)
+        try:
+            return os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+        except OSError as error:
+            raise HistoryError(f"cannot open lock file {path}: {error}") from error
+
+    @staticmethod
+    def _write_holder(fd: int, run_id: int) -> None:
+        os.lseek(fd, 0, os.SEEK_SET)
+        os.write(fd, str(run_id).encode("ascii"))
+
+    @staticmethod
+    def _read_holder(fd: int) -> Optional[int]:
+        os.lseek(fd, 0, os.SEEK_SET)
+        text = os.read(fd, 32).decode("ascii", "replace").strip()
+        return int(text) if text.isdigit() else None
+
+    def watch(self, job: str, now: datetime) -> datetime:
+        with self._tx() as conn:
+            conn.execute(
+                "INSERT OR IGNORE INTO watched (job, first_seen) VALUES (?, ?)",
+                (job, clock.show(now)),
+            )
+            row = conn.execute(
+                "SELECT first_seen FROM watched WHERE job = ?", (job,)
+            ).fetchone()
+        return clock.parse(row[0])
+
+    def first_seen(self, job: str) -> Optional[datetime]:
+        with self._read() as conn:
+            row = conn.execute(
+                "SELECT first_seen FROM watched WHERE job = ?", (job,)
+            ).fetchone()
+        return None if row is None else clock.parse(row[0])
+
+    def start_run(self, job: str, due: datetime, now: datetime) -> Optional[RunHandle]:
+        fd = self._open_lock(job)
+        try:
+            if not _try_lock(fd):
+                os.close(fd)
+                return None
+            # Empty until the run is stored, so that recover never reads a stale holder.
+            os.ftruncate(fd, 0)
+            with self._tx() as conn:
+                run_id = conn.execute(
+                    "INSERT INTO runs (job, due, outcome) VALUES (?, ?, NULL)",
+                    (job, clock.show(due)),
+                ).lastrowid
+            self._write_holder(fd, run_id)
+        except BaseException:
+            os.close(fd)
+            raise
+        return _Handle(self, run_id, fd)
+
+    def skip(self, job: str, due: datetime, now: datetime) -> None:
+        stamp = clock.show(now)
+        with self._tx() as conn:
+            run_id = conn.execute(
+                "INSERT INTO runs (job, due, outcome) VALUES (?, ?, ?)",
+                (job, clock.show(due), Outcome.SKIPPED.value),
+            ).lastrowid
+            conn.execute(
+                "INSERT INTO attempts (run_id, number, started, ended, outcome, "
+                "exit_code, output) VALUES (?, 1, ?, ?, ?, NULL, '')",
+                (run_id, stamp, stamp, Outcome.SKIPPED.value),
+            )
+
+    def recover(self, now: datetime) -> int:
+        stamp = clock.show(now)
+        with self._read() as conn:
+            jobs = [
+                row[0]
+                for row in conn.execute(
+                    "SELECT DISTINCT job FROM runs WHERE outcome IS NULL ORDER BY job"
+                )
+            ]
+        marked = 0
+        for job in jobs:
+            fd = self._open_lock(job)
+            try:
+                if _try_lock(fd):
+                    # Nothing holds the claim, so every unfinished run is lost.
+                    marked += self._interrupt(job, stamp, claimed=None)
+                else:
+                    marked += self._interrupt(job, stamp, claimed=fd)
+            finally:
+                os.close(fd)
+        return marked
+
+    def _interrupt(self, job: str, stamp: str, claimed: Optional[int]) -> int:
+        """Mark a job's unfinished runs as INTERRUPTED.
+
+        `claimed` is the lock file of a claim that someone else holds, whose
+        run is left alone.
+        """
+        count = 0
+        with self._tx() as conn:
+            spare = None
+            if claimed is not None:
+                # Read inside the transaction: no run can be added now, so the
+                # holder cannot finish and give way to a run we would mark.
+                spare = self._read_holder(claimed)
+                if spare is None:
+                    return 0  # a claim is being stored; leave the job alone
+            ids = [
+                row[0]
+                for row in conn.execute(
+                    "SELECT id FROM runs WHERE job = ? AND outcome IS NULL ORDER BY id",
+                    (job,),
+                )
+            ]
+            for run_id in ids:
+                if run_id == spare:
+                    continue
+                conn.execute(
+                    "UPDATE attempts SET ended = ?, outcome = ? "
+                    "WHERE run_id = ? AND outcome IS NULL",
+                    (stamp, Outcome.INTERRUPTED.value, run_id),
+                )
+                conn.execute(
+                    "UPDATE runs SET outcome = ? WHERE id = ?",
+                    (Outcome.INTERRUPTED.value, run_id),
+                )
+                count += 1
+        return count
+
+    def prune(self, job: str, keep: int) -> None:
+        if keep < 0:
+            raise ValueError("keep cannot be negative")
+        with self._tx() as conn:
+            conn.execute(
+                "DELETE FROM runs WHERE job = ? AND outcome IS NOT NULL AND id NOT IN ("
+                "SELECT id FROM runs WHERE job = ? AND outcome IS NOT NULL "
+                "ORDER BY due DESC, id DESC LIMIT ?)",
+                (job, job, keep),
+            )
+
+    def runs(self, job: str, limit: Optional[int] = None) -> List[Run]:
+        if limit is not None and limit < 0:
+            raise ValueError("limit cannot be negative")
+        with self._read() as conn:
+            rows = conn.execute(
+                "SELECT r.id, r.due, r.outcome, a.number, a.started, a.ended, "
+                "a.outcome, a.exit_code, a.output "
+                "FROM (SELECT id, due, outcome FROM runs WHERE job = ? "
+                "ORDER BY due DESC, id DESC LIMIT ?) AS r "
+                "LEFT JOIN attempts AS a ON a.run_id = r.id "
+                "ORDER BY r.due DESC, r.id DESC, a.number",
+                (job, -1 if limit is None else limit),
+            ).fetchall()
+        found: Dict[int, Tuple[str, Optional[str], List[Attempt]]] = {}
+        for run_id, due, outcome, number, started, ended, attempt_outcome, code, output in rows:
+            entry = found.setdefault(run_id, (due, outcome, []))
+            if number is not None:
+                entry[2].append(
+                    Attempt(
+                        number=number,
+                        started=clock.parse(started),
+                        ended=None if ended is None else clock.parse(ended),
+                        outcome=None if attempt_outcome is None else Outcome(attempt_outcome),
+                        exit_code=code,
+                        output=output,
+                    )
+                )
+        return [
+            Run(
+                id=run_id,
+                job=job,
+                due=clock.parse(due),
+                outcome=None if outcome is None else Outcome(outcome),
+                attempts=tuple(attempts),
+            )
+            for run_id, (due, outcome, attempts) in found.items()
+        ]
+
+    def close(self) -> None:
+        with self._lock:
+            if self._conn is not None:
+                self._conn.close()
+                self._conn = None
+
+
+class _Handle:
+    """The RunHandle that History gives out; one thread at a time."""
+
+    def __init__(self, store: History, run_id: int, fd: int) -> None:
+        self.id = run_id
+        self.lock_fd: Optional[int] = fd
+        self._store = store
+        self._number = 0  # the number of the current attempt
+        self._done = False
+
+    def _live(self) -> None:
+        if self._done:
+            raise HistoryError(f"run {self.id} is finished")
+
+    def start_attempt(self, started: datetime) -> int:
+        self._live()
+        with self._store._tx() as conn:
+            number = conn.execute(
+                "SELECT COALESCE(MAX(number), 0) + 1 FROM attempts WHERE run_id = ?",
+                (self.id,),
+            ).fetchone()[0]
+            conn.execute(
+                "INSERT INTO attempts (run_id, number, started) VALUES (?, ?, ?)",
+                (self.id, number, clock.show(started)),
+            )
+        self._number = number
+        return number
+
+    def end_attempt(
+        self,
+        ended: datetime,
+        outcome: Outcome,
+        exit_code: Optional[int],
+        output: str,
+    ) -> None:
+        self._live()
+        if self._number == 0:
+            raise HistoryError(f"run {self.id} has no attempt to end")
+        with self._store._tx() as conn:
+            conn.execute(
+                "UPDATE attempts SET ended = ?, outcome = ?, exit_code = ?, output = ? "
+                "WHERE run_id = ? AND number = ?",
+                (
+                    clock.show(ended),
+                    Outcome(outcome).value,
+                    exit_code,
+                    _clip(output),
+                    self.id,
+                    self._number,
+                ),
+            )
+
+    def finish(self, outcome: Outcome) -> None:
+        self._live()
+        try:
+            with self._store._tx() as conn:
+                conn.execute(
+                    "UPDATE runs SET outcome = ? WHERE id = ?",
+                    (Outcome(outcome).value, self.id),
+                )
+        finally:
+            # Closing releases the claim unless a child still holds the descriptor.
+            os.close(self.lock_fd)
+            self.lock_fd = None
+            self._done = True
+-- tests/test_clock.py --
+import unittest
+from datetime import datetime, timedelta, timezone
+
+from jobwatch import clock
+
+
+class ClockTest(unittest.TestCase):
+    def test_reads_what_it_shows(self):
+        moment = datetime(2026, 1, 31, 8, 0, tzinfo=timezone.utc)
+        self.assertEqual(clock.parse(clock.show(moment)), moment)
+
+    def test_shows_an_early_year_with_four_digits(self):
+        moment = datetime(1, 2, 3, 4, 5, 6, tzinfo=timezone.utc)
+        self.assertEqual(clock.show(moment), "0001-02-03T04:05:06Z")
+        self.assertEqual(clock.parse(clock.show(moment)), moment)
+
+    def test_shows_another_zone_in_utc(self):
+        zone = timezone(timedelta(hours=2))
+        self.assertEqual(
+            clock.show(datetime(2026, 7, 1, 10, 0, tzinfo=zone)), "2026-07-01T08:00:00Z"
+        )
+
+    def test_refuses_what_is_no_time(self):
+        for text in ("", "2026-02-30T00:00:00Z", "2026-01-01 00:00:00"):
+            with self.assertRaises(clock.ClockError):
+                clock.parse(text)
+
+    def test_refuses_a_time_without_a_zone(self):
+        with self.assertRaises(clock.ClockError):
+            clock.show(datetime(2026, 1, 1))
+
+
+if __name__ == "__main__":
+    unittest.main()
+-- tests/test_history.py --
+"""Tests for jobwatch.history: the SQLite history, claims and recovery."""
+
+import os
+import shutil
+import signal
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import unittest
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from unittest import mock
+
+from jobwatch.history import History, HistoryError
+from jobwatch.model import OUTPUT_LIMIT, Outcome
+
+ROOT = str(Path(__file__).resolve().parent.parent)
+
+
+def at(hour: int, minute: int = 0, day: int = 1) -> datetime:
+    return datetime(2026, 1, day, hour, minute, tzinfo=timezone.utc)
+
+
+class HistoryTest(unittest.TestCase):
+    def setUp(self) -> None:
+        directory = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, directory, True)
+        self.directory = directory
+        self.path = directory / "history.db"
+        self.store = self.open_store()
+
+    def open_store(self) -> History:
+        store = History(self.path)
+        self.addCleanup(store.close)
+        return store
+
+    def test_creates_the_file_and_keeps_data_after_reopening(self) -> None:
+        self.store.watch("nightly", at(8))
+        handle = self.store.start_run("nightly", at(9), at(9))
+        handle.start_attempt(at(9))
+        handle.end_attempt(at(9, 1), Outcome.SUCCEEDED, 0, "done")
+        handle.finish(Outcome.SUCCEEDED)
+        self.store.close()
+
+        reopened = self.open_store()
+        self.assertTrue(self.path.exists())
+        self.assertEqual(reopened.first_seen("nightly"), at(8))
+        runs = reopened.runs("nightly")
+        self.assertEqual(len(runs), 1)
+        self.assertEqual(runs[0].outcome, Outcome.SUCCEEDED)
+        self.assertEqual(runs[0].attempts[0].output, "done")
+
+    def test_watch_keeps_the_first_time(self) -> None:
+        self.assertIsNone(self.store.first_seen("job"))
+        self.assertEqual(self.store.watch("job", at(8)), at(8))
+        self.assertEqual(self.store.watch("job", at(10)), at(8))
+        self.assertEqual(self.store.first_seen("job"), at(8))
+
+    def test_runs_are_newest_first_with_attempts_ascending(self) -> None:
+        for hour in (9, 10):
+            handle = self.store.start_run("job", at(hour), at(hour))
+            self.assertEqual(handle.start_attempt(at(hour)), 1)
+            handle.end_attempt(at(hour), Outcome.FAILED, 1, "boom")
+            self.assertEqual(handle.start_attempt(at(hour, 1)), 2)
+            handle.end_attempt(at(hour, 2), Outcome.SUCCEEDED, 0, "")
+            handle.finish(Outcome.SUCCEEDED)
+
+        runs = self.store.runs("job")
+        self.assertEqual([run.due for run in runs], [at(10), at(9)])
+        self.assertEqual([a.number for a in runs[0].attempts], [1, 2])
+        self.assertEqual(runs[0].attempts[0].outcome, Outcome.FAILED)
+        self.assertEqual(runs[0].attempts[0].exit_code, 1)
+        self.assertEqual(runs[0].attempts[1].ended, at(10, 2))
+        self.assertEqual(len(self.store.runs("job", limit=1)), 1)
+        self.assertEqual(self.store.runs("other"), [])
+
+    def test_a_claim_is_refused_while_held_and_writes_nothing(self) -> None:
+        handle = self.store.start_run("job", at(9), at(9))
+        self.assertIsNone(self.store.start_run("job", at(10), at(10)))
+        other = self.open_store()
+        self.assertIsNone(other.start_run("job", at(10), at(10)))
+        self.assertEqual(len(self.store.runs("job")), 1)
+        self.assertIsNotNone(other.start_run("elsewhere", at(9), at(9)))
+
+        handle.finish(Outcome.SUCCEEDED)
+        self.assertIsNotNone(other.start_run("job", at(11), at(11)))
+
+    def test_a_handle_hands_out_its_lock_descriptor_until_finished(self) -> None:
+        handle = self.store.start_run("job", at(9), at(9))
+        self.assertIsInstance(handle.lock_fd, int)
+        handle.finish(Outcome.SUCCEEDED)
+        self.assertIsNone(handle.lock_fd)
+
+    def test_skip_records_one_skipped_attempt(self) -> None:
+        self.store.skip("job", at(9), at(9, 5))
+        run = self.store.runs("job")[0]
+        self.assertEqual(run.outcome, Outcome.SKIPPED)
+        self.assertEqual(len(run.attempts), 1)
+        attempt = run.attempts[0]
+        self.assertEqual(attempt.outcome, Outcome.SKIPPED)
+        self.assertEqual(attempt.started, at(9, 5))
+        self.assertEqual(attempt.ended, at(9, 5))
+        self.assertIsNone(attempt.exit_code)
+        self.assertEqual(attempt.output, "")
+
+    def test_output_is_stored_as_its_last_characters(self) -> None:
+        text = "a" * (OUTPUT_LIMIT + 500) + "END"
+        handle = self.store.start_run("job", at(9), at(9))
+        handle.start_attempt(at(9))
+        handle.end_attempt(at(9), Outcome.FAILED, 2, text)
+        handle.finish(Outcome.FAILED)
+        stored = self.store.runs("job")[0].attempts[0].output
+        self.assertEqual(stored, text[-OUTPUT_LIMIT:])
+        self.assertEqual(len(stored), OUTPUT_LIMIT)
+        self.assertTrue(stored.endswith("END"))
+
+    def test_prune_keeps_the_newest_finished_runs_and_their_attempts(self) -> None:
+        for hour in (1, 2, 3):
+            self.store.skip("job", at(hour), at(hour))
+        for hour in (4, 5):
+            handle = self.store.start_run("job", at(hour), at(hour))
+            handle.start_attempt(at(hour))
+            handle.end_attempt(at(hour), Outcome.SUCCEEDED, 0, "ok")
+            handle.finish(Outcome.SUCCEEDED)
+        open_handle = self.store.start_run("job", at(0), at(0))
+        self.store.prune("job", 2)
+
+        runs = self.store.runs("job")
+        finished = [run for run in runs if run.outcome is not None]
+        self.assertEqual([run.due for run in finished], [at(5), at(4)])
+        self.assertEqual(finished[0].attempts[0].output, "ok")
+        self.assertTrue(all(run.attempts for run in finished))
+        unfinished = [run for run in runs if run.outcome is None]
+        self.assertEqual([run.due for run in unfinished], [at(0)])
+        open_handle.finish(Outcome.SUCCEEDED)
+
+    def test_prune_with_keep_zero_removes_every_finished_run(self) -> None:
+        self.store.skip("job", at(9), at(9))
+        self.store.prune("job", 0)
+        self.assertEqual(self.store.runs("job"), [])
+
+    def test_refuses_files_that_are_not_histories(self) -> None:
+        garbage = self.directory / "garbage.db"
+        garbage.write_bytes(b"this is not a database\n" * 200)
+        with self.assertRaises(HistoryError):
+            History(garbage)
+
+        other = self.directory / "other.db"
+        connection = sqlite3.connect(str(other))
+        connection.execute("CREATE TABLE unrelated (x INTEGER)")
+        connection.commit()
+        connection.close()
+        with self.assertRaises(HistoryError):
+            History(other)
+
+        with self.assertRaises(HistoryError):
+            History(self.directory / "missing" / "history.db")
+
+    def test_lock_files_are_safe_for_any_job_name(self) -> None:
+        names = ["../escape/job", "with spaces and ?*", "x" * 300, ""]
+        for name in names:
+            handle = self.store.start_run(name, at(9), at(9))
+            self.assertIsNotNone(handle, name)
+            self.assertIsNone(self.open_store().start_run(name, at(10), at(10)))
+            handle.finish(Outcome.SUCCEEDED)
+        locks = [p.name for p in self.directory.iterdir() if p.name.endswith(".lock")]
+        self.assertEqual(len(locks), len(names))
+        for lock in locks:
+            self.assertTrue(lock.startswith("history.db."))
+            self.assertNotIn("/", lock)
+
+    def test_a_claim_held_by_a_child_survives_its_parent(self) -> None:
+        handle = self.store.start_run("job", at(9), at(9))
+        handle.start_attempt(at(9))
+        child = subprocess.Popen(
+            [sys.executable, "-c", "import time; time.sleep(60)"],
+            pass_fds=(handle.lock_fd,),
+        )
+        self.addCleanup(_stop, child)
+        os.close(handle.lock_fd)  # the parent dies without finishing
+
+        other = self.open_store()
+        self.assertIsNone(other.start_run("job", at(10), at(10)))
+        self.assertEqual(other.recover(at(10, 30)), 0)
+        self.assertIsNone(other.runs("job")[0].outcome)
+
+        child.kill()
+        child.wait()
+        self.assertEqual(other.recover(at(11)), 1)
+        self.assertEqual(other.runs("job")[0].outcome, Outcome.INTERRUPTED)
+        self.assertIsNotNone(other.start_run("job", at(12), at(12)))
+
+    def test_recover_marks_a_killed_process_run_and_attempt(self) -> None:
+        script = (
+            "import sys, time\n"
+            "sys.path.insert(0, sys.argv[2])\n"
+            "from datetime import datetime, timezone\n"
+            "from jobwatch.history import History\n"
+            "at = datetime(2026, 1, 1, 9, tzinfo=timezone.utc)\n"
+            "store = History(sys.argv[1])\n"
+            "handle = store.start_run('job', at, at)\n"
+            "handle.start_attempt(at)\n"
+            "print('ready', flush=True)\n"
+            "time.sleep(60)\n"
+        )
+        child = subprocess.Popen(
+            [sys.executable, "-c", script, str(self.path), ROOT],
+            stdout=subprocess.PIPE,
+        )
+        self.addCleanup(_stop, child)
+        self.assertEqual(child.stdout.readline().strip(), b"ready")
+
+        self.assertIsNone(self.store.start_run("job", at(10), at(10)))
+        self.assertEqual(self.store.recover(at(10)), 0)
+        self.assertIsNone(self.store.runs("job")[0].outcome)
+
+        child.send_signal(signal.SIGKILL)
+        child.wait()
+        self.assertEqual(self.store.recover(at(11)), 1)
+        run = self.store.runs("job")[0]
+        self.assertEqual(run.outcome, Outcome.INTERRUPTED)
+        attempt = run.attempts[0]
+        self.assertEqual(attempt.outcome, Outcome.INTERRUPTED)
+        self.assertEqual(attempt.ended, at(11))
+        self.assertIsNone(attempt.exit_code)
+        self.assertEqual(self.store.recover(at(12)), 0)
+
+    def test_recover_marks_an_older_dead_run_beside_a_live_claim(self) -> None:
+        dead = self.store.start_run("job", at(9), at(9))
+        os.close(dead.lock_fd)  # its process died; nothing was recorded after it
+        live = self.store.start_run("job", at(10), at(10))
+        self.assertIsNotNone(live)
+        self.assertEqual(self.store.recover(at(11)), 1)
+        runs = {run.due: run for run in self.store.runs("job")}
+        self.assertEqual(runs[at(9)].outcome, Outcome.INTERRUPTED)
+        self.assertIsNone(runs[at(10)].outcome)
+        live.finish(Outcome.SUCCEEDED)
+
+    def test_recover_reads_the_holder_while_no_run_can_be_added(self) -> None:
+        handle = self.store.start_run("job", at(9), at(9))
+        self.addCleanup(handle.finish, Outcome.SUCCEEDED)
+        other = sqlite3.connect(str(self.path), timeout=0, isolation_level=None)
+        self.addCleanup(other.close)
+        read = History._read_holder
+        refused = []
+
+        def reading(fd):
+            try:
+                other.execute("BEGIN IMMEDIATE")
+                other.execute("ROLLBACK")
+            except sqlite3.OperationalError:
+                refused.append(True)
+            return read(fd)
+
+        with mock.patch.object(History, "_read_holder", staticmethod(reading)):
+            self.assertEqual(self.open_store().recover(at(10)), 0)
+        self.assertEqual(refused, [True])
+
+    def test_two_processes_writing_and_claiming_lose_no_record(self) -> None:
+        script = (
+            "import sys, time\n"
+            "sys.path.insert(0, sys.argv[3])\n"
+            "from datetime import datetime, timedelta, timezone\n"
+            "from jobwatch.history import History\n"
+            "from jobwatch.model import Outcome\n"
+            "store = History(sys.argv[1])\n"
+            "base = datetime(2026, 1, 1, tzinfo=timezone.utc)\n"
+            "worker = int(sys.argv[2])\n"
+            "for i in range(40):\n"
+            "    due = base + timedelta(seconds=worker * 1000 + i)\n"
+            "    while True:\n"
+            "        handle = store.start_run('shared', due, base)\n"
+            "        if handle is not None:\n"
+            "            break\n"
+            "        time.sleep(0.001)\n"
+            "    handle.start_attempt(base)\n"
+            "    handle.end_attempt(base, Outcome.SUCCEEDED, 0, 'ok')\n"
+            "    handle.finish(Outcome.SUCCEEDED)\n"
+            "store.close()\n"
+        )
+        children = [
+            subprocess.Popen(
+                [sys.executable, "-c", script, str(self.path), str(worker), ROOT],
+                stderr=subprocess.PIPE,
+            )
+            for worker in (1, 2)
+        ]
+        for child in children:
+            _, errors = child.communicate(timeout=120)
+            self.assertEqual(child.returncode, 0, errors.decode("utf-8", "replace"))
+
+        runs = self.store.runs("shared")
+        self.assertEqual(len(runs), 80)
+        self.assertTrue(all(run.outcome == Outcome.SUCCEEDED for run in runs))
+        self.assertTrue(all(len(run.attempts) == 1 for run in runs))
+
+
+def _stop(child: subprocess.Popen) -> None:
+    if child.poll() is None:
+        child.kill()
+    child.wait()
+    if child.stdout is not None:
+        child.stdout.close()
+
+
+if __name__ == "__main__":
+    unittest.main()

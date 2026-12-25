@@ -965,6 +965,90 @@ fn tagged_templates_may_hold_invalid_escapes() {
 }
 
 #[test]
+fn valid_code_that_the_grammars_reject_is_scanned() {
+    let dir = tempdir().unwrap();
+    for (file, code) in [
+        ("a.tsx", "const a = <a href='/?b=1&c=2'>R&D</a>;"),
+        ("b.jsx", "const b = <label class='c' for='d'>e</label>;"),
+        ("c.js", "import c from './c.json' assert { type: 'json' };"),
+        ("d.ts", "let d: import('./e').F[];"),
+        ("e.d.ts", "export type * from './f';"),
+        ("f.ts", "interface F<in out T> { g: T\n  <U>(h: U): T }"),
+        ("g.ts", "type G = ({ h: i }: J) => `\\n${K}`;"),
+    ] {
+        fs::write(dir.path().join(file), format!("{code}\ndebugger;\n")).unwrap();
+    }
+    let findings = scan(dir.path(), &[], 1);
+    let sites: Vec<_> = findings
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| {
+            let place = &f["location"];
+            let line = place["startLine"].as_u64().unwrap();
+            (
+                f["ruleId"].as_str().unwrap(),
+                place["file"].as_str().unwrap(),
+                line,
+            )
+        })
+        .collect();
+    let rule = "alchemi.quality.debugger";
+    let expected = ["a.tsx", "b.jsx", "c.js", "d.ts", "e.d.ts", "f.ts", "g.ts"];
+    let expected = expected.map(|file| (rule, file, if file == "f.ts" { 3 } else { 2 }));
+    assert_eq!(sites, expected);
+}
+
+#[test]
+fn a_finding_names_the_nearest_declaration() {
+    let dir = tempdir().unwrap();
+    for (code, name) in [
+        ("function a() { const b = () => { debugger; }; }", Some("b")),
+        ("class A { b() { if (c) { debugger; } } }", Some("b")),
+        ("class A { static { debugger; } }", Some("A")),
+        (
+            "function a() { const { b } = c(() => { debugger; }); }",
+            Some("a"),
+        ),
+        ("const a = function b() { debugger; };", Some("a")),
+        ("a(() => { debugger; });", None),
+    ] {
+        fs::write(dir.path().join("a.js"), code).unwrap();
+        let findings = scan(dir.path(), &[], 1);
+        assert_eq!(findings[0]["location"]["symbol"].as_str(), name, "{code}");
+    }
+}
+
+#[test]
+fn a_file_that_the_parser_never_finishes_cannot_stop_a_scan() {
+    let dir = tempdir().unwrap();
+    fs::write(dir.path().join("a.tsx"), "(<>&c</>A=[:t];}").unwrap();
+    let output = run(dir.path(), &[], 2);
+    let error = String::from_utf8(output.stderr).unwrap();
+    assert!(output.stdout.is_empty() && error.contains("a.tsx"));
+}
+
+#[test]
+fn no_file_fills_the_memory() {
+    let dir = tempdir().unwrap();
+    // It has one reading for each start of a type, as nothing ends any.
+    fs::write(dir.path().join("a.ts"), "a<b,".repeat(16_000)).unwrap();
+    fs::write(dir.path().join("b.ts"), "debugger;").unwrap();
+    let output = run(dir.path(), &[], 2);
+    assert!(output.stdout.is_empty());
+    let error = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(
+        error,
+        "alchemi: \"a.ts\" needs more than 1 GiB of memory to read\n"
+    );
+    // The memory for this one grows step by step, so the others are read.
+    fs::write(dir.path().join("a.ts"), "A<".repeat(500_000)).unwrap();
+    let output = run(dir.path(), &[], 2);
+    let error = String::from_utf8(output.stderr).unwrap();
+    assert!(error.contains("cannot analyze \"a.ts\"") && !error.contains("GiB"));
+}
+
+#[test]
 fn one_scan_names_every_unreadable_file() {
     let dir = tempdir().unwrap();
     for n in 0..22 {

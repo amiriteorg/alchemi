@@ -1,6 +1,6 @@
 mod store;
 
-use crate::sources;
+use crate::{reading::reading, sources};
 use alchemi_adapters::index::Indexer;
 use alchemi_core::{fingerprint, source_sha256};
 use alchemi_graph::{impact, link_with_build};
@@ -108,8 +108,7 @@ pub fn run(args: Args) -> Result<ExitCode> {
     for (path, source) in &input {
         let digest = source_sha256(source.as_bytes());
         if cache.digests.get(path) != Some(&digest) {
-            let facts = parser
-                .extract(path, source)
+            let facts = reading(path, || parser.extract(path, source))
                 .with_context(|| format!("cannot index {path:?}"))?;
             cache.files.insert(path.clone(), facts);
             cache.digests.insert(path.clone(), digest);

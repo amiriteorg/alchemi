@@ -1,0 +1,102 @@
+{
+  "corpus": "team-runs-v1",
+  "corpusId": "b719f31fdccd7ee678b6a5cbaf0982656306bd22b36033c1ee69bd7e74fcc5fc",
+  "differences": [],
+  "falsePositivesPerKloc": 0.0,
+  "files": 40,
+  "host": {
+    "arch": "aarch64",
+    "os": "macos",
+    "parallelism": 18
+  },
+  "latencyUs": {
+    "p50": 139124,
+    "p95": 143619,
+    "runs": 21
+  },
+  "lines": 5055,
+  "observations": [
+    {
+      "file": "billing-kit/seeded/pricing/pricing/src/usage.ts",
+      "line": 2,
+      "rule": "parts.private-import"
+    },
+    {
+      "file": "billing-kit/seeded/render/render/src/render.ts",
+      "line": 71,
+      "rule": "parts.open-stub"
+    },
+    {
+      "file": "billing-kit/seeded/whole/integration/src/money.ts",
+      "line": 42,
+      "rule": "parts.open-stub"
+    },
+    {
+      "file": "billing-kit/seeded/whole/pricing/src/usage.ts",
+      "line": 2,
+      "rule": "parts.private-import"
+    },
+    {
+      "file": "billing-kit/seeded/whole/render/src/render.ts",
+      "line": 71,
+      "rule": "parts.open-stub"
+    },
+    {
+      "file": "jobwatch/seeded/history/history/jobwatch/history.py",
+      "line": 1,
+      "rule": "parts.untested-contract"
+    },
+    {
+      "file": "jobwatch/seeded/runner/runner/jobwatch/service.py",
+      "line": 31,
+      "rule": "parts.open-stub"
+    },
+    {
+      "file": "jobwatch/seeded/whole/history/jobwatch/history.py",
+      "line": 1,
+      "rule": "parts.untested-contract"
+    },
+    {
+      "file": "jobwatch/seeded/whole/runner/jobwatch/runner.py",
+      "line": 18,
+      "rule": "parts.private-import"
+    },
+    {
+      "file": "jobwatch/seeded/whole/runner/jobwatch/service.py",
+      "line": 31,
+      "rule": "parts.open-stub"
+    }
+  ],
+  "rules": {
+    "parts.open-stub": {
+      "falseNegatives": 0,
+      "falsePositives": 0,
+      "matched": 5,
+      "precision": 1.0,
+      "recall": 1.0
+    },
+    "parts.private-import": {
+      "falseNegatives": 0,
+      "falsePositives": 0,
+      "matched": 3,
+      "precision": 1.0,
+      "recall": 1.0
+    },
+    "parts.untested-contract": {
+      "falseNegatives": 0,
+      "falsePositives": 0,
+      "matched": 2,
+      "precision": 1.0,
+      "recall": 1.0
+    }
+  },
+  "summary": {
+    "falseNegatives": 0,
+    "falsePositives": 0,
+    "matched": 10,
+    "precision": 1.0,
+    "recall": 1.0
+  },
+  "toolVersion": "0.1.0",
+  "version": 1
+}

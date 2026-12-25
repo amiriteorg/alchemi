@@ -1,0 +1,976 @@
+-- jobwatch/__main__.py --
+"""Entry point for `python3 -m jobwatch`."""
+
+import sys
+
+from jobwatch.cli import main
+
+if __name__ == "__main__":
+    sys.exit(main())
+-- jobwatch/cli.py --
+"""The command line: `run`, `once` and `status`.
+
+Exit codes: run 0 after a clean stop; once 0 if the job succeeded, else 1;
+status 1 if a job is overdue or its last run failed, else 0; 2 for usage
+errors, a bad job file, an unknown job or a history error.
+"""
+
+from __future__ import annotations
+
+import argparse
+import contextlib
+import json
+import signal
+import sys
+import threading
+from datetime import datetime
+from typing import Any, Callable, Iterator, List, Optional, Sequence, Tuple
+
+from jobwatch import status as status_report
+from jobwatch.model import Config, Job, Outcome, Store
+
+
+class _UsageError(Exception):
+    """A command line or job name that cannot be used."""
+
+
+class _Parser(argparse.ArgumentParser):
+    """Raises instead of printing a usage block and exiting."""
+
+    def error(self, message: str) -> None:  # type: ignore[override]
+        raise _UsageError(message)
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = _Parser(
+        prog="python3 -m jobwatch",
+        description="Run jobs on a schedule, keep their history and report on them.",
+    )
+    commands = parser.add_subparsers(dest="command", metavar="COMMAND", required=True)
+
+    run = commands.add_parser("run", help="run the jobs until stopped")
+    run.add_argument("file", help="the job file")
+
+    once = commands.add_parser("once", help="run one job now")
+    once.add_argument("file", help="the job file")
+    once.add_argument("name", help="the job's name")
+
+    status = commands.add_parser("status", help="show how the jobs are doing")
+    status.add_argument("file", help="the job file")
+    status.add_argument("--json", action="store_true", help="print JSON")
+    return parser
+
+
+def _expected_errors() -> Tuple[type, ...]:
+    """The errors that mean a bad job file or history, reported with exit 2."""
+    from jobwatch.config import ConfigError
+    from jobwatch.history import HistoryError
+
+    return (ConfigError, HistoryError)
+
+
+def _defaults(
+    load: Optional[Callable[..., Config]],
+    open_store: Optional[Callable[..., Store]],
+    run_job: Optional[Callable[..., Outcome]],
+    serve: Optional[Callable[..., None]],
+    now: Optional[Callable[[], datetime]],
+) -> Tuple[Any, Any, Any, Any, Any]:
+    """Fill in the real parts; each module is imported only if it is needed."""
+    if load is None:
+        from jobwatch import config
+
+        load = config.load
+    if open_store is None:
+        from jobwatch import history
+
+        open_store = history.History
+    if run_job is None:
+        from jobwatch import runner
+
+        run_job = runner.run_job
+    if serve is None:
+        from jobwatch import service
+
+        serve = service.serve
+    if now is None:
+        from jobwatch import clock
+
+        now = clock.now
+    return load, open_store, run_job, serve, now
+
+
+def main(
+    argv: Optional[Sequence[str]] = None,
+    *,
+    load: Optional[Callable[..., Config]] = None,
+    open_store: Optional[Callable[..., Store]] = None,
+    run_job: Optional[Callable[..., Outcome]] = None,
+    serve: Optional[Callable[..., None]] = None,
+    now: Optional[Callable[[], datetime]] = None,
+) -> int:
+    """Run the command line and return the exit code."""
+    try:
+        args = _parser().parse_args(argv)
+    except _UsageError as error:
+        return _fail(str(error))
+    except SystemExit as exit_request:  # --help
+        return int(exit_request.code or 0)
+
+    deps = _defaults(load, open_store, run_job, serve, now)
+    try:
+        return _execute(args, *deps)
+    except _UsageError as error:
+        return _fail(str(error))
+    except _expected_errors() as error:
+        return _fail(str(error))
+
+
+def _fail(message: str) -> int:
+    print(f"jobwatch: {message}", file=sys.stderr)
+    return 2
+
+
+def _execute(
+    args: argparse.Namespace,
+    load: Callable[..., Config],
+    open_store: Callable[..., Store],
+    run_job: Callable[..., Outcome],
+    serve: Callable[..., None],
+    now: Callable[[], datetime],
+) -> int:
+    config = load(args.file)
+    job = _find_job(config, args.name) if args.command == "once" else None
+    store = open_store(config.history)
+    try:
+        if args.command == "run":
+            stop = threading.Event()
+            with _stop_on_signals(stop):
+                serve(config, store, stop, now=now)
+            return 0
+        if args.command == "once":
+            return _once(job, config, store, run_job, now)
+        return _status(config, store, now, args.json)
+    finally:
+        store.close()
+
+
+def _find_job(config: Config, name: str) -> Job:
+    for job in config.jobs:
+        if job.name == name:
+            return job
+    raise _UsageError(f"unknown job {name!r}")
+
+
+def _once(
+    job: Optional[Job],
+    config: Config,
+    store: Store,
+    run_job: Callable[..., Outcome],
+    now: Callable[[], datetime],
+) -> int:
+    assert job is not None
+    moment = now()
+    store.recover(moment)
+    store.watch(job.name, moment)
+    stop = threading.Event()
+    with _stop_on_signals(stop):
+        outcome = run_job(
+            job, store, moment, config.directory, stop=stop, now=now
+        )
+    return 0 if Outcome(outcome) == Outcome.SUCCEEDED else 1
+
+
+def _status(
+    config: Config,
+    store: Store,
+    now: Callable[[], datetime],
+    as_json: bool,
+) -> int:
+    moment = now()
+    store.recover(moment)
+    for job in config.jobs:
+        store.watch(job.name, moment)
+    statuses = status_report.collect(config.jobs, store, moment)
+    if as_json:
+        document = status_report.to_document(statuses, moment)
+        sys.stdout.write(json.dumps(document, indent=2) + "\n")
+    else:
+        sys.stdout.write(status_report.render_table(statuses))
+    bad = any(item.overdue or item.last_failed for item in statuses)
+    return 1 if bad else 0
+
+
+@contextlib.contextmanager
+def _stop_on_signals(stop: threading.Event) -> Iterator[None]:
+    """Set `stop` on SIGINT or SIGTERM, and restore the old handlers after."""
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+
+    def handler(signum: int, frame: Any) -> None:
+        stop.set()
+
+    signals: List[int] = [signal.SIGINT, signal.SIGTERM]
+    previous = {number: signal.signal(number, handler) for number in signals}
+    try:
+        yield
+    finally:
+        for number, old in previous.items():
+            signal.signal(number, signal.SIG_DFL if old is None else old)
+-- jobwatch/status.py --
+"""The status of each job: its last run, last success, next run and lateness.
+
+`collect` reads the history; `render_table` and `to_document` show the result
+to people and to programs. Times are aware UTC datetimes until they are shown.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from typing import Any, Dict, List, Optional, Sequence
+
+from jobwatch import clock
+from jobwatch.model import Job, Outcome, Run, Store
+
+RECENT = 20  # how many finished runs the success count looks at
+LATE = timedelta(seconds=60)  # how far behind a job may be before it is overdue
+FAILED_OUTCOMES = (Outcome.FAILED, Outcome.TIMED_OUT, Outcome.INTERRUPTED)
+HEADERS = (
+    "JOB",
+    "LAST RUN",
+    "OUTCOME",
+    "LAST SUCCESS",
+    "NEXT RUN",
+    "SUCCEEDED",
+    "OVERDUE",
+)
+
+
+@dataclass(frozen=True)
+class JobStatus:
+    name: str
+    last_run: Optional[Run]  # the newest run of any outcome
+    last_success: Optional[datetime]  # when the newest SUCCEEDED run ended
+    next_run: datetime
+    recent_succeeded: int
+    recent_total: int
+    last_failed: bool
+    overdue: bool
+
+
+def collect(jobs: Sequence[Job], store: Store, now: datetime) -> List[JobStatus]:
+    """One status per job, in the order of `jobs`."""
+    return [_status(job, store, now) for job in jobs]
+
+
+def _status(job: Job, store: Store, now: datetime) -> JobStatus:
+    runs = store.runs(job.name)  # newest first
+    last_run = runs[0] if runs else None
+
+    last_success = None
+    for run in runs:
+        if run.outcome == Outcome.SUCCEEDED:
+            last_success = _run_ended(run)
+            break
+
+    finished = [
+        run
+        for run in runs
+        if run.outcome is not None and run.outcome != Outcome.SKIPPED
+    ][:RECENT]
+    recent_succeeded = sum(1 for run in finished if run.outcome == Outcome.SUCCEEDED)
+    last_failed = bool(finished) and finished[0].outcome in FAILED_OUTCOMES
+
+    unfinished = any(run.outcome is None for run in runs)
+    if last_run is not None:
+        since: Optional[datetime] = last_run.due
+    else:
+        since = store.first_seen(job.name)
+    overdue = False
+    if not unfinished and since is not None:
+        overdue = now - job.schedule.next_after(since) > LATE
+
+    return JobStatus(
+        name=job.name,
+        last_run=last_run,
+        last_success=last_success,
+        next_run=job.schedule.next_after(now),
+        recent_succeeded=recent_succeeded,
+        recent_total=len(finished),
+        last_failed=last_failed,
+        overdue=overdue,
+    )
+
+
+def _run_ended(run: Run) -> Optional[datetime]:
+    """When a finished run ended: the end of its last attempt."""
+    if run.outcome is None or not run.attempts:
+        return None
+    return run.attempts[-1].ended
+
+
+def _show(moment: Optional[datetime]) -> Optional[str]:
+    return None if moment is None else clock.show(moment)
+
+
+def to_document(statuses: Sequence[JobStatus], now: datetime) -> Dict[str, Any]:
+    """The JSON form of the statuses, with times in clock.show form."""
+    return {
+        "generated": clock.show(now),
+        "jobs": [_job_document(status) for status in statuses],
+    }
+
+
+def _job_document(status: JobStatus) -> Dict[str, Any]:
+    return {
+        "name": status.name,
+        "last_run": None
+        if status.last_run is None
+        else _run_document(status.last_run),
+        "last_success": _show(status.last_success),
+        "next_run": clock.show(status.next_run),
+        "recent": {"succeeded": status.recent_succeeded, "total": status.recent_total},
+        "last_failed": status.last_failed,
+        "overdue": status.overdue,
+    }
+
+
+def _run_document(run: Run) -> Dict[str, Any]:
+    attempts = run.attempts
+    last = attempts[-1] if attempts else None
+    return {
+        "due": clock.show(run.due),
+        "started": clock.show(attempts[0].started if attempts else run.due),
+        "ended": _show(_run_ended(run)),
+        "outcome": None if run.outcome is None else Outcome(run.outcome).value,
+        "exit_code": None if last is None else last.exit_code,
+        "attempts": len(attempts),
+    }
+
+
+def render_table(statuses: Sequence[JobStatus]) -> str:
+    """One row per job, for people. Ends with a newline."""
+    rows = [_row(status) for status in statuses]
+    widths = [
+        max([len(header)] + [len(row[column]) for row in rows])
+        for column, header in enumerate(HEADERS)
+    ]
+    lines = [HEADERS] + rows
+    text = [
+        "  ".join(cell.ljust(width) for cell, width in zip(line, widths)).rstrip()
+        for line in lines
+    ]
+    return "\n".join(text) + "\n"
+
+
+def _row(status: JobStatus) -> List[str]:
+    run = status.last_run
+    if run is None:
+        last_run = outcome = "-"
+    else:
+        last_run = clock.show(run.due)
+        outcome = "running" if run.outcome is None else Outcome(run.outcome).value
+    succeeded = (
+        "-"
+        if status.recent_total == 0
+        else f"{status.recent_succeeded}/{status.recent_total}"
+    )
+    return [
+        status.name,
+        last_run,
+        outcome,
+        _show(status.last_success) or "-",
+        clock.show(status.next_run),
+        succeeded,
+        "yes" if status.overdue else "no",
+    ]
+-- tests/test_cli.py --
+import contextlib
+import io
+import json
+import os
+import signal
+import unittest
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+from jobwatch import cli
+from jobwatch.config import ConfigError
+from jobwatch.history import HistoryError
+from jobwatch.model import Config, Outcome
+from tests.fakes import MemoryStore, make_job
+
+T0 = datetime(2026, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
+
+
+def make_config():
+    return Config(
+        jobs=(make_job("a"), make_job("b")),
+        history=Path("/jobs/jobs.sqlite"),
+        directory=Path("/jobs"),
+    )
+
+
+def record(store, job, due, outcome):
+    handle = store.start_run(job, due, due)
+    handle.start_attempt(due)
+    handle.end_attempt(due + timedelta(seconds=1), outcome, 0, "")
+    handle.finish(outcome)
+
+
+class CliTest(unittest.TestCase):
+    def setUp(self):
+        self.config = make_config()
+        self.store = MemoryStore()
+        self.loaded = []
+        self.opened = []
+        self.now_value = T0
+
+    def now(self):
+        return self.now_value
+
+    def load(self, path):
+        self.loaded.append(path)
+        return self.config
+
+    def open_store(self, path):
+        self.opened.append(path)
+        return self.store
+
+    def invoke(self, argv, **overrides):
+        options = {
+            "load": self.load,
+            "open_store": self.open_store,
+            "now": self.now,
+        }
+        options.update(overrides)
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = cli.main(argv, **options)
+        return code, out.getvalue(), err.getvalue()
+
+    def assert_usage_error(self, code, err):
+        self.assertEqual(code, 2)
+        self.assertTrue(err.startswith("jobwatch: "), err)
+        self.assertNotIn("Traceback", err)
+        self.assertEqual(err.count("\n"), 1, err)
+
+    # usage and bad input
+
+    def test_no_command_is_a_usage_error(self):
+        code, _, err = self.invoke([])
+        self.assert_usage_error(code, err)
+
+    def test_unknown_command_is_a_usage_error(self):
+        code, _, err = self.invoke(["dance", "jobs.json"])
+        self.assert_usage_error(code, err)
+
+    def test_missing_file_is_a_usage_error(self):
+        code, _, err = self.invoke(["status"])
+        self.assert_usage_error(code, err)
+
+    def test_once_needs_a_name(self):
+        code, _, err = self.invoke(["once", "jobs.json"])
+        self.assert_usage_error(code, err)
+
+    def test_help_exits_zero(self):
+        code, out, _ = self.invoke(["--help"])
+        self.assertEqual(code, 0)
+        self.assertIn("status", out)
+
+    def test_bad_job_file_is_exit_two_with_one_line(self):
+        def load(path):
+            raise ConfigError('job "a": schedule is not a cron expression')
+
+        code, _, err = self.invoke(["status", "jobs.json"], load=load)
+        self.assertEqual(code, 2)
+        self.assertEqual(err, 'jobwatch: job "a": schedule is not a cron expression\n')
+
+    def test_history_error_is_exit_two_with_one_line(self):
+        def open_store(path):
+            raise HistoryError("not a history: /jobs/jobs.sqlite")
+
+        code, _, err = self.invoke(["run", "jobs.json"], open_store=open_store)
+        self.assertEqual(code, 2)
+        self.assertEqual(err, "jobwatch: not a history: /jobs/jobs.sqlite\n")
+
+    def test_unknown_job_is_exit_two_and_runs_nothing(self):
+        calls = []
+
+        def run_job(*args, **kwargs):
+            calls.append(args)
+            return Outcome.SUCCEEDED
+
+        code, _, err = self.invoke(
+            ["once", "jobs.json", "nope"], run_job=run_job
+        )
+        self.assertEqual(code, 2)
+        self.assertIn("nope", err)
+        self.assertEqual(calls, [])
+
+    def test_the_job_file_is_read_from_the_path_given(self):
+        self.invoke(["status", "jobs/nightly.json"])
+        self.assertEqual(self.loaded, ["jobs/nightly.json"])
+
+    # run
+
+    def test_run_serves_until_stopped_and_exits_zero(self):
+        served = []
+
+        def serve(config, store, stop, *, now):
+            served.append((config, store, now))
+
+        code, _, err = self.invoke(["run", "jobs.json"], serve=serve)
+        self.assertEqual(code, 0)
+        self.assertEqual(err, "")
+        [(config, store, now)] = served
+        self.assertIs(config, self.config)
+        self.assertIs(store, self.store)
+        self.assertEqual(now, self.now)
+        self.assertEqual(self.opened, [Path("/jobs/jobs.sqlite")])
+
+    def test_run_stops_on_sigterm_and_restores_the_handler(self):
+        seen = []
+
+        def serve(config, store, stop, *, now):
+            os.kill(os.getpid(), signal.SIGTERM)
+            seen.append(stop.is_set())
+
+        before = signal.getsignal(signal.SIGTERM)
+        code, _, _ = self.invoke(["run", "jobs.json"], serve=serve)
+        self.assertEqual(code, 0)
+        self.assertEqual(seen, [True])
+        self.assertEqual(signal.getsignal(signal.SIGTERM), before)
+
+    def test_run_stops_on_sigint(self):
+        seen = []
+
+        def serve(config, store, stop, *, now):
+            os.kill(os.getpid(), signal.SIGINT)
+            seen.append(stop.is_set())
+
+        code, _, _ = self.invoke(["run", "jobs.json"], serve=serve)
+        self.assertEqual(code, 0)
+        self.assertEqual(seen, [True])
+
+    def test_the_store_is_closed_after_run(self):
+        closed = []
+
+        class Recording(MemoryStore):
+            def close(self):
+                closed.append(True)
+
+        self.store = Recording()
+        self.invoke(["run", "jobs.json"], serve=lambda *a, **k: None)
+        self.assertEqual(closed, [True])
+
+    # once
+
+    def run_once(self, outcome):
+        calls = []
+
+        def run_job(job, store, due, cwd, *, stop, now):
+            calls.append((job.name, due, cwd, store is self.store))
+            return outcome
+
+        code, out, err = self.invoke(["once", "jobs.json", "a"], run_job=run_job)
+        return code, calls, err
+
+    def test_once_succeeded_exits_zero(self):
+        code, calls, err = self.run_once(Outcome.SUCCEEDED)
+        self.assertEqual(code, 0)
+        self.assertEqual(err, "")
+        self.assertEqual(calls, [("a", T0, Path("/jobs"), True)])
+
+    def test_once_other_outcomes_exit_one(self):
+        for outcome in (
+            Outcome.FAILED,
+            Outcome.TIMED_OUT,
+            Outcome.SKIPPED,
+            Outcome.INTERRUPTED,
+        ):
+            code, _, _ = self.run_once(outcome)
+            self.assertEqual(code, 1, outcome)
+
+    def test_once_records_the_job_as_seen_and_recovers_first(self):
+        # A run left behind by a crash: unfinished, and no live claim.
+        self.store.start_run("a", T0 - timedelta(days=1), T0 - timedelta(days=1))
+        self.store._claims.discard("a")
+        self.run_once(Outcome.SUCCEEDED)
+        self.assertEqual(self.store.first_seen("a"), T0)
+        self.assertEqual(self.store.runs("a")[0].outcome, Outcome.INTERRUPTED)
+
+    def test_once_stops_on_sigint(self):
+        seen = []
+
+        def run_job(job, store, due, cwd, *, stop, now):
+            os.kill(os.getpid(), signal.SIGINT)
+            seen.append(stop.is_set())
+            return Outcome.INTERRUPTED
+
+        code, _, _ = self.invoke(["once", "jobs.json", "a"], run_job=run_job)
+        self.assertEqual(code, 1)
+        self.assertEqual(seen, [True])
+
+    # status
+
+    def test_status_of_a_healthy_job_exits_zero_and_prints_a_table(self):
+        record(self.store, "a", T0 - timedelta(minutes=1), Outcome.SUCCEEDED)
+        record(self.store, "b", T0 - timedelta(minutes=1), Outcome.SUCCEEDED)
+        code, out, err = self.invoke(["status", "jobs.json"])
+        self.assertEqual(code, 0)
+        self.assertEqual(err, "")
+        lines = out.splitlines()
+        self.assertTrue(lines[0].startswith("JOB"))
+        self.assertEqual(len(lines), 3)
+
+    def test_status_of_a_new_job_is_not_overdue(self):
+        code, _, _ = self.invoke(["status", "jobs.json"])
+        self.assertEqual(code, 0)
+        self.assertEqual(self.store.first_seen("a"), T0)
+
+    def test_status_exits_one_when_the_last_run_failed(self):
+        record(self.store, "a", T0 - timedelta(minutes=1), Outcome.SUCCEEDED)
+        record(self.store, "b", T0 - timedelta(minutes=1), Outcome.FAILED)
+        code, _, _ = self.invoke(["status", "jobs.json"])
+        self.assertEqual(code, 1)
+
+    def test_status_exits_one_when_a_job_is_overdue(self):
+        record(self.store, "a", T0 - timedelta(minutes=1), Outcome.SUCCEEDED)
+        record(self.store, "b", T0 - timedelta(minutes=30), Outcome.SUCCEEDED)
+        code, out, _ = self.invoke(["status", "jobs.json"])
+        self.assertEqual(code, 1)
+        self.assertEqual(out.splitlines()[2].split()[-1], "yes")
+
+    def test_status_json_is_a_document_for_programs(self):
+        record(self.store, "a", T0 - timedelta(minutes=1), Outcome.SUCCEEDED)
+        code, out, _ = self.invoke(["status", "jobs.json", "--json"])
+        self.assertEqual(code, 0)
+        document = json.loads(out)
+        self.assertEqual(document["generated"], "2026-01-01T12:00:00Z")
+        self.assertEqual([job["name"] for job in document["jobs"]], ["a", "b"])
+        self.assertEqual(document["jobs"][0]["last_run"]["outcome"], "succeeded")
+        self.assertIsNone(document["jobs"][1]["last_run"])
+
+    def test_status_json_exit_code_follows_the_same_rule(self):
+        record(self.store, "a", T0 - timedelta(minutes=1), Outcome.TIMED_OUT)
+        code, out, _ = self.invoke(["status", "jobs.json", "--json"])
+        self.assertEqual(code, 1)
+        self.assertTrue(json.loads(out)["jobs"][0]["last_failed"])
+
+    def test_status_with_twenty_or_more_runs_counts_twenty(self):
+        for index in range(25):
+            due = T0 - timedelta(minutes=25 - index)  # the newest is a minute old
+            record(self.store, "a", due, Outcome.SUCCEEDED)
+        code, out, _ = self.invoke(["status", "jobs.json", "--json"])
+        document = json.loads(out)
+        self.assertEqual(document["jobs"][0]["recent"], {"succeeded": 20, "total": 20})
+        self.assertEqual(code, 0)
+
+
+if __name__ == "__main__":
+    unittest.main()
+-- tests/test_end_to_end.py --
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def jobwatch(*args):
+    return subprocess.run(
+        [sys.executable, "-m", "jobwatch", *args],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+
+
+class EndToEndTest(unittest.TestCase):
+    def test_two_jobs_from_one_file_run_and_report(self):
+        with tempfile.TemporaryDirectory() as folder:
+            jobs = Path(folder) / "jobs.json"
+            jobs.write_text(
+                json.dumps(
+                    {
+                        "jobs": [
+                            {
+                                "name": "hello",
+                                "command": [sys.executable, "-c", "print('hello')"],
+                                "schedule": "@daily",
+                            },
+                            {
+                                "name": "broken",
+                                "command": [sys.executable, "-c", "import sys; sys.exit(3)"],
+                                "schedule": "@daily",
+                            },
+                        ]
+                    }
+                )
+            )
+
+            first = jobwatch("once", str(jobs), "hello")
+            self.assertEqual(first.returncode, 0, first.stderr)
+
+            second = jobwatch("once", str(jobs), "broken")
+            self.assertEqual(second.returncode, 1, second.stderr)
+
+            status = jobwatch("status", str(jobs), "--json")
+            # One job failed last, so status reports it with exit 1.
+            self.assertEqual(status.returncode, 1, status.stderr)
+            self.assertEqual(status.stderr, "")
+            document = json.loads(status.stdout)
+            hello, broken = document["jobs"]
+
+            self.assertEqual([hello["name"], broken["name"]], ["hello", "broken"])
+            self.assertEqual(hello["last_run"]["outcome"], "succeeded")
+            self.assertEqual(hello["last_run"]["exit_code"], 0)
+            self.assertEqual(hello["last_run"]["attempts"], 1)
+            self.assertIsNotNone(hello["last_success"])
+            self.assertEqual(hello["recent"], {"succeeded": 1, "total": 1})
+            self.assertFalse(hello["last_failed"])
+            self.assertFalse(hello["overdue"])
+
+            self.assertEqual(broken["last_run"]["outcome"], "failed")
+            self.assertEqual(broken["last_run"]["exit_code"], 3)
+            self.assertIsNone(broken["last_success"])
+            self.assertEqual(broken["recent"], {"succeeded": 0, "total": 1})
+            self.assertTrue(broken["last_failed"])
+
+    def test_unknown_job_is_a_usage_error_with_one_line(self):
+        with tempfile.TemporaryDirectory() as folder:
+            jobs = Path(folder) / "jobs.json"
+            jobs.write_text(
+                json.dumps(
+                    {"jobs": [{"name": "hello", "command": [sys.executable, "-c", "pass"], "schedule": "@daily"}]}
+                )
+            )
+            result = jobwatch("once", str(jobs), "nope")
+            self.assertEqual(result.returncode, 2)
+            self.assertNotIn("Traceback", result.stderr)
+            self.assertEqual(len(result.stderr.strip().splitlines()), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()
+-- tests/test_status.py --
+import json
+import unittest
+from datetime import datetime, timedelta, timezone
+
+from jobwatch import clock, status
+from jobwatch.model import Outcome
+from tests.fakes import EverySchedule, MemoryStore, make_job
+
+T0 = datetime(2026, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
+
+
+def record(store, job, due, outcome, attempts=1, exit_code=0):
+    """Store a finished run whose attempts all end one second after `due`."""
+    handle = store.start_run(job, due, due)
+    for _ in range(attempts):
+        handle.start_attempt(due)
+        handle.end_attempt(due + timedelta(seconds=1), outcome, exit_code, "")
+    handle.finish(outcome)
+
+
+def one(job, store, now=T0):
+    return status.collect([job], store, now)[0]
+
+
+class StatusTest(unittest.TestCase):
+    def setUp(self):
+        self.store = MemoryStore()
+        self.job = make_job("job", schedule=EverySchedule(60))
+
+    def test_no_history_has_no_runs_and_is_not_overdue_when_never_seen(self):
+        result = one(self.job, self.store)
+        self.assertIsNone(result.last_run)
+        self.assertIsNone(result.last_success)
+        self.assertEqual((result.recent_succeeded, result.recent_total), (0, 0))
+        self.assertFalse(result.last_failed)
+        self.assertFalse(result.overdue)
+        self.assertEqual(result.next_run, T0 + timedelta(seconds=60))
+
+    def test_no_history_seen_long_ago_is_overdue(self):
+        self.store.watch("job", T0 - timedelta(minutes=5))
+        result = one(self.job, self.store)
+        self.assertIsNone(result.last_run)
+        self.assertTrue(result.overdue)
+
+    def test_no_history_seen_recently_is_not_overdue(self):
+        self.store.watch("job", T0 - timedelta(seconds=30))
+        self.assertFalse(one(self.job, self.store).overdue)
+
+    def test_running_job_shows_running_and_is_not_overdue(self):
+        self.store.watch("job", T0 - timedelta(hours=1))
+        self.store.start_run("job", T0 - timedelta(hours=1), T0)
+        result = one(self.job, self.store)
+        self.assertIsNone(result.last_run.outcome)
+        self.assertFalse(result.overdue)
+        self.assertEqual(result.recent_total, 0)
+        self.assertIn("running", status.render_table([result]))
+
+    def test_last_success_is_the_end_of_the_newest_success(self):
+        record(self.store, "job", T0 - timedelta(minutes=3), Outcome.SUCCEEDED)
+        record(self.store, "job", T0 - timedelta(minutes=2), Outcome.FAILED)
+        result = one(self.job, self.store)
+        self.assertEqual(
+            result.last_success, T0 - timedelta(minutes=3) + timedelta(seconds=1)
+        )
+        self.assertEqual(result.last_run.outcome, Outcome.FAILED)
+
+    def test_skipped_runs_are_not_counted_but_can_be_the_last_run(self):
+        record(self.store, "job", T0 - timedelta(minutes=3), Outcome.SUCCEEDED)
+        record(self.store, "job", T0 - timedelta(minutes=2), Outcome.FAILED)
+        self.store.skip("job", T0 - timedelta(minutes=1), T0)
+        result = one(self.job, self.store)
+        self.assertEqual(result.last_run.outcome, Outcome.SKIPPED)
+        self.assertEqual((result.recent_succeeded, result.recent_total), (1, 2))
+        self.assertTrue(result.last_failed)
+
+    def test_skipped_run_after_success_does_not_make_last_failed(self):
+        record(self.store, "job", T0 - timedelta(minutes=2), Outcome.SUCCEEDED)
+        self.store.skip("job", T0 - timedelta(minutes=1), T0)
+        result = one(self.job, self.store)
+        self.assertFalse(result.last_failed)
+        self.assertEqual((result.recent_succeeded, result.recent_total), (1, 1))
+
+    def test_fewer_than_twenty_runs_are_all_counted(self):
+        record(self.store, "job", T0 - timedelta(minutes=3), Outcome.FAILED)
+        record(self.store, "job", T0 - timedelta(minutes=2), Outcome.SUCCEEDED)
+        record(self.store, "job", T0 - timedelta(minutes=1), Outcome.SUCCEEDED)
+        result = one(self.job, self.store)
+        self.assertEqual((result.recent_succeeded, result.recent_total), (2, 3))
+        self.assertFalse(result.last_failed)
+
+    def test_only_the_newest_twenty_finished_runs_are_counted(self):
+        # Oldest to newest: 5 failed, 15 succeeded, 5 failed.
+        outcomes = [Outcome.FAILED] * 5 + [Outcome.SUCCEEDED] * 15 + [Outcome.FAILED] * 5
+        for index, outcome in enumerate(outcomes):
+            due = T0 - timedelta(minutes=len(outcomes) - index)
+            record(self.store, "job", due, outcome)
+        result = one(self.job, self.store)
+        self.assertEqual((result.recent_succeeded, result.recent_total), (15, 20))
+        self.assertTrue(result.last_failed)
+
+    def test_last_failed_covers_timeouts_and_interruptions(self):
+        for outcome in (Outcome.TIMED_OUT, Outcome.INTERRUPTED):
+            store = MemoryStore()
+            record(store, "job", T0 - timedelta(minutes=1), Outcome.SUCCEEDED)
+            record(store, "job", T0 - timedelta(seconds=30), outcome)
+            self.assertTrue(one(self.job, store).last_failed, outcome)
+
+    def test_overdue_when_the_next_due_time_passed_more_than_a_minute_ago(self):
+        # Due at 11:50; the next due time 11:51 passed 9 minutes ago.
+        record(self.store, "job", T0 - timedelta(minutes=10), Outcome.SUCCEEDED)
+        self.assertTrue(one(self.job, self.store).overdue)
+
+    def test_not_overdue_within_a_minute_of_the_next_due_time(self):
+        # Next due time 11:59:00 is exactly 60 seconds before now: not overdue.
+        record(self.store, "job", T0 - timedelta(minutes=2), Outcome.SUCCEEDED)
+        self.assertFalse(one(self.job, self.store).overdue)
+
+    def test_overdue_is_strictly_more_than_a_minute(self):
+        # A job due every second: the next due time 11:59:59 is 61 seconds
+        # before now, and the one at 11:59:00 would be exactly 60 seconds.
+        every_second = make_job("job", schedule=EverySchedule(1))
+        record(self.store, "job", T0 - timedelta(seconds=62), Outcome.SUCCEEDED)
+        self.assertTrue(one(every_second, self.store).overdue)
+
+    def test_exactly_a_minute_late_is_not_overdue(self):
+        every_second = make_job("job", schedule=EverySchedule(1))
+        record(self.store, "job", T0 - timedelta(seconds=61), Outcome.SUCCEEDED)
+        self.assertFalse(one(every_second, self.store).overdue)
+
+    def test_not_overdue_while_a_run_is_unfinished(self):
+        record(self.store, "job", T0 - timedelta(minutes=10), Outcome.SUCCEEDED)
+        self.store.start_run("job", T0 - timedelta(minutes=9), T0)
+        self.assertFalse(one(self.job, self.store).overdue)
+
+    def test_one_status_per_job_in_file_order(self):
+        first = make_job("first")
+        second = make_job("second")
+        record(self.store, "second", T0 - timedelta(minutes=1), Outcome.SUCCEEDED)
+        names = [item.name for item in status.collect([second, first], self.store, T0)]
+        self.assertEqual(names, ["second", "first"])
+
+    def test_json_document_has_the_documented_shape(self):
+        record(self.store, "job", T0 - timedelta(minutes=2), Outcome.FAILED, attempts=2, exit_code=3)
+        document = status.to_document(status.collect([self.job], self.store, T0), T0)
+        self.assertEqual(document["generated"], "2026-01-01T12:00:00Z")
+        [item] = document["jobs"]
+        self.assertEqual(
+            item["last_run"],
+            {
+                "due": "2026-01-01T11:58:00Z",
+                "started": "2026-01-01T11:58:00Z",
+                "ended": "2026-01-01T11:58:01Z",
+                "outcome": "failed",
+                "exit_code": 3,
+                "attempts": 2,
+            },
+        )
+        self.assertIsNone(item["last_success"])
+        self.assertEqual(item["next_run"], "2026-01-01T12:01:00Z")
+        self.assertEqual(item["recent"], {"succeeded": 0, "total": 1})
+        self.assertTrue(item["last_failed"])
+        self.assertFalse(item["overdue"])
+        self.assertEqual(set(item), {"name", "last_run", "last_success", "next_run", "recent", "last_failed", "overdue"})
+        json.dumps(document)
+
+    def test_json_for_no_history_has_null_last_run(self):
+        document = status.to_document(status.collect([self.job], self.store, T0), T0)
+        self.assertIsNone(document["jobs"][0]["last_run"])
+        self.assertIsNone(document["jobs"][0]["last_success"])
+
+    def test_json_for_running_run_has_null_outcome_and_end(self):
+        self.store.start_run("job", T0 - timedelta(minutes=1), T0)
+        document = status.to_document(status.collect([self.job], self.store, T0), T0)
+        run = document["jobs"][0]["last_run"]
+        self.assertIsNone(run["outcome"])
+        self.assertIsNone(run["ended"])
+        self.assertEqual(run["attempts"], 0)
+
+    def test_table_has_a_row_per_job_and_dashes_for_nothing(self):
+        text = status.render_table(status.collect([self.job], self.store, T0))
+        lines = text.splitlines()
+        self.assertEqual(
+            lines[0].split(),
+            ["JOB", "LAST", "RUN", "OUTCOME", "LAST", "SUCCESS", "NEXT", "RUN", "SUCCEEDED", "OVERDUE"],
+        )
+        self.assertEqual(
+            lines[1].split(),
+            ["job", "-", "-", "-", "2026-01-01T12:01:00Z", "-", "no"],
+        )
+        self.assertEqual(len(lines), 2)
+
+    def test_table_counts_as_n_of_m(self):
+        record(self.store, "job", T0 - timedelta(minutes=2), Outcome.SUCCEEDED)
+        record(self.store, "job", T0 - timedelta(minutes=1), Outcome.FAILED)
+        lines = status.render_table(status.collect([self.job], self.store, T0)).splitlines()
+        row = lines[1].split()
+        self.assertEqual(row[-2], "1/2")
+        self.assertEqual(row[-1], "no")
+
+    def test_table_shows_overdue_yes(self):
+        record(self.store, "job", T0 - timedelta(minutes=10), Outcome.SUCCEEDED)
+        lines = status.render_table(status.collect([self.job], self.store, T0)).splitlines()
+        self.assertEqual(lines[1].split()[-1], "yes")
+
+    def test_clock_format_in_table_matches_clock_show(self):
+        record(self.store, "job", T0 - timedelta(minutes=2), Outcome.SUCCEEDED)
+        result = one(self.job, self.store)
+        self.assertEqual(clock.show(result.last_success), "2026-01-01T11:58:01Z")
+        self.assertIn("2026-01-01T11:58:01Z", status.render_table([result]))
+
+
+if __name__ == "__main__":
+    unittest.main()

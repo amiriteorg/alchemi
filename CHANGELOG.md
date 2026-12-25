@@ -2,13 +2,130 @@
 
 ## Unreleased
 
+- [Gate work that several agents build in parts](docs/gate.md). `alchemi gate`
+  passes or fails a commit and gives each new finding to the part that
+  introduced it, with a command that reproduces it. The ID stays the same on
+  the integrated branch and in later steps.
+
+- [Check what the parts agreed on](docs/gate.md#check-what-the-parts-agreed-on).
+  With `--plan`, the gate also reports an import of another part's private file,
+  a placeholder that nobody replaced and a contract that its tests never run. The
+  [Arena](docs/arena.md#rules-for-agent-teams) lists how often each of these
+  rules is wrong, and `alchemi arena run --parts` replays two recorded team runs.
+
+- [Keep a private file private](docs/gate.md#keep-a-private-file-private) when the
+  run is over. `alchemi rules boundary` turns an accepted import into a local
+  rule for its file, or for the names that a part added to a shared one.
+
+- [Check many parts at once](docs/gate.md#check-many-parts-at-once).
+  `alchemi serve` keeps the base in memory, so only the first part reads it.
+  Its memory has a limit, and a run without a working server decides by itself.
+
+- [Keep credentials out of test output](docs/gate.md#keep-credentials-out-of-test-output).
+  `alchemi redact` puts the place of each credential that a change holds where
+  a test printed its value, also when the test runner cut it short.
+
+- [Run checks inside the machine](docs/enclosing-vm.md) that an agent works in.
+  With `--sandbox-backend enclosing-vm`, browser journeys, HTTP scenarios,
+  examples and tests need no Docker there. They see neither the network that the
+  machine lacks nor the expected answers, and leave no process or file.
+
+- [Put Alchemi into a machine's image](docs/enclosing-vm.md#build-the-image)
+  without an engine or a network. `tools/vm_template.py` adds a static release to
+  a saved image, both by their digests, and lists every file and package in it.
+  Its `check` names whatever somebody changed since.
+
+- [Close a finding only with evidence](docs/decisions/0233-repair-evidence.md).
+  The gate refuses a repair that deletes, skips or loosens a test, changes the
+  review settings or hides the file, and names what to restore.
+
+- Leave [empty handlers with a reason](docs/decisions/0253-reasons-in-handlers.md)
+  alone. A comment has to say more than "ignore this", and Python's
+  `except FileNotFoundError: pass` around one `unlink` needs none. In the gate a
+  comment doesn't close a finding that an agent already got as a task.
+
+- Follow [code that moved](docs/decisions/0254-moved-code.md). A review used to
+  report every name and test that a file no longer has, also if the file was only
+  moved or split. It now looks where an import of the old path leads, and in the
+  other files that the change touched.
+
+- Let a project [drop a name that nobody can miss](docs/decisions/0255-names-nobody-misses.md).
+  A helper that only a private project used can go with its last user. A name that
+  another project can install, that a framework may call or that still comes up in
+  any file is a finding as before.
+
+- See [what a review says about merged pull requests](docs/arena.md#merged-pull-requests).
+  The Arena replays 524 of them and lists each finding with the reason why
+  somebody should act on it or not.
+
+- See [a new problem that replaces an old one](docs/decisions/0231-finding-identity.md)
+  in the same file. Reviews used to compare counts, so fixing one empty catch
+  block hid the next. Moved, renamed and reformatted code no longer counts as new.
+
+- Follow [imports of a folder](docs/decisions/0238-folder-imports.md) such as
+  `from '..'`, also through the `main` file of its `package.json`. Modules behind
+  them no longer count as untested, and a deleted index is reported.
+
+- Follow a dynamic import with a comment for the bundler or with backticks, such
+  as `import(/* webpackChunkName: "cart" */ './cart')`. A new one that leads to
+  no file is reported.
+
+- Follow [path aliases and workspace packages](docs/decisions/0242-names-to-sources.md)
+  such as `@/lib/price` and `@shop/price` to their sources, in npm, Yarn and pnpm
+  workspaces and through TypeScript project references. Tests behind such a name
+  count for the code they reach, and a deleted module is reported.
+
+- Review projects that [link to shared sources](docs/decisions/0241-linked-sources.md).
+  One symbolic link with the name of a source, or a submodule such as
+  `vendor/three.js`, used to stop the whole review. Imports now lead through a
+  link to the file behind it. A new link to something unread is a finding.
+
+- Review [large projects](docs/decisions/0234-large-files.md) sooner. A review
+  of one commit in a TypeScript monorepo of 9,462 files takes 4.3 seconds
+  instead of 19.5. One large file no longer puts the whole review on a single
+  thread, and the check for focused tests stopped looking up every call.
+
+- Finish a review [whatever one file contains](docs/decisions/0239-one-file.md).
+  Sixteen bytes of broken code in a `.tsx` file kept earlier versions busy
+  without end. Alchemi now gives up on such a file, names it and reads the
+  rest. Findings in deeply nested code no longer take minutes either. Other
+  broken code could fill the memory of the machine. The parser now stops at
+  1 GiB for one file, and Alchemi names it.
+
+- Finish a review with [local rules](docs/decisions/0052-rule-compiler.md) when
+  a file does not parse. One such file used to stop it without a word about
+  which one. A rule for web code also no longer reads Rust files.
+
 - [Leave vendored code out of a review](README.md#leave-out-vendored-code)
   with `--exclude`, and review larger projects with `--large-snapshot`.
-  The report lists what was not read. Incomplete scans and inventories now
-  name the files they could not parse.
+  The report lists what was not read and how many files changed there. CI, the
+  [Action](packages/alchemi-action/README.md#leave-out-vendored-code) and
+  [`alchemi-flow`](docs/agent-flow.md#leave-out-vendored-code) take the same
+  paths. Incomplete scans and inventories now name the files they could not
+  parse, and a review names a file that is too large or no UTF-8 text.
 
-- Read [Effect SQL queries and `String.raw` text](docs/decisions/0229-tagged-templates.md)
-  that used to leave whole TypeScript and JavaScript files unreviewed.
+- Read [more valid JavaScript and TypeScript](docs/decisions/0240-grammar-gaps.md),
+  such as `import('./a').B` in a type, `<label for="a">`, `Tea & honey` in an
+  element and Effect SQL queries. One such form used to leave the whole file
+  unread and the review incomplete. Of 2,794 files like that in a test with
+  102,174, only 645 are left, most of them with Flow types. Wrong syntax
+  still leaves the review incomplete.
+
+- Review [Rust packages, errors and unsafe code](docs/decisions/0247-rust-packages.md)
+  with seven new rules. They find features that nobody declares, code that only
+  compiles because another package of the workspace turns a feature on, failures
+  that end a library or that nobody learns of, and unsafe code without a reason.
+  Old findings don't count in a review. An inventory with too many findings now
+  names the folder that has most of them. `alchemi arena run --cargo` checks the
+  rules with 23 planted defects, and the
+  [Arena](docs/arena.md#rust-projects-that-were-new-to-the-rules) lists how often
+  they were right in 165 projects that they had never seen, and what they missed.
+
+- Read [more valid Rust](docs/decisions/0246-rust-grammar-gaps.md), such as an
+  attribute on a value, `T: Copy +` or `a as usize <= b`. Earlier versions left
+  1,852 of 43,175 files unread in a test, and now it is 82. Most of these are
+  templates or tests for odd code. Nested code in such a file can also no longer
+  end the program.
 
 - [Onboard coding agents](docs/agent-flow.md) with project instructions,
   a fresh local review before each PR and optional push and GitHub checks.
@@ -33,9 +150,6 @@
 - Speed up [larger source reviews](docs/decisions/0222-parallel-review.md)
   on multicore machines. Up to four workers analyze files before Alchemi
   links imports and selects affected tests.
-
-- Keep reviewing TSX files containing [plain text such as `Tea & honey`](docs/decisions/0224-tsx-text.md).
-  Unrelated syntax errors still leave the review incomplete.
 
 - [Review findings across repositories](docs/triage.md) offline. Compare
   two scans, find security flags, gate CI on increases and copy a focused

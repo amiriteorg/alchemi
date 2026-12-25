@@ -226,6 +226,36 @@ fn pinned_workspace_ignores_dirty_sources_and_rejects_bad_revisions() {
 }
 
 #[test]
+fn a_step_can_go_through_a_name_from_the_settings() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    fs::create_dir(root.join("src")).unwrap();
+    for (name, body) in [
+        (
+            "tsconfig.json",
+            r#"{"compilerOptions":{"paths":{"@/*":["./src/*"]}}}"#,
+        ),
+        ("src/price.ts", "export const price = 1;"),
+        ("src/cart.ts", "import '@/price';"),
+        ("a.test.ts", "import './src/cart';"),
+        ("types.test.ts", "import type {Price} from '@/price';"),
+    ] {
+        fs::write(root.join(name), body).unwrap();
+    }
+    let report = trace(root, "src/price.ts", &[], true);
+    assert_eq!(
+        report["tests"],
+        json!([{"test":"a.test.ts","steps":[
+            {"file":"a.test.ts","line":1,"kind":"import","target":"src/cart.ts"},
+            {"file":"src/cart.ts","line":1,"kind":"workspaceImport","target":"src/price.ts"}
+        ]}])
+    );
+    fs::write(root.join("tsconfig.json"), "{}").unwrap();
+    let report = trace(root, "src/price.ts", &[], true);
+    assert_eq!(report["total"], 0);
+}
+
+#[test]
 fn swift_and_rust_use_only_resolved_sites() {
     let dir = tempdir().unwrap();
     let root = dir.path();

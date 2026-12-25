@@ -46,12 +46,8 @@ fn repair(root: &Path, image: &str, patch: Option<&str>, args: &[&str], exit: i3
     }
     let mut child = cmd.spawn().unwrap();
     if let Some(text) = patch {
-        child
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(text.as_bytes())
-            .unwrap();
+        // It can refuse its arguments before it reads this.
+        let _ = child.stdin.take().unwrap().write_all(text.as_bytes());
     }
     let out = child.wait_with_output().unwrap();
     assert_eq!(

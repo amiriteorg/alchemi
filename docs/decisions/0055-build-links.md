@@ -1,5 +1,8 @@
 # ADR 0055 — Trace tests through build outputs and embedded scripts
 
+[ADR 0242](0242-names-to-sources.md) now covers what TypeScript settings say. It
+follows inheritance, references, aliases, declarations and JavaScript sources.
+
 ## Context
 
 A test importing `../dist/price.js` can exercise `src/price.ts` even when

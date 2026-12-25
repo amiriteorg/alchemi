@@ -39,6 +39,7 @@ serialization per PR are required for predictable publication.
 | `code-scanning` | `false` | Upload a complete static default-branch inventory on GitHub.com |
 | `token` | Empty | Supply the job token only for publication on GitHub.com |
 | `large-snapshot` | `false` | For static PRs only, allow 320 MiB per revision. The default is 64 MiB. |
+| `exclude` | Empty | For static PRs only, leave out these files and directories. One repository path per line. |
 | `max-reviews` | 20 | Allow 1–100 published summaries per PR, counted in the owned comment |
 | `max-minutes` | 15 | Allow 1–30 minutes for the build, review and API calls |
 | `max-annotations` | 10 | Show 1–10 findings on the current revision |
@@ -55,6 +56,26 @@ publish comments. Workflow attempts above three, bot triggers, duplicate ownersh
 markers, exhausted budgets and stale tips fail closed. Use a protected
 repository or organization variable to control `paused`. Cancel running
 jobs separately. Removing the marked comment resets its counter.
+
+### Leave out vendored code
+
+If the repository carries other projects' source, name it in the workflow. A
+review covers up to 20,000 supported files outside of these paths.
+
+```yaml
+large-snapshot: 'true'
+exclude: |
+  vendor
+  src/schema.gen.ts
+```
+
+The summary, the report and the comment name each path and count the changed
+files that nobody read. A path without a supported file fails the job. Source
+growth limits can't be combined with `exclude`. Whoever can change the
+workflow can also hide code this way, so protect `.github/` with a code owner.
+Pin an action revision that includes
+[ADR 0251](../../docs/decisions/0251-ci-scope.md). An older one ignores the
+input and reads everything.
 
 ## Results
 

@@ -8,6 +8,8 @@ mod index;
 mod init;
 mod inspect;
 mod patch;
+mod reading;
+mod redact;
 mod report;
 mod rules;
 mod sandbox;
@@ -107,6 +109,13 @@ enum Command {
     WorkspaceReview(audit::change::workspace::ReviewArgs),
     /// Review local changes against a Git commit with built-in checks and optional isolated audits.
     Review(audit::change::Args),
+    /// Pass or fail one commit and hand each new finding to its owner. Exit 0 passed, 1 failed, 2 broken.
+    Gate(Box<audit::change::gate::Args>),
+    /// Keep the bases of many gate runs in memory, for one user and on one local socket.
+    #[cfg(unix)]
+    Serve(audit::change::gate::serve::Args),
+    /// Replace each credential that a change adds in a text from standard input, such as test output.
+    Redact(redact::Args),
     /// Compare declared behavior with isolated examples and review the repository.
     Audit(Box<audit::Args>),
     /// Explore local pages and exercise visible controls on mobile and desktop without a contract.
@@ -130,6 +139,14 @@ enum Command {
         /// Isolation backend chosen by the operator at startup.
         #[arg(long, value_enum, requires = "sandbox_image")]
         sandbox_backend: Option<crate::sandbox::Backend>,
+    },
+    /// Internal. Runs one sandbox stage in the virtual machine around this command.
+    #[cfg(target_os = "linux")]
+    #[command(hide = true, name = alchemi_sandbox::enclosure::COMMAND)]
+    EnclosedStage {
+        stage: String,
+        image: String,
+        statement: PathBuf,
     },
     /// Check web sources and languages selected by installed rules. Exit 0 clean, 1 findings, 2 incomplete.
     Scan {
@@ -202,6 +219,10 @@ fn run() -> Result<ExitCode> {
         Command::WorkspacePlan(args) => audit::change::workspace::run(args),
         Command::WorkspaceReview(args) => audit::change::workspace::review(args),
         Command::Review(args) => audit::change::run(args),
+        Command::Gate(args) => audit::change::gate::run(*args),
+        #[cfg(unix)]
+        Command::Serve(args) => audit::change::gate::serve::run(args),
+        Command::Redact(args) => redact::run(args),
         Command::Audit(args) => audit::run(*args),
         Command::Explore(args) => audit::explore::run(args),
         Command::Compare(args) => audit::compare::run(*args),
@@ -222,6 +243,12 @@ fn run() -> Result<ExitCode> {
                 .transpose()?;
             agent::run(&root, runner.as_ref())
         }
+        #[cfg(target_os = "linux")]
+        Command::EnclosedStage {
+            stage,
+            image,
+            statement,
+        } => alchemi_sandbox::enclosure::supervise(&stage, &image, &statement).map(ExitCode::from),
         Command::Scan {
             path,
             diff,
@@ -282,7 +309,7 @@ fn scan(
         if let Some(manifest) = &mut artifacts {
             manifest.add(&file, &source)?;
         }
-        match adapter.analyze(&file, &source, &config) {
+        match reading::reading(&file, || adapter.analyze(&file, &source, &config)) {
             Ok(list) => findings.extend(list),
             Err(error) => failures.push(format!("cannot analyze {file:?}: {error:#}")),
         }
@@ -339,6 +366,7 @@ fn scan(
 }
 
 fn main() -> ExitCode {
+    reading::limit_memory();
     run().unwrap_or_else(|error| {
         eprintln!("alchemi: {error:#}");
         ExitCode::from(2)

@@ -80,7 +80,7 @@ impl WebSyntax {
     pub fn distinct_counts(&mut self, file: &str, source: &str) -> Result<Vec<Edit>> {
         let mut edits = vec![];
         let mut shadowed = false;
-        self.inspect(file, source, &Config::default(), |node| {
+        self.inspect(file, source, &Config::default(), |_, node| {
             if node.kind() == "identifier" && &source[node.byte_range()] == "Set" {
                 shadowed = true;
             }

@@ -8,6 +8,12 @@ type Packages = BTreeMap<String, Option<String>>;
 #[derive(Default)]
 pub(super) struct Projects(BTreeMap<String, Packages>);
 
+impl alchemi_core::heap::Heap for Projects {
+    fn heap(&self) -> usize {
+        self.0.heap()
+    }
+}
+
 impl Projects {
     pub fn add(&mut self, dir: &str, text: &str) {
         // Even an unsupported nested project stops inheritance.

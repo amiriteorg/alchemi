@@ -1,0 +1,550 @@
+-- jobwatch/config.py --
+"""Reading the job file.
+
+The file is a JSON object:
+
+    {"history": path,            optional
+     "jobs": [
+       {"name": string,          non-empty, unique
+        "command": [string],     non-empty, the first string non-empty
+        "schedule": string,      a cron expression
+        "timeout": seconds,      optional, > 0
+        "retries": integer,      optional, >= 0, default 0
+        "retry_delay": seconds,  optional, >= 0, before the first retry and
+                                 doubling each time, default 60
+        "keep": integer}         optional, >= 1 runs, default 100
+     ]}
+
+Unknown keys, wrong types (booleans are not numbers), non-finite numbers and
+an empty jobs list are refused. `history` is relative to the job file's folder
+and defaults to the job file's name plus `.sqlite` in that folder.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Union
+
+from jobwatch.model import Config
+
+
+class ConfigError(ValueError):
+    """A job file that cannot be used; the message names the job and field."""
+
+
+def load(path: Union[str, Path]) -> Config:
+    """Read the job file, or raise ConfigError."""
+    raise NotImplementedError("config.load")
+-- jobwatch/history.py --
+"""The history of runs, kept in SQLite.
+
+Safe with several processes at once (transactions and a busy timeout). A claim
+is an exclusive `fcntl.flock` on a per-job lock file beside the database, with
+a file name that is safe for any job name; `RunHandle.lock_fd` is its
+descriptor. The runner passes that descriptor to the job's processes, so a
+crashed jobwatch keeps the claim until they exit. `finish` closes the parent's
+descriptor without an explicit LOCK_UN. Times are stored in `clock.show` form
+and output is cut to the last OUTPUT_LIMIT characters.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime
+from pathlib import Path
+from typing import List, Optional, Union
+
+from jobwatch.model import Run, RunHandle
+
+
+class HistoryError(RuntimeError):
+    """The file cannot be opened or is not a history."""
+
+
+class History:
+    """Implements `jobwatch.model.Store`; creates the file and schema if absent."""
+
+    def __init__(self, path: Union[str, Path]) -> None:
+        raise NotImplementedError("History")
+
+    def watch(self, job: str, now: datetime) -> datetime:
+        raise NotImplementedError("History.watch")
+
+    def first_seen(self, job: str) -> Optional[datetime]:
+        raise NotImplementedError("History.first_seen")
+
+    def start_run(self, job: str, due: datetime, now: datetime) -> Optional[RunHandle]:
+        raise NotImplementedError("History.start_run")
+
+    def skip(self, job: str, due: datetime, now: datetime) -> None:
+        raise NotImplementedError("History.skip")
+
+    def recover(self, now: datetime) -> int:
+        raise NotImplementedError("History.recover")
+
+    def prune(self, job: str, keep: int) -> None:
+        raise NotImplementedError("History.prune")
+
+    def runs(self, job: str, limit: Optional[int] = None) -> List[Run]:
+        raise NotImplementedError("History.runs")
+
+    def close(self) -> None:
+        raise NotImplementedError("History.close")
+-- jobwatch/model.py --
+"""The types that every part of jobwatch shares.
+
+All times are aware UTC datetimes to the second.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime
+from enum import Enum
+from pathlib import Path
+from typing import List, Optional, Protocol, Tuple
+
+OUTPUT_LIMIT = 4000
+DEFAULT_KEEP = 100
+DEFAULT_RETRY_DELAY = 60.0
+
+
+class Outcome(str, Enum):
+    """How an attempt or a run ended."""
+
+    SUCCEEDED = "succeeded"
+    FAILED = "failed"
+    TIMED_OUT = "timed_out"
+    SKIPPED = "skipped"
+    INTERRUPTED = "interrupted"  # cut off by a crash or a shutdown
+
+
+class Schedule(Protocol):
+    """When a job is due."""
+
+    def next_after(self, moment: datetime) -> datetime:
+        """The first due time strictly later than `moment`."""
+        ...
+
+    def missed(
+        self, since: datetime, until: datetime, limit: int = 1000
+    ) -> List[datetime]:
+        """Due times with since < t <= until, oldest first.
+
+        If there are more than `limit`, the newest are kept.
+        """
+        ...
+
+
+@dataclass(frozen=True)
+class Job:
+    name: str
+    command: Tuple[str, ...]
+    schedule: Schedule
+    timeout: Optional[float] = None
+    retries: int = 0
+    retry_delay: float = DEFAULT_RETRY_DELAY
+    keep: int = DEFAULT_KEEP
+
+
+@dataclass(frozen=True)
+class Config:
+    jobs: Tuple[Job, ...]
+    history: Path
+    directory: Path  # the job file's folder and the commands' working directory
+
+
+@dataclass(frozen=True)
+class Attempt:
+    number: int
+    started: datetime
+    ended: Optional[datetime]
+    outcome: Optional[Outcome]
+    exit_code: Optional[int]
+    output: str
+
+
+@dataclass(frozen=True)
+class Run:
+    id: int
+    job: str
+    due: datetime
+    outcome: Optional[Outcome]  # None while the run is unfinished
+    attempts: Tuple[Attempt, ...]
+
+
+@dataclass(frozen=True)
+class Result:
+    outcome: Outcome
+    exit_code: Optional[int]
+    output: str
+
+
+class RunHandle(Protocol):
+    """A claimed run that is being worked on."""
+
+    id: int
+    lock_fd: Optional[int]
+
+    def start_attempt(self, started: datetime) -> int:
+        """Record a new attempt and return its number: 1, 2, ..."""
+        ...
+
+    def end_attempt(
+        self,
+        ended: datetime,
+        outcome: Outcome,
+        exit_code: Optional[int],
+        output: str,
+    ) -> None:
+        """Record how the current attempt ended."""
+        ...
+
+    def finish(self, outcome: Outcome) -> None:
+        """Store the run's outcome and release the claim."""
+        ...
+
+
+class Store(Protocol):
+    """The history of runs. Safe to share between threads."""
+
+    def watch(self, job: str, now: datetime) -> datetime:
+        """Record the first time the job was seen and return that time."""
+        ...
+
+    def first_seen(self, job: str) -> Optional[datetime]:
+        ...
+
+    def start_run(self, job: str, due: datetime, now: datetime) -> Optional[RunHandle]:
+        """Claim the job and record a new unfinished run.
+
+        None if the job has a live claim, in this or another process;
+        nothing is written then.
+        """
+        ...
+
+    def skip(self, job: str, due: datetime, now: datetime) -> None:
+        """Record a finished SKIPPED run with one SKIPPED attempt.
+
+        The attempt has started = ended = now, no exit code and no output.
+        """
+        ...
+
+    def recover(self, now: datetime) -> int:
+        """Mark unfinished runs without a live claim as INTERRUPTED.
+
+        Their unfinished attempts are marked too, with ended = now.
+        Returns the number of runs.
+        """
+        ...
+
+    def prune(self, job: str, keep: int) -> None:
+        """Keep the `keep` newest finished runs by (due, id).
+
+        An unfinished run is never removed.
+        """
+        ...
+
+    def runs(self, job: str, limit: Optional[int] = None) -> List[Run]:
+        """Newest first by (due, id), each with its attempts ascending."""
+        ...
+
+    def close(self) -> None:
+        ...
+-- jobwatch/runner.py --
+"""Running commands and their retries."""
+
+from __future__ import annotations
+
+import threading
+from datetime import datetime
+from pathlib import Path
+from typing import Callable, Optional, Sequence, Union
+
+from jobwatch import clock
+from jobwatch.model import Job, Outcome, Result, Store
+
+
+def execute(
+    command: Sequence[str],
+    cwd: Union[str, Path],
+    timeout: Optional[float],
+    stop: threading.Event,
+    pass_fds: Sequence[int] = (),
+) -> Result:
+    """Run a command once, without a shell.
+
+    stdin is /dev/null and the command gets its own process group. stdout and
+    stderr are combined, decoded as UTF-8 with replacement, and the last
+    OUTPUT_LIMIT characters are kept in bounded memory. On timeout or stop the
+    whole group gets SIGTERM, then SIGKILL after a short grace; anything left
+    in the group after the command exits is killed too. Exit 0 is SUCCEEDED,
+    other codes FAILED (negative for a signal); a command that cannot start is
+    FAILED with exit_code None and the error in output; a timeout is TIMED_OUT
+    and a stop is INTERRUPTED.
+    """
+    raise NotImplementedError("runner.execute")
+
+
+def run_job(
+    job: Job,
+    store: Store,
+    due: datetime,
+    cwd: Union[str, Path],
+    *,
+    stop: threading.Event,
+    now: Callable[[], datetime] = clock.now,
+    execute: Callable[..., Result] = execute,
+    wait: Optional[Callable[[float], bool]] = None,
+) -> Outcome:
+    """Run a job with its retries, record it and return the run's outcome.
+
+    It claims with `start_run`; if that gives None it calls `skip` and returns
+    SKIPPED. Otherwise it makes up to 1 + retries attempts, waiting
+    retry_delay * 2**(n-1) after attempt n through `wait(seconds)`, which
+    returns True when stopped (default: `stop.wait`). A stop gives INTERRUPTED
+    and no further attempt. It passes the handle's lock_fd in `pass_fds`,
+    always finishes the handle, and prunes with `job.keep` after a finished or
+    skipped run.
+    """
+    raise NotImplementedError("runner.run_job")
+-- jobwatch/schedule.py --
+"""Cron schedules, matched in UTC.
+
+Five fields; `*`, lists, ranges, and steps on `*` and on ranges; month and
+weekday names (three letters, any case), also in ranges; weekday 0 and 7 are
+Sunday; `@hourly`, `@daily`, `@weekly` and `@monthly`. A day field counts as
+restricted unless it starts with `*`; when day of month and weekday are both
+restricted either one matches, otherwise both must match.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import List
+
+
+class ScheduleError(ValueError):
+    """Bad syntax, or an expression that can never happen."""
+
+
+class CronSchedule:
+    """A parsed cron expression; implements `jobwatch.model.Schedule`."""
+
+    def next_after(self, moment: datetime) -> datetime:
+        raise NotImplementedError("CronSchedule.next_after")
+
+    def missed(
+        self, since: datetime, until: datetime, limit: int = 1000
+    ) -> List[datetime]:
+        raise NotImplementedError("CronSchedule.missed")
+
+
+def parse(text: str) -> CronSchedule:
+    """Read a cron expression, or raise ScheduleError."""
+    raise NotImplementedError("schedule.parse")
+-- jobwatch/service.py --
+"""The scheduling loop."""
+
+from __future__ import annotations
+
+import threading
+from datetime import datetime
+from typing import Callable, Optional
+
+from jobwatch import clock, runner
+from jobwatch.model import Config, Outcome, Store
+
+
+def serve(
+    config: Config,
+    store: Store,
+    stop: threading.Event,
+    *,
+    now: Callable[[], datetime] = clock.now,
+    run_job: Callable[..., Outcome] = runner.run_job,
+    wait: Optional[Callable[[float], bool]] = None,
+) -> None:
+    """Run jobs when they are due, until `stop` is set.
+
+    At start: recover, watch every job, and if a job has missed due times
+    since its newest run's due (or since first_seen if it has no run), run it
+    once with due = the latest missed one. Then each due time starts in its
+    own thread, so jobs do not delay each other and an overlap is recorded as
+    skipped. When `stop` is set it starts nothing more, waits for the running
+    threads and returns.
+    """
+    raise NotImplementedError("service.serve")
+-- tests/fakes.py --
+"""Test doubles for the types in `jobwatch.model`."""
+
+from __future__ import annotations
+
+import sys
+import threading
+from dataclasses import replace
+from datetime import datetime, timezone
+from typing import Any, Dict, List, Optional, Set
+
+from jobwatch.model import OUTPUT_LIMIT, Attempt, Job, Outcome, Run
+
+
+class EverySchedule:
+    """Due at whole multiples of `seconds` since the Unix epoch."""
+
+    def __init__(self, seconds: int) -> None:
+        if seconds < 1:
+            raise ValueError("seconds must be at least 1")
+        self.seconds = int(seconds)
+
+    def _at(self, step: int) -> datetime:
+        return datetime.fromtimestamp(step * self.seconds, timezone.utc)
+
+    def _step(self, moment: datetime) -> int:
+        """The number of the last due time at or before `moment`."""
+        return int(moment.timestamp() // self.seconds)
+
+    def next_after(self, moment: datetime) -> datetime:
+        return self._at(self._step(moment) + 1)
+
+    def missed(
+        self, since: datetime, until: datetime, limit: int = 1000
+    ) -> List[datetime]:
+        last = self._step(until)
+        first = max(self._step(since) + 1, last - limit + 1)
+        return [self._at(step) for step in range(first, last + 1)]
+
+
+class MemoryStore:
+    """A Store in memory, with one live claim per job."""
+
+    def __init__(self) -> None:
+        self._lock = threading.RLock()
+        self._seen: Dict[str, datetime] = {}
+        self._runs: Dict[int, Run] = {}
+        self._claims: Set[str] = set()
+        self._last_id = 0
+
+    def watch(self, job: str, now: datetime) -> datetime:
+        with self._lock:
+            return self._seen.setdefault(job, now)
+
+    def first_seen(self, job: str) -> Optional[datetime]:
+        with self._lock:
+            return self._seen.get(job)
+
+    def _add(self, job: str, due: datetime) -> int:
+        self._last_id += 1
+        self._runs[self._last_id] = Run(self._last_id, job, due, None, ())
+        return self._last_id
+
+    def start_run(
+        self, job: str, due: datetime, now: datetime
+    ) -> Optional[MemoryHandle]:
+        with self._lock:
+            if job in self._claims:
+                return None
+            self._claims.add(job)
+            return MemoryHandle(self, self._add(job, due), job)
+
+    def skip(self, job: str, due: datetime, now: datetime) -> None:
+        with self._lock:
+            run_id = self._add(job, due)
+            attempt = Attempt(1, now, now, Outcome.SKIPPED, None, "")
+            self._runs[run_id] = replace(
+                self._runs[run_id], outcome=Outcome.SKIPPED, attempts=(attempt,)
+            )
+
+    def recover(self, now: datetime) -> int:
+        with self._lock:
+            lost = [
+                run
+                for run in self._runs.values()
+                if run.outcome is None and run.job not in self._claims
+            ]
+            for run in lost:
+                attempts = tuple(
+                    replace(attempt, ended=now, outcome=Outcome.INTERRUPTED)
+                    if attempt.outcome is None
+                    else attempt
+                    for attempt in run.attempts
+                )
+                self._runs[run.id] = replace(
+                    run, outcome=Outcome.INTERRUPTED, attempts=attempts
+                )
+            return len(lost)
+
+    def prune(self, job: str, keep: int) -> None:
+        with self._lock:
+            finished = [run for run in self.runs(job) if run.outcome is not None]
+            for run in finished[keep:]:
+                del self._runs[run.id]
+
+    def runs(self, job: str, limit: Optional[int] = None) -> List[Run]:
+        with self._lock:
+            found = sorted(
+                (run for run in self._runs.values() if run.job == job),
+                key=lambda run: (run.due, run.id),
+                reverse=True,
+            )
+            return found if limit is None else found[:limit]
+
+    def close(self) -> None:
+        pass
+
+
+class MemoryHandle:
+    """The RunHandle that MemoryStore gives out."""
+
+    lock_fd: Optional[int] = None
+
+    def __init__(self, store: MemoryStore, run_id: int, job: str) -> None:
+        self.id = run_id
+        self._store = store
+        self._job = job
+
+    def start_attempt(self, started: datetime) -> int:
+        with self._store._lock:
+            run = self._store._runs[self.id]
+            number = len(run.attempts) + 1
+            attempt = Attempt(number, started, None, None, None, "")
+            self._store._runs[self.id] = replace(
+                run, attempts=run.attempts + (attempt,)
+            )
+            return number
+
+    def end_attempt(
+        self,
+        ended: datetime,
+        outcome: Outcome,
+        exit_code: Optional[int],
+        output: str,
+    ) -> None:
+        with self._store._lock:
+            run = self._store._runs[self.id]
+            attempt = replace(
+                run.attempts[-1],
+                ended=ended,
+                outcome=outcome,
+                exit_code=exit_code,
+                output=output[-OUTPUT_LIMIT:],
+            )
+            self._store._runs[self.id] = replace(
+                run, attempts=run.attempts[:-1] + (attempt,)
+            )
+
+    def finish(self, outcome: Outcome) -> None:
+        with self._store._lock:
+            self._store._runs[self.id] = replace(
+                self._store._runs[self.id], outcome=outcome
+            )
+            self._store._claims.discard(self._job)
+
+
+def make_job(name: str = "job", **overrides: Any) -> Job:
+    """A Job with the defaults filled in, due every minute."""
+    fields: Dict[str, Any] = {
+        "command": (sys.executable, "-c", "pass"),
+        "schedule": EverySchedule(60),
+    }
+    fields.update(overrides)
+    return Job(name=name, **fields)

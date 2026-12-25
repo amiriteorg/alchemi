@@ -1,8 +1,14 @@
 //! Reproduce static nightly findings without writing a CI bundle.
-use super::{Budgets, Files, Format, Priority, Report, base};
+use super::{Budgets, Format, Priority, Report, base};
+use alchemi_core::audit::Issue;
 use anyhow::{Result, ensure};
 use serde::Serialize;
-use std::{collections::BTreeSet, io::Write, path::PathBuf, process::ExitCode};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io::Write,
+    path::PathBuf,
+    process::ExitCode,
+};
 
 #[derive(clap::Args)]
 pub struct Args {
@@ -21,6 +27,9 @@ pub struct Args {
     scope: base::Scope,
 }
 
+/// All readers of an inventory share this limit.
+const MOST: usize = 10_000;
+
 #[derive(Serialize)]
 struct Location<'a> {
     rule: &'a str,
@@ -29,10 +38,28 @@ struct Location<'a> {
     priority: &'a Priority,
 }
 
+/// The deepest folder or file with most of the findings, if any has.
+fn crowded(findings: &[Issue]) -> Option<&str> {
+    let mut counts = BTreeMap::<&str, usize>::new();
+    for finding in findings {
+        let folders = finding.file.match_indices('/').map(|(at, _)| at);
+        for end in folders.chain([finding.file.len()]) {
+            *counts.entry(&finding.file[..end]).or_default() += 1;
+        }
+    }
+    counts.retain(|_, count| *count > findings.len() / 2);
+    // Each of these is inside of the one before.
+    counts.into_keys().next_back()
+}
+
 fn snapshot(report: &Report) -> Result<serde_json::Value> {
+    let count = report.findings.len();
     ensure!(
-        report.findings.len() <= 10_000,
-        "too many inventory findings"
+        count <= MOST,
+        "too many inventory findings, {count} of at most {MOST}{}",
+        crowded(&report.findings).map_or_else(String::new, |path| format!(
+            ". Most are in {path:?}, see --exclude"
+        ))
     );
     let findings: Vec<_> = report
         .findings
@@ -124,7 +151,7 @@ pub fn run(args: Args) -> Result<ExitCode> {
             "incomplete comparison or head already in target"
         );
         let mut comparison = snapshot(&delta)?;
-        comparison["growth"] = growth.observations(&root, &delta, &inputs)?;
+        comparison["growth"] = growth.observations(&root, &delta, &inputs.files)?;
         comparison["impact"] = serde_json::to_value(delta.impact)?;
         comparison["targetCommit"] = target.into();
         comparison["baseCommit"] = delta.base_commit.into();
@@ -134,18 +161,21 @@ pub fn run(args: Args) -> Result<ExitCode> {
         let mut policy = base::policy(&root, &head)?;
         let selection = super::review_selection(None, &policy.rules);
         let after = base::working_tree(&root, &before, selection, &args.scope)?;
-        ensure!(!after.is_empty(), "no supported working inputs");
+        ensure!(!after.files.is_empty(), "no supported working inputs");
         let (_, excluded) = args.scope.excluded(&root, &head, None, selection)?;
         // Compare with an empty baseline just as nightly does. Delta-only
         // issues, such as a removed export, belong to the separate review.
         let mut current = super::compare(
             head.clone(),
-            &Files::new(),
+            &base::Snapshot::default(),
             &after,
-            &Budgets::default(),
-            &mut policy,
-            super::StaticOptions {
+            super::Rules {
+                policy: &mut policy,
+                budgets: &Budgets::default(),
+                scope: &args.scope,
                 build: selection.build,
+            },
+            super::StaticOptions {
                 excluded,
                 ..Default::default()
             },
@@ -157,7 +187,7 @@ pub fn run(args: Args) -> Result<ExitCode> {
             .findings
             .iter()
             .map(|f| &f.file)
-            .filter(|path| !after.contains_key(*path))
+            .filter(|path| !after.files.contains_key(*path) && !after.links.contains_key(*path))
             .collect();
         output["working"] = snapshot(&current)?;
         output["working"]["removedFiles"] = serde_json::to_value(removed)?;
@@ -175,4 +205,27 @@ pub fn run(args: Args) -> Result<ExitCode> {
     ensure!(bytes.len() <= 2 * 1024 * 1024, "inventory exceeds 2 MiB");
     std::io::stdout().lock().write_all(&bytes)?;
     Ok(ExitCode::from(code))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_deepest_place_with_more_than_half_of_all_findings_has_most() {
+        let most = |files: &[&str]| {
+            let unread = |file: &&str| super::super::syntax::unread(file, "", "");
+            let findings: Vec<_> = files.iter().map(unread).collect();
+            crowded(&findings).map(str::to_owned)
+        };
+        for (files, place) in [
+            (&["a/b/c.rs", "a/b/d.rs", "a/e.rs"][..], Some("a/b")),
+            (&["a/b.rs", "a/b.rs", "c.rs"], Some("a/b.rs")),
+            (&["a/b.rs", "a/c.rs", "a/b.rs", "a/c.rs"], Some("a")),
+            (&["a/b.rs", "ab.rs", "c.rs"], None),
+            (&["a.rs", "b.rs"], None),
+        ] {
+            assert_eq!(most(files).as_deref(), place, "{files:?}");
+        }
+    }
 }

@@ -86,7 +86,7 @@ const selected = z.strictObject({
     caseChanges:z.array(transition).min(1).max(64).optional()}).optional(),
   version:z.literal(1), headCommit:commitId, snapshotId:hash, selectionId:hash, diagnose:z.literal(true),
   diagnoseInputs:z.literal(true).optional(),failureLines:z.literal(true).optional(),
-  backend:z.enum(["docker","rootless","microvm","macos-vm"]), image:testImage,
+  backend:z.enum(["docker","rootless","microvm","macos-vm","enclosing-vm"]), image:testImage,
   framework:z.enum(["unittest","pytest"]), pytestAsyncio:z.literal(true).optional(),
   minTests:count.positive().max(1_000_000), pythonRoot:path.optional(),
   pythonPaths:z.array(path).min(1).max(512).optional(), fixtures:z.record(path,hash),

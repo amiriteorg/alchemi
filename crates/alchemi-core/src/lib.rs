@@ -8,8 +8,11 @@ pub mod command_test;
 pub mod compare;
 pub mod dependency;
 pub mod explore;
+pub mod gate;
+pub mod heap;
 pub mod invariant;
 pub mod journey;
+pub mod plan;
 pub mod quality;
 pub mod quarantine;
 pub mod repair;
@@ -29,6 +32,14 @@ use sha2::{Digest, Sha256};
 
 mod config;
 pub use config::{Config, Stack};
+
+/// Does this name a file or folder inside of a project?
+pub fn valid_relative_path(path: &str) -> bool {
+    path.len() <= 4096
+        && !path.contains(['\\', ':'])
+        && !path.chars().any(char::is_control)
+        && path.split('/').all(|part| !matches!(part, "" | "." | ".."))
+}
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "snake_case")]

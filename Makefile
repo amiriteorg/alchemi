@@ -228,6 +228,11 @@ check-review: build-mcp
 	"$(CARGO)" test --locked -p alchemi-cli --test review -- --include-ignored --test-threads=1
 	node --test packages/alchemi-mcp/test/review.mjs
 
+.PHONY: check-gate
+check-gate: build
+	python3 -IB tools/test_benchmark_gate.py
+	"$(CARGO)" test --locked -p alchemi-cli --test gate --test plan --test serve
+
 .PHONY: check-github-review
 check-github-review: build
 	@test -n "$$ALCHEMI_SANDBOX_IMAGE" && test -n "$$ALCHEMI_DOCKER_SOCKET" || { echo "Set the Node image ID and local Docker socket"; exit 2; }
@@ -235,6 +240,8 @@ check-github-review: build
 
 .PHONY: check-package
 check-package:
+	python3 -IB tools/test_package_cli.py
+	python3 -IB tools/test_vm_template.py
 	PATH="$(dir $(CARGO)):$$PATH" python3 tools/package_cli.py
 
 .PHONY: check-analyzers
@@ -260,6 +267,13 @@ check-backend: build-mcp
 
 check-macos-vm:
 	./tools/macos-vm/check.sh
+
+# Set ALCHEMI_ENCLOSURE_ENGINE=container for real machines on Apple silicon.
+.PHONY: check-enclosure
+check-enclosure:
+	@test -n "$$ALCHEMI_ENCLOSURE_IMAGE" || { echo "Set an image from tools/enclosure.Dockerfile, and the static Linux binary unless the image holds one"; exit 2; }
+	npm --prefix packages/alchemi-mcp run build
+	node --test tools/enclosure.test.mjs
 
 .PHONY: check-swift-build
 check-swift-build:
@@ -324,6 +338,6 @@ check-image-backup:
 
 .PHONY: check-arena
 check-arena: build
-	node --test tools/arena.test.mjs
+	node --test tools/arena.test.mjs tools/arena-pulls.test.mjs
 	node tools/arena.mjs
 	node site/check.mjs

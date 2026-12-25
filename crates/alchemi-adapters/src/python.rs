@@ -5,7 +5,13 @@ mod file_loads;
 pub mod inspections;
 pub(super) use file_loads::extract as file_imports;
 
-use super::{Node, Parser, Result, challenge::Mutation, repair::Edit, review::Review, visit};
+use super::{
+    Node, Parser, Result, Tree, above,
+    challenge::Mutation,
+    repair::Edit,
+    review::{Import, Review},
+    visit,
+};
 use anyhow::{Context, ensure};
 
 #[derive(Default)]
@@ -66,19 +72,34 @@ pub(super) fn imports(
     }
 }
 
+// Python never runs what is below "if TYPE_CHECKING:".
+pub(crate) fn type_checking(root: Node, node: Node, source: &str) -> bool {
+    let mut at = node;
+    above(root, node).any(|parent| {
+        let part = std::mem::replace(&mut at, parent);
+        parent.kind() == "if_statement"
+            && parent.child_by_field_name("consequence") == Some(part)
+            && parent.child_by_field_name("condition").is_some_and(|test| {
+                source[test.byte_range()].rsplit('.').next() == Some("TYPE_CHECKING")
+            })
+    })
+}
+
 impl PythonSyntax {
-    fn inspect(&mut self, source: &str, observe: impl FnMut(Node)) -> Result<()> {
+    fn tree(&mut self, source: &str) -> Result<Tree> {
         self.parser
             .set_language(&tree_sitter_python::LANGUAGE.into())?;
-        let tree = self
-            .parser
-            .parse(source, None)
+        let tree = crate::parse(&mut self.parser, source.as_bytes(), crate::TIME)
             .context("Python parse cancelled")?;
         ensure!(
             !tree.root_node().has_error(),
             "invalid or unsupported Python syntax"
         );
-        visit(tree.root_node(), observe);
+        Ok(tree)
+    }
+
+    fn inspect(&mut self, source: &str, observe: impl FnMut(Node)) -> Result<()> {
+        visit(self.tree(source)?.root_node(), observe);
         Ok(())
     }
 
@@ -86,23 +107,30 @@ impl PythonSyntax {
         let mut review = Review::default();
         let mut remaining = 2 * 1024 * 1024;
         let mut search = None;
-        self.inspect(source, |node| {
+        let tree = self.tree(source)?;
+        let root = tree.root_node();
+        visit(root, |node| {
             if node.kind() == "module" {
                 let links = file_imports(node, source, &mut remaining);
                 search = links.search;
-                for (name, line) in links.files {
-                    review.imports.push(name);
-                    review.import_lines.push(line);
-                }
+                let types = false;
+                let files = links.files.into_iter();
+                review
+                    .imports
+                    .extend(files.map(|(name, line)| Import { name, line, types }));
             }
             if matches!(node.kind(), "import_statement" | "import_from_statement") {
-                imports(node, source, &mut review.imports, &mut remaining, &search);
+                let mut names = vec![];
+                imports(node, source, &mut names, &mut remaining, &search);
+                let line = node.start_position().row + 1;
+                let types = type_checking(root, node, source);
+                let names = names.into_iter();
                 review
-                    .import_lines
-                    .resize(review.imports.len(), node.start_position().row + 1);
+                    .imports
+                    .extend(names.map(|name| Import { name, line, types }));
             }
-            review.observe(node, file, source, max_lines);
-        })?;
+            review.observe(root, node, file, source, max_lines);
+        });
         ensure!(remaining > 0, "Python import graph exceeds size limit");
         Ok(review)
     }
@@ -211,10 +239,8 @@ mod tests {
         let mut py = PythonSyntax::default();
         let review = py.review("a.py", src, Some(3)).unwrap();
         assert_eq!(review.functions, 1);
-        assert_eq!(
-            review.imports,
-            ["os", "shop.cart", "..prices", "..prices.rate"]
-        );
+        let names: Vec<_> = review.imports.iter().map(|i| i.name.as_str()).collect();
+        assert_eq!(names, ["os", "shop.cart", "..prices", "..prices.rate"]);
         assert_eq!(
             review
                 .issues
@@ -239,5 +265,15 @@ mod tests {
         let candidates = py.candidates(src, &[10.0]).unwrap();
         assert_eq!(candidates.len(), 1);
         assert_eq!(candidates[0].replacement, "<=");
+    }
+
+    #[test]
+    fn an_import_that_only_a_type_checker_reads_is_marked() {
+        let source = "import typing\nif typing.TYPE_CHECKING:\n    from a import A\nelif x:\n    import b\nelse:\n    import c\nif TYPE_CHECKING:\n    try:\n        import d\n    except ImportError:\n        pass\nif not TYPE_CHECKING:\n    import e\n";
+        let review = PythonSyntax::default().review("a.py", source, None);
+        let imports = review.unwrap().imports;
+        let types = imports.iter().filter(|i| i.types).map(|i| i.name.as_str());
+        assert_eq!(types.collect::<Vec<_>>(), ["a", "a.A", "d"]);
+        assert_eq!(imports.len(), 7);
     }
 }

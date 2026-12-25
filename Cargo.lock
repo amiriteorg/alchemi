@@ -47,6 +47,7 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
+ "sha2",
  "tempfile",
 ]
 
@@ -56,6 +57,7 @@ version = "0.1.0"
 dependencies = [
  "alchemi-adapters",
  "alchemi-core",
+ "alchemi-graph",
  "anyhow",
  "serde",
  "serde_json",
@@ -96,6 +98,8 @@ name = "alchemi-sandbox"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "libc",
+ "rustix",
  "serde_json",
  "tempfile",
 ]

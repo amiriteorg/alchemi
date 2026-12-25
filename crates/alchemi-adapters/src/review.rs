@@ -1,16 +1,27 @@
 //! Additional audit signals collected during the same traversal as the scan rules.
-use super::{Config, Finding, Node, Result, WebSyntax};
+use super::{Config, Finding, Node, Result, WebSyntax, above, handlers};
 use alchemi_core::audit::{Issue, Priority};
+
+pub struct Import {
+    pub name: String,
+    pub line: usize,
+    /// Only a type checker reads it. Nothing is loaded when the code runs.
+    pub types: bool,
+}
+alchemi_core::heap!(Import { name, line, types });
 
 #[derive(Default)]
 pub struct Review {
-    pub imports: Vec<String>,
-    pub import_lines: Vec<usize>,
+    pub imports: Vec<Import>,
     pub functions: usize,
     pub issues: Vec<Issue>,
     pub findings: Vec<Finding>,
+    /// Empty handlers that are no finding, because a comment gives the reason.
+    pub excused: Vec<Issue>,
 }
 
+/// The module that this code names, unless part of the name only shows when it
+/// runs. A call can have a comment for a bundler first.
 pub(super) fn specifier<'a>(node: Node, source: &'a str) -> Option<&'a str> {
     let literal = match node.kind() {
         "import_statement" | "export_statement" => node.child_by_field_name("source")?,
@@ -20,19 +31,39 @@ pub(super) fn specifier<'a>(node: Node, source: &'a str) -> Option<&'a str> {
                 "require" | "import"
             ) =>
         {
-            node.child_by_field_name("arguments")?.named_child(0)?
+            let list = node.child_by_field_name("arguments")?;
+            let name = list
+                .named_children(&mut list.walk())
+                .find(|n| !n.is_extra());
+            name?
         }
+        "identifier" | "type_identifier" => return type_import(&source[node.byte_range()]),
         _ => return None,
     };
-    if literal.kind() != "string" {
-        return None;
-    }
-    Some(&source[literal.start_byte() + 1..literal.end_byte() - 1])
+    let computed = |n: Node| n.kind() == "template_substitution";
+    let complete = match literal.kind() {
+        "string" => true,
+        "template_string" => !literal.named_children(&mut literal.walk()).any(computed),
+        _ => false,
+    };
+    complete.then(|| &source[literal.start_byte() + 1..literal.end_byte() - 1])
 }
 
+// The parser can take import("./a") in a type for one name. No other name has
+// a bracket.
+fn type_import(name: &str) -> Option<&str> {
+    let list = name
+        .strip_prefix("import")?
+        .trim_start()
+        .strip_prefix('(')?;
+    let path = list.strip_suffix(')')?.trim();
+    path.get(1..path.len().checked_sub(1)?)
+}
+
+// "." and ".." are paths too. A name such as ".hidden" is not.
 fn import(node: Node, source: &str) -> Option<String> {
     let path = specifier(node, source)?;
-    (path.starts_with("./") || path.starts_with("../")).then(|| path.to_owned())
+    matches!(path.split('/').next(), Some("." | "..")).then(|| path.to_owned())
 }
 
 fn stub(node: Node, source: &str) -> Option<bool> {
@@ -60,23 +91,43 @@ fn stub(node: Node, source: &str) -> Option<bool> {
     )
 }
 
-// Explicitly type-only package references can inform the syntax index,
-// but cannot establish a test path to an implementation.
-pub(super) fn type_only(node: Node) -> bool {
+// An explicitly type-only reference can inform the syntax index, but it
+// cannot establish a test path to an implementation.
+pub(super) fn type_only(root: Node, node: Node, source: &str) -> bool {
+    if matches!(node.kind(), "identifier" | "type_identifier") {
+        return true;
+    }
     if node.kind() == "call_expression" {
-        let mut parent = node.parent();
-        while let Some(p) = parent.filter(|p| p.kind() == "member_expression") {
-            parent = p.parent();
+        let mut whole = node;
+        for parent in above(root, node) {
+            match parent.kind() {
+                "member_expression" | "instantiation_expression" => whole = parent,
+                "type_query"
+                | "type_alias_declaration"
+                | "type_annotation"
+                | "type_arguments"
+                | "implements_clause" => return true,
+                // The type comes after the value.
+                "as_expression" | "satisfies_expression" => {
+                    return parent.named_child(0) != Some(whole);
+                }
+                kind => return kind.ends_with("_type"),
+            }
         }
-        return parent.is_some_and(|p| {
-            matches!(
-                p.kind(),
-                "type_query" | "type_alias_declaration" | "type_annotation" | "type_arguments"
-            ) || p.kind().ends_with("_type")
-        });
+        return false;
     }
     if node.children(&mut node.walk()).any(|n| n.kind() == "type") {
         return true;
+    }
+    // The grammar leaves out this word in export type * from "./a".
+    let every = |n: &Node| matches!(n.kind(), "*" | "namespace_export");
+    if let Some(all) = node.children(&mut node.walk()).find(every) {
+        let start = node
+            .child(0)
+            .map_or(all.start_byte(), |word| word.end_byte());
+        return source[start..all.start_byte()]
+            .split_whitespace()
+            .any(|word| word == "type");
     }
     let Some(clause) = node
         .named_children(&mut node.walk())
@@ -114,32 +165,45 @@ impl WebSyntax {
         config: &Config,
         max_lines: Option<usize>,
     ) -> Result<Review> {
-        self.review_with_build(file, source, config, max_lines, None)
+        self.traverse(file, source, config, max_lines, false)
     }
 
-    pub fn review_with_build(
+    /// Also list the imports whose names are no path. Only the settings and
+    /// manifests of a project tell which of them are its own.
+    pub fn review_with_packages(
         &mut self,
         file: &str,
         source: &str,
         config: &Config,
         max_lines: Option<usize>,
-        build: Option<&alchemi_graph::build::Build>,
+    ) -> Result<Review> {
+        self.traverse(file, source, config, max_lines, true)
+    }
+
+    fn traverse(
+        &mut self,
+        file: &str,
+        source: &str,
+        config: &Config,
+        max_lines: Option<usize>,
+        packages: bool,
     ) -> Result<Review> {
         let mut review = Review::default();
         let test = alchemi_graph::imports::test_candidate(file);
-        review.findings = self.inspect(file, source, config, |node| {
-            review.observe(node, file, source, max_lines);
-            if test && let Some(issue) = super::web_snapshots::check(node, file, source) {
+        review.findings = self.inspect(file, source, config, |root, node| {
+            review.observe(root, node, file, source, max_lines);
+            if test && let Some(issue) = super::web_snapshots::check(root, node, file, source) {
                 review.issues.push(issue);
             }
-            if let Some(build) = build
+            if packages
                 && let Some(name) = specifier(node, source)
                 && !name.starts_with('.')
-                && build.workspace_target(file, name).is_some()
-                && !type_only(node)
             {
-                review.imports.push(name.to_owned());
-                review.import_lines.push(node.start_position().row + 1);
+                review.imports.push(Import {
+                    name: name.to_owned(),
+                    line: node.start_position().row + 1,
+                    types: type_only(root, node, source),
+                });
             }
         })?;
         Ok(review)
@@ -149,16 +213,17 @@ impl WebSyntax {
 impl Review {
     pub(super) fn observe(
         &mut self,
+        root: Node,
         node: Node,
         file: &str,
         source: &str,
         max_lines: Option<usize>,
     ) {
-        if let Some(path) = import(node, source) {
-            self.imports.push(path);
-            self.import_lines.push(node.start_position().row + 1);
-        }
         let line = node.start_position().row + 1;
+        if let Some(name) = import(node, source) {
+            let types = type_only(root, node, source);
+            self.imports.push(Import { name, line, types });
+        }
         let mut add = |priority, rule: &str, title: &str, evidence: String, action: &str| {
             self.issues.push(Issue {
                 dependency: None,
@@ -194,26 +259,13 @@ impl Review {
                     );
                 }
             }
-            "except_clause"
-                if node
-                    .named_children(&mut node.walk())
-                    .find(|c| c.kind() == "block")
-                    .is_some_and(|body| {
-                        body.named_children(&mut body.walk())
-                            .all(|n| n.is_extra() || n.kind() == "pass_statement")
-                    }) =>
-            {
-                if let Some(issue) = super::python::appends::partial_collection(node, file, source)
-                {
+            "except_clause" if handlers::empty(node) => {
+                let partial = super::python::appends::partial_collection(node, file, source);
+                if let Some(issue) = partial {
                     self.issues.push(issue);
-                } else {
-                    add(
-                        Priority::Review,
-                        "quality.empty-catch",
-                        "An error disappears silently",
-                        "This exception handler only passes.".into(),
-                        "Handle the failure or rethrow it and add a failure-path test.",
-                    );
+                } else if !handlers::settled(node, source) {
+                    let issue = handlers::issue(file, line, "This exception handler only passes.");
+                    self.handler(node, source, issue);
                 }
             }
             "raise_statement"
@@ -230,18 +282,9 @@ impl Review {
                     "Confirm this is an abstract interface or implement the expected result.",
                 );
             }
-            "catch_clause"
-                if node.child_by_field_name("body").is_some_and(|body| {
-                    body.named_children(&mut body.walk()).all(|n| n.is_extra())
-                }) =>
-            {
-                add(
-                    Priority::Review,
-                    "quality.empty-catch",
-                    "An error disappears silently",
-                    "The catch body has no executable statements.".into(),
-                    "Handle the failure or rethrow it and add a failure-path test.",
-                );
+            "catch_clause" if handlers::empty(node) => {
+                let evidence = "The catch body has no executable statements.";
+                self.handler(node, source, handlers::issue(file, line, evidence));
             }
             "throw_statement" if stub(node, source) == Some(true) => {
                 add(
@@ -274,6 +317,14 @@ impl Review {
                 );
             }
             _ => {}
+        }
+    }
+
+    fn handler(&mut self, node: Node, source: &str, issue: Issue) {
+        if handlers::explained(node, source) {
+            self.excused.push(issue);
+        } else {
+            self.issues.push(issue);
         }
     }
 }
@@ -341,7 +392,7 @@ impl Surface {
 impl WebSyntax {
     pub fn surface(&mut self, file: &str, source: &str) -> Result<Surface> {
         let mut names = Surface::default();
-        self.inspect(file, source, &Config::default(), |n| {
+        self.inspect(file, source, &Config::default(), |_, n| {
             names.observe(n, source)
         })?;
         Ok(names)
@@ -364,9 +415,110 @@ try {} catch { report(); }
         let result = WebSyntax::default()
             .review("a.ts", src, &Config::default(), Some(2))
             .unwrap();
-        assert_eq!(result.imports, ["./cart.js", "../key", "./data"]);
+        let names: Vec<_> = result.imports.iter().map(|i| i.name.as_str()).collect();
+        assert_eq!(names, ["./cart.js", "../key", "./data"]);
         assert_eq!(result.functions, 1);
         assert_eq!(result.issues.len(), 1);
         assert_eq!(result.issues[0].rule, "budget.function-lines");
+    }
+
+    #[test]
+    fn a_dynamic_import_can_have_a_comment_and_backticks() {
+        let names = |source: &str| {
+            let result = WebSyntax::default()
+                .review("a.ts", source, &Config::default(), None)
+                .unwrap();
+            let names: Vec<_> = result.imports.into_iter().map(|i| i.name).collect();
+            names.join(" ")
+        };
+        for source in [
+            "const a = import(/* webpackChunkName: \"a\" */ './a');",
+            "const a = import(/* one */ /* two */\n  // three\n  \"./a\" /* four */);",
+            "const a = import(`./a`);",
+            "const a = import(/* one */ `./a`);",
+            "const a = require(/* one */ './a');",
+            "const a = require(`./a`);",
+            "const a = import('./a', { with: { type: 'json' } });",
+        ] {
+            assert_eq!(names(source), "./a", "{source}");
+        }
+        for source in [
+            "const a = import(`./${b}`);",
+            "const a = import(`./a${b}`);",
+            "const a = import(/* './a' */ b);",
+            "const a = import(b, './a');",
+            "const a = import(b`./a`);",
+            "const a = require('./a' + b);",
+            "const a = require(/* './a' */);",
+            "const a = require();",
+        ] {
+            assert_eq!(names(source), "", "{source}");
+        }
+    }
+
+    #[test]
+    fn a_dot_is_a_path_and_a_hidden_name_is_not() {
+        for (name, relative) in [
+            (".", true),
+            ("..", true),
+            ("./", true),
+            ("../..", true),
+            ("./a", true),
+            ("...", false),
+            (".hidden", false),
+            ("..hidden/a", false),
+            ("a", false),
+        ] {
+            for source in [
+                format!("import a from '{name}';"),
+                format!("export * from '{name}';"),
+                format!("const a = require('{name}');"),
+                format!("const a = await import('{name}');"),
+            ] {
+                let result = WebSyntax::default()
+                    .review("a.ts", &source, &Config::default(), None)
+                    .unwrap();
+                let names: Vec<_> = result.imports.iter().map(|i| i.name.as_str()).collect();
+                let expected = if relative { vec![name] } else { vec![] };
+                assert_eq!(names, expected, "{source}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_import_that_only_the_compiler_reads_is_marked() {
+        for (source, types) in [
+            ("import type { A } from './a';", true),
+            ("import type A from './a';", true),
+            ("import { type A, type B } from './a';", true),
+            ("export type { A } from './a';", true),
+            ("let a: typeof import('./a');", true),
+            ("let a: typeof import('./a').b.c;", true),
+            ("let a: typeof import('./a').b<C>;", true),
+            ("let a: typeof import('./a')['b'];", true),
+            ("let a: import('./a');", true),
+            ("let a: B | import('./a').C;", true),
+            ("let a: B<import('./a')>;", true),
+            ("type A = import('./a').B;", true),
+            ("class A implements import('./a').B {}", true),
+            ("const a = b as import('./a').C;", true),
+            ("const a = b satisfies import('./a').C;", true),
+            ("import { type A, b } from './a';", false),
+            ("import b, { type A } from './a';", false),
+            ("import {} from './a';", false),
+            ("import './a';", false),
+            ("export * from './a';", false),
+            ("const a = await import('./a');", false),
+            ("const a = import('./a').b<C>;", false),
+            ("const a = import('./a').b as C;", false),
+            ("const a = import('./a').b satisfies C;", false),
+            ("class A extends import('./a').B {}", false),
+        ] {
+            let result = WebSyntax::default()
+                .review("a.ts", source, &Config::default(), None)
+                .unwrap();
+            let found: Vec<_> = result.imports.iter().map(|i| i.types).collect();
+            assert_eq!(found, [types], "{source}");
+        }
     }
 }

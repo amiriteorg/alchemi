@@ -1,9 +1,10 @@
 // Trusted action installation. Never run a script from the proposed tree.
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { appendFileSync, mkdtempSync, readFileSync, realpathSync } from "node:fs";
+import { appendFileSync, existsSync, mkdtempSync, readFileSync, realpathSync } from "node:fs";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { isDeepStrictEqual } from "node:util";
 import { prepareSarif, uploadSarif } from "./code-scanning.mjs";
 import { actionPublisher } from "../../tools/github-review.mjs";
 
@@ -207,11 +208,15 @@ export async function run(env, request = fetch, log = console.log) {
   const large = env.ALCHEMI_LARGE_SNAPSHOT ?? "false";
   check(["true", "false"].includes(large), "Invalid large snapshot setting.");
   check(large !== "true" || (job.base && !env.ALCHEMI_SPEC), "Large snapshots require a static PR review.");
+  const exclude = (env.ALCHEMI_EXCLUDE ?? "").split("\n").map((path) => path.trim()).filter(Boolean);
+  check(exclude.length <= 50 && !exclude.some((path) => /\p{C}/u.test(path)), "Invalid excluded paths.");
+  check(!exclude.length || (job.base && !env.ALCHEMI_SPEC), "Excluded paths require a static PR review.");
   const limits = {
     maxSourceGrowthBytes: byteLimit(env.ALCHEMI_MAX_SOURCE_GROWTH_BYTES),
     maxUnreachedGrowthBytes: byteLimit(env.ALCHEMI_MAX_UNREACHED_GROWTH_BYTES),
   };
   const budgeted = job.base && Object.values(limits).some(n => n !== null);
+  check(!budgeted || !exclude.length, "Source growth limits count every source and allow no excluded paths.");
   const hintSetting = env.ALCHEMI_GROWTH_TEST_HINTS ?? "false";
   check(["true", "false"].includes(hintSetting), "Invalid growth test hints setting.");
   const hints = job.base && hintSetting === "true";
@@ -253,6 +258,7 @@ export async function run(env, request = fetch, log = console.log) {
   const dir = join(mkdtempSync(join(scratch, "alchemi-")), "artifacts");
   const args = ["ci", root, "--output", dir, "--head", job.head];
   if (large === "true") args.push("--large-snapshot");
+  for (const path of exclude) args.push("--exclude=" + path);
   if (job.base) args.push("--base", job.base, "--merge-base");
   else args.push("--nightly");
   if (budgeted) {
@@ -299,11 +305,16 @@ export async function run(env, request = fetch, log = console.log) {
   }
   const result = execute(outside(root, binary), args, scratch, { PATH: env.PATH });
   check([0, 1, 2].includes(result.status), "CI review failed or timed out.");
+  check(
+    !exclude.length || existsSync(join(dir, "review.json")),
+    "No review. Check that each excluded path has a supported file, the size limits and the history.",
+  );
   const report = JSON.parse(readFileSync(join(dir, "review.json"), "utf8"));
   check(
     report.version === 1 &&
       report.headCommit === job.head &&
       report.targetCommit === job.base &&
+      isDeepStrictEqual((report.excluded ?? []).map((e) => e.path), exclude) &&
       sha.test(report.baseCommit) &&
       (job.base
         ? report.scope === undefined

@@ -577,12 +577,12 @@ fn prior(
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
-    child
+    // It can refuse its arguments before it reads this.
+    let _ = child
         .stdin
         .take()
         .unwrap()
-        .write_all(pins.to_string().as_bytes())
-        .unwrap();
+        .write_all(pins.to_string().as_bytes());
     child.wait_with_output().unwrap()
 }
 

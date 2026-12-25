@@ -1,0 +1,639 @@
+-- Cargo.toml --
+[workspace]
+members = ["cli", "core", "report", "store", "test-support"]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tide-core = { path = "core" }
+tide-store = { path = "store" }
+-- cli/Cargo.toml --
+[package]
+name = "tide"
+version.workspace = true
+edition.workspace = true
+
+[features]
+default = ["export"]
+export = ["tide-core/json"]
+
+[dependencies]
+serde = { workspace = true }
+serde_json.workspace = true
+tide-core.workspace = true
+tide-store = { workspace = true, features = ["compress"] }
+
+[dev-dependencies]
+tide-core = { workspace = true, features = ["samples"] }
+test-support = { path = "../test-support" }
+-- cli/build.rs --
+//! Ask for a shorter start on systems that need one.
+fn main() {
+    println!("cargo::rerun-if-changed=build.rs");
+    println!("cargo::rustc-check-cfg=cfg(feature, values(\"quick-start\"))");
+    if std::env::var_os("TIDE_QUICK_START").is_some() {
+        println!("cargo::rustc-cfg=feature=\"quick-start\"");
+    }
+}
+-- cli/src/export.rs --
+//! All levels for other programs.
+use serde_json::Error;
+use tide_core::{Record, json};
+
+/// One line of JSON for each level.
+pub fn lines(levels: &[Record]) -> Result<String, Error> {
+    let lines = levels.iter().map(|level| Ok(json::to_line(level)? + "\n"));
+    lines.collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_line_is_one_level() {
+        let day = tide_core::samples::day("Kiel");
+        let text = lines(&day).unwrap();
+        let read: Vec<_> = text
+            .lines()
+            .map(|line| json::from_line(line).unwrap())
+            .collect();
+        assert_eq!(read, day);
+    }
+}
+-- cli/src/lib.rs --
+//! The parts of the program that its tests use too.
+#[cfg(feature = "export")]
+pub mod export;
+pub mod settings;
+-- cli/src/main.rs --
+//! Show the last level of a station, or export all of them.
+use std::{env, fs, path::Path};
+use tide::settings;
+
+fn main() {
+    let settings = match env::args().nth(1) {
+        Some(path) => settings::read(Path::new(&path)).expect("cannot read the settings"),
+        None => settings::defaults(),
+    };
+    #[cfg(not(feature = "quick-start"))]
+    tide_store::pack(&settings.levels).expect("cannot compress the levels");
+    let levels = tide_store::load(&settings.levels).expect("cannot read the levels");
+    let last = levels.iter().rfind(|one| one.station == settings.station);
+    match last {
+        Some(level) => println!("{} cm", level.centimetres),
+        None => println!("no level of {}", settings.station),
+    }
+    #[cfg(feature = "export")]
+    if let Some(path) = &settings.export {
+        let text = tide::export::lines(&levels).expect("cannot write JSON");
+        fs::write(path, text).unwrap();
+    }
+}
+-- cli/src/settings.rs --
+//! What the user can set.
+use serde::Deserialize;
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+};
+
+const DEFAULTS: &str = r#"{ "station": "Kiel", "levels": "levels.txt", "export": null }"#;
+
+#[derive(Debug, Deserialize, PartialEq)]
+pub struct Settings {
+    pub station: String,
+    pub levels: PathBuf,
+    pub export: Option<PathBuf>,
+}
+
+pub fn defaults() -> Settings {
+    serde_json::from_str(DEFAULTS).unwrap()
+}
+
+/// Read them from a file. An empty one stands for the defaults.
+pub fn read(path: &Path) -> io::Result<Settings> {
+    let text = fs::read_to_string(path)?;
+    if text.trim().is_empty() {
+        return Ok(defaults());
+    }
+    Ok(serde_json::from_str(&text)?)
+}
+-- cli/tests/settings.rs --
+use std::fs;
+use test_support::folder;
+use tide::settings::{defaults, read};
+
+#[test]
+fn a_broken_file_is_an_error_and_an_empty_one_is_not() {
+    let path = folder("settings").join("settings.json");
+    fs::write(&path, " \n").unwrap();
+    assert_eq!(read(&path).unwrap(), defaults());
+    fs::write(&path, "{").unwrap();
+    assert!(read(&path).is_err());
+    assert!(read(&path.with_extension("none")).is_err());
+}
+-- core/Cargo.toml --
+[package]
+name = "tide-core"
+version.workspace = true
+edition.workspace = true
+
+[features]
+default = ["std"]
+std = []
+# Levels as JSON, for exports and other programs.
+json = ["dep:serde", "dep:serde_json", "std"]
+# Made-up levels, for tests.
+samples = []
+
+[dependencies]
+serde = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("trace"))'] }
+-- core/src/json.rs --
+//! One level per line, as JSON.
+use crate::Record;
+use serde_json::Error;
+
+pub fn to_line(record: &Record) -> Result<String, Error> {
+    serde_json::to_string(record)
+}
+
+pub fn from_line(text: &str) -> Result<Record, Error> {
+    serde_json::from_str(text)
+}
+-- core/src/lib.rs --
+//! Water levels as the harbours report them.
+
+#[cfg(feature = "json")]
+pub mod json;
+#[cfg(feature = "std")]
+pub mod recent;
+pub mod record;
+#[cfg(any(test, feature = "samples"))]
+pub mod samples;
+pub mod station;
+
+pub use record::{Malformed, Record};
+-- core/src/recent.rs --
+//! The last levels of a gauge that sends many of them.
+use std::mem::MaybeUninit;
+
+/// At most `N` levels. A new one takes the place of the oldest.
+pub struct Recent<const N: usize> {
+    levels: [MaybeUninit<i32>; N],
+    count: usize,
+    next: usize,
+}
+
+impl<const N: usize> Default for Recent<N> {
+    fn default() -> Self {
+        Self {
+            levels: [const { MaybeUninit::uninit() }; N],
+            count: 0,
+            next: 0,
+        }
+    }
+}
+
+impl<const N: usize> Recent<N> {
+    pub fn push(&mut self, centimetres: i32) {
+        self.levels[self.next].write(centimetres);
+        self.next = (self.next + 1) % N;
+        self.count = N.min(self.count + 1);
+    }
+
+    fn place(&self, back: usize) -> usize {
+        (self.next + N - 1 - back) % N
+    }
+
+    /// The level that came `back` levels before the last one.
+    pub fn get(&self, back: usize) -> Option<i32> {
+        if back >= self.count {
+            return None;
+        }
+        // SAFETY: `push` wrote the last `count` places, and this is one of them.
+        Some(unsafe { self.levels[self.place(back)].assume_init() })
+    }
+
+    /// The same without a look at the count.
+    ///
+    /// # Safety
+    ///
+    /// `push` ran more than `back` times, and `back` is smaller than `N`.
+    pub unsafe fn get_unchecked(&self, back: usize) -> i32 {
+        unsafe { self.levels[self.place(back)].assume_init() }
+    }
+
+    pub fn mean(&self) -> Option<i32> {
+        let count = i32::try_from(self.count).ok().filter(|count| *count > 0)?;
+        // SAFETY: each number is smaller than the count.
+        let levels = (0..self.count).map(|back| unsafe { self.get_unchecked(back) });
+        Some(levels.sum::<i32>() / count)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_oldest_level_goes_first() {
+        let mut recent = Recent::<3>::default();
+        assert_eq!((recent.get(0), recent.mean()), (None, None));
+        for level in [10, 20, 30, 40] {
+            recent.push(level);
+        }
+        let levels = [0, 1, 2, 3].map(|back| recent.get(back));
+        assert_eq!(levels, [Some(40), Some(30), Some(20), None]);
+        assert_eq!(recent.mean(), Some(30));
+    }
+}
+-- core/src/record.rs --
+//! One measured level.
+use std::fmt;
+
+#[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "json", derive(serde::Deserialize, serde::Serialize))]
+pub struct Record {
+    pub station: String,
+    /// In seconds since 1970.
+    pub at: u64,
+    /// Above the chart datum.
+    pub centimetres: i32,
+}
+
+/// A line that is no level.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Malformed {
+    pub line: usize,
+}
+
+impl fmt::Display for Malformed {
+    fn fmt(&self, to: &mut fmt::Formatter) -> fmt::Result {
+        write!(to, "line {} is no level", self.line)
+    }
+}
+
+impl std::error::Error for Malformed {}
+
+/// JSON has a line number of its own.
+#[cfg(feature = "json")]
+impl From<serde_json::Error> for Malformed {
+    fn from(error: serde_json::Error) -> Self {
+        Self { line: error.line() }
+    }
+}
+
+impl Record {
+    /// Read `station;seconds;centimetres`.
+    pub fn read(text: &str, line: usize) -> Result<Self, Malformed> {
+        let wrong = Malformed { line };
+        let mut parts = text.split(';').map(str::trim);
+        let mut next = || parts.next().ok_or(wrong);
+        // The feature is for whoever hunts a broken gauge.
+        #[cfg(feature = "trace")]
+        eprintln!("line {line}: {text}");
+        Ok(Self {
+            station: next()?.to_owned(),
+            at: next()?.parse().map_err(|_| wrong)?,
+            centimetres: next()?.parse().map_err(|_| wrong)?,
+        })
+    }
+
+    pub fn line(&self) -> String {
+        format!("{};{};{}\n", self.station, self.at, self.centimetres)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_level_is_the_same_after_a_round_trip() {
+        for record in crate::samples::day("Kiel") {
+            assert_eq!(Record::read(&record.line(), 1).unwrap(), record);
+        }
+        assert_eq!(Record::read("Kiel;now;12", 7), Err(Malformed { line: 7 }));
+    }
+}
+-- core/src/samples.rs --
+//! Levels that a test can rely on.
+use crate::Record;
+
+/// Two tides, with one level per hour.
+pub fn day(station: &str) -> Vec<Record> {
+    let level = |hour: u64| Record {
+        station: station.to_owned(),
+        at: 1_700_000_000 + 3600 * hour,
+        centimetres: [0, 60, 105, 120, 105, 60][hour as usize % 6],
+    };
+    (0..24).map(level).collect()
+}
+-- core/src/station.rs --
+//! A gauge whose driver maps its level into memory.
+use std::ptr::NonNull;
+
+pub struct Gauge {
+    level: NonNull<i32>,
+}
+
+// SAFETY: any thread may read the level, and nothing here writes it.
+unsafe impl Send for Gauge {}
+
+impl Gauge {
+    /// Use the place that the driver gave.
+    ///
+    /// # Safety
+    ///
+    /// `level` has to stay readable for as long as the gauge lives.
+    pub unsafe fn new(level: NonNull<i32>) -> Self {
+        Self { level }
+    }
+
+    pub fn centimetres(&self) -> i32 {
+        // SAFETY: whoever called `new` promised that the place is readable.
+        unsafe { self.level.as_ptr().read_volatile() }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_gauge_shows_the_level_of_its_driver() {
+        let mut level = 120;
+        let gauge = unsafe { Gauge::new(NonNull::from(&mut level)) };
+        assert_eq!(gauge.centimetres(), 120);
+    }
+}
+-- report/Cargo.toml --
+[package]
+name = "tide-report"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+tide-core.workspace = true
+-- report/src/lib.rs --
+//! A report with the highest level of each station.
+use std::{collections::BTreeMap, fs, io, path::Path};
+use tide_core::{Record, recent::Recent};
+
+/// Which levels count.
+pub type Filter<'a> = Box<dyn 'a + Fn(&Record) -> bool>;
+
+pub fn highest(records: &[Record], counts: Filter) -> BTreeMap<String, i32> {
+    let mut highest = BTreeMap::new();
+    for record in records.iter().filter(|record| counts(record)) {
+        let level = highest.entry(record.station.clone()).or_insert(i32::MIN);
+        *level = record.centimetres.max(*level);
+    }
+    highest
+}
+
+/// Put a table in the place of `{levels}` in a template.
+pub fn write(template: &Path, highest: &BTreeMap<String, i32>) -> io::Result<String> {
+    let template = fs::read_to_string(template)?;
+    let lines = highest
+        .iter()
+        .map(|(name, level)| format!("{name}: {level} cm\n"));
+    Ok(template.replace("{levels}", &lines.collect::<String>()))
+}
+
+/// The mean of the last twelve levels.
+pub fn calm(records: &[Record]) -> Option<i32> {
+    let mut recent = Recent::<12>::default();
+    records.iter().for_each(|one| recent.push(one.centimetres));
+    recent.mean()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_levels_that_count_are_in_the_table() {
+        let level = |station: &str, at, centimetres| Record {
+            station: station.into(),
+            at,
+            centimetres,
+        };
+        let records = [
+            level("Kiel", 1, 90),
+            level("Kiel", 2, 20),
+            level("Kiel", 3, 40),
+        ];
+        let later = highest(&records, Box::new(|record| record.at > 1));
+        assert_eq!(later, BTreeMap::from([("Kiel".into(), 40)]));
+        assert_eq!(calm(&records), Some(50));
+    }
+}
+-- store/Cargo.toml --
+[package]
+name = "tide-store"
+version.workspace = true
+edition.workspace = true
+
+[features]
+compress = ["dep:flate2"]
+
+[dependencies]
+flate2 = { version = "1", optional = true }
+tide-core = { workspace = true, features = ["json"] }
+
+[dev-dependencies]
+test-support = { path = "../test-support" }
+-- store/src/archive.rs --
+//! Old levels take less space when they are compressed.
+use flate2::{Compression, write::GzEncoder};
+use std::{fs, io, path::Path};
+
+/// Write a compressed copy next to a file.
+pub fn pack(path: &Path) -> io::Result<()> {
+    let levels = fs::read(path)?;
+    let to = fs::File::create(path.with_extension("gz"))?;
+    let mut encoder = GzEncoder::new(to, Compression::default());
+    io::Write::write_all(&mut encoder, &levels)?;
+    encoder.finish()?.sync_all()
+}
+-- store/src/files.rs --
+//! Read and write whole files.
+use std::{
+    fs::{self, OpenOptions},
+    io::{self, Write},
+    path::Path,
+};
+use tide_core::{Malformed, Record};
+
+#[derive(Debug)]
+pub enum Failure {
+    File(io::Error),
+    Line(Malformed),
+}
+
+impl From<io::Error> for Failure {
+    fn from(error: io::Error) -> Self {
+        Self::File(error)
+    }
+}
+
+impl From<Malformed> for Failure {
+    fn from(error: Malformed) -> Self {
+        Self::Line(error)
+    }
+}
+
+pub fn load(path: &Path) -> Result<Vec<Record>, Failure> {
+    let text = fs::read_to_string(path)?;
+    let lines = text.lines().enumerate();
+    let records = lines.map(|(at, line)| Record::read(line, at + 1));
+    Ok(records.collect::<Result<_, _>>()?)
+}
+
+pub fn append(path: &Path, record: &Record) -> Result<(), Failure> {
+    let mut file = OpenOptions::new().create(true).append(true).open(path)?;
+    file.write_all(record.line().as_bytes())?;
+    Ok(())
+}
+
+/// Put other levels in the place of a file, all of them or none.
+pub fn replace(path: &Path, records: &[Record]) -> Result<(), Failure> {
+    let temporary = path.with_extension("new");
+    let text: String = records.iter().map(Record::line).collect();
+    let done = fs::write(&temporary, text).and_then(|()| fs::rename(&temporary, path));
+    if done.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    if cfg!(feature = "compress") {
+        // The compressed copy has the old levels.
+        let _ = fs::remove_file(path.with_extension("gz"));
+    }
+    Ok(done?)
+}
+-- store/src/index.rs --
+//! Where the levels of each station begin in a file.
+use std::{collections::BTreeMap, fs, path::Path};
+use tide_core::Record;
+
+#[derive(Debug, Default, PartialEq)]
+pub struct Index {
+    first: BTreeMap<String, usize>,
+}
+
+impl Index {
+    pub fn new(records: &[Record]) -> Self {
+        let mut first = BTreeMap::new();
+        for (at, record) in records.iter().enumerate() {
+            first.entry(record.station.clone()).or_insert(at);
+        }
+        Self { first }
+    }
+
+    pub fn first(&self, station: &str) -> Option<usize> {
+        self.first.get(station).copied()
+    }
+
+    /// Keep it for the next start.
+    pub fn save(&self, path: &Path) {
+        let lines = self.first.iter().map(|(name, at)| format!("{at};{name}\n"));
+        // Best effort. Without the file, the next start reads all levels again.
+        let _ = fs::write(path, lines.collect::<String>());
+    }
+
+    pub fn load(path: &Path) -> Option<Self> {
+        let text = fs::read_to_string(path).ok()?;
+        let entry = |line: &str| {
+            let (at, name) = line.split_once(';')?;
+            Some((name.to_owned(), at.parse().ok()?))
+        };
+        let first = text.lines().map(entry).collect::<Option<_>>()?;
+        Some(Self { first })
+    }
+}
+-- store/src/lib.rs --
+//! Levels in files, with one line for each.
+
+#[cfg(feature = "compress")]
+mod archive;
+mod files;
+mod index;
+
+#[cfg(feature = "compress")]
+pub use archive::pack;
+pub use files::{Failure, append, load, replace};
+pub use index::Index;
+-- store/tests/files.rs --
+use std::fs;
+use test_support::folder;
+use tide_core::Record;
+use tide_store::{Failure, Index, append, load, replace};
+
+fn level(station: &str, centimetres: i32) -> Record {
+    Record {
+        station: station.into(),
+        at: 1_700_000_000,
+        centimetres,
+    }
+}
+
+#[test]
+fn levels_come_back_in_their_order() {
+    let path = folder("order").join("levels.txt");
+    for record in [level("Kiel", 12), level("Husum", 240)] {
+        append(&path, &record).unwrap();
+    }
+    assert_eq!(fs::read_to_string(&path).unwrap().lines().count(), 2);
+    let records = load(&path).unwrap();
+    assert_eq!(records, [level("Kiel", 12), level("Husum", 240)]);
+    replace(&path, &records[1..]).unwrap();
+    assert_eq!(load(&path).unwrap(), records[1..]);
+}
+
+#[test]
+fn a_failure_gets_out() {
+    let folder = folder("failure");
+    assert!(matches!(load(&folder.join("none")), Err(Failure::File(_))));
+    // Nothing can take the place of a folder that is not empty.
+    let taken = folder.join("taken");
+    fs::create_dir_all(taken.join("inside")).unwrap();
+    assert!(matches!(replace(&taken, &[]), Err(Failure::File(_))));
+    assert!(!folder.join("taken.new").exists());
+}
+
+#[test]
+fn an_index_survives_a_restart() {
+    let path = folder("index").join("index.txt");
+    let index = Index::new(&[level("Kiel", 1), level("Kiel", 2), level("Husum", 3)]);
+    assert_eq!(index.first("Husum"), Some(2));
+    index.save(&path);
+    assert_eq!(Index::load(&path), Some(index));
+}
+-- test-support/Cargo.toml --
+[package]
+name = "test-support"
+version.workspace = true
+edition.workspace = true
+-- test-support/src/lib.rs --
+//! What the tests of several packages need.
+use std::{env, fs, path::PathBuf, process};
+
+/// An empty folder for one test.
+pub fn folder(name: &str) -> PathBuf {
+    let path = env::temp_dir().join(format!("tide-{}-{name}", process::id()));
+    if path.exists() {
+        fs::remove_dir_all(&path).unwrap();
+    }
+    fs::create_dir_all(&path).unwrap();
+    path
+}

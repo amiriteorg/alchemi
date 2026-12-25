@@ -19,6 +19,9 @@ inputs:
   large-snapshot:
     description: Allow 320 MiB per committed static PR snapshot instead of 64 MiB
     default: 'false'
+  exclude:
+    description: Files or directories that a static PR review leaves out, one repository path per line
+    default: ''
   max-reviews:
     description: Maximum published revisions per PR, from 1 to 100
     default: '20'
@@ -71,6 +74,7 @@ runs:
         ALCHEMI_TOKEN: ${{ inputs.token }}
         ALCHEMI_PAUSED: ${{ inputs.paused }}
         ALCHEMI_LARGE_SNAPSHOT: ${{ inputs.large-snapshot }}
+        ALCHEMI_EXCLUDE: ${{ inputs.exclude }}
         ALCHEMI_MAX_REVIEWS: ${{ inputs.max-reviews }}
         ALCHEMI_MAX_MINUTES: ${{ inputs.max-minutes }}
         ALCHEMI_MAX_ANNOTATIONS: ${{ inputs.max-annotations }}

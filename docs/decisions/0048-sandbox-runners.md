@@ -51,6 +51,9 @@ waiting for the output pipe to close.
   unprivileged guest uses its installed fixed harness. Stop the VM and
   remove the clone before returning success. Browser and scanner stages
   require a Linux guest except for [Swift builds](0049-swift-build.md). A host crash can leave private temporary files.
+- `enclosing-vm` starts nothing around a stage. The virtual machine that
+  Alchemi runs in is the boundary, as its operator states. See
+  [ADR 0249](0249-enclosing-vm.md).
 
 A long-lived mutable VM would be faster but could carry edits between
 stages. Selecting an arbitrary executable from a project file would
@@ -64,10 +67,11 @@ Default Docker snapshot IDs remain unchanged. Other backends include the
 backend scope and pinned image in the snapshot identity for audits,
 explorations and npm verification. Switching backends invalidates previous
 proof. A patch result has the same fields with scope `docker-npm`,
-`rootless-npm`, `microvm-npm` or `macos-vm-npm`. The bridge rejects a
-scope that differs from its configuration. Static previews always stay
-unverified. Clients with a closed scope enum should keep Docker until
-upgraded. Restart without image, endpoint and backend to disable execution.
+`rootless-npm`, `microvm-npm`, `macos-vm-npm` or `enclosing-vm-npm`. The
+bridge rejects a scope that differs from its configuration. Static
+previews always stay unverified. Clients with a closed scope enum should
+keep Docker until upgraded. Restart without image, endpoint and backend to
+disable execution.
 
 ## Verification
 

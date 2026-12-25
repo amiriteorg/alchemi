@@ -85,6 +85,7 @@ pub fn run(args: Args) -> Result<ExitCode> {
     let (inventory, _, files) = observe(Runtime::default())?;
     let web = WebSyntax::default();
     let web_implementation_files = files
+        .files
         .keys()
         .filter(|file| {
             web.supports(file)

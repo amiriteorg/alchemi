@@ -8,8 +8,8 @@ Every review stopped at a size limit, so none of its own code was reviewed.
 
 `alchemi review` and `alchemi inventory` accept `--exclude <path>`, one file
 or directory per flag, relative to the repository root. They also accept the
-`--large-snapshot` limit of ADR 0220. The `ci` command is unchanged, and its
-nightly mode still rejects larger snapshots.
+`--large-snapshot` limit of ADR 0220. The `ci` command was left unchanged
+here. [ADR 0251](0251-ci-scope.md) adds both flags to it.
 
 An exclusion is a trust decision, so only the command line can make one.
 Never read it from the reviewed repository, whose author could use it to

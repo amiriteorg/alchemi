@@ -212,8 +212,8 @@ fn restore(
     let deleted: std::collections::BTreeSet<_> = imports
         .imports
         .iter()
-        .filter(|import| resolve(&case.module, import, &current).is_none())
-        .filter_map(|import| resolve(&case.module, import, &prior))
+        .filter(|import| resolve(&case.module, &import.name, &current).is_none())
+        .filter_map(|import| resolve(&case.module, &import.name, &prior))
         .filter(|path| !after.contains_key(path) && !replay::test(path) && !path.ends_with(".json"))
         .collect();
     if deleted.len() != 1 {

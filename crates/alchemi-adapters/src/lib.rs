@@ -1,28 +1,37 @@
 //! Local syntax checks. No target code, packages or configuration scripts are run.
+mod bounded;
+pub mod cases;
 pub mod challenge;
+pub mod contracts;
 mod distinct;
 pub mod examples;
 mod focused;
-mod import_query;
+mod gaps;
+mod handlers;
 pub mod index;
+pub mod memory;
+pub mod offers;
 pub mod openapi;
 mod policy;
 pub mod python;
-mod raw_escapes;
 pub mod repair;
 pub mod reports;
 pub mod review;
+mod rust_code;
 mod rust_links;
 mod rust_measurements;
 pub mod rust_returns;
 mod rust_syntax;
 pub mod schema;
+pub mod sites;
 pub mod specialists;
 mod swift_names;
+pub mod uses;
 mod web_snapshots;
 
 use alchemi_core::{Category, Config, Finding, Layer, Location, Severity, fingerprint};
 use anyhow::{Context, Result, ensure};
+use bounded::{TIME, parse};
 use std::collections::HashMap;
 use tree_sitter::{Node, Parser, Tree};
 
@@ -163,166 +172,45 @@ fn visit<'t>(root: Node<'t>, mut f: impl FnMut(Node<'t>)) {
     }
 }
 
-// tree-sitter-typescript 0.23 can invent a missing "!" between a complete
-// instantiation and a tagged template, e.g. rows<Row[]>`...`. It can wrap the
-// yield, await or conditional that ends in the tag, e.g. yield* rows<Row>`...`.
-// A call after the template can turn everything before it into one error.
-fn tag_types(error: Node<'_>, source: &str) -> Option<std::ops::Range<usize>> {
-    let mut tag = if error.is_missing() {
-        let wrapper = error.parent()?;
-        let call = wrapper.parent()?;
-        if error.kind() != "!"
-            || wrapper.kind() != "non_null_expression"
-            || call.kind() != "call_expression"
-            || call.child_by_field_name("function")? != wrapper
-            || call.child_by_field_name("arguments")?.kind() != "template_string"
-        {
-            return None;
-        }
-        wrapper.named_child(0)?
-    } else {
-        if error.child_count() != 1 || !source[error.end_byte()..].starts_with('`') {
-            return None;
-        }
-        error.named_child(0)?
-    };
-    while matches!(
-        tag.kind(),
-        "yield_expression" | "await_expression" | "ternary_expression"
-    ) {
-        tag = tag.named_children(&mut tag.walk()).last()?;
-    }
-    let types = tag.child_by_field_name("type_arguments")?;
-    let end = if error.is_missing() {
-        error.start_byte()
-    } else {
-        error.end_byte()
-    };
-    (tag.kind() == "instantiation_expression"
-        && types.kind() == "type_arguments"
-        && !types.has_error()
-        && types.end_byte() == end)
-        .then(|| types.byte_range())
-}
+const INVALID: &str = "syntax error or unsupported syntax";
 
 fn parse_source(parser: &mut Parser, file: &str, source: &str) -> Result<Tree> {
-    let error = match parse_recovered(parser, file, source) {
-        Ok(tree) => return Ok(tree),
-        Err(error) => error,
-    };
-    let script = matches!(
-        file.rsplit_once('.').map(|(_, ext)| ext),
-        Some("js" | "jsx" | "cjs" | "mjs" | "ts" | "tsx" | "cts" | "mts")
-    );
-    // Only after an ordinary parse fails. A masked copy must parse completely
-    // and prove each changed byte, so other errors still reject the file.
-    if script
-        && let Some((masked, sites)) = raw_escapes::mask(source)
-        && let Ok(tree) = parse_recovered(parser, file, &masked)
-        && raw_escapes::proven(&tree, sites)
-    {
-        return Ok(tree);
+    let tree = parse(parser, source.as_bytes(), TIME).context(INVALID)?;
+    if let Some(script) = gaps::Script::of(file) {
+        return script.close(parser, tree, source);
     }
-    Err(error)
-}
-
-fn parse_recovered(parser: &mut Parser, file: &str, source: &str) -> Result<Tree> {
-    const INVALID: &str = "syntax error or unsupported syntax";
-    let tree = parser.parse(source, None).context("parse cancelled")?;
-    let typescript = matches!(
-        file.rsplit_once('.').map(|(_, ext)| ext),
-        Some("ts" | "tsx" | "cts" | "mts")
-    );
-    let (tree, recovered) = if typescript {
-        import_query::recover(parser, tree, source)?
-    } else {
-        (tree, None)
-    };
     if !tree.root_node().has_error() {
         return Ok(tree);
     }
-    if file.ends_with(".swift") {
-        return swift_names::recover(parser, tree, source);
-    }
-    ensure!(typescript, INVALID);
-    // Retry once, only when every error is a recognized grammar artifact.
-    // Preserve byte positions and line endings for consumers of the original source.
-    let mut ranges = Vec::new();
-    let mut ampersands = Vec::new();
-    let mut invalid = false;
-    visit(tree.root_node(), |node| {
-        if node.is_error() || node.is_missing() {
-            if let Some(range) = tag_types(node, source) {
-                ranges.push(range);
-            } else if file.ends_with(".tsx")
-                && node.is_error()
-                && node
-                    .parent()
-                    .is_some_and(|parent| parent.kind() == "jsx_element")
-                && source.as_bytes()[node.byte_range()].starts_with(b"& ")
-            {
-                // TSX can mistake ordinary text for an unfinished entity.
-                // Change only the ampersand and prove it was text after retry.
-                ampersands.push(node.start_byte());
-            } else {
-                invalid = true;
-            }
-        }
-    });
-    ensure!(
-        !invalid && (!ranges.is_empty() || !ampersands.is_empty()),
-        INVALID
-    );
-    // Keep any disambiguated import queries on this second retry.
-    let mut bytes = recovered.unwrap_or_else(|| source.as_bytes().to_vec());
-    for range in ranges {
-        for byte in &mut bytes[range] {
-            if !matches!(*byte, b'\r' | b'\n') {
-                *byte = b' ';
-            }
-        }
-    }
-    for &offset in &ampersands {
-        bytes[offset] = b'_';
-    }
-    let retry = parser.parse(&bytes, None).context("parse cancelled")?;
-    ensure!(!retry.root_node().has_error(), INVALID);
-    if !ampersands.is_empty() {
-        // Both traversals are in source order. Never accept a replacement
-        // inside an attribute, a JavaScript expression or a tag.
-        let mut pending = ampersands.into_iter().peekable();
-        visit(retry.root_node(), |node| {
-            if node.kind() == "jsx_text" {
-                while pending
-                    .next_if(|offset| node.byte_range().contains(offset))
-                    .is_some()
-                {}
-            }
-        });
-        ensure!(pending.next().is_none(), INVALID);
-    }
-    Ok(retry)
+    ensure!(file.ends_with(".swift"), INVALID);
+    swift_names::recover(parser, tree, source)
 }
 
-fn context(mut n: Node, source: &str) -> Option<String> {
-    while let Some(parent) = n.parent() {
-        if matches!(
+/// Everything around a node, from the inside out. `Node::parent` searches from
+/// the root, so a loop with it takes far too long in deeply nested input.
+fn above<'t>(root: Node<'t>, node: Node<'t>) -> impl Iterator<Item = Node<'t>> {
+    let next = |at: &Node<'t>| at.child_with_descendant(node).filter(|n| *n != node);
+    let first = (root != node).then_some(root);
+    let path: Vec<_> = std::iter::successors(first, next).collect();
+    path.into_iter().rev()
+}
+
+fn context(root: Node, node: Node, source: &str) -> Option<String> {
+    above(root, node).find_map(|parent| {
+        let named = matches!(
             parent.kind(),
             "function_declaration"
                 | "method_definition"
                 | "variable_declarator"
                 | "class_declaration"
-        ) && let Some(name) = parent.child_by_field_name("name")
-            && matches!(
-                name.kind(),
-                "identifier" | "property_identifier" | "type_identifier"
-            )
-        {
-            return Some(source[name.byte_range()].to_owned());
-        }
-        n = parent;
-    }
-    None
+        );
+        let name = parent.child_by_field_name("name").filter(|_| named)?;
+        matches!(
+            name.kind(),
+            "identifier" | "property_identifier" | "type_identifier"
+        )
+        .then(|| source[name.byte_range()].to_owned())
+    })
 }
 
 impl AnalyzerAdapter for WebSyntax {
@@ -330,26 +218,56 @@ impl AnalyzerAdapter for WebSyntax {
         grammar(file).is_some()
     }
     fn analyze(&mut self, file: &str, source: &str, config: &Config) -> Result<Vec<Finding>> {
-        self.inspect(file, source, config, |_| {})
+        self.inspect(file, source, config, |_, _| {})
     }
 }
 
+/// A credential that a script holds, for a search in memory. Never let the
+/// value leave the process.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+pub struct Credential {
+    pub line: usize,
+    /// As it is written, and as the program sees it.
+    pub values: [String; 2],
+}
+
 impl WebSyntax {
+    /// Every literal that the credential rule reports. A script that does not
+    /// parse has them too, because its test still runs and says what it holds.
+    pub fn credentials(&mut self, file: &str, source: &str) -> Result<Vec<Credential>> {
+        let language = grammar(file).context("unsupported file type")?;
+        self.parser.set_language(&language)?;
+        let tree = match parse_source(&mut self.parser, file, source) {
+            Ok(tree) => tree,
+            Err(_) => parse(&mut self.parser, source.as_bytes(), TIME).context(INVALID)?,
+        };
+        let mut found = Vec::new();
+        visit(tree.root_node(), |node| {
+            let value = policy::credential(node, source);
+            if let Some(values) = value.and_then(|value| policy::spellings(value, source)) {
+                let line = node.start_position().row + 1;
+                found.push(Credential { line, values });
+            }
+        });
+        Ok(found)
+    }
+
     fn inspect(
         &mut self,
         file: &str,
         source: &str,
         config: &Config,
-        mut observe: impl FnMut(Node),
+        mut observe: impl FnMut(Node, Node),
     ) -> Result<Vec<Finding>> {
         let language = grammar(file).context("unsupported file type")?;
         self.parser.set_language(&language)?;
         let tree = parse_source(&mut self.parser, file, source)?;
-        let bindings = focused::Bindings::collect(tree.root_node(), file, source, config);
+        let root = tree.root_node();
+        let bindings = focused::Bindings::new(root, file, source, config);
         let mut findings = Vec::new();
         let mut counts = HashMap::<String, usize>::new();
-        visit(tree.root_node(), |node| {
-            observe(node);
+        visit(root, |node| {
+            observe(root, node);
             let Some(rule) = check(node, source, bindings.as_ref())
                 .or_else(|| policy::check(node, source, config))
             else {
@@ -358,7 +276,7 @@ impl WebSyntax {
             if config.disabled_rules.iter().any(|r| r == rule.id) {
                 return;
             }
-            let symbol = context(node, source);
+            let symbol = context(root, node, source);
             let mut tokens = vec![rule.id, file, symbol.as_deref().unwrap_or("")];
             if matches!(rule.category, Category::Security) {
                 // Keep literal values and child expressions out of policy fingerprints.

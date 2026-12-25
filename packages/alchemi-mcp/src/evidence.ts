@@ -39,7 +39,7 @@ const detail=selectedSummary.shape.files.element.pick({
 const report=selectedSummary.pick({
   reportSha256:true,selectionId:true,status:true,generatedHelpers:true,
 }).extend({
-  backend:z.enum(["docker","rootless","microvm","macos-vm"]),image:testImage,
+  backend:z.enum(["docker","rootless","microvm","macos-vm","enclosing-vm"]),image:testImage,
   framework:z.enum(["unittest","pytest"]),minTests:z.number().int().positive(),
   packageFileCount:z.number().int().nonnegative(),files:z.array(detail).min(1).max(maxFiles),
 });

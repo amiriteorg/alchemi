@@ -21,6 +21,7 @@ Run `alchemi review . --base HEAD` in your Git checkout. See the [installation g
 | A team managing several repositories | [Open the private review inbox](docs/triage.md) to compare scans, filter security findings, set a CI gate and hand a task to an agent. |
 | A project you want to ship | [Check one commit](docs/quality.md) for source and web security findings, independent requirements and repeatable project tests. Optionally [scan committed files for secrets](docs/quality.md#check-committed-files-for-secrets). |
 | A coding agent | [Onboard a project and check each PR](docs/agent-flow.md), [generate a tested MCP configuration](#generate-a-tested-agent-configuration) or [connect it to recurring reviews](#keep-agents-connected-across-reviews). |
+| Several agents working on one change | [Gate each part and the integrated branch](docs/gate.md). Every finding goes to the part that introduced it and closes only with evidence. |
 | A pull request or local changes | [Review a Git change](#review-a-git-change) to find new problems, affected tests and regressions. |
 | A GitLab merge request or Forgejo pull request | [Review on your own forge](#review-on-gitlab-or-forgejo) with one comment, a commit status and private SARIF. |
 | A private GitHub App | [Set up read-only reviews](docs/github-app.md) for selected repositories and open PRs. [Connect project agents](docs/github-app.md#keep-project-agents-up-to-date) to private inboxes. |
@@ -71,7 +72,7 @@ Open `review.html` locally. Omit `--format` for terminal output or use `--format
 - **Working changes** use the final file contents on disk, including staged edits, unstaged edits, deletions and nonignored untracked files. `HEAD` is the default base.
 - **Committed changes** use `--head` to read both snapshots from local Git objects. Uncommitted files and local rule overrides stay out of the result. Add `--merge-base` to focus on changes since the branches diverged.
 - **Local rules** come from the comparison base for both sides. A candidate deleting a rule still faces that check. Nightly inventories use the selected commit. Static review includes Swift files when the base has a Swift rule. Reviews with a runtime contract retain their web and Python source scope.
-- **Test impact** follows [local workspace exports](#workspace-imports) and relative imports through simple TypeScript builds and traces Cargo tests through binary entry points, Rust modules and embedded scripts. A shared binary can bring many tests into scope. These are candidates to run.
+- **Test impact** follows relative imports, [path aliases and workspace packages](#workspace-imports) through TypeScript builds and traces Cargo tests through binary entry points, Rust modules and embedded scripts. A shared binary can bring many tests into scope. These are candidates to run.
 
 **Can a failed read pass the test?** In JavaScript and TypeScript tests,
 [`testing.unchecked-snapshot`](docs/decisions/0180-unchecked-snapshots.md)
@@ -81,6 +82,12 @@ documents against the expected format first. Test two missing reads, two
 empty strings and two identical malformed documents. Keep a valid unchanged
 document and a valid update as positive controls. This advisory can miss
 validation in a helper, so check the caller before changing the test.
+
+**What does a review of Rust code find?** Conditions on features that nobody
+declares, code that needs an optional dependency or a feature that its own
+`Cargo.toml` doesn't turn on, failed reads that end a library, failed writes that
+nobody learns of and unsafe code without a reason. [These rules](docs/decisions/0247-rust-packages.md)
+read the sources and the manifests of the project and never run Cargo.
 
 ### Review a pull request
 
@@ -115,7 +122,23 @@ Only `--publish` enables GitHub requests. Inject `ALCHEMI_GITHUB_TOKEN` at runti
 
 The adapter preserves the review exit status. Invalid input, stale or closed PRs and publication failures exit 2. A push racing a write can leave a comment for the previous commit. Rerun with fresh IDs. See [operating limits and rollback](docs/decisions/0039-pull-request-feedback.md).
 
-Alchemi compares built-in findings across both snapshots, flags removed exports and tests, and checks for broken local imports even in unchanged callers. It follows imports in both versions to find dependent files and affected tests. Import paths estimate reachability. They cannot establish which lines a test executes.
+Alchemi compares built-in findings across both snapshots, flags exports that [somebody can miss](docs/decisions/0255-names-nobody-misses.md) and tests if they are gone and not just [moved](docs/decisions/0254-moved-code.md), and checks for broken local imports even in unchanged callers. It follows imports in both versions to find dependent files and affected tests. Import paths estimate reachability. They cannot establish which lines a test executes.
+
+### Gate work built in parts
+
+`alchemi gate` turns a review into one decision per commit for a workflow or
+script. It says who introduced each finding, follows it through repairs and
+refuses one that only loosens a test. See [the guide](docs/gate.md). With the
+plan of a team it also checks [what the parts agreed on](docs/gate.md#check-what-the-parts-agreed-on).
+`alchemi serve` lets many of these runs [share the base](docs/gate.md#check-many-parts-at-once)
+that they compare with. `alchemi redact` takes the credentials of a change
+[out of test output](docs/gate.md#keep-credentials-out-of-test-output) before
+anybody stores it.
+
+```sh
+alchemi gate . --base "$BASE" --head integration --owner integration \
+  --origin api="$API_COMMIT" --origin web="$WEB_COMMIT" --format json
+```
 
 ### Leave out vendored code
 
@@ -129,8 +152,18 @@ Repeat `--exclude` for each file or directory. The report lists every
 exclusion and how many supported files it left unread. A path that matches
 nothing gives exit 2. The reviewed repository can't set exclusions itself.
 Add `--large-snapshot` to raise the limit from 64 to 320 MiB per snapshot.
-Up to 20,000 files of 2 MiB each still apply. `alchemi inventory` takes the
-same flags, but not `--exclude` together with `--target`.
+Up to 20,000 files of 2 MiB each still apply. A comparison of two commits
+also counts how many of the unread files changed.
+
+`alchemi inventory` and `alchemi ci` take the same flags. Only `--target` and
+the [source growth limits](#limit-source-growth-on-pull-requests) can't be
+combined with `--exclude`, since they count every source. The GitHub Action has
+[an input for each flag](packages/alchemi-action/README.md#leave-out-vendored-code),
+and [agents pass them too](docs/agent-flow.md#leave-out-vendored-code).
+
+A symbolic link to another source needs no exclusion. Alchemi reads that file
+once, in its own place. If a change adds a link to something that the review
+does not read, it reports [`syntax.link`](docs/decisions/0241-linked-sources.md).
 
 ### List every static finding at a commit
 
@@ -2106,6 +2139,8 @@ The example expects exit **1**. The project tests pass in both versions. Select 
 | 1 | `blocked` for a new blocker, a failing current check or a repeated original-test regression, or `review` for other new findings or changed test identities. |
 | 2 | Incomplete comparison, invalid input or execution error. Check stderr and any `incomplete` report. |
 
+A finding is new when no earlier finding matches it. Moving, renaming or reformatting code keeps its findings. Fixing one problem and adding another of the same kind reports the new one. See [how findings are matched](docs/decisions/0231-finding-identity.md).
+
 For your own project, pass a trusted `--spec` from outside the checkout with both runner flags. Alchemi audits each snapshot once in isolation and can repeat the original suite when tests change. Unparsed source, missing checks, skipped tests or unexecuted requirements prevent a clean comparison. Keep the contract under independent control and repeat timing-sensitive runs before drawing conclusions.
 
 Review covers the [supported web extensions](#scan-boundaries), Python source, root `package.json` and `tsconfig.json`, plus supported site assets for browser contracts. Static review also reads Rust dependency sites, Cargo manifests, nested package manifests and TypeScript configs for [test impact](docs/decisions/0055-build-links.md). Generated directories and ignored untracked files are excluded. Both snapshots must fit the [review limits](docs/decisions/0038-local-git-review.md). Reports include paths, check identifiers and hashes. Inspect them before sharing. The Rust CLI writes to stdout and leaves the checkout and PR conversation untouched.
@@ -2565,12 +2600,16 @@ No incident service is contacted. For a route finding, supply the same
 | Repeated I/O | Direct call to the named helper in a web or Python loop |
 | Forwarding chain | Web or Python wrapper returning the call with its only argument unchanged |
 | Main actor sleep | A bare Swift call or a specific `Type.method` call inside an explicit `@MainActor` function |
+| Missing guard | Literal web route registering the handler without the selected middleware |
+| Private import | Web or Python import of the file, or of its private names, from outside of the part that owns it |
+
+A private import comes from [the gate of a team run](docs/gate.md#keep-a-private-file-private)
+and `alchemi rules boundary`.
 
 Swift local rules preserve the accepted call form. A rule for `Worker.wait()`
 does not match `wait()` or `Other.wait()`. Upgrade all readers before
 installing a [qualified rule](docs/decisions/0090-swift-static-methods.md).
-Older versions reject its new pattern shape.
-| Missing guard | Literal web route registering the handler without the selected middleware |
+Older versions reject its new pattern shape, and that of a private import.
 
 Review the generated JSON under `.alchemi/rules/` before committing it.
 Installation only creates new files. Remove the corresponding file to retire
@@ -4681,11 +4720,21 @@ Look at `impact.tests` and the import sites in `files`. A path to a test
 helps you pick what to run. Check the test runner’s include patterns too.
 An integration test may require a separate command.
 
-Static Git review, index and inspect read package manifests as data.
+Static Git review, index and inspect also follow the names that these files
+explain. They are read as data, and nothing has to be installed.
+
+| File | What it explains |
+| --- | --- |
+| `tsconfig.json`, `jsconfig.json` | `paths` and `baseUrl`, also through `extends` and `references` |
+| `package.json` | `imports`, `exports` and packages taken with `workspace:`, `link:`, `file:` or `portal:` |
+| `package.json`, `pnpm-workspace.yaml` | which folders are packages of the workspace |
+
+If a name leads to a build output such as `./dist/tax.js`, Alchemi goes on to
+its source. It skips a package that a manifest takes by version, even if the
+workspace has one of that name, and an alias that only a bundler knows.
 Nightly CI and committed challenges use only the manifests in a pinned
-[workspace plan](#run-workspace-tests-offline). Alchemi skips ambiguous
-package names, registry versions, conditional exports and wildcard exports.
-See [ADR 0085](docs/decisions/0085-workspace-links.md) for limits.
+[workspace plan](#run-workspace-tests-offline).
+See [ADR 0242](docs/decisions/0242-names-to-sources.md) for limits.
 
 ### Python imports
 
@@ -4749,6 +4798,7 @@ No project or tool call can choose an engine.
 | `rootless` | Rootless Docker socket | cgroup v2, systemd and delegated CPU, memory, process and swap controls |
 | `microvm` | Docker socket on a Kata worker | Dedicated `io.containerd.kata.v2` runtime configured to create a VM per sandbox |
 | `macos-vm` | Stopped VM bundle directory | Experimental [Apple silicon worker](tools/macos-vm/README.md) with a pinned guest and matching installed companion |
+| `enclosing-vm` | [Statement](docs/enclosing-vm.md) about this machine | A throwaway Linux VM that Alchemi itself runs in |
 
 For example, on a provisioned rootless worker with an immutable Node
 image ID already in `ALCHEMI_SANDBOX_IMAGE`, run the proof test first.
@@ -4770,6 +4820,11 @@ For separate scanner images, use `--analyzer-backend` with the Linux
 options alongside `--analyzer-socket` and `--analyzer-image`. Browser
 journeys also require a Linux guest. [Swift builds](#check-a-swift-build)
 use a dedicated macOS VM.
+
+An agent's throwaway machine has no engine inside. With `enclosing-vm`, checks
+run right there and nothing of them stays. [Build an image with a verified
+Alchemi](docs/enclosing-vm.md#build-the-image), start a machine from it, and read
+what its operator has to vouch for.
 
 Trust the local engine, operator-installed binaries and pinned image.
 A Docker socket can grant control over the host. A runtime name or
@@ -6579,6 +6634,18 @@ show 25 matches across 26 labeled sites. The remaining miss uses a
 no project configuration. It exits 1 and prints the difference.
 No plugin install or network is required.
 
+Run `alchemi arena run --cargo --observations` to check the
+[rules for Rust packages](docs/arena.md#rules-for-rust-packages). It plants
+23 defects in a small workspace, one at a time, and never runs Cargo. The
+[reference run](docs/arena-cargo.json) matched 25 of 27 labels with no extra
+findings. It exits 1 and prints the two misses.
+
+Run `alchemi arena run --parts --observations` to check the
+[rules for agent teams](docs/arena.md#rules-for-agent-teams). It replays
+two recorded team runs, first as delivered and then with six planted
+defects. The [reference run](docs/arena-parts.json) matched all ten labels
+with no extra findings. None of the recorded code runs.
+
 The [focused-test rule](docs/decisions/0212-focused-tests.md) checks
 `@jest/globals` aliases and recognizes bare `fit` and `fdescribe` in likely
 test files. Review each finding before editing. Remove the `only` modifier
@@ -7386,7 +7453,7 @@ On Linux the socket is often `/var/run/docker.sock`. Use the actual path for you
 The runner accepts one non-test source file under `src/`. It copies non-hidden JS, TS, JSX and TSX sources, the root manifest and optional root `tsconfig.json` into a snapshot capped at 1,000 files and 8 MiB. There are no checkout mounts, image pulls at verification time, or network downloads. The source and test scripts must fit this layout.
 
 - A static regression stops the run before execution.
-- A `docker-npm`, `rootless-npm`, `microvm-npm` or `macos-vm-npm` result includes the image, snapshot, diff and run IDs, duration, and individual stage outcomes. A `null` stage did not run. Only passing required stages and a successful re-scan can yield `verified: true`.
+- A `docker-npm`, `rootless-npm`, `microvm-npm`, `macos-vm-npm` or `enclosing-vm-npm` result includes the image, snapshot, diff and run IDs, duration, and individual stage outcomes. A `null` stage did not run. Only passing required stages and a successful re-scan can yield `verified: true`.
 - A failed script returns `verified: false`. An unavailable runtime, timeouts, missing required scripts and changing inputs produce a tool error. There is no host execution fallback.
 
 Verification covers this snapshot and the configured tests. It cannot establish that the tests cover every behavior. [Read the isolation and trust assumptions](docs/decisions/0004-npm-sandbox.md) before enabling it.
@@ -8041,9 +8108,8 @@ changed inputs. Regenerate reports for new revisions.
 
 - `--diff REV` runs at the Git root. It checks whole files changed against a commit, including staged, unstaged, and non-ignored untracked files. Deleted files are excluded. Existing findings elsewhere in a changed file can appear.
 - The scanner respects local ignore files, skips symbolic links, and excludes `.git`, `node_modules`, `target`, `dist`, and `coverage`. Supported extensions are `.js`, `.mjs`, `.cjs`, `.jsx`, `.ts`, `.mts`, `.cts`, and `.tsx`.
-- Supported files and configuration must be UTF-8 and at most 2 MiB each. Unreadable files and unsupported syntax stop the scan. Use Git diff mode only in checkouts whose Git configuration you trust.
-- Alchemi recognizes TypeScript calls such as `await load<typeof import("./store")>()`. If the parser reads the angle brackets as comparisons, Alchemi retries in memory and checks that the type belongs to a generic call. Import links keep the original paths. Existing indexes refresh TypeScript entries once. See [ADR 0084](docs/decisions/0084-typescript-import-queries.md) for the supported forms.
-- For typed template tags such as `` rows<Row[]>`select` ``, the TypeScript grammar can incorrectly require a non-null assertion. If this is the only parser error, Alchemi retries in memory with the parsed type arguments replaced by spaces. It preserves line breaks and byte offsets. The retry must parse cleanly. Use the project compiler for type checking.
+- Supported files and configuration must be UTF-8 and at most 2 MiB each. Unreadable files and unsupported syntax stop the scan, and so does a file that needs [too much time or memory](docs/decisions/0239-one-file.md). Use Git diff mode only in checkouts whose Git configuration you trust.
+- The grammars reject some valid code, such as `<label for="email">`, `import("./store").Row` in a type or `` sql<Row>`select` ``. Alchemi replaces it in a copy of the same length in memory and accepts the copy only if it has no other error. Findings and import links keep their original positions and names. See [ADR 0240](docs/decisions/0240-grammar-gaps.md) for the forms and those that it still can't read. Existing indexes read TypeScript files once more. Use the project compiler for type checking.
 - Reports can contain paths and symbol names. Review them before sharing. `scan` never edits files or generates patches.
 
 ## Development

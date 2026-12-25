@@ -212,6 +212,113 @@ fn removed_aliases_and_python_public_names_are_located_in_the_base() {
 }
 
 #[test]
+fn a_moved_file_takes_its_names_and_its_tests_along() {
+    let cart = "import { tax } from './tax';\nexport const total = (n: number) => n + tax(n);\nexport function empty() {\n  return [];\n}\n";
+    let test = "import { empty, total } from './cart';\ntest('adds', () => {\n  expect(total(1)).toBe(2);\n});\ntest('starts empty', () => {\n  expect(empty()).toEqual([]);\n});\n";
+    let load = "import os\n\ndef load(path):\n    return open(path).read()\n";
+    let load_test = "from tools.load import load\n\ndef test_load():\n    assert load('a') == ''\n";
+    let dir = project(&[
+        ("src/tax.ts", "export const tax = (n: number) => 1;\n"),
+        ("src/cart.ts", cart),
+        ("src/cart.test.ts", test),
+        ("tools/load.py", load),
+        ("tests/test_load.py", load_test),
+    ]);
+    let p = dir.path();
+    let files = |files: &[(&str, String)]| {
+        for (name, text) in files {
+            fs::create_dir_all(p.join(name).parent().unwrap()).unwrap();
+            fs::write(p.join(name), text).unwrap();
+        }
+        git(p, &["add", "-A"]);
+    };
+    for name in [
+        "src/cart.ts",
+        "src/cart.test.ts",
+        "tools/load.py",
+        "tests/test_load.py",
+    ] {
+        fs::remove_file(p.join(name)).unwrap();
+    }
+    // Every import changed with the folder.
+    files(&[
+        ("src/shop/basket.ts", cart.replace("./tax", "../tax")),
+        (
+            "src/shop/basket.test.ts",
+            test.replace("./cart", "./basket"),
+        ),
+        ("lib/loader.py", load.into()),
+        (
+            "tests/lib/test_loader.py",
+            load_test.replace("tools.load", "lib.loader"),
+        ),
+    ]);
+    let report = review(p, &[], 0);
+    assert_eq!(report["impact"]["changed"].as_array().unwrap().len(), 8);
+
+    // What did not come along is still named, in its earlier place.
+    let less = cart
+        .replace("./tax", "../tax")
+        .replace("export function empty", "function empty");
+    let loose = test
+        .replace("./cart", "./basket")
+        .replace(".toBe(2)", ".toBeTruthy()");
+    files(&[
+        ("src/shop/basket.ts", less),
+        ("src/shop/basket.test.ts", loose),
+        ("lib/loader.py", load.replace("def load", "def _load")),
+        (
+            "tests/lib/test_loader.py",
+            "from lib.loader import _load as load\n\ndef load_test():\n    assert load('a') == ''\n"
+                .into(),
+        ),
+    ]);
+    let report = review(p, &[], 1);
+    let list = report["findings"].as_array().unwrap().iter();
+    let lost: Vec<_> = list
+        .map(|f| {
+            (
+                f["rule"].as_str().unwrap(),
+                f["file"].as_str().unwrap(),
+                f["line"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        lost,
+        [
+            ("change.removed-test", "src/cart.test.ts", 1),
+            ("change.removed-export", "src/cart.ts", 3),
+            ("change.removed-test", "tests/test_load.py", 1),
+            ("change.removed-export", "tools/load.py", 3),
+        ]
+    );
+    // The commit gets the same answer as the working copy.
+    commit(p);
+    let committed = review(p, &["--base", "HEAD~1", "--head", "HEAD"], 1);
+    assert_eq!(committed["findings"], report["findings"]);
+}
+
+#[test]
+fn a_file_that_does_not_parse_offers_no_name() {
+    let dir = project(&[
+        ("src/ui.ts", "export const size = 1;\n"),
+        ("src/open.ts", "export const { size = 1\n"),
+    ]);
+    let p = dir.path();
+    fs::write(p.join("src/ui.ts"), "export * from './open';\n").unwrap();
+    let report = review(p, &[], 2);
+    assert_eq!(report["findings"][0]["rule"], "change.removed-export");
+    assert_eq!(report["findings"][0]["file"], "src/ui.ts");
+    // Nobody knows what a changed file offers that does not parse itself.
+    fs::write(p.join("src/ui.ts"), "export const {").unwrap();
+    let report = review(p, &[], 2);
+    let list = report["findings"].as_array().unwrap().iter();
+    let rules: Vec<_> = list.map(|f| f["rule"].as_str().unwrap()).collect();
+    assert_eq!(rules, ["syntax.parse"]);
+}
+
+#[test]
 fn newly_tracked_sources_cannot_hide_behind_ignore_rules() {
     let dir = project(&[("a.js", "export const x=1;")]);
     let p = dir.path();
@@ -287,6 +394,40 @@ fn original_failures_fixes_and_new_regressions_stay_distinct_even_with_passing_t
 }
 
 #[test]
+#[ignore = "uses the pinned Node image"]
+fn a_contract_review_misses_each_name_that_is_gone() {
+    let dir = project(&[
+        ("package.json", r#"{"private":true}"#),
+        (
+            "src/price.mjs",
+            "export const whole = 1;\nexport const half = () => whole / 2;\n",
+        ),
+        (
+            "src/shop.mjs",
+            "import { half } from './price.mjs';\nexport const price = () => half();\n",
+        ),
+    ]);
+    let p = dir.path();
+    fs::write(p.join("src/price.mjs"), "export const whole = 1;\n").unwrap();
+    fs::write(p.join("src/shop.mjs"), "export const price = () => 0.5;\n").unwrap();
+    fs::write(
+        p.join("contract.json"),
+        r#"{"version":1,"requirements":[{"id":"PRICE","title":"Price","cases":[
+        {"module":"src/shop.mjs","export":"price","args":[],"expect":0.5}]}]}"#,
+    )
+    .unwrap();
+    let missed = |report: Value| {
+        let findings = report["findings"].as_array().unwrap().iter();
+        let findings = findings.filter(|f| f["rule"] == "change.removed-export");
+        findings.map(|f| f["line"].clone()).collect::<Vec<_>>()
+    };
+    let none: [u64; 0] = [];
+    assert_eq!(missed(review(p, &[], 0)), none);
+    // It doesn't read each manifest, so it can't tell who else has the name.
+    assert_eq!(missed(live(p, "ALCHEMI_SANDBOX_IMAGE", 1)), [2]);
+}
+
+#[test]
 #[ignore = "uses the pinned Python image"]
 fn a_verified_python_fix_requires_both_snapshots_and_an_executed_requirement() {
     let dir = project(&[("amount.py", "def double(x): return x\n")]);
@@ -322,6 +463,81 @@ fn distinguishes_new_unresolved_imports_from_existing_gaps_and_assets() {
     fs::write(p.join("src/new.ts"), "export const value = 1;").unwrap();
     fs::write(p.join("test.ts"), "import './src/main.js';").unwrap();
     assert_eq!(review(p, &[], 0)["findings"], serde_json::json!([]));
+}
+
+#[test]
+fn an_import_of_a_folder_leads_to_its_index() {
+    let dir = project(&[
+        ("index.ts", "export const root = 1;"),
+        ("src/index.ts", "export const total = 1;"),
+        ("src/index.test.ts", "import { total } from '.';"),
+        ("src/api/index.ts", "export const api = 1;"),
+        ("src/api/api.test.ts", "import { api } from './';"),
+        ("test/root.test.ts", "import { root } from '..';"),
+    ]);
+    let p = dir.path();
+    fs::write(p.join("index.ts"), "export const root = 2;").unwrap();
+    fs::write(p.join("src/index.ts"), "export const total = 2;").unwrap();
+    let r = review(p, &[], 0);
+    // Every module has a test, so nothing was there before either.
+    assert_eq!(r["existing"], 0);
+    assert_eq!(
+        r["impact"]["tests"],
+        serde_json::json!(["src/index.test.ts", "test/root.test.ts"])
+    );
+    fs::remove_file(p.join("src/index.ts")).unwrap();
+    let r = review(p, &[], 1);
+    let lost = r["findings"].as_array().unwrap();
+    assert!(
+        lost.iter()
+            .any(|f| f["rule"] == "change.missing-module" && f["file"] == "src/index.test.ts"),
+        "{lost:?}"
+    );
+}
+
+#[test]
+fn a_folder_with_a_manifest_is_read_through_its_main_file() {
+    let manifest = |main: &str| format!(r#"{{"name":"price"{main}}}"#);
+    let source = "exports.total = () => 1;";
+    let dir = project(&[
+        (
+            "package.json",
+            manifest(r#","main":"lib/price.js""#).as_str(),
+        ),
+        ("lib/price.js", source),
+        ("lib/other.js", source),
+        ("test/price.test.js", "const { total } = require('..');"),
+    ]);
+    let p = dir.path();
+    fs::write(p.join("lib/price.js"), "exports.total = () => 2;").unwrap();
+    let r = review(p, &[], 0);
+    let tests = serde_json::json!(["test/price.test.js"]);
+    assert_eq!(r["impact"]["tests"], tests);
+    // Only the other file has no test.
+    assert_eq!(r["existing"], 1);
+    let rules = |code| {
+        let r = review(p, &[], code);
+        let list = r["findings"].as_array().unwrap().iter();
+        list.filter(|f| f["rule"].as_str().unwrap().starts_with("change."))
+            .map(|f| format!("{} {}", f["rule"].as_str().unwrap(), f["file"]))
+            .collect::<Vec<_>>()
+    };
+    let lost = [r#"change.missing-module "test/price.test.js""#];
+    // The manifest still names the file.
+    fs::remove_file(p.join("lib/price.js")).unwrap();
+    assert_eq!(rules(1), lost);
+    // Now it names nothing, and there is no index either.
+    git(p, &["restore", "lib/price.js"]);
+    fs::write(p.join("package.json"), manifest("")).unwrap();
+    assert_eq!(rules(1), lost);
+    // A build writes this entry file. Nobody can say that the path is wrong.
+    fs::write(
+        p.join("package.json"),
+        manifest(r#","main":"dist/price.js""#),
+    )
+    .unwrap();
+    fs::write(p.join("test/more.test.js"), "require('../');").unwrap();
+    assert_eq!(rules(1), Vec::<String>::new());
 }
 
 #[test]
@@ -425,6 +641,10 @@ fn offline_review_separates_static_findings_and_runtime_regressions() {
 
 fn commit(p: &Path) {
     git(p, &["add", "."]);
+    commit_index(p);
+}
+
+fn commit_index(p: &Path) {
     git(
         p,
         &[
@@ -2704,6 +2924,18 @@ fn template_value_migration_reviews_both_sides_and_requires_valid_head() {
 }
 
 #[test]
+fn template_value_migration_still_reports_what_the_page_no_longer_exports() {
+    let old = "const DATA = @@STATE@@;\nexport const page = DATA;\nexport const title = 1;\n";
+    let dir = project(&[("page.js", old), ("test/page.js", "import '../page.js';")]);
+    let new = "const DATA = null;\nexport const page = DATA;\n";
+    fs::write(dir.path().join("page.js"), new).unwrap();
+    let r = review(dir.path(), &[], 1);
+    assert_eq!(r["findings"].as_array().unwrap().len(), 1);
+    assert_eq!(r["findings"][0]["rule"], "change.removed-export");
+    assert_eq!(r["findings"][0]["line"], 3);
+}
+
+#[test]
 fn template_value_migration_never_masks_other_parse_errors() {
     for old in [
         "const data = @@STATE@@;\nconst broken = ;",
@@ -2753,17 +2985,19 @@ fn large_static_ci_reviews_both_commits_without_raising_the_file_limit() {
         serde_json::from_slice(&fs::read(output.path().join("large/review.json")).unwrap())
             .unwrap();
     assert_eq!(report["findings"][0]["file"], "a.js");
-    assert_eq!(
-        run("nightly", &["--nightly", "--large-snapshot"])
-            .status
-            .code(),
-        Some(2)
-    );
+    // An inventory has the same limits.
+    assert_eq!(run("small", &["--nightly"]).status.code(), Some(2));
+    let nightly = run("nightly", &["--nightly", "--large-snapshot"]);
+    assert_eq!(nightly.status.code(), Some(1));
     fs::write(root.join("module0.rs"), source + "x").unwrap();
     commit(root);
     let oversized = run("oversized", &flags);
     assert_eq!(oversized.status.code(), Some(2));
-    assert!(String::from_utf8_lossy(&oversized.stderr).contains("2097152 byte limit"));
+    let message = String::from_utf8_lossy(&oversized.stderr);
+    assert!(
+        message.contains(r#"cannot read "module0.rs": file exceeds 2097152 byte limit"#),
+        "{message}"
+    );
 }
 
 #[test]
@@ -2849,6 +3083,30 @@ fn a_new_workspace_dependency_links_an_unchanged_test() {
     );
     assert_eq!(result["resolved"], 1);
     assert_eq!(result["behavior"], "unverified");
+
+    // Without its file, the package is broken. Without its manifest as well,
+    // the workspace has no such package, and installing it fails.
+    commit(dir.path());
+    let rules = |r: &Value| -> Vec<_> {
+        let findings = r["findings"].as_array().unwrap();
+        let rules = findings.iter().map(|f| f["rule"].as_str().unwrap());
+        rules.map(str::to_owned).collect()
+    };
+    fs::remove_file(dir.path().join("packages/price/index.ts")).unwrap();
+    let result = review(dir.path(), &[], 1);
+    let expected = ["change.missing-module", "change.removed-export"];
+    assert_eq!(rules(&result), expected);
+    fs::remove_file(dir.path().join("packages/price/package.json")).unwrap();
+    let result = review(dir.path(), &[], 1);
+    assert_eq!(rules(&result), expected);
+    // From now on the name belongs to a package that a review cannot see.
+    fs::write(
+        dir.path().join("packages/app/package.json"),
+        r#"{"name":"app","dependencies":{"price":"^1.0.0"}}"#,
+    )
+    .unwrap();
+    let result = review(dir.path(), &[], 1);
+    assert_eq!(rules(&result), expected[1..]);
 }
 
 #[test]
@@ -2896,10 +3154,116 @@ fn operator_exclusions_are_reported_and_never_look_like_missing_code() {
     );
     commit(p);
     let head = ["--base", "HEAD^", "--head", "HEAD", "--exclude", "vendor"];
-    assert_eq!(review(p, &head, 1)["excluded"][0]["files"], 1);
+    assert_eq!(
+        review(p, &head, 1)["excluded"],
+        serde_json::json!([{"path":"vendor","files":1,"changed":1}])
+    );
     for bad in ["vendr", "../vendor", "/vendor", "", "vendor/lib/index"] {
         review(p, &["--exclude", bad], 2);
     }
+}
+
+#[test]
+fn ci_names_what_the_operator_left_out_and_counts_the_changes_there() {
+    let dir = project(&[
+        ("src/a.ts", "export const a = 1;"),
+        ("src/gen/api.ts", "export const api = 1;"),
+        ("vendor/kept.ts", "export const kept = 1;"),
+        ("vendor/edited.ts", "export const edited = 1;"),
+        ("vendor/gone.ts", "export const gone = 1;"),
+        ("vendor/notes.md", "one"),
+    ]);
+    let p = dir.path();
+    fs::write(p.join("src/a.ts"), "debugger;\nexport const a = 1;").unwrap();
+    fs::write(p.join("vendor/edited.ts"), "export const edited = ;").unwrap();
+    fs::write(p.join("vendor/new.ts"), "debugger;").unwrap();
+    fs::write(p.join("vendor/notes.md"), "two").unwrap();
+    fs::remove_file(p.join("vendor/gone.ts")).unwrap();
+    commit(p);
+    let output = tempfile::tempdir().unwrap();
+    let run = |name: &str, flags: &[&str], code| {
+        let out = output.path().join(name);
+        let result = command(p, env!("CARGO_BIN_EXE_alchemi"))
+            .args(["ci", ".", "--output"])
+            .arg(&out)
+            .args(flags)
+            .output()
+            .unwrap();
+        let error = String::from_utf8(result.stderr).unwrap();
+        assert_eq!(result.status.code(), Some(code), "{name}: {error}");
+        let file = |name: &str| fs::read_to_string(out.join(name)).unwrap_or_default();
+        let json = |name: &str| serde_json::from_str(&file(name)).unwrap_or(Value::Null);
+        let (report, sarif): (Value, Value) = (json("review.json"), json("review.sarif"));
+        assert_eq!(
+            sarif["runs"][0]["properties"]["excluded"],
+            report["excluded"]
+        );
+        (report, file("digest.md"), error)
+    };
+    let (report, digest, _) = run("all", &["--base", "HEAD^"], 2);
+    assert_eq!(report["excluded"], Value::Null);
+    assert!(!digest.contains("Not reviewed"));
+
+    let left_out = ["--exclude", "vendor/", "--exclude", "src/gen/api.ts"];
+    let compared = [&["--base", "HEAD^"], &left_out[..]].concat();
+    let (report, digest, _) = run("review", &compared, 1);
+    // Two files changed, one is new and one is gone. Notes are no source.
+    assert_eq!(
+        report["excluded"],
+        serde_json::json!([
+            {"path":"vendor/","files":4,"changed":3},
+            {"path":"src/gen/api.ts","files":1,"changed":0}
+        ])
+    );
+    assert_eq!(report["findings"].as_array().unwrap().len(), 1);
+    assert_eq!(report["findings"][0]["file"], "src/a.ts");
+    assert!(digest.contains("\nNot reviewed · `vendor/` · supported files: 4, changed: 3.\n"));
+
+    // An inventory has nothing to compare.
+    let nightly = [&["--nightly"], &left_out[..]].concat();
+    let (report, digest, _) = run("nightly", &nightly, 1);
+    assert_eq!(
+        report["excluded"][0],
+        serde_json::json!({"path":"vendor/","files":3})
+    );
+    assert!(digest.contains("\nNot reviewed · `vendor/` · supported files: 3.\n"));
+
+    let mut many = vec!["--base", "HEAD^"];
+    many.extend(["--exclude", "vendor"].repeat(12));
+    let (_, digest, _) = run("many", &many, 1);
+    assert_eq!(digest.matches("Not reviewed").count(), 10);
+    assert!(digest.contains("\n2 additional exclusions in review.json.\n"));
+
+    // Nothing is written if the scope is wrong or cannot apply.
+    for (flags, why) in [
+        (&["--exclude", "vendr"][..], "matches no supported file"),
+        (
+            &["--exclude", "vendor", "--max-source-growth-bytes", "9"],
+            "growth limits count every committed source",
+        ),
+        (
+            &[
+                "--exclude=vendor",
+                "--spec=missing.json",
+                "--docker-socket=/missing",
+                &format!("--sandbox-image=sha256:{}", "0".repeat(64)),
+            ],
+            "static reviews",
+        ),
+    ] {
+        let (report, _, error) = run("wrong", &[&["--base", "HEAD^"], flags].concat(), 2);
+        assert!(report.is_null() && error.contains(why), "{error}");
+        assert!(!output.path().join("wrong").exists());
+    }
+
+    let text = command(p, env!("CARGO_BIN_EXE_alchemi"))
+        .args(["review", ".", "--head", "HEAD"])
+        .args(&compared)
+        .output()
+        .unwrap();
+    assert!(String::from_utf8_lossy(&text.stdout).contains(
+        "Not reviewed  vendor/ (excluded by the operator, supported files: 4, changed: 3)"
+    ));
 }
 
 #[test]
@@ -2952,4 +3316,301 @@ fn larger_working_reviews_need_the_flag() {
     review(p, &[], 2);
     let r = review(p, &["--large-snapshot"], 1);
     assert_eq!(r["findings"][0]["file"], "a.js");
+}
+
+#[cfg(unix)]
+fn link(root: &Path, path: &str, target: &str) {
+    let _ = fs::remove_file(root.join(path));
+    std::os::unix::fs::symlink(target, root.join(path)).unwrap();
+}
+
+/// Review the working tree, commit it and expect the same answer again.
+fn both(root: &Path, code: i32) -> Value {
+    let working = review(root, &[], code);
+    commit(root);
+    let committed = review(root, &["--base", "HEAD~1", "--head", "HEAD"], code);
+    for key in ["findings", "existing", "resolved", "impact", "snapshotId"] {
+        assert_eq!(working[key], committed[key], "{key}");
+    }
+    committed
+}
+
+/// Rule, file and evidence of each finding, except for modules without a test.
+fn found(report: &Value) -> Vec<[&str; 3]> {
+    let list = report["findings"].as_array().unwrap().iter();
+    list.map(|f| ["rule", "file", "evidence"].map(|key| f[key].as_str().unwrap()))
+        .filter(|[rule, ..]| *rule != "testing.no-import")
+        .collect()
+}
+
+#[cfg(unix)]
+#[test]
+fn an_import_leads_through_a_link_to_the_file_that_was_read() {
+    let dir = project(&[
+        ("shared/config.ts", "export const config = 1;"),
+        ("web/a.ts", "import './config';"),
+        ("py/one.py", "X = 1\n"),
+        ("py/use.py", "from .two import X\n"),
+        ("src/lib.rs", "mod inner;"),
+        ("common/inner.rs", ""),
+        ("shared/package.json", r#"{"main":"./entry.ts"}"#),
+        ("lib/entry.ts", ""),
+        ("test/use.ts", "import '../lib';"),
+    ]);
+    let p = dir.path();
+    // One link can lead to the next, and a manifest can be one.
+    link(p, "web/config.ts", "./again.ts");
+    link(p, "web/again.ts", "../shared/config.ts");
+    link(p, "py/two.py", "one.py");
+    link(p, "src/inner.rs", "../common/inner.rs");
+    link(p, "lib/package.json", "../shared/package.json");
+    commit(p);
+    for (file, text) in [
+        ("shared/config.ts", "debugger;"),
+        ("py/one.py", "X = 2\n"),
+        ("common/inner.rs", "fn f() {}"),
+        ("lib/entry.ts", "f();"),
+    ] {
+        fs::write(p.join(file), text).unwrap();
+    }
+    let report = both(p, 1);
+    let impact = &report["impact"];
+    let users = serde_json::json!(["py/use.py", "src/lib.rs", "web/a.ts"]);
+    assert_eq!(impact["dependents"], users);
+    assert_eq!(impact["tests"], serde_json::json!(["test/use.ts"]));
+    // The file is reviewed once, in its own place.
+    let findings = found(&report);
+    assert_eq!(findings.len(), 2, "{report}");
+    let rules = ["alchemi.quality.debugger", "change.removed-export"];
+    assert_eq!([findings[0][0], findings[1][0]], rules);
+    assert!(findings.iter().all(|f| f[1] == "shared/config.ts"));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_can_become_a_link_to_another_source() {
+    let dir = project(&[
+        ("web/b.ts", "export const b = 1;"),
+        ("web/b.test.ts", "import './b';"),
+        ("web/use.ts", "import { b } from './b';"),
+        ("web/use.test.ts", "import './use';"),
+    ]);
+    let p = dir.path();
+    // Its names and its tests are where the link leads.
+    fs::create_dir(p.join("shared")).unwrap();
+    fs::rename(p.join("web/b.ts"), p.join("shared/b.ts")).unwrap();
+    fs::write(p.join("shared/b.test.ts"), "import '../web/b';").unwrap();
+    link(p, "web/b.ts", "../shared/b.ts");
+    link(p, "web/b.test.ts", "../shared/b.test.ts");
+    both(p, 0);
+
+    // A link that leads elsewhere changes what its users import.
+    let other = "import './b.test';\nexport const d = 1;";
+    fs::write(p.join("shared/other.ts"), other).unwrap();
+    commit(p);
+    link(p, "web/b.ts", "../shared/other.ts");
+    let report = both(p, 1);
+    assert_ne!(report["snapshotId"], report["baselineId"]);
+    let impact = &report["impact"];
+    assert_eq!(impact["changed"], serde_json::json!(["web/b.ts"]));
+    let users = serde_json::json!(["shared/other.ts", "web/use.ts"]);
+    assert_eq!(impact["dependents"], users);
+    assert!(found(&report).is_empty());
+    assert_eq!(report["findings"][0]["rule"], "testing.no-import");
+    assert_eq!(report["findings"][0]["file"], "shared/b.ts");
+
+    // Without the link they have nothing to import, but no test is gone.
+    fs::remove_file(p.join("web/b.ts")).unwrap();
+    fs::remove_file(p.join("web/b.test.ts")).unwrap();
+    let report = both(p, 1);
+    let old =
+        "This import resolved to shared/other.ts in the base tree and has no current local target.";
+    let lost = |file| ["change.missing-module", file, old];
+    let files = ["shared/b.test.ts", "web/use.ts"];
+    assert_eq!(found(&report), files.map(lost));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_to_something_unread_is_a_finding_and_no_missing_code() {
+    let dir = project(&[
+        ("web/a.ts", "import './old';"),
+        ("web/b.ts", "export const b = 1;"),
+        ("web/b.test.ts", "import './b';"),
+        ("web/use.ts", "import { b } from './b';"),
+    ]);
+    let p = dir.path();
+    link(p, "web/old.ts", "../generated/old.ts");
+    link(p, "tsconfig.json", "../elsewhere/tsconfig.json");
+    commit(p);
+    // What was there before is no finding of this change.
+    fs::write(p.join("web/a.ts"), "import './old';\nf();").unwrap();
+    both(p, 0);
+
+    fs::rename(p.join("web/b.ts"), p.join("web/b.txt")).unwrap();
+    link(p, "web/b.ts", "b.txt");
+    link(p, "web/b.test.ts", "/somewhere/else.ts");
+    link(p, "web/c.ts", "d.ts");
+    link(p, "web/d.ts", "c.ts");
+    link(p, "web/up.ts", "..");
+    // Neither of these is a source.
+    link(p, "web/package.json", "/somewhere/package.json");
+    link(p, "web/notes", "b.txt");
+    fs::write(p.join("web/new.ts"), "import './c';\nimport './e';").unwrap();
+    let report = both(p, 1);
+    let nowhere = "It leads to no file in the project.";
+    let unread = "It leads to web/b.txt, which this review did not read.";
+    let typo = "No matching source or index module was found.";
+    let findings = [
+        ["syntax.link", "web/b.test.ts", nowhere],
+        ["syntax.link", "web/b.ts", unread],
+        ["syntax.link", "web/c.ts", nowhere],
+        ["syntax.link", "web/d.ts", nowhere],
+        ["change.unresolved-import", "web/new.ts", typo],
+        ["syntax.link", "web/up.ts", nowhere],
+    ];
+    assert_eq!(found(&report), findings);
+    let changed = report["impact"]["changed"].as_array().unwrap();
+    assert!(!changed.contains(&"web/notes".into()));
+
+    // A file in the place of a link is ordinary code again.
+    fs::remove_file(p.join("web/b.ts")).unwrap();
+    fs::write(p.join("web/b.ts"), "debugger;").unwrap();
+    let report = both(p, 1);
+    assert_eq!(found(&report).len(), 1);
+    assert_eq!(
+        found(&report)[0][..2],
+        ["alchemi.quality.debugger", "web/b.ts"]
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn each_unread_link_counts_by_its_place_and_its_target() {
+    let dir = project(&[
+        ("a.ts", "export const a = 1;"),
+        ("a.test.ts", "import './a';"),
+    ]);
+    let p = dir.path();
+    link(p, "old.ts", "gone.ts");
+    link(p, "loop.ts", "loop.ts");
+    link(p, "up.ts", "..");
+    commit(p);
+    let unread = |file: &str| format!("It leads to {file}, which this review did not read.");
+    let nowhere = "It leads to no file in the project.";
+    // One more can't hide behind one less.
+    link(p, "old.ts", "lost.ts");
+    fs::remove_file(p.join("loop.ts")).unwrap();
+    link(p, "again.ts", "again.ts");
+    let report = both(p, 1);
+    let text = unread("lost.ts");
+    let findings = [
+        ["syntax.link", "again.ts", nowhere],
+        ["syntax.link", "old.ts", &text],
+    ];
+    assert_eq!(found(&report), findings);
+    assert_eq!(
+        (&report["existing"], &report["resolved"]),
+        (&1.into(), &2.into())
+    );
+
+    // The operator can leave out a link or what it leads to.
+    fs::create_dir(p.join("vendor")).unwrap();
+    fs::write(p.join("vendor/x.ts"), "debugger;").unwrap();
+    link(p, "old.ts", "vendor/x.ts");
+    link(p, "extra.ts", "gone.ts");
+    let report = review(p, &["--exclude", "vendor", "--exclude", "extra.ts"], 0);
+    let changed = serde_json::json!(["old.ts"]);
+    assert_eq!(report["impact"]["changed"], changed);
+    fs::remove_file(p.join("extra.ts")).unwrap();
+
+    // A new ignore rule does not hide a changed link.
+    fs::write(p.join(".gitignore"), "old.ts").unwrap();
+    git(p, &["rm", "-q", "--cached", "old.ts"]);
+    link(p, "old.ts", "gone.ts");
+    let report = review(p, &[], 1);
+    let findings = found(&report);
+    assert!(findings.contains(&["syntax.link", "old.ts", &unread("gone.ts")]));
+
+    // An inventory names all of them. A file that became one is not removed.
+    git(p, &["add", "-f", "old.ts"]);
+    commit(p);
+    link(p, "a.ts", "a.txt");
+    let head = oid(p, "HEAD");
+    let mut run = command(p, env!("CARGO_BIN_EXE_alchemi"));
+    let run = run.args(["inventory", "--working", "--head", &head]);
+    let inventory: Value = serde_json::from_slice(&run.output().unwrap().stdout).unwrap();
+    let files = |side: &Value| -> Vec<String> {
+        let findings = side["findings"].as_array().unwrap().iter();
+        let links = findings.filter(|f| f["rule"] == "syntax.link");
+        links.map(|f| f["file"].as_str().unwrap().into()).collect()
+    };
+    let working = &inventory["working"];
+    assert_eq!(files(&inventory), ["again.ts", "old.ts", "up.ts"]);
+    assert_eq!(files(working), ["a.ts", "again.ts", "old.ts", "up.ts"]);
+    assert_eq!(working["removedFiles"], serde_json::json!([]));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_adds_no_source_to_the_growth_of_a_change() {
+    let dir = project(&[("a.py", "x = 0\n")]);
+    let p = dir.path();
+    link(p, "b.py", "a.py");
+    link(p, "c.py", "missing.py");
+    fs::write(p.join("a.py"), "x = 10\n").unwrap();
+    commit(p);
+    let (_, growth, _) = ci_growth(p, &["--max-source-growth-bytes", "1"], 1);
+    assert_eq!(growth["sourceBytes"], 1);
+    assert_eq!(growth["status"], "within");
+}
+
+#[test]
+fn a_submodule_with_the_name_of_a_source_is_a_folder() {
+    let dir = project(&[("a.js", "export const a = 1;")]);
+    let p = dir.path();
+    let head = oid(p, "HEAD");
+    let add = |id: &str| {
+        let entry = format!("160000,{id},vendor/three.js");
+        git(p, &["update-index", "--add", "--cacheinfo", &entry]);
+        commit_index(p);
+    };
+    fs::create_dir_all(p.join("vendor/three.js")).unwrap();
+    add(&head);
+    fs::write(p.join("a.js"), "debugger;\nexport const a = 1;").unwrap();
+    assert_eq!(
+        review(p, &[], 1)["impact"]["changed"],
+        serde_json::json!(["a.js"])
+    );
+    add(&oid(p, "HEAD"));
+    review(p, &["--base", "HEAD~1", "--head", "HEAD"], 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_contract_never_runs_without_a_linked_source() {
+    let dir = project(&[("a.js", "export const x = 1;")]);
+    let p = dir.path();
+    link(p, "b.js", "a.js");
+    commit(p);
+    let contract = tempfile::tempdir().unwrap();
+    let spec = contract.path().join("contract.json");
+    fs::write(&spec, r#"{"version":1,"runtime":"node","requirements":[{"id":"X","title":"One","cases":[{"module":"a.js","export":"x","args":[],"expect":1}]}]}"#).unwrap();
+    let image = format!("sha256:{}", "0".repeat(64));
+    let run = command(p, env!("CARGO_BIN_EXE_alchemi"))
+        .args(["review", ".", "--base", "HEAD~1", "--head", "HEAD"])
+        .args(["--spec", spec.to_str().unwrap(), "--sandbox-image", &image])
+        .args(["--docker-socket", "/nowhere/docker.sock"])
+        .output()
+        .unwrap();
+    let trace = command(p, env!("CARGO_BIN_EXE_alchemi"))
+        .args(["trace-tests", ".", "--focus", "a.js", "--head", "HEAD"])
+        .output()
+        .unwrap();
+    // A trace could not say either what is missing.
+    for run in [run, trace] {
+        assert_eq!(run.status.code(), Some(2));
+        let error = String::from_utf8(run.stderr).unwrap();
+        assert!(error.contains("regular base source"), "{error}");
+    }
 }

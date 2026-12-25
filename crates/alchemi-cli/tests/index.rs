@@ -38,6 +38,22 @@ fn db(cache: &Path) -> PathBuf {
 }
 
 #[test]
+fn a_file_that_fills_the_memory_is_named() {
+    let (root, cache) = (tempdir().unwrap(), tempdir().unwrap());
+    fs::write(root.path().join("a.ts"), "a<b,".repeat(16_000)).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_alchemi"))
+        .arg("index")
+        .arg(root.path())
+        .arg("--cache")
+        .arg(cache.path())
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    let error = String::from_utf8(output.stderr).unwrap();
+    assert!(error.starts_with("alchemi: \"a.ts\" needs more"), "{error}");
+}
+
+#[test]
 fn warm_index_follows_end_to_end_and_node_test_imports() {
     let tmp = tempdir().unwrap();
     let root = tmp.path();
@@ -555,6 +571,80 @@ fn workspace_exports_relink_on_a_manifest_only_edit() {
     let gone = index();
     assert!(gone["files"][test]["imports"][0]["target"].is_null());
     assert_eq!(gone["impact"]["tests"], json!([test]));
+}
+
+#[test]
+fn names_relink_when_only_the_settings_change() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let cache = tempdir().unwrap();
+    for folder in ["src", "lib"] {
+        fs::create_dir(root.join(folder)).unwrap();
+        let file = root.join(folder).join("price.ts");
+        fs::write(file, "export function price() {} export function tax() {}").unwrap();
+    }
+    let settings = |folder: &str| {
+        let paths = format!(r#"{{"compilerOptions":{{"paths":{{"~/*":["./{folder}/*"]}}}}}}"#);
+        fs::write(root.join("tsconfig.base.json"), paths).unwrap();
+        let manifest = format!(r##"{{"imports":{{"#price":"./{folder}/price.ts"}}}}"##);
+        fs::write(root.join("package.json"), manifest).unwrap();
+    };
+    settings("src");
+    let config = r#"{"extends":"./tsconfig.base.json","compilerOptions":{"allowJs":true}}"#;
+    fs::write(root.join("tsconfig.json"), config).unwrap();
+    // An earlier version left these names out, whatever the kind of the file.
+    let tests = [
+        ("cart.test.js", "js-escapes-v1"),
+        ("cart.test.ts", "ts-gaps-v1"),
+        ("cart.test.tsx", "tsx-gaps-v1"),
+    ];
+    let source = "import {price} from '~/price'; import {tax} from '#price'; price(); tax();";
+    for (test, _) in tests {
+        fs::write(root.join(test), source).unwrap();
+    }
+    let index = || run(root, cache.path(), &[], true);
+    let leads = |report: &Value, file: &str| {
+        for (test, _) in tests {
+            let sites = &report["files"][test];
+            for (at, name) in ["~/price", "#price"].into_iter().enumerate() {
+                let import = &sites["imports"][at];
+                assert_eq!([&import["name"], &import["target"]], [name, file]);
+                assert_eq!(sites["calls"][at]["target"]["file"], file);
+            }
+        }
+    };
+    let initial = index();
+    leads(&initial, "src/price.ts");
+    settings("lib");
+    let changed = index();
+    // Those are the two files with settings.
+    assert_eq!(changed["parsed"], 2);
+    leads(&changed, "lib/price.ts");
+    assert_eq!(
+        changed["impact"]["tests"],
+        json!(tests.map(|(test, _)| test))
+    );
+
+    for (test, version) in tests {
+        let conn = Connection::open(db(cache.path())).unwrap();
+        let digest = alchemi_core::source_sha256(source.as_bytes());
+        let digest = format!("{version}:{digest}");
+        let mut stale = changed["files"][test].clone();
+        stale["imports"] = json!([]);
+        let facts = stale.to_string();
+        let checksum = alchemi_core::fingerprint([test, &digest, &facts]);
+        let rows = conn
+            .execute(
+                "UPDATE files SET digest=?1,facts=?2,checksum=?3 WHERE path=?4",
+                rusqlite::params![digest, facts, checksum, test],
+            )
+            .unwrap();
+        assert_eq!(rows, 1);
+        drop(conn);
+        let upgraded = index();
+        assert_eq!(upgraded["parsed"], 1);
+        assert_eq!(upgraded["files"], changed["files"]);
+    }
 }
 
 #[test]

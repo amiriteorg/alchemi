@@ -37,7 +37,7 @@ def missing_slot(error):
     if type(name) is not str or len(name) > 1024:
         return None
     if name.startswith("/work/"):
-        name = name[6:]
+        name = name[len("/work/"):]
     else:
         try:
             if name.startswith("/") or os.getcwd() != "/work":

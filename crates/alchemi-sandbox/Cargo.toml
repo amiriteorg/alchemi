@@ -10,3 +10,11 @@ publish = false
 anyhow.workspace = true
 tempfile = "3"
 serde_json.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# Already locked for tempfile. Signals, process trees and limits without unsafe
+# code. Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT.
+rustix = { version = "1", features = ["event", "fs", "process", "thread"] }
+# Already locked for the crates that build on it. Only for the three Landlock
+# calls, which rustix does not have. MIT OR Apache-2.0.
+libc = "0.2"

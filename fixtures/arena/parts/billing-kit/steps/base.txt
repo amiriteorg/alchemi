@@ -1,0 +1,89 @@
+-- package.json --
+{
+  "name": "billing-kit",
+  "version": "0.3.0",
+  "description": "Exact money arithmetic for shops",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=24" },
+  "exports": { ".": "./src/index.ts" },
+  "scripts": { "test": "node --test \"test/**/*.test.ts\"" }
+}
+-- src/index.ts --
+export { add, format, money, multiply } from "./money.ts";
+export type { Money } from "./money.ts";
+-- src/money.ts --
+/** An amount in the smallest unit of its currency, such as cents. */
+export interface Money {
+  readonly amount: number;
+  readonly currency: string;
+}
+
+/** Currencies without a smaller unit. */
+const WHOLE = new Set(["JPY", "KRW", "ISK"]);
+
+export function money(amount: number, currency: string): Money {
+  if (!Number.isSafeInteger(amount)) throw new RangeError("an amount is a whole number");
+  if (!/^[A-Z]{3}$/.test(currency)) throw new RangeError("a currency has three capital letters");
+  return { amount, currency };
+}
+
+export function add(left: Money, right: Money): Money {
+  if (left.currency !== right.currency) {
+    throw new RangeError(`can't add ${right.currency} to ${left.currency}`);
+  }
+  return money(left.amount + right.amount, left.currency);
+}
+
+/** Rounds half to even, so that many small roundings don't add up. */
+export function multiply(value: Money, factor: number): Money {
+  if (!Number.isFinite(factor)) throw new RangeError("a factor is a finite number");
+  const exact = value.amount * factor;
+  const floor = Math.floor(exact);
+  const rest = exact - floor;
+  const up = rest > 0.5 || (rest === 0.5 && floor % 2 !== 0);
+  return money(up ? floor + 1 : floor, value.currency);
+}
+
+export function format(value: Money): string {
+  if (WHOLE.has(value.currency)) return `${value.amount} ${value.currency}`;
+  const sign = value.amount < 0 ? "-" : "";
+  const digits = String(Math.abs(value.amount)).padStart(3, "0");
+  return `${sign}${digits.slice(0, -2)}.${digits.slice(-2)} ${value.currency}`;
+}
+-- test/money.test.ts --
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import { add, format, money, multiply } from "../src/money.ts";
+
+test("adds amounts of one currency", () => {
+  assert.deepEqual(add(money(1999, "EUR"), money(501, "EUR")), money(2500, "EUR"));
+  assert.throws(() => add(money(1, "EUR"), money(1, "USD")), RangeError);
+});
+
+test("rounds half to even", () => {
+  assert.equal(multiply(money(5, "EUR"), 0.5).amount, 2);
+  assert.equal(multiply(money(7, "EUR"), 0.5).amount, 4);
+  assert.equal(multiply(money(100, "EUR"), 0.199).amount, 20);
+});
+
+test("formats with the currency's own digits", () => {
+  assert.equal(format(money(5, "EUR")), "0.05 EUR");
+  assert.equal(format(money(-1250, "USD")), "-12.50 USD");
+  assert.equal(format(money(500, "JPY")), "500 JPY");
+});
+-- tsconfig.json --
+{
+  "compilerOptions": {
+    "target": "ES2024",
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "strict": true,
+    "noEmit": true,
+    "allowImportingTsExtensions": true,
+    "erasableSyntaxOnly": true,
+    "verbatimModuleSyntax": true
+  },
+  "include": ["src", "test"]
+}

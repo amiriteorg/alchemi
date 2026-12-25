@@ -1,5 +1,8 @@
 use alchemi_core::audit::{Impact, Module};
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    ops::Bound,
+};
 
 pub fn test_path(path: &str) -> bool {
     if crate::build::metadata(path) {
@@ -45,7 +48,8 @@ pub fn test_candidate(path: &str) -> bool {
         || stem.ends_with(".e2e")
 }
 
-pub(super) fn relative(file: &str, import: &str) -> Option<String> {
+/// Where a path from a file leads. `None` if that is outside of the project.
+pub fn relative(file: &str, import: &str) -> Option<String> {
     let mut parts: Vec<_> = file.split('/').collect();
     parts.pop();
     for part in import.split('/') {
@@ -61,6 +65,21 @@ pub(super) fn relative(file: &str, import: &str) -> Option<String> {
 }
 
 pub fn resolve(file: &str, import: &str, known: &BTreeSet<String>) -> Option<String> {
+    module(file, import, known).or_else(|| index(file, import, known))
+}
+
+const EXTENSIONS: [&str; 8] = ["ts", "tsx", "js", "jsx", "mjs", "cjs", "mts", "cts"];
+
+/// ".", ".." and "./lib/" name a folder, never the file next to it.
+pub(super) fn folder(path: &str) -> bool {
+    matches!(path.rsplit('/').next(), Some("" | "." | ".."))
+}
+
+/// The file that a path names, with or without its extension.
+pub(super) fn module(file: &str, import: &str, known: &BTreeSet<String>) -> Option<String> {
+    if folder(import) {
+        return None;
+    }
     let base = relative(file, import)?;
     if known.contains(&base) {
         return Some(base);
@@ -79,15 +98,85 @@ pub fn resolve(file: &str, import: &str, known: &BTreeSet<String>) -> Option<Str
             }
         }
     }
-    for suffix in ["", "/index"] {
-        for ext in ["ts", "tsx", "js", "jsx", "mjs", "cjs", "mts", "cts"] {
-            let candidate = format!("{base}{suffix}.{ext}");
-            if known.contains(&candidate) {
-                return Some(candidate);
-            }
-        }
+    first(&base, known)
+}
+
+/// The index of the folder that a path names.
+pub(super) fn index(file: &str, import: &str, known: &BTreeSet<String>) -> Option<String> {
+    first(&join(&relative(file, import)?, "index"), known)
+}
+
+fn first(stem: &str, known: &BTreeSet<String>) -> Option<String> {
+    let mut candidates = EXTENSIONS.iter().map(|ext| format!("{stem}.{ext}"));
+    candidates.find(|candidate| known.contains(candidate))
+}
+
+/// A path below a folder. The project root has no name.
+pub(super) fn join(folder: &str, path: &str) -> String {
+    if folder.is_empty() {
+        path.to_owned()
+    } else {
+        format!("{folder}/{path}")
     }
-    None
+}
+
+pub(super) fn web(file: &str) -> bool {
+    let end = file.rsplit_once('.').map(|(_, end)| end);
+    end.is_some_and(|end| EXTENSIONS.contains(&end))
+}
+
+/// The folders around a file, the nearest first. Each one ends with a slash,
+/// but the project root has no name.
+pub(super) fn folders(file: &str) -> impl Iterator<Item = &str> {
+    let inner = file.rmatch_indices('/').map(|(n, _)| &file[..=n]);
+    inner.chain([""]).take(64)
+}
+
+/// Where a path from a file in one of these folders leads in the project.
+pub(super) fn place(folder: &str, path: &str) -> Option<String> {
+    let inside = path.len() <= 1024 && !path.starts_with('/') && !path.contains(['\\', ':']);
+    relative(folder, path).filter(|_| inside)
+}
+
+/// The entry for a name in a table whose keys can hold one star, and what that
+/// stands for. The longest text before a star wins, then the longest after it.
+pub(super) fn entry<'a, 'n, V>(
+    table: &'a BTreeMap<String, V>,
+    name: &'n str,
+    least: usize,
+) -> Option<(&'a V, Option<&'n str>)> {
+    if name.len() > 1024 || name.contains('*') {
+        return None;
+    }
+    if let Some(value) = table.get(name) {
+        return Some((value, None));
+    }
+    let mut key = name.to_owned();
+    let mut ends = (0..=name.len()).rev().filter(|&n| name.is_char_boundary(n));
+    ends.find_map(|n| {
+        key.truncate(n);
+        key.push('*');
+        let from = (Bound::Included(key.as_str()), Bound::Unbounded);
+        let keys = table.range::<str, _>(from);
+        let keys = keys.take_while(|(k, _)| k.starts_with(&key)).take(64);
+        let found = keys.filter_map(|(k, value)| {
+            let end = &k[key.len()..];
+            let star = name[n..].strip_suffix(end)?;
+            (star.len() >= least).then_some((end.len(), value, star))
+        });
+        let (_, value, star) = found.max_by_key(|(len, ..)| *len)?;
+        Some((value, Some(star)))
+    })
+}
+
+/// One name can have more targets than this, but nobody looks at the others.
+pub(super) const TARGETS: usize = 16;
+
+/// Does a target give a name to every file of a folder? A star further up only
+/// stands for one file in each of several folders.
+pub(super) fn every_file(target: &str) -> bool {
+    let last = target.rsplit('/').next();
+    last.is_some_and(|last| last.contains('*'))
 }
 
 type Edges = BTreeMap<String, Vec<String>>;
@@ -113,6 +202,7 @@ pub struct Graph {
     forward: Edges,
     reverse: Edges,
 }
+alchemi_core::heap!(Graph { forward, reverse });
 
 impl Graph {
     pub fn new(modules: &mut [Module], python: bool) -> Self {
@@ -140,6 +230,36 @@ impl Graph {
             }
         }
         Self { forward, reverse }
+    }
+
+    /// The files that this one imports.
+    pub fn imports(&self, file: &str) -> &[String] {
+        self.forward.get(file).map_or(&[], Vec::as_slice)
+    }
+
+    /// The files that import this one.
+    pub fn importers(&self, file: &str) -> &[String] {
+        self.reverse.get(file).map_or(&[], Vec::as_slice)
+    }
+
+    /// Tests with the shortest import path to this file.
+    pub fn nearest_tests(&self, file: &str) -> Vec<String> {
+        let mut seen = BTreeSet::from([file]);
+        let mut level = vec![file];
+        while !level.is_empty() {
+            level = level
+                .iter()
+                .filter_map(|file| self.reverse.get(*file))
+                .flatten()
+                .map(String::as_str)
+                .filter(|file| seen.insert(file))
+                .collect();
+            let tests: BTreeSet<_> = level.iter().filter(|f| test_candidate(f)).collect();
+            if !tests.is_empty() {
+                return tests.into_iter().map(|f| (*f).to_owned()).collect();
+            }
+        }
+        vec![]
     }
 
     pub fn affected(&self, changed: BTreeSet<String>) -> Impact {
@@ -238,6 +358,137 @@ mod tests {
             "test-price.d.cts",
         ] {
             assert!(!test_candidate(path), "{path}");
+        }
+    }
+
+    #[test]
+    fn the_entry_with_the_longest_start_wins() {
+        let table: BTreeMap<_, _> = [
+            "*",
+            "@/*",
+            "@/lib/*",
+            "@/lib/*.js",
+            "@/lib/one",
+            "@/a*c",
+            "é*",
+        ]
+        .map(|key| (key.to_owned(), key))
+        .into();
+        for (name, least, expected) in [
+            ("@/lib/one", 0, Some(("@/lib/one", None))),
+            ("@/lib/two", 0, Some(("@/lib/*", Some("two")))),
+            ("@/lib/two.js", 0, Some(("@/lib/*.js", Some("two")))),
+            ("@/lib/", 0, Some(("@/lib/*", Some("")))),
+            ("@/lib/", 1, Some(("@/*", Some("lib/")))),
+            ("@/abc", 0, Some(("@/a*c", Some("b")))),
+            ("@/ac", 1, Some(("@/*", Some("ac")))),
+            ("@/a", 0, Some(("@/*", Some("a")))),
+            ("ê", 0, Some(("*", Some("ê")))),
+            ("éa", 0, Some(("é*", Some("a")))),
+            ("@/a*c", 0, None),
+        ] {
+            let found = entry(&table, name, least);
+            assert_eq!(found.map(|(key, star)| (*key, star)), expected, "{name}");
+        }
+        let long = "a".repeat(1025);
+        assert_eq!(entry(&table, &long, 0), None);
+        assert_eq!(
+            entry(&BTreeMap::from([("a*b*".to_owned(), ())]), "a1b2", 0),
+            None
+        );
+    }
+
+    #[test]
+    fn a_path_from_a_folder_stays_in_the_project() {
+        let around: Vec<_> = folders("a/b/c.ts").collect();
+        assert_eq!(around, ["a/b/", "a/", ""]);
+        for (folder, path, expected) in [
+            ("a/b/", "./c", Some("a/b/c")),
+            ("a/b/", "../../c/", Some("c")),
+            ("a/b/", "../..", Some("")),
+            ("a/b/", "../../..", None),
+            ("", ".", Some("")),
+            ("", "/a", None),
+            ("", "C:/a", None),
+            ("", r"a\b", None),
+        ] {
+            assert_eq!(place(folder, path).as_deref(), expected, "{path}");
+        }
+        assert_eq!(place("", &"a/".repeat(600)), None);
+        for (target, every) in [
+            ("./src/*", true),
+            ("./*.ts", true),
+            ("./*/a.ts", false),
+            ("./a", false),
+        ] {
+            assert_eq!(every_file(target), every, "{target}");
+        }
+    }
+
+    #[test]
+    fn the_nearest_tests_are_one_import_level_and_survive_a_cycle() {
+        let module = |file: &str, imports: &[&str]| Module {
+            file: file.into(),
+            test: test_candidate(file),
+            bytes: 0,
+            functions: 0,
+            imports: imports.iter().map(|i| (*i).to_owned()).collect(),
+            reached_by_test: None,
+        };
+        let graph = Graph::new(
+            &mut [
+                module("a.ts", &["b.ts"]),
+                module("b.ts", &["a.ts"]),
+                module("b.test.ts", &["b.ts"]),
+                module("near.test.ts", &["b.ts"]),
+                module("far.test.ts", &["b.test.ts"]),
+                module("alone.ts", &["alone.ts"]),
+            ],
+            true,
+        );
+        assert_eq!(graph.imports("near.test.ts"), ["b.ts"]);
+        assert_eq!(
+            graph.importers("b.ts"),
+            ["a.ts", "b.test.ts", "near.test.ts"]
+        );
+        assert!(graph.importers("far.test.ts").is_empty());
+        assert_eq!(graph.nearest_tests("a.ts"), ["b.test.ts", "near.test.ts"]);
+        assert!(graph.nearest_tests("alone.ts").is_empty());
+        assert!(graph.nearest_tests("gone.ts").is_empty());
+    }
+
+    #[test]
+    fn a_path_that_names_a_folder_reads_only_its_index() {
+        let known = [
+            "index.ts",
+            "src.ts",
+            "src/index.ts",
+            "src/jsx.ts",
+            "src/jsx/index.tsx",
+            "lib/v1.2/index.js",
+            "alone.ts",
+        ];
+        let known = known.map(str::to_owned).into();
+        for (file, name, expected) in [
+            ("src/jsx/dom.ts", ".", Some("src/jsx/index.tsx")),
+            ("src/jsx/dom.ts", "./", Some("src/jsx/index.tsx")),
+            ("src/jsx/dom.ts", "..", Some("src/index.ts")),
+            ("src/jsx/dom.ts", "../", Some("src/index.ts")),
+            ("src/jsx/dom.ts", "../.", Some("src/index.ts")),
+            ("src/jsx/dom.ts", "../..", Some("index.ts")),
+            ("src/jsx/dom.ts", "../../", Some("index.ts")),
+            ("src/jsx/dom.ts", "../../index", Some("index.ts")),
+            ("src/jsx/dom.ts", "../../..", None),
+            ("main.ts", ".", Some("index.ts")),
+            ("main.ts", "..", None),
+            ("main.ts", "./src/", Some("src/index.ts")),
+            ("main.ts", "./alone/", None),
+            ("lib/v1.2/a.js", ".", Some("lib/v1.2/index.js")),
+            // Without a trailing slash a file comes first.
+            ("main.ts", "./src", Some("src.ts")),
+            ("src/jsx/dom.ts", "../jsx", Some("src/jsx.ts")),
+        ] {
+            assert_eq!(resolve(file, name, &known).as_deref(), expected, "{name}");
         }
     }
 

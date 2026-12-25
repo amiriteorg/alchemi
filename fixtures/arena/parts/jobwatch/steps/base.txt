@@ -1,0 +1,64 @@
+-- jobwatch/__init__.py --
+"""Watch over jobs that run again and again."""
+
+__version__ = "0.2.0"
+-- jobwatch/clock.py --
+"""Points in time, always in UTC and to the second."""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+
+FORMAT = "%Y-%m-%dT%H:%M:%SZ"
+
+
+class ClockError(ValueError):
+    """A text that is no point in time."""
+
+
+def now() -> datetime:
+    return datetime.now(timezone.utc).replace(microsecond=0)
+
+
+def parse(text: str) -> datetime:
+    try:
+        return datetime.strptime(text, FORMAT).replace(tzinfo=timezone.utc)
+    except ValueError as error:
+        raise ClockError(f"not a time like 2026-01-31T08:00:00Z: {text!r}") from error
+
+
+def show(moment: datetime) -> str:
+    if moment.tzinfo is None:
+        raise ClockError("a time needs its time zone")
+    return moment.astimezone(timezone.utc).strftime(FORMAT)
+-- tests/__init__.py --
+-- tests/test_clock.py --
+import unittest
+from datetime import datetime, timedelta, timezone
+
+from jobwatch import clock
+
+
+class ClockTest(unittest.TestCase):
+    def test_reads_what_it_shows(self):
+        moment = datetime(2026, 1, 31, 8, 0, tzinfo=timezone.utc)
+        self.assertEqual(clock.parse(clock.show(moment)), moment)
+
+    def test_shows_another_zone_in_utc(self):
+        zone = timezone(timedelta(hours=2))
+        self.assertEqual(
+            clock.show(datetime(2026, 7, 1, 10, 0, tzinfo=zone)), "2026-07-01T08:00:00Z"
+        )
+
+    def test_refuses_what_is_no_time(self):
+        for text in ("", "2026-02-30T00:00:00Z", "2026-01-01 00:00:00"):
+            with self.assertRaises(clock.ClockError):
+                clock.parse(text)
+
+    def test_refuses_a_time_without_a_zone(self):
+        with self.assertRaises(clock.ClockError):
+            clock.show(datetime(2026, 1, 1))
+
+
+if __name__ == "__main__":
+    unittest.main()

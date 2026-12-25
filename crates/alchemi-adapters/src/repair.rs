@@ -13,7 +13,7 @@ impl WebSyntax {
     /// in-place sort would silently discard the result.
     pub fn copying_calls(&mut self, file: &str, source: &str) -> Result<Vec<Edit>> {
         let mut edits = vec![];
-        self.inspect(file, source, &Config::default(), |n| {
+        self.inspect(file, source, &Config::default(), |_, n| {
             if n.kind() == "call_expression"
                 && edits.len() < 6
                 && n.parent().is_some_and(|p| {
@@ -50,7 +50,7 @@ impl WebSyntax {
         form: bool,
     ) -> Result<Vec<Edit>> {
         let mut edits = vec![];
-        self.inspect(file, source, &Config::default(), |node| {
+        self.inspect(file, source, &Config::default(), |_, node| {
             if edits.len() >= 6 {
                 return;
             }

@@ -2,7 +2,7 @@ import {readFileSync} from "node:fs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import {grade} from "./arena.mjs";
-import {table} from "./arena-table.mjs";
+import {tables} from "./arena-table.mjs";
 
 const results=JSON.parse(readFileSync(new URL("../docs/arena.json",import.meta.url),"utf8"));
 
@@ -31,9 +31,85 @@ for (const [label,change] of Object.entries({
   });
 }
 
-test("the public table matches all four static reference reports",()=>{
+test("the public tables match the raw measurements",()=>{
   const text=readFileSync(new URL("../docs/arena.md",import.meta.url),"utf8");
-  assert.equal(text.split("\n").filter(line=>line.startsWith("|")).join("\n"),table());
+  assert.equal(text.split("\n").filter(line=>line.startsWith("|")).join("\n"),tables().join("\n"));
+});
+
+test("every finding in the merged pull requests has a reason",()=>{
+  const read=path=>JSON.parse(readFileSync(new URL(path,import.meta.url),"utf8"));
+  const {firstRun,reasons,repositories}=read("../docs/benchmarks/merged-pulls.json");
+  assert.match(firstRun,/^[0-9a-f]{40}$/);
+  for (const {verdict,text} of Object.values(reasons)) {
+    assert.ok(["worth","meant","wrong"].includes(verdict));
+    assert.match(text,/^[A-Z].+\.$/);
+  }
+  for (const {pulls,clean,reports} of repositories) {
+    for (const {pull,file,line,why,gone} of reports) {
+      assert.ok(reasons[why],`#${pull} ${file}:${line} needs a reason`);
+      assert.ok(!gone || reasons[why].verdict!=="worth",`#${pull} ${file}:${line} is a true finding`);
+    }
+    assert.equal(new Set(reports.filter(r=>!r.gone).map(r=>r.pull)).size,pulls-clean);
+  }
+});
+
+// Each file of an archive follows a line with its path.
+const unpack=text=>text.split(/^(?=-- .+ --$)/m).map(file=>{
+  const [head,...lines]=file.split("\n");
+  return [head.slice(3,-3),lines.join("\n")];
+});
+const count=text=>text.split("\n").length-1;
+const ordered=items=>items.map(({file,rule,line})=>[file,rule,line].join(" ")).sort();
+
+test("each defect in the Rust workspace is planted alone and labeled where it is",()=>{
+  const read=path=>readFileSync(new URL(path,import.meta.url),"utf8");
+  const report=JSON.parse(read("../docs/arena-cargo.json"));
+  const clean=new Map(unpack(read("../fixtures/arena/cargo/workspace.txt")));
+  const sources=[...clean].filter(([path])=>path.endsWith(".rs"));
+  assert.equal(report.files,sources.length);
+  assert.equal(report.lines,sources.reduce((total,[,text])=>total+count(text),0));
+  const labels=[];
+  for (const {id,defect,changes,expected} of JSON.parse(read("../fixtures/arena/cargo/seeds.json"))) {
+    assert.match(defect,/^[A-Z].+\.$/);
+    const files=new Map(clean);
+    for (const {file,from,to} of changes) {
+      assert.equal(files.get(file).split(from).length,2,`${id} changes ${file} once`);
+      files.set(file,files.get(file).replace(from,()=>to));
+    }
+    for (const {file,rule,line} of expected) {
+      assert.ok(line>0 && line<=count(files.get(file)),`${id} has line ${line} of ${file}`);
+      labels.push({file:`${id}/${file}`,rule,line});
+    }
+  }
+  assert.equal(new Set(ordered(labels)).size,27);
+  const missed=report.differences.map(({missing})=>missing);
+  assert.deepEqual(ordered([...report.observations,...missed]),ordered(labels));
+  const matched=report.observations.length;
+  assert.deepEqual(report.summary,{matched,falseNegatives:missed.length,falsePositives:0,
+    precision:1,recall:matched/labels.length});
+});
+
+test("each planted defect of the recorded team runs is found once for the right part",()=>{
+  const read=path=>readFileSync(new URL(path,import.meta.url),"utf8");
+  const report=JSON.parse(read("../docs/arena-parts.json"));
+  const delivered=new Map(), labels=[];
+  for (const name of ["billing-kit","jobwatch"]) {
+    const root=`../fixtures/arena/parts/${name}/`;
+    const {plan,expected}=JSON.parse(read(root+"run.json"));
+    for (const step of ["base","scaffold",...plan.parts.map(part=>part.id),"whole"]) {
+      for (const [path,text] of unpack(read(`${root}steps/${step}.txt`))) {
+        delivered.set(`${name}/${path}`,count(text));
+      }
+    }
+    labels.push(...expected);
+  }
+  const counts=[...delivered].filter(([path])=>!path.endsWith(".json")).map(([,lines])=>lines);
+  assert.equal(report.files,counts.length);
+  assert.equal(report.lines,counts.reduce((total,lines)=>total+lines,0));
+  assert.equal(new Set(ordered(labels)).size,10);
+  assert.deepEqual(ordered(report.observations),ordered(labels));
+  assert.deepEqual(report.differences,[]);
+  assert.deepEqual(report.summary,{matched:10,falseNegatives:0,falsePositives:0,precision:1,recall:1});
 });
 
 test("each Jest site is counted once, including two errors in one case",()=>{

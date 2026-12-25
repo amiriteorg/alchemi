@@ -153,12 +153,8 @@ fn run_at(
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(manifest.as_bytes())
-        .unwrap();
+    // It can refuse its arguments before it reads this.
+    let _ = child.stdin.take().unwrap().write_all(manifest.as_bytes());
     let out = child.wait_with_output().unwrap();
     let err = String::from_utf8(out.stderr).unwrap();
     let text = String::from_utf8(out.stdout).unwrap();

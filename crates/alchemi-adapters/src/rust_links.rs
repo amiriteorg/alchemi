@@ -25,12 +25,6 @@ fn argument<'a>(tree: Node, source: &'a str) -> Option<&'a str> {
     literal(tree.named_child(0)?, source)
 }
 
-fn macro_name<'a>(tree: Node, source: &'a str) -> Option<&'a str> {
-    let bang = tree.prev_sibling()?;
-    let name = bang.prev_sibling()?;
-    (bang.kind() == "!" && name.kind() == "identifier").then(|| &source[name.byte_range()])
-}
-
 fn script(path: &str) -> bool {
     !path.starts_with('/')
         && !path
@@ -55,84 +49,100 @@ fn command_argument(mut node: Node, src: &str) -> Option<()> {
     None
 }
 
-fn dependency(node: Node, src: &str) -> Option<String> {
-    if node.kind() == "mod_item"
-        && node.child_by_field_name("body").is_none()
-        && node.parent()?.kind() == "source_file"
-    {
-        let mut previous = node.prev_named_sibling();
-        while let Some(sibling) = previous {
-            match sibling.kind() {
-                "line_comment" | "block_comment" => previous = sibling.prev_named_sibling(),
-                "attribute_item" => return None,
-                _ => break,
-            }
-        }
-        let name = &src[node.child_by_field_name("name")?.byte_range()];
-        return (name.len() <= 256).then(|| format!("mod:{name}"));
-    }
-    if node.kind() != "token_tree" {
-        return None;
-    }
-    let parent = node.parent()?;
-    // include_str! can also be a direct operand of concat!.
-    if parent.kind() != "macro_invocation"
-        && !(parent.kind() == "token_tree"
-            && macro_name(parent, src) == Some("concat")
-            && parent.parent()?.kind() == "macro_invocation")
+fn module(root: Node, node: Node, src: &str) -> Option<String> {
+    if node.child_by_field_name("body").is_some() || root.child_with_descendant(node) != Some(node)
     {
         return None;
     }
-    match macro_name(node, src)? {
-        "include" | "include_str" | "include_bytes" => {
-            let path = argument(node, src)?;
-            script(path).then(|| format!("include:{path}"))
+    let mut previous = node.prev_named_sibling();
+    while let Some(sibling) = previous {
+        match sibling.kind() {
+            "line_comment" | "block_comment" => previous = sibling.prev_named_sibling(),
+            "attribute_item" => return None,
+            _ => break,
         }
-        "env" if parent.kind() == "macro_invocation" => {
-            let name = argument(node, src)?.strip_prefix("CARGO_BIN_EXE_")?;
+    }
+    let name = &src[node.child_by_field_name("name")?.byte_range()];
+    (name.len() <= 256).then(|| format!("mod:{name}"))
+}
+
+/// The macros that some code calls directly, with the tokens they get.
+fn macros<'t, 's>(code: Node<'t>, src: &'s str) -> Vec<(&'s str, Node<'t>)> {
+    let parts: Vec<_> = code.children(&mut code.walk()).collect();
+    let calls = parts.windows(3).filter_map(|part| match part {
+        [name, bang, tokens] if bang.kind() == "!" && tokens.kind() == "token_tree" => {
+            Some((&src[name.byte_range()], *tokens))
+        }
+        _ => None,
+    });
+    calls.collect()
+}
+
+fn included(name: &str, tokens: Node, src: &str) -> Option<String> {
+    if !matches!(name, "include" | "include_str" | "include_bytes") {
+        return None;
+    }
+    let path = argument(tokens, src)?;
+    script(path).then(|| format!("include:{path}"))
+}
+
+fn dependency(call: Node, name: &str, tokens: Node, src: &str) -> Option<String> {
+    match name {
+        "env" => {
+            let name = argument(tokens, src)?.strip_prefix("CARGO_BIN_EXE_")?;
             (!name.is_empty() && !name.contains('/')).then(|| format!("bin:{name}"))
         }
-        "concat" if parent.kind() == "macro_invocation" => {
+        "concat" => {
             // concat!(env!("CARGO_MANIFEST_DIR"), "/relative/script.py")
-            command_argument(parent, src)?;
-            if !(7..=8).contains(&node.child_count())
-                || node.child(4)?.kind() != ","
-                || (node.child_count() == 8 && node.child(6)?.kind() != ",")
+            command_argument(call, src)?;
+            if !(7..=8).contains(&tokens.child_count())
+                || tokens.child(4)?.kind() != ","
+                || (tokens.child_count() == 8 && tokens.child(6)?.kind() != ",")
             {
                 return None;
             }
-            let env = node.child(3)?;
-            if macro_name(env, src)? != "env" || argument(env, src)? != "CARGO_MANIFEST_DIR" {
+            let (name, env) = *macros(tokens, src).first()?;
+            if name != "env" || argument(env, src)? != "CARGO_MANIFEST_DIR" {
                 return None;
             }
-            let path = literal(node.child(5)?, src)?.strip_prefix('/')?;
+            let path = literal(tokens.child(5)?, src)?.strip_prefix('/')?;
             script(path).then(|| format!("manifest:{path}"))
         }
-        _ => None,
+        _ => included(name, tokens, src),
     }
 }
 
 pub fn extract(parser: &mut Parser, source: &str) -> Result<Facts> {
-    observe(parser, source, |_| {})
+    let read = crate::rust_syntax::parse(parser, source)?;
+    observe(read.tree.root_node(), source, |_, _| {})
 }
 
-pub fn observe(parser: &mut Parser, source: &str, mut function: impl FnMut(Node)) -> Result<Facts> {
-    parser.set_language(&tree_sitter_rust::LANGUAGE.into())?;
-    let tree = crate::rust_syntax::parse(parser, source)?;
+pub fn observe(root: Node, source: &str, mut function: impl FnMut(Node, Node)) -> Result<Facts> {
     let mut facts = Facts::default();
-    visit(tree.root_node(), |node| {
-        if node.kind() == "function_item" {
-            function(node);
-        }
-        if facts.imports.len() <= 50_000
-            && let Some(name) = dependency(node, source)
-        {
+    let mut add = |node: Node, name: Option<String>| {
+        if let Some(name) = name.filter(|_| facts.imports.len() <= 50_000) {
             facts.imports.push(Import {
                 name,
                 line: node.start_position().row + 1,
                 target: None,
             });
         }
+    };
+    visit(root, |node| match node.kind() {
+        "function_item" => function(root, node),
+        "mod_item" => add(node, module(root, node, source)),
+        "macro_invocation" => {
+            for (name, tokens) in macros(node, source) {
+                add(tokens, dependency(node, name, tokens, source));
+                // include_str! can also be a direct operand of concat!.
+                if name == "concat" {
+                    for (name, tokens) in macros(tokens, source) {
+                        add(tokens, included(name, tokens, source));
+                    }
+                }
+            }
+        }
+        _ => {}
     });
     ensure!(facts.imports.len() <= 50_000, "too many Rust dependencies");
     Ok(facts)
@@ -157,12 +167,14 @@ mod tests {
                 include_str!("note.txt");
                 println!("{}", concat!(env!("CARGO_MANIFEST_DIR"), "/unrelated.py"));
                 let _ = concat!(include_str!("../loader.py"), "");
+                let _ = concat!(include_str, ("unrelated.py"));
                 include_bytes!("app.mjs");
                 include!("part.rs");
                 let _ = env!("OTHER_NAME");
                 Command::new(env!("CARGO_BIN_EXE_tools")).args(&[
                     concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/a.py",),
                     concat!(env!("OTHER"), "/ignored.py"),
+                    concat!(other!("CARGO_MANIFEST_DIR"), "/ignored.py"),
                 ]);
             }
         "##;
@@ -198,7 +210,8 @@ fn rust_grammar_gaps_keep_dependencies_and_test_findings() {
         let source = format!(
             "{syntax}\nmod sibling;\n#[test] fn probe() {{ if !ready() {{ return; }} assert!(ok()); }}"
         );
-        let (facts, issues) = index.review_rust("src/lib.rs", &source).unwrap();
+        let crate::index::RustFile { facts, issues, .. } =
+            index.review_rust("src/lib.rs", &source).unwrap();
         assert_eq!(facts.imports.len(), 1);
         assert_eq!(facts.imports[0].line, 2);
         assert_eq!(issues.len(), 1);

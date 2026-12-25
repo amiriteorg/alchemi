@@ -20,6 +20,25 @@ test("reject partial startup approvals before connecting",()=>{
   }
 });
 
+test("only a Linux machine can run checks in itself",()=>{
+  const server=fileURLToPath(new URL("../dist/server.js",import.meta.url));
+  const start=image=>spawnSync(process.execPath,[server,"--root","/project","--sandbox-backend","enclosing-vm",
+    "--sandbox-endpoint","/etc/alchemi/enclosure.json","--sandbox-image",image],{encoding:"utf8",input:""});
+  const image="sha256:"+"2".repeat(64);
+  assert.equal(start(image).status,process.platform==="linux" ? 0 : 2);
+  assert.equal(start("latest").status,2);
+  assert.match(start("latest").stderr,/supported startup backend/);
+});
+
+test("a report from an enclosing machine keeps its backend",async t=>{
+  const {connect,report}=setup(t);
+  const {call}=await connect({...report,backend:"enclosing-vm"});
+  const {structuredContent:summary}=await call("alchemi_test_results");
+  assert.equal(summary.headCommit,report.headCommit);
+  assert.equal(summary.failed,1);
+  assert.throws(()=>parseSelected({...report,backend:"host"}));
+});
+
 test("agents read a pinned local report without enabling a runtime",async t=>{
   const {connect,path,report}=setup(t);
   const {client,call,digest}=await connect();

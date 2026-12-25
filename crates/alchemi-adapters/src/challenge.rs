@@ -89,7 +89,7 @@ impl WebSyntax {
         source: &str,
         mut visit: impl FnMut(Mutation),
     ) -> Result<()> {
-        self.inspect(file, source, &Config::default(), |node| {
+        self.inspect(file, source, &Config::default(), |_, node| {
             // Visit the operator token itself so nested expressions stay in source order.
             if node.is_named()
                 || node

@@ -13,6 +13,14 @@ pub struct Dependency {
     pub via: Vec<String>,
     pub fixed_in: Vec<String>,
 }
+crate::heap!(Dependency {
+    package,
+    version,
+    severity,
+    paths,
+    via,
+    fixed_in
+});
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]

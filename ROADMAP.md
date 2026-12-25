@@ -31,6 +31,10 @@ Keep the local reviewer usable without any of those services, an account, a mode
 to a separate pre-PR review. Measure adoption per project and verify which
 target branches actually require the independent PR check.
 
+[Reviews recognize a finding across edits](docs/decisions/0231-finding-identity.md)
+instead of counting them, and the [gate](docs/gate.md) exports its site with a
+rule digest. The organization inbox still compares groups.
+
 | Area and current limit | Next deliverable | Done when |
 | --- | --- | --- |
 | Organization coverage. [Triage](docs/triage.md) compares observed inventories. | Check an operator-owned list of numeric IDs, optional revisions and a time limit independently of history. | First-run omissions, same-name replacements, repeated omissions, revision mismatches and stale or future runs exit 2. Renames retain identity. |
@@ -50,7 +54,7 @@ coverage and accuracy gates pass.
 | Area and current limit | Next deliverable | Done when |
 | --- | --- | --- |
 | Dependency risk. [Imported npm findings](README.md#check-snyk-dependency-paths) depend on an external report. | Match Cargo, npm and Python lockfiles against a pinned offline advisory snapshot. Show transitive paths, fixed ranges and uncertainty about runtime use. | Direct, transitive, patched, withdrawn and aliased fixtures agree with labels. Missing or expired data never produces a clean dependency verdict. |
-| Software supply chain. Release evidence covers Alchemi itself. | Inventory reviewed projects, emit a versioned SBOM, check license policy and provenance, and flag unpinned CI inputs. | Reconcile every supported lockfile entry, explain unresolved components and detect a changed artifact digest offline. |
+| Software supply chain. Release evidence covers Alchemi itself and [the images](docs/enclosing-vm.md#build-the-image) that hold it. | Inventory reviewed projects, emit a versioned SBOM, check license policy and provenance, and flag unpinned CI inputs. | Reconcile every supported lockfile entry, explain unresolved components and detect a changed artifact digest offline. |
 | Application security. [Project checks](docs/quality.md) cover selected web patterns. | Trace input through calls and framework boundaries to sensitive operations. Model validation, authorization and tenant boundaries. | Labeled safe and unsafe pairs show the relevant path and guard. Unknown framework behavior stays explicit. No secret values enter reports. |
 | Secret exposure. [Committed snapshot checks](docs/decisions/0217-quality-secrets.md) have strict size and input limits. | Add bounded history and large-tree coverage, redacted fingerprints and private rotation guidance. | Seed synthetic values in a deleted file, a rename and a split batch. Check deduplication, gaps and every export for leaks. |
 | Infrastructure and images. Sandbox image pins protect test execution. | Review project Dockerfiles, image inventories, Kubernetes and Terraform configuration with offline policies. | Validate safe and unsafe fixtures without applying infrastructure or starting project images. Distinguish stale package data from configuration results. |

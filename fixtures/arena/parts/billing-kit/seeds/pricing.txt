@@ -1,0 +1,145 @@
+-- src/discount.ts --
+import { add, fraction, money } from "./money.ts";
+import type { Money } from "./money.ts";
+import { periodAt } from "./period.ts";
+import type { Coupon, InvoiceLine, Period } from "./types.ts";
+
+/**
+ * One negative 'discount' line per coupon and product. Active coupons apply in array
+ * order to what remains; each takes its discount from the products with a positive
+ * net, split by cumulative rounding so that the shares sum exactly.
+ */
+export function discountLines(
+  coupons: readonly Coupon[],
+  lines: readonly InvoiceLine[],
+  period: Period,
+): InvoiceLine[] {
+  for (const coupon of coupons) checkCoupon(coupon);
+  const first = lines[0];
+  if (first === undefined) return [];
+  const currency = first.amount.currency;
+
+  const nets = new Map<string, Money>();
+  for (const line of lines) {
+    nets.set(line.product, add(nets.get(line.product) ?? money(0, currency), line.amount));
+  }
+
+  const out: InvoiceLine[] = [];
+  for (const coupon of coupons) {
+    if (!isActive(coupon, period.index)) continue;
+    const { off } = coupon;
+    if ("amount" in off && off.amount.currency !== currency) {
+      throw new RangeError(`coupon ${coupon.code} is in ${off.amount.currency}, not ${currency}`);
+    }
+    const remaining = total(nets, currency);
+    if (remaining.amount <= 0) continue;
+    const discount =
+      "percent" in off
+        ? fraction(remaining, off.percent, 100)
+        : money(Math.min(off.amount.amount, remaining.amount), currency);
+    if (discount.amount === 0) continue;
+
+    const positive = [...nets].filter(([, net]) => net.amount > 0);
+    const basis = positive.reduce((sum, [, net]) => add(sum, net), money(0, currency));
+    let cumulative = money(0, currency);
+    let paid = 0;
+    for (const [product, net] of positive) {
+      cumulative = add(cumulative, net);
+      const due = fraction(discount, cumulative.amount, basis.amount).amount;
+      const share = due - paid;
+      paid = due;
+      if (share === 0) continue;
+      nets.set(product, add(net, money(-share, currency)));
+      out.push({
+        kind: "discount",
+        description: `Coupon ${coupon.code}, next from ${periodAt(period.start, "month", 1).start}`,
+        quantity: 1,
+        from: period.start,
+        to: period.end,
+        product,
+        amount: money(-share, currency),
+      });
+    }
+  }
+  return out;
+}
+
+function total(nets: ReadonlyMap<string, Money>, currency: string): Money {
+  let sum = money(0, currency);
+  for (const net of nets.values()) sum = add(sum, net);
+  return sum;
+}
+
+function isActive(coupon: Coupon, index: number): boolean {
+  const first = coupon.firstPeriod ?? 0;
+  return index >= first && index < first + coupon.periods;
+}
+
+function checkCoupon(coupon: Coupon): void {
+  if (!Number.isSafeInteger(coupon.periods) || coupon.periods < 1) {
+    throw new RangeError(`coupon ${coupon.code} needs a positive number of periods`);
+  }
+  const first = coupon.firstPeriod ?? 0;
+  if (!Number.isSafeInteger(first) || first < 0) {
+    throw new RangeError(`coupon ${coupon.code} needs a first period of 0 or more`);
+  }
+  if ("percent" in coupon.off) {
+    const { percent } = coupon.off;
+    if (!Number.isSafeInteger(percent) || percent < 1 || percent > 100) {
+      throw new RangeError(`coupon ${coupon.code} needs a percent from 1 to 100`);
+    }
+  }
+}
+-- src/usage.ts --
+import { fraction, money } from "./money.ts";
+import { dayNumber } from "./period.ts";
+import type { InvoiceLine, Period, Plan, Tier } from "./types.ts";
+
+/**
+ * One 'usage' line for each tier that the billable units reach. Units beyond the
+ * included ones fill the tiers in order; a tier of `size` takes at most `size` units.
+ */
+export function usageLines(plan: Plan, used: number, period: Period): InvoiceLine[] {
+  if (!Number.isSafeInteger(used) || used < 0) {
+    throw new RangeError("used is a whole number of 0 or more");
+  }
+  if (dayNumber(period.end) <= dayNumber(period.start)) {
+    throw new RangeError("a period ends after it starts");
+  }
+  plan.tiers.forEach((tier, index) => checkTier(tier, index === plan.tiers.length - 1));
+
+  let remaining = Math.max(0, used - plan.includedUnits);
+  const lines: InvoiceLine[] = [];
+  for (const [index, tier] of plan.tiers.entries()) {
+    if (remaining === 0) break;
+    const units = tier.size === undefined ? remaining : Math.min(tier.size, remaining);
+    remaining -= units;
+    lines.push({
+      kind: "usage",
+      description: `${plan.name} usage, tier ${index + 1}`,
+      quantity: units,
+      from: period.start,
+      to: period.end,
+      product: plan.product,
+      amount: fraction(money(tier.price, plan.currency), units, tier.per),
+    });
+  }
+  if (remaining > 0) {
+    throw new RangeError(`${remaining} billable units are beyond the bounded tiers`);
+  }
+  return lines;
+}
+
+function checkTier(tier: Tier, last: boolean): void {
+  if (tier.size === undefined) {
+    if (!last) throw new RangeError("only the last tier can be unbounded");
+  } else if (!Number.isSafeInteger(tier.size) || tier.size < 1) {
+    throw new RangeError("a tier size is a positive integer");
+  }
+  if (!Number.isSafeInteger(tier.price) || tier.price < 0) {
+    throw new RangeError("a tier price is a whole number of 0 or more");
+  }
+  if (!Number.isSafeInteger(tier.per) || tier.per < 1) {
+    throw new RangeError("a tier's per is a positive integer");
+  }
+}

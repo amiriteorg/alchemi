@@ -1,0 +1,758 @@
+-- jobwatch/runner.py --
+"""Running commands and their retries."""
+
+from __future__ import annotations
+
+import os
+import selectors
+import signal
+import subprocess
+import threading
+import time
+from datetime import datetime
+from pathlib import Path
+from typing import Callable, Optional, Sequence, Union
+
+from jobwatch import clock
+from jobwatch.model import OUTPUT_LIMIT, Job, Outcome, Result, Store
+
+GRACE = 2.0  # seconds between SIGTERM and SIGKILL
+_DRAIN = 0.5  # seconds to read what is left once the group has been killed
+_POLL = 0.05
+_CHUNK = 65536
+# A character takes at most four bytes, so these always hold the last
+# OUTPUT_LIMIT characters, even when the first byte kept is inside one.
+_TAIL_BYTES = 4 * OUTPUT_LIMIT + 4
+
+
+class _Output:
+    """The end of what a command writes to its pipe, read without blocking."""
+
+    def __init__(self, fd: int) -> None:
+        os.set_blocking(fd, False)
+        self._fd = fd
+        self._tail = bytearray()
+        self._selector = selectors.PollSelector()  # needs no descriptor of its own
+        self._selector.register(fd, selectors.EVENT_READ)
+        self.ended = False
+
+    def read(self, patience: float) -> None:
+        """Wait up to `patience` seconds and take at most one chunk."""
+        if self.ended:
+            time.sleep(patience)
+            return
+        if not self._selector.select(patience):
+            return
+        try:
+            chunk = os.read(self._fd, _CHUNK)
+        except BlockingIOError:
+            return
+        if not chunk:
+            self.ended = True
+            self._selector.unregister(self._fd)
+            return
+        self._tail += chunk
+        del self._tail[:-_TAIL_BYTES]
+
+    def text(self) -> str:
+        return self._tail.decode("utf-8", errors="replace")[-OUTPUT_LIMIT:]
+
+    def close(self) -> None:
+        self._selector.close()
+
+
+def _signal_group(group: int, number: int) -> None:
+    try:
+        os.killpg(group, number)
+    except (ProcessLookupError, PermissionError):
+        # Nothing is left; macOS says "not permitted" for a group of zombies.
+        pass
+
+
+def execute(
+    command: Sequence[str],
+    cwd: Union[str, Path],
+    timeout: Optional[float],
+    stop: threading.Event,
+    pass_fds: Sequence[int] = (),
+) -> Result:
+    """Run a command once, without a shell.
+
+    stdin is /dev/null and the command gets its own process group. stdout and
+    stderr are combined, decoded as UTF-8 with replacement, and the last
+    OUTPUT_LIMIT characters are kept in bounded memory. On timeout or stop the
+    whole group gets SIGTERM, then SIGKILL after a short grace; anything left
+    in the group after the command exits is killed too. Exit 0 is SUCCEEDED,
+    other codes FAILED (negative for a signal); a command that cannot start is
+    FAILED with exit_code None and the error in output; a timeout is TIMED_OUT
+    and a stop is INTERRUPTED.
+    """
+    if stop.is_set():
+        return Result(Outcome.INTERRUPTED, None, "")
+    deadline = None if timeout is None else time.monotonic() + timeout
+    try:
+        process = subprocess.Popen(
+            list(command),
+            cwd=cwd,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+            pass_fds=tuple(pass_fds),
+        )
+    except (OSError, ValueError) as error:
+        return Result(Outcome.FAILED, None, str(error)[-OUTPUT_LIMIT:])
+    assert process.stdout is not None
+    group = process.pid
+    with process.stdout:
+        output = _Output(process.stdout.fileno())
+        try:
+            cut: Optional[Outcome] = None
+            while process.poll() is None:
+                if stop.is_set():
+                    cut = Outcome.INTERRUPTED
+                elif deadline is not None and time.monotonic() >= deadline:
+                    cut = Outcome.TIMED_OUT
+                if cut is not None:
+                    _signal_group(group, signal.SIGTERM)
+                    end = time.monotonic() + GRACE
+                    # An open pipe means that others of the group may still
+                    # be tidying up, so they get the rest of the grace too.
+                    while (
+                        process.poll() is None or not output.ended
+                    ) and time.monotonic() < end:
+                        output.read(_POLL)
+                    break
+                output.read(_POLL)
+            _signal_group(group, signal.SIGKILL)
+            code = process.wait()
+            # Something that left the group may hold the pipe open for ever.
+            end = time.monotonic() + _DRAIN
+            while not output.ended and time.monotonic() < end:
+                output.read(_POLL)
+        finally:
+            # After an unexpected error nothing may be left running.
+            if process.returncode is None:
+                _signal_group(group, signal.SIGKILL)
+                process.wait()
+            output.close()
+    if cut is None:
+        cut = Outcome.SUCCEEDED if code == 0 else Outcome.FAILED
+    return Result(cut, code, output.text())
+
+
+def run_job(
+    job: Job,
+    store: Store,
+    due: datetime,
+    cwd: Union[str, Path],
+    *,
+    stop: threading.Event,
+    now: Callable[[], datetime] = clock.now,
+    execute: Callable[..., Result] = execute,
+    wait: Optional[Callable[[float], bool]] = None,
+) -> Outcome:
+    """Run a job with its retries, record it and return the run's outcome.
+
+    It claims with `start_run`; if that gives None it calls `skip` and returns
+    SKIPPED. Otherwise it makes up to 1 + retries attempts, waiting
+    retry_delay * 2**(n-1) after attempt n through `wait(seconds)`, which
+    returns True when stopped (default: `stop.wait`). A stop gives INTERRUPTED
+    and no further attempt. It passes the handle's lock_fd in `pass_fds`,
+    always finishes the handle, and prunes with `job.keep` after a finished or
+    skipped run.
+    """
+    pause = stop.wait if wait is None else wait
+    handle = store.start_run(job.name, due, now())
+    if handle is None:
+        store.skip(job.name, due, now())
+        store.prune(job.name, job.keep)
+        return Outcome.SKIPPED
+    pass_fds = () if handle.lock_fd is None else (handle.lock_fd,)
+    outcome = Outcome.INTERRUPTED  # what stays if something raises
+    open_attempt = False
+    try:
+        delay = float(job.retry_delay)
+        for number in range(1, job.retries + 2):
+            handle.start_attempt(now())
+            open_attempt = True
+            result = execute(job.command, cwd, job.timeout, stop, pass_fds=pass_fds)
+            handle.end_attempt(now(), result.outcome, result.exit_code, result.output)
+            open_attempt = False
+            outcome = result.outcome
+            if outcome in (Outcome.SUCCEEDED, Outcome.INTERRUPTED):
+                break
+            if number > job.retries:
+                break
+            if pause(min(delay, threading.TIMEOUT_MAX)) or stop.is_set():
+                outcome = Outcome.INTERRUPTED
+                break
+            delay *= 2
+    finally:
+        try:
+            if open_attempt:
+                outcome = Outcome.INTERRUPTED
+                handle.end_attempt(now(), outcome, None, "")
+        finally:
+            handle.finish(outcome)
+    store.prune(job.name, job.keep)
+    return outcome
+-- jobwatch/service.py --
+"""The scheduling loop."""
+
+from __future__ import annotations
+
+import logging
+import threading
+from datetime import datetime, timedelta
+from typing import Callable, List, Optional
+
+from jobwatch import clock, runner
+from jobwatch.model import Config, Job, Outcome, Store
+
+# The longest single wait, so that a clock that is set forward, or a computer
+# that was asleep, is noticed soon.
+MAX_WAIT = 60.0
+
+_log = logging.getLogger(__name__)
+
+
+def serve(
+    config: Config,
+    store: Store,
+    stop: threading.Event,
+    *,
+    now: Callable[[], datetime] = clock.now,
+    run_job: Callable[..., Outcome] = runner.run_job,
+    wait: Optional[Callable[[float], bool]] = None,
+) -> None:
+    """Run jobs when they are due, until `stop` is set.
+
+    At start: recover, watch every job, and if a job has missed due times
+    since its newest run's due (or since first_seen if it has no run), run it
+    once with due = the latest missed one. Then each due time starts in its
+    own thread, so jobs do not delay each other and an overlap is recorded as
+    skipped. When `stop` is set it starts nothing more, waits for the running
+    threads and returns.
+    """
+    pause = stop.wait if wait is None else wait
+    threads: List[threading.Thread] = []
+
+    def work(job: Job, due: datetime) -> None:
+        try:
+            run_job(job, store, due, config.directory, stop=stop, now=now)
+        except Exception:
+            _log.exception("job %r could not be run", job.name)
+
+    def start(job: Job, due: datetime) -> None:
+        if stop.is_set():
+            return
+        thread = threading.Thread(target=work, args=(job, due), name=job.name)
+        thread.start()
+        threads.append(thread)
+
+    try:
+        started = now()
+        store.recover(started)
+        seen = [store.watch(job.name, started) for job in config.jobs]
+        for job, first_seen in zip(config.jobs, seen):
+            newest = store.runs(job.name, limit=1)
+            since = newest[0].due if newest else first_seen
+            missed = job.schedule.missed(since, started, limit=1)
+            if missed:
+                start(job, missed[-1])
+        upcoming = [job.schedule.next_after(started) for job in config.jobs]
+        while not stop.is_set():
+            moment = now()
+            for index, job in enumerate(config.jobs):
+                due = upcoming[index]
+                if due <= moment:
+                    # After a long gap only the latest due time is run.
+                    missed = job.schedule.missed(
+                        due - timedelta(seconds=1), moment, limit=1
+                    )
+                    start(job, missed[-1] if missed else due)
+                    upcoming[index] = job.schedule.next_after(moment)
+            threads[:] = [thread for thread in threads if thread.is_alive()]
+            seconds = MAX_WAIT
+            if upcoming:
+                seconds = min(seconds, (min(upcoming) - now()).total_seconds())
+            if pause(max(seconds, 0.0)):
+                break
+    except BaseException:
+        stop.set()  # the running jobs must end before the error goes on
+        raise
+    finally:
+        for thread in threads:
+            thread.join()
+-- tests/test_runner.py --
+import os
+import signal
+import sys
+import tempfile
+import textwrap
+import threading
+import time
+import unittest
+from datetime import datetime, timezone
+from pathlib import Path
+from unittest import mock
+
+from jobwatch import runner
+from jobwatch.model import OUTPUT_LIMIT, Outcome, Result
+from tests.fakes import MemoryHandle, MemoryStore, make_job
+
+DUE = datetime(2026, 1, 1, tzinfo=timezone.utc)
+
+# Starts a child that ignores SIGTERM and writes down its process number.
+STUBBORN_CHILD = """
+import subprocess, sys, time
+child = subprocess.Popen(
+    [sys.executable, "-c",
+     "import os, signal, time\\n"
+     "signal.signal(signal.SIGTERM, signal.SIG_IGN)\\n"
+     "open('pid.tmp', 'w').write(str(os.getpid()))\\n"
+     "os.replace('pid.tmp', 'pid')\\n"
+     "time.sleep(60)"],
+    {redirect})
+while True:
+    try:
+        open('pid').close()
+        break
+    except FileNotFoundError:
+        time.sleep(0.01)
+print("ready", flush=True)
+{then}
+"""
+
+
+def alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text()
+    except OSError:
+        return True
+    return stat.rpartition(")")[2].split()[0] != "Z"
+
+
+class ExecuteTest(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+        patcher = mock.patch.object(runner, "GRACE", 0.5)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.addCleanup(self.kill_leftover)
+
+    def kill_leftover(self):
+        try:
+            os.kill(int((self.folder / "pid").read_text()), signal.SIGKILL)
+        except (OSError, ValueError):
+            pass
+
+    def python(self, code, timeout=30, stop=None, **options):
+        return runner.execute(
+            [sys.executable, "-c", textwrap.dedent(code)],
+            self.folder,
+            timeout,
+            stop or threading.Event(),
+            **options,
+        )
+
+    def assert_child_gone(self):
+        pid = int((self.folder / "pid").read_text())
+        end = time.monotonic() + 5
+        while alive(pid) and time.monotonic() < end:
+            time.sleep(0.01)
+        self.assertFalse(alive(pid))
+
+    def test_success_with_both_streams(self):
+        result = self.python(
+            """
+            import os, sys
+            print("out", flush=True)
+            print("err", file=sys.stderr, flush=True)
+            print(repr(sys.stdin.read()), os.getcwd(), os.getpgrp() == os.getpid())
+            """
+        )
+        self.assertEqual(result.outcome, Outcome.SUCCEEDED)
+        self.assertEqual(result.exit_code, 0)
+        self.assertEqual(
+            result.output, f"out\nerr\n'' {self.folder.resolve()} True\n"
+        )
+
+    def test_no_shell(self):
+        result = runner.execute(
+            ["echo", "$HOME; true"], self.folder, 30, threading.Event()
+        )
+        self.assertEqual(result.output, "$HOME; true\n")
+
+    def test_failure(self):
+        result = self.python("raise SystemExit(3)")
+        self.assertEqual((result.outcome, result.exit_code), (Outcome.FAILED, 3))
+
+    def test_death_by_signal(self):
+        result = self.python("import os; os.kill(os.getpid(), 9)")
+        self.assertEqual((result.outcome, result.exit_code), (Outcome.FAILED, -9))
+
+    def test_missing_program(self):
+        result = runner.execute(
+            ["no-such-program-here"], self.folder, 30, threading.Event()
+        )
+        self.assertEqual((result.outcome, result.exit_code), (Outcome.FAILED, None))
+        self.assertIn("no-such-program-here", result.output)
+
+    def test_passes_descriptors(self):
+        read, write = os.pipe()
+        self.addCleanup(os.close, read)
+        try:
+            self.python(f"import os; os.write({write}, b'hi')", pass_fds=(write,))
+        finally:
+            os.close(write)
+        self.assertEqual(os.read(read, 10), b"hi")
+
+    def test_keeps_the_last_characters(self):
+        result = self.python(
+            """
+            import sys
+            for _ in range(200):
+                sys.stdout.buffer.write("é".encode() * 10000)
+            sys.stdout.buffer.write(b"\\xff" + "€".encode() * 3999)
+            """
+        )
+        self.assertEqual(len(result.output), OUTPUT_LIMIT)
+        self.assertEqual(result.output, "\ufffd" + "€" * 3999)
+
+    def test_timeout_kills_the_group(self):
+        for redirect in ("", "stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL"):
+            with self.subTest(redirect=redirect):
+                result = self.python(
+                    STUBBORN_CHILD.format(redirect=redirect, then="time.sleep(60)"),
+                    timeout=2,
+                )
+                self.assertEqual(result.outcome, Outcome.TIMED_OUT)
+                self.assertEqual(result.output, "ready\n")
+                self.assert_child_gone()
+                (self.folder / "pid").unlink()
+
+    def test_stop_kills_the_group(self):
+        stop = threading.Event()
+
+        def stop_when_started():
+            end = time.monotonic() + 10
+            while not (self.folder / "pid").exists() and time.monotonic() < end:
+                time.sleep(0.01)
+            stop.set()
+
+        helper = threading.Thread(target=stop_when_started)
+        helper.start()
+        result = self.python(
+            STUBBORN_CHILD.format(redirect="", then="time.sleep(60)"), stop=stop
+        )
+        helper.join()
+        self.assertEqual(result.outcome, Outcome.INTERRUPTED)
+        self.assert_child_gone()
+
+    def test_what_is_left_after_the_command_is_killed(self):
+        started = time.monotonic()
+        result = self.python(STUBBORN_CHILD.format(redirect="", then=""))
+        self.assertLess(time.monotonic() - started, 10)
+        self.assertEqual(result.outcome, Outcome.SUCCEEDED)
+        self.assert_child_gone()
+
+    def test_a_pipe_held_outside_the_group_does_not_block(self):
+        started = time.monotonic()
+        result = self.python(
+            STUBBORN_CHILD.format(redirect="start_new_session=True", then="")
+        )
+        self.assertLess(time.monotonic() - started, 10)
+        self.assertEqual(result.output, "ready\n")
+
+    def test_grace_lets_the_command_tidy_up(self):
+        result = self.python(
+            """
+            import signal, sys, time
+            def end(*_):
+                print("tidied")
+                sys.exit(0)
+            signal.signal(signal.SIGTERM, end)
+            time.sleep(60)
+            """,
+            timeout=1,
+        )
+        self.assertEqual(result.outcome, Outcome.TIMED_OUT)
+        self.assertEqual(result.output, "tidied\n")
+
+    def test_starts_nothing_once_stopped(self):
+        stop = threading.Event()
+        stop.set()
+        result = self.python("open('ran', 'w')", stop=stop)
+        self.assertEqual(result.outcome, Outcome.INTERRUPTED)
+        self.assertFalse((self.folder / "ran").exists())
+
+
+class RunJobTest(unittest.TestCase):
+    def setUp(self):
+        self.store = MemoryStore()
+        self.stop = threading.Event()
+        self.pauses = []
+
+    def run_job(self, job, outcomes, stop_in_pause=None):
+        remaining = list(outcomes)
+
+        def execute(command, cwd, timeout, stop, pass_fds=()):
+            return Result(remaining.pop(0), 1, "said")
+
+        def wait(seconds):
+            self.pauses.append(seconds)
+            return len(self.pauses) == stop_in_pause
+
+        return runner.run_job(
+            job,
+            self.store,
+            DUE,
+            ".",
+            stop=self.stop,
+            now=lambda: DUE,
+            execute=execute,
+            wait=wait,
+        )
+
+    def attempts(self):
+        run = self.store.runs("job")[0]
+        self.assertEqual(run.outcome, run.attempts[-1].outcome)
+        return [attempt.outcome for attempt in run.attempts]
+
+    def test_retries_with_doubling_pauses(self):
+        job = make_job(retries=3, retry_delay=5)
+        outcomes = [Outcome.FAILED, Outcome.TIMED_OUT, Outcome.FAILED, Outcome.FAILED]
+        self.assertEqual(self.run_job(job, outcomes), Outcome.FAILED)
+        self.assertEqual(self.pauses, [5, 10, 20])
+        self.assertEqual(self.attempts(), outcomes)
+
+    def test_success_ends_the_retries(self):
+        job = make_job(retries=3, retry_delay=5)
+        outcome = self.run_job(job, [Outcome.FAILED, Outcome.SUCCEEDED])
+        self.assertEqual(outcome, Outcome.SUCCEEDED)
+        self.assertEqual(self.pauses, [5])
+
+    def test_stop_during_a_pause(self):
+        job = make_job(retries=3, retry_delay=5)
+        outcome = self.run_job(job, [Outcome.FAILED] * 4, stop_in_pause=1)
+        self.assertEqual(outcome, Outcome.INTERRUPTED)
+        run = self.store.runs("job")[0]
+        self.assertEqual(run.outcome, Outcome.INTERRUPTED)
+        self.assertEqual(len(run.attempts), 1)
+
+    def test_stopped_attempt_is_not_retried(self):
+        job = make_job(retries=3)
+        outcome = self.run_job(job, [Outcome.INTERRUPTED])
+        self.assertEqual(outcome, Outcome.INTERRUPTED)
+        self.assertEqual(self.pauses, [])
+
+    def test_running_job_is_skipped(self):
+        held = self.store.start_run("job", DUE, DUE)
+        self.assertEqual(self.run_job(make_job(), []), Outcome.SKIPPED)
+        self.assertEqual(self.store.runs("job")[0].outcome, Outcome.SKIPPED)
+        held.finish(Outcome.SUCCEEDED)
+
+    def test_prunes(self):
+        for _ in range(3):
+            self.run_job(make_job(keep=2), [Outcome.SUCCEEDED])
+        self.assertEqual(len(self.store.runs("job")), 2)
+
+    def test_an_error_still_ends_the_run(self):
+        def execute(*args, **kwargs):
+            raise RuntimeError("broken")
+
+        with self.assertRaises(RuntimeError):
+            runner.run_job(
+                make_job(), self.store, DUE, ".", stop=self.stop, execute=execute
+            )
+        self.assertEqual(self.attempts(), [Outcome.INTERRUPTED])
+        self.assertIsNotNone(self.store.start_run("job", DUE, DUE))
+
+    def test_passes_the_lock_to_the_command(self):
+        seen = []
+
+        def execute(command, cwd, timeout, stop, pass_fds=()):
+            seen.append(pass_fds)
+            return Result(Outcome.SUCCEEDED, 0, "")
+
+        with mock.patch.object(MemoryHandle, "lock_fd", 7):
+            runner.run_job(
+                make_job(), self.store, DUE, ".", stop=self.stop, execute=execute
+            )
+        self.assertEqual(seen, [(7,)])
+
+
+if __name__ == "__main__":
+    unittest.main()
+-- tests/test_service.py --
+import threading
+import unittest
+from datetime import datetime, timedelta, timezone
+from functools import partial
+from pathlib import Path
+
+from jobwatch import runner, service
+from jobwatch.model import Config, Outcome, Result
+from tests.fakes import MemoryStore, make_job
+
+START = datetime(2026, 1, 1, 12, 0, 30, tzinfo=timezone.utc)
+
+
+def at(minute, second=0):
+    return datetime(2026, 1, 1, 12, minute, second, tzinfo=timezone.utc)
+
+
+class Clock:
+    """Time that passes only in `wait`, which stops the service at `end`."""
+
+    def __init__(self, stop, end):
+        self.stop = stop
+        self.end = end
+        self.time = START
+        self.waits = []
+
+    def now(self):
+        return self.time
+
+    def wait(self, seconds):
+        self.waits.append(seconds)
+        self.time += timedelta(seconds=seconds)
+        if self.time >= self.end:
+            self.stop.set()
+        return self.stop.is_set()
+
+
+class ServeTest(unittest.TestCase):
+    def setUp(self):
+        self.store = MemoryStore()
+        self.stop = threading.Event()
+        self.calls = []
+
+    def record(self, job, store, due, cwd, *, stop, now):
+        self.calls.append((job.name, due))
+        return Outcome.SUCCEEDED
+
+    def serve(self, jobs, clock, run_job=None, wait=None):
+        service.serve(
+            Config(tuple(jobs), Path("unused"), Path(".")),
+            self.store,
+            self.stop,
+            now=clock.now,
+            run_job=run_job or self.record,
+            wait=wait or clock.wait,
+        )
+
+    def old_run(self, due):
+        self.store.start_run("job", due, due).finish(Outcome.SUCCEEDED)
+
+    def test_runs_each_due_time(self):
+        self.serve([make_job()], Clock(self.stop, at(3, 30)))
+        self.assertEqual(sorted(self.calls), [("job", at(m)) for m in (1, 2, 3)])
+
+    def test_catches_up_one_missed_run(self):
+        self.old_run(at(0) - timedelta(hours=1))
+        self.serve([make_job()], Clock(self.stop, at(0, 45)))
+        self.assertEqual(self.calls, [("job", at(0))])
+
+    def test_catches_up_since_first_seen(self):
+        self.store.watch("job", at(0) - timedelta(hours=1))
+        self.serve([make_job()], Clock(self.stop, at(0, 45)))
+        self.assertEqual(self.calls, [("job", at(0))])
+
+    def test_a_new_job_has_missed_nothing(self):
+        self.serve([make_job()], Clock(self.stop, at(0, 45)))
+        self.assertEqual(self.calls, [])
+        self.assertEqual(self.store.first_seen("job"), START)
+
+    def test_a_clock_set_forward_runs_once(self):
+        clock = Clock(self.stop, at(50))
+
+        def wait(seconds):
+            if clock.waits:
+                self.stop.set()
+                return True
+            clock.waits.append(seconds)
+            clock.time = at(10, 5)
+            return False
+
+        self.serve([make_job()], clock, wait=wait)
+        self.assertEqual(self.calls, [("job", at(10))])
+
+    def test_recovers_at_start(self):
+        self.store.start_run("job", at(0), at(0))
+        self.store._claims.clear()  # as after a crash
+        self.serve([make_job()], Clock(self.stop, at(0, 45)))
+        self.assertEqual(self.store.runs("job")[0].outcome, Outcome.INTERRUPTED)
+
+    def test_jobs_run_at_once_and_are_waited_for(self):
+        together = threading.Barrier(2)
+        ended = []
+
+        def run_job(job, store, due, cwd, *, stop, now):
+            together.wait(timeout=10)
+            stop.wait(10)
+            ended.append(job.name)
+
+        jobs = [make_job("a"), make_job("b")]
+        self.serve(jobs, Clock(self.stop, at(1, 30)), run_job=run_job)
+        self.assertEqual(sorted(ended), ["a", "b"])
+
+    def test_an_overlap_is_skipped(self):
+        release = threading.Event()
+        started = []
+
+        def execute(command, cwd, timeout, stop, pass_fds=()):
+            started.append(1)
+            release.wait(10)
+            return Result(Outcome.SUCCEEDED, 0, "")
+
+        clock = Clock(self.stop, at(2, 30))
+
+        def wait(seconds):
+            # Let the thread of this due time get as far as it can.
+            for thread in threading.enumerate():
+                if thread.name == "job":
+                    thread.join(0.2)
+            stopped = clock.wait(seconds)
+            if stopped:
+                release.set()
+            return stopped
+
+        self.serve(
+            [make_job()],
+            clock,
+            run_job=partial(runner.run_job, execute=execute),
+            wait=wait,
+        )
+        self.assertEqual(len(started), 1)
+        self.assertEqual(
+            [run.outcome for run in self.store.runs("job")],
+            [Outcome.SKIPPED, Outcome.SUCCEEDED],
+        )
+
+    def test_a_failing_run_does_not_end_the_service(self):
+        def run_job(job, store, due, cwd, *, stop, now):
+            self.calls.append((job.name, due))
+            raise RuntimeError("broken")
+
+        with self.assertLogs("jobwatch.service", "ERROR"):
+            self.serve([make_job()], Clock(self.stop, at(2, 30)), run_job=run_job)
+        self.assertEqual(len(self.calls), 2)
+
+    def test_starts_nothing_when_already_stopped(self):
+        self.old_run(at(0) - timedelta(hours=1))
+        self.stop.set()
+        self.serve([make_job()], Clock(self.stop, at(1)))
+        self.assertEqual(self.calls, [])
+
+
+if __name__ == "__main__":
+    unittest.main()
