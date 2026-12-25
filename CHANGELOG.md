@@ -49,6 +49,11 @@
   moved or split. It now looks where an import of the old path leads, and in the
   other files that the change touched.
 
+- Let a project [drop a name that nobody can miss](docs/decisions/0255-names-nobody-misses.md).
+  A helper that only a private project used can go with its last user. A name that
+  another project can install, that a framework may call or that still comes up in
+  any file is a finding as before.
+
 - See [what a review says about merged pull requests](docs/arena.md#merged-pull-requests).
   The Arena replays 524 of them and lists each finding with the reason why
   somebody should act on it or not.

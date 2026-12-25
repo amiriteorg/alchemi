@@ -122,7 +122,7 @@ Only `--publish` enables GitHub requests. Inject `ALCHEMI_GITHUB_TOKEN` at runti
 
 The adapter preserves the review exit status. Invalid input, stale or closed PRs and publication failures exit 2. A push racing a write can leave a comment for the previous commit. Rerun with fresh IDs. See [operating limits and rollback](docs/decisions/0039-pull-request-feedback.md).
 
-Alchemi compares built-in findings across both snapshots, flags exports and tests that are gone and not just [moved](docs/decisions/0254-moved-code.md), and checks for broken local imports even in unchanged callers. It follows imports in both versions to find dependent files and affected tests. Import paths estimate reachability. They cannot establish which lines a test executes.
+Alchemi compares built-in findings across both snapshots, flags exports that [somebody can miss](docs/decisions/0255-names-nobody-misses.md) and tests if they are gone and not just [moved](docs/decisions/0254-moved-code.md), and checks for broken local imports even in unchanged callers. It follows imports in both versions to find dependent files and affected tests. Import paths estimate reachability. They cannot establish which lines a test executes.
 
 ### Gate work built in parts
 

@@ -152,6 +152,84 @@ pub(super) fn listing(root: &Path, args: &[&str]) -> Result<String> {
     Ok(String::from_utf8(bytes)?)
 }
 
+/// All files of the new side. A review doesn't read each one that could use a
+/// name, such as a page, a workflow or a notebook.
+#[derive(Clone, Copy)]
+pub(super) struct Whole<'a> {
+    pub root: &'a Path,
+    /// The working tree if there is none.
+    pub commit: Option<&'a str>,
+}
+
+/// Nobody looks for more words than this at once, or for one that is longer.
+pub(super) const WORDS: usize = 200;
+const LENGTH: usize = 200;
+/// The endings of files that only talk about code.
+const PROSE: [&str; 5] = ["md", "markdown", "rst", "adoc", "txt"];
+
+impl Whole<'_> {
+    /// Which of these words each file has, without prose. `None` if that is too
+    /// much to look for, or if Git can't read everything.
+    pub fn find<'w>(
+        &self,
+        words: &'w BTreeSet<String>,
+    ) -> Option<BTreeMap<String, BTreeSet<&'w str>>> {
+        if words.is_empty() {
+            return Some(BTreeMap::new());
+        }
+        if words.len() > WORDS || words.iter().any(|word| word.len() > LENGTH) {
+            return None;
+        }
+        // Git goes on without a file that it can't read, so read its errors too.
+        let (output, input) = std::io::pipe().ok()?;
+        let mut command = git(self.root);
+        command.args([
+            "grep",
+            "--text",
+            "--no-textconv",
+            "--no-recurse-submodules",
+            "--full-name",
+            "--no-line-number",
+            "--no-column",
+            "--no-color",
+            "-owFz",
+            "-f-",
+            self.commit.unwrap_or("--untracked"),
+            "--",
+            ".",
+        ]);
+        command.args(PROSE.map(|end| format!(":(exclude,icase)*.{end}")));
+        command.stdin(Stdio::piped());
+        command.stdout(input.try_clone().ok()?).stderr(input);
+        let mut child = command.spawn().ok()?;
+        // The output only ends after the last writer is gone.
+        drop(command);
+        let list: String = words.iter().map(|word| format!("{word}\n")).collect();
+        let written = child.stdin.take()?.write_all(list.as_bytes());
+        let read = || {
+            let mut found = BTreeMap::<_, BTreeSet<_>>::new();
+            for line in BufReader::new(output).split(b'\n') {
+                let line = String::from_utf8(line.ok()?).ok()?;
+                let (file, word) = line.split_once('\0')?;
+                let file = match self.commit {
+                    Some(id) => file.strip_prefix(id)?.strip_prefix(':')?,
+                    None => file,
+                };
+                let word = words.get(word)?.as_str();
+                match found.get_mut(file) {
+                    Some(all) => all.insert(word),
+                    None => found.insert(file.to_owned(), [word].into()).is_none(),
+                };
+            }
+            Some(found)
+        };
+        let found = read();
+        let status = child.wait().ok()?;
+        let complete = written.is_ok() && matches!(status.code(), Some(0 | 1));
+        found.filter(|_| complete)
+    }
+}
+
 pub(super) fn eligible(path: &str) -> bool {
     !path
         .split('/')

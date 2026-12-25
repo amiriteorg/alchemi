@@ -59,8 +59,8 @@ left out. Lines count JavaScript, TypeScript, Python and Rust.
 
 | Project | Merged | Added lines | No finding at first | No finding now |
 | --- | ---: | ---: | ---: | ---: |
-| [alchemi](https://github.com/amiriteorg/alchemi) | 203 | 85501 | 174 | 187 |
-| [invincible](https://github.com/amiriteorg/invincible) | 321 | 138851 | 268 | 277 |
+| [alchemi](https://github.com/amiriteorg/alchemi) | 203 | 85501 | 174 | 189 |
+| [invincible](https://github.com/amiriteorg/invincible) | 321 | 138851 | 268 | 280 |
 
 Then a reader looked at the code behind each finding:
 
@@ -75,22 +75,25 @@ Then a reader looked at the code behind each finding:
 | --- | ---: | ---: | ---: | ---: | ---: |
 | `testing.no-import` | 87 | 39 | 48 | 0 | 87 |
 | `quality.empty-catch` | 69 | 6 | 63 | 0 | 24 |
-| `change.removed-export` | 32 | 0 | 32 | 0 | 7 |
+| `change.removed-export` | 32 | 0 | 32 | 0 | 2 |
 | `alchemi.security.credential-literal` | 10 | 0 | 3 | 7 | 10 |
 | `alchemi.security.dynamic-code` | 1 | 0 | 1 | 0 | 1 |
 | `change.removed-test` | 1 | 0 | 1 | 0 | 0 |
 | `quality.stub` | 1 | 0 | 1 | 0 | 1 |
 
 **What came of it.** Nobody has to look at an
-[empty handler with a reason](decisions/0253-reasons-in-handlers.md) or at
-[code that moved](decisions/0254-moved-code.md), so the review no longer reports
-them. 130 of the 201 findings are left, and all 45 that are worth it are still
-there.
+[empty handler with a reason](decisions/0253-reasons-in-handlers.md), at
+[code that moved](decisions/0254-moved-code.md) or at a
+[name that nobody can miss](decisions/0255-names-nobody-misses.md), so the review
+no longer reports them. 125 of the 201 findings are left, and all 45 that are
+worth it are still there.
 
-These pull requests gave the idea, so they can't show how it does elsewhere. In
+These pull requests gave the ideas, so they can't show how it does elsewhere. In
 4,143 commits of 23 public projects the findings for names that are gone fell
 from 3,855 to 1,260, and
 [we found where the others went](decisions/0254-moved-code.md#local-measurement).
+Then eight applications lost 201 of their 741 findings, and
+[none of those names was still needed](decisions/0255-names-nobody-misses.md#local-measurement).
 
 One reader gave all of the labels, and it is the coding agent that also works on
 the rules. The [raw list](benchmarks/merged-pulls.json) has every place with its

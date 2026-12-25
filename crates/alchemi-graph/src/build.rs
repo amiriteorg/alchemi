@@ -38,6 +38,43 @@ pub fn metadata(path: &str) -> bool {
         || path.rsplit('/').next() == Some("pnpm-workspace.yaml")
 }
 
+/// The manifests that can make a file a part of a package, by their names.
+pub fn packaging(file: &str) -> &'static [&'static str] {
+    if file.ends_with(".py") {
+        &["pyproject.toml", "setup.py"]
+    } else {
+        &["package.json"]
+    }
+}
+
+/// Can somebody outside of the project install what this manifest describes?
+/// The answer is no only if the manifest says so.
+pub fn installable(manifest: &str, text: &str) -> bool {
+    match manifest.rsplit('/').next() {
+        Some("package.json") => {
+            type Manifest = serde_json::Map<String, serde_json::Value>;
+            let private = |manifest: Manifest| {
+                // A build can publish a private package with another manifest.
+                // What only a published one needs is usually in both.
+                let published = ["files", "keywords", "publishConfig"];
+                manifest.get("private").is_some_and(|value| value == true)
+                    && !published.iter().any(|key| manifest.contains_key(*key))
+            };
+            !serde_json::from_str(text).is_ok_and(private)
+        }
+        Some("pyproject.toml") => {
+            let settings = |manifest: toml::Table| {
+                let poetry = manifest.get("tool").and_then(|tool| tool.get("poetry"));
+                poetry.is_none()
+                    && !manifest.contains_key("project")
+                    && !manifest.contains_key("build-system")
+            };
+            !text.parse().is_ok_and(settings)
+        }
+        _ => true,
+    }
+}
+
 fn prefix(file: &str) -> &str {
     file.rfind('/').map_or("", |n| &file[..=n])
 }
@@ -327,6 +364,48 @@ impl Build {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_package_can_be_installed_unless_its_manifest_denies_it() {
+        for (file, text, open) in [
+            ("package.json", r#"{"private":true}"#, false),
+            (
+                "a/package.json",
+                r#"{"private":true,"name":"a","version":"1.0.0","main":"a.js","exports":{},"bin":"a.js","types":"a.d.ts"}"#,
+                false,
+            ),
+            ("package.json", r#"{"private":false}"#, true),
+            ("package.json", r#"{"private":"true"}"#, true),
+            ("package.json", r#"{"name":"a"}"#, true),
+            ("package.json", r#"{"private":true,"files":["dist"]}"#, true),
+            ("package.json", r#"{"private":true,"keywords":["a"]}"#, true),
+            (
+                "package.json",
+                r#"{"private":true,"publishConfig":{}}"#,
+                true,
+            ),
+            ("package.json", r#"[{"private":true}]"#, true),
+            ("package.json", "", true),
+            ("pyproject.toml", "", false),
+            (
+                "a/pyproject.toml",
+                "[tool.ruff]\nselect = ['E']\n[tool.pytest.ini_options]\n",
+                false,
+            ),
+            ("pyproject.toml", "[project]\nname = 'a'\n", true),
+            ("pyproject.toml", "[build-system]\n", true),
+            ("pyproject.toml", "[tool.poetry]\n", true),
+            ("pyproject.toml", "[tool", true),
+            // Nobody runs a script to see what it would install.
+            ("setup.py", "", true),
+        ] {
+            assert_eq!(installable(file, text), open, "{file}: {text}");
+        }
+        assert_eq!(packaging("a/b.py"), ["pyproject.toml", "setup.py"]);
+        for file in ["a.ts", "a.jsx", "a.d.ts", "py"] {
+            assert_eq!(packaging(file), ["package.json"], "{file}");
+        }
+    }
 
     #[test]
     fn resolve_only_unique_local_outputs_and_prefer_checked_in_modules() {

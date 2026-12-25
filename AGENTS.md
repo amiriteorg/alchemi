@@ -11,6 +11,11 @@ See the [0.1.0 packet](docs/release-0.1.0.md) for platform scope and data handli
 
 ## Repository map and invariants
 
+- [ADR 0255](docs/decisions/0255-names-nobody-misses.md) covers removed names that
+  nobody can miss. Run the adapter `uses` tests, the graph `build` tests, the CLI
+  unused, names, review, gate and serve tests and the 0252 replay. Read who could
+  install or use a name from the base, look through every file of the new version
+  and report whatever nobody could check.
 - [ADR 0254](docs/decisions/0254-moved-code.md) covers moved names and tests.
   Run the adapter `offers` and `cases` tests, the CLI `moved` unit tests, the CLI
   names, review and gate tests and the 0252 replay. Report in doubt, because a

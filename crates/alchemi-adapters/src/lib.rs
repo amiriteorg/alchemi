@@ -26,6 +26,7 @@ pub mod schema;
 pub mod sites;
 pub mod specialists;
 mod swift_names;
+pub mod uses;
 mod web_snapshots;
 
 use alchemi_core::{Category, Config, Finding, Layer, Location, Severity, fingerprint};

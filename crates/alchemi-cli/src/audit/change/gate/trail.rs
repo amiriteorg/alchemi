@@ -175,6 +175,10 @@ impl<'a> Reader<'a> {
         let options = StaticOptions {
             excluded: self.excluded.clone(),
             plan: self.plan.as_ref(),
+            whole: Some(base::Whole {
+                root: self.root,
+                commit: Some(id),
+            }),
             ..Default::default()
         };
         let (commit, graph) = Commit::new(id, self.base, next, &mut rules, options)?;

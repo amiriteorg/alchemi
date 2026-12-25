@@ -1,8 +1,9 @@
 //! Public names that a change took away. A name is still there if an import of
 //! its old path finds it, whatever file that leads to now.
 use super::{
-    Tree, graph,
+    Tree, base, graph,
     moved::{self, Lines},
+    unused,
 };
 use alchemi_adapters::offers::Reader;
 use alchemi_core::audit::{Issue, Priority};
@@ -21,6 +22,12 @@ pub(super) struct Sides<'a> {
     /// Where the imports of the new side lead.
     pub build: &'a Build,
     pub known: &'a BTreeSet<String>,
+    /// The imports of both sides.
+    pub graphs: [&'a graph::Graph; 2],
+    /// What the old side has besides the files that somebody read.
+    pub links: &'a base::Links,
+    pub unread: &'a BTreeSet<String>,
+    pub whole: Option<base::Whole<'a>>,
 }
 
 impl Sides<'_> {
@@ -29,7 +36,7 @@ impl Sides<'_> {
         let mut names = moved::Names::default();
         let mut reach = Reach::new(self);
         let mut added = None;
-        let mut issues = vec![];
+        let mut all = vec![];
         for file in changed.iter().filter(|path| !graph::test_path(path)) {
             let Some(old) = self.before.get(file) else {
                 continue;
@@ -44,9 +51,14 @@ impl Sides<'_> {
                 let new = || moved::Added::new(&mut names, self.before, self.after, changed);
                 lost = added.get_or_insert_with(new).lost(file, old, lost);
             }
-            issues.extend(lost.into_values().map(|line| issue(file, line)));
+            all.push((file, lost));
         }
-        issues
+        unused::drop(self, &mut all);
+        let issues = |(file, lost): (&String, Lines)| {
+            let lines = lost.into_values();
+            lines.map(|line| issue(file, line)).collect::<Vec<_>>()
+        };
+        all.into_iter().flat_map(issues).collect()
     }
 }
 

@@ -21,6 +21,7 @@ mod tools;
 pub mod trace;
 pub mod triage;
 pub(super) mod trial;
+mod unused;
 pub mod workspace;
 
 use super::{
@@ -312,6 +313,9 @@ struct StaticOptions<'a> {
     excluded: BTreeSet<String>,
     /// What the parts of a team agreed on. It adds the rules about parts.
     plan: Option<&'a Plan>,
+    /// Where to look for a name that is gone. A comparison without it reports
+    /// each one.
+    whole: Option<base::Whole<'a>>,
 }
 
 // A generator may store its first JS declaration as "const id = @@KEY@@;".
@@ -538,6 +542,7 @@ fn delta(
         growth,
         excluded: mut unread,
         plan,
+        whole,
     } = options;
     let unchanged = Tree::new(before);
     let mut changed = unchanged.changed(after);
@@ -653,6 +658,10 @@ fn delta(
         after,
         build: &imports.build,
         known: &here,
+        graphs: [&old.graph, &graph],
+        links: old_links,
+        unread: &unread,
+        whole,
     };
     issues.extend(sides.removed(&impact.changed));
     let (mut fresh, existing, resolved) = additions(&earlier, &issues, &unchanged, after);
@@ -956,6 +965,11 @@ fn evaluate(
             StaticOptions {
                 growth,
                 excluded,
+                // With a contract, a review doesn't read every manifest.
+                whole: selection.build.then_some(base::Whole {
+                    root: &root,
+                    commit: head.as_deref(),
+                }),
                 ..Default::default()
             },
         )?
