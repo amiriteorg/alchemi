@@ -9,13 +9,55 @@ Use this only in a machine that you would throw away. Everywhere else, the
 [other backends](../README.md#choose-a-sandbox-backend) start something of their
 own for each stage.
 
+## Build the image
+
+Begin with an image that has the programs your checks need: Node, Python, and
+Chromium with [the browser recipe](../tools/browser.Dockerfile). Then add a
+[static release](release.md#build-the-static-program-for-images) of Alchemi:
+
+```sh
+docker save "$BASE" -o base.tar
+python3 -I tools/vm_template.py build base.tar --base "${BASE#*@}" \
+  --name project:1 --release target/static --sums "$SUMS" --output template
+docker load -i template/template.tar
+```
+
+`BASE` is a name with its digest, such as `python@sha256:…`. `SUMS` is the
+SHA-256 of the release's `SHA256SUMS`, from whoever approved that release. The
+last line of the output is the image that your machines start from:
+
+```text
+alchemi 0.1.0 sha256:34e64442…
+10533 files, 1976 of them from no known package, and 426 packages
+image = docker.io/library/project@sha256:1077bb58…
+```
+
+**Always start machines with that digest.** Docker then refuses any other
+content. It only keeps the digest of a loaded image in its containerd image
+store, which new installations use since version 29. With the older store, copy
+the archive to a registry and pull it from there:
+
+```sh
+skopeo copy --preserve-digests oci-archive:template/template.tar "docker://$REGISTRY/project:1"
+```
+
+`template/template.cdx.json` lists every file and package. With it you can check
+an image at any time, without a network:
+
+```sh
+docker save "$IMAGE" -o now.tar
+python3 -I tools/vm_template.py check now.tar --image "${IMAGE#*@}" \
+  --bom template/template.cdx.json --release target/static --sums "$SUMS"
+```
+
+The exit code is 0 if this is the image with the program of that release. It is
+1 if anything differs, and each line then names a file or a package. It is 2 if
+an input can't be what you expect.
+
 ## Start the machine
 
-Put a static Linux build of `alchemi` into the image, next to the programs that
-your checks need: Node, Python, and Chromium with
-[the browser recipe](../tools/browser.Dockerfile). Start it with a user without
-privileges, without capabilities, and with a folder in memory for the stages.
-For example, with Kata as a Docker runtime:
+Start it with a user without privileges, without capabilities, and with a folder
+in memory for the stages. For example, with Kata as a Docker runtime:
 
 ```sh
 docker run -d --name part-2 --runtime io.containerd.kata.v2 --network none \
@@ -50,10 +92,11 @@ docker run -d --name part-2 --runtime io.containerd.kata.v2 --network none \
 
 ## Run a check
 
-Inside the machine, name the statement and the digest that you expect.
+Inside the machine, name the statement and the digest that you expect. Start the
+program by its path. Whoever works in there could put another one on the PATH.
 
 ```sh
-alchemi audit . --spec /etc/alchemi/contract.json --format json \
+/usr/local/bin/alchemi audit . --spec /etc/alchemi/contract.json --format json \
   --sandbox-backend enclosing-vm \
   --sandbox-endpoint /etc/alchemi/enclosure.json \
   --sandbox-image "sha256:<the digest of $IMAGE>"

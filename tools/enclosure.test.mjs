@@ -17,8 +17,8 @@ const image=process.env.ALCHEMI_ENCLOSURE_IMAGE ?? "";
 const binary=process.env.ALCHEMI_LINUX_BINARY ?? "";
 assert.ok(["docker","container"].includes(engine),"Set ALCHEMI_ENCLOSURE_ENGINE to docker or container");
 assert.ok(image,"Set ALCHEMI_ENCLOSURE_IMAGE to an image from tools/enclosure.Dockerfile");
-assert.ok(isAbsolute(binary),"Set ALCHEMI_LINUX_BINARY to the path of a static Linux build");
-const alchemi="/alchemi/"+basename(binary);
+assert.ok(!binary || isAbsolute(binary),"Set ALCHEMI_LINUX_BINARY to the path of a static Linux build, or nothing if the image holds one");
+const alchemi=binary ? "/alchemi/"+basename(binary) : "/usr/local/bin/alchemi";
 const statement="/etc/alchemi/enclosure.json";
 // The second one lies among the programs of the image, as a project might.
 const scratch="/run/alchemi",spare="/opt/spare";
@@ -68,7 +68,7 @@ async function start(network,program,{places=4096,memory="3g",locked=true}={}) {
       ...[scratch,spare].flatMap(folder=>["--tmpfs",folder+":rw,exec,nosuid,nodev,size=256m,mode=1777"])]
     : ["--cpus","4","--tmpfs",scratch,"--tmpfs",spare];
   await must(["run","-d","--rm","--name",name,"--network",network,"--memory",memory,
-    "--user","1000:1000","--cap-drop","ALL","--init",...own,"--volume",dirname(binary)+":/alchemi:ro",
+    "--user","1000:1000","--cap-drop","ALL","--init",...own,...(binary ? ["--volume",dirname(binary)+":/alchemi:ro"] : []),
     "--entrypoint",program[0],image,...program.slice(1)]);
   return name;
 }

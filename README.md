@@ -4816,8 +4816,9 @@ journeys also require a Linux guest. [Swift builds](#check-a-swift-build)
 use a dedicated macOS VM.
 
 An agent's throwaway machine has no engine inside. With `enclosing-vm`, checks
-run right there and nothing of them stays. [Start such a machine](docs/enclosing-vm.md)
-and read what its operator has to vouch for.
+run right there and nothing of them stays. [Build an image with a verified
+Alchemi](docs/enclosing-vm.md#build-the-image), start a machine from it, and read
+what its operator has to vouch for.
 
 Trust the local engine, operator-installed binaries and pinned image.
 A Docker socket can grant control over the host. A runtime name or

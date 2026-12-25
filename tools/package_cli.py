@@ -6,6 +6,7 @@ import hashlib
 import io
 import json
 from pathlib import Path
+import struct
 import subprocess
 import tarfile
 import tempfile
@@ -23,6 +24,23 @@ def command(*args, cwd=ROOT, expected=0):
     require(result.returncode == expected,
             f"{args[0]} returned {result.returncode}, expected {expected}")
     return result.stdout.strip()
+
+
+def check_static(data):
+    """A program that names no interpreter and no library starts in any image."""
+    require(data[:6] == b"\x7fELF\x02\x01", "expected a 64-bit Linux program")
+    segments, = struct.unpack_from("<Q", data, 32)
+    size, count = struct.unpack_from("<HH", data, 54)
+    for number in range(count):
+        kind, _, start, _, _, length = struct.unpack_from("<IIQQQQ", data, segments + number * size)
+        require(kind != 3, "the program needs an interpreter")
+        if kind != 2:
+            continue
+        for at in range(start, start + length, 16):
+            tag, _ = struct.unpack_from("<QQ", data, at)
+            if tag == 0:
+                break
+            require(tag != 1, "the program needs a library")
 
 
 def archive(files):
@@ -89,15 +107,21 @@ def check_sbom(packages, bom, version):
             "SBOM dependency mismatch")
 
 
-def archive_sbom(data, version):
+def archive_sbom(data, version, static=False):
     with tempfile.TemporaryDirectory(prefix="alchemi-sbom-") as directory:
         cli = Path(directory) / "alchemi"
         with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as tar:
             cli.write_bytes(tar.extractfile("alchemi").read())
         packages = json.loads(command("rust-audit-info", cli))["packages"]
         encoded = command("auditable2cdx", cli)
-        check_sbom(packages, json.loads(encoded), version)
+        bom = json.loads(encoded)
+        check_sbom(packages, bom, version)
         print(f"Matched {len(packages)} embedded Rust packages including the CLI.")
+        if static:
+            # Nobody signs this program itself later on, so its bytes are final.
+            program = hashlib.sha256(cli.read_bytes()).hexdigest()
+            bom["metadata"]["component"]["hashes"] = [{"alg": "SHA-256", "content": program}]
+            encoded = json.dumps(bom, indent=2) + "\n"
         return encoded.encode("utf-8")
 
 
@@ -105,6 +129,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, help="retain the unsigned candidate in a new directory")
     parser.add_argument("--auditable", action="store_true", help="build separately with embedded Rust dependencies and require a matching CycloneDX SBOM")
+    parser.add_argument("--static", action="store_true", help="on Linux, build the program for images of virtual machines, which needs no system library")
     args = parser.parse_args()
     if args.auditable and not args.output:
         parser.error("--auditable requires --output")
@@ -114,20 +139,29 @@ def main():
     metadata = json.loads(command("cargo", "metadata", "--locked", "--no-deps", "--format-version", "1"))
     version = next(p["version"] for p in metadata["packages"] if p["name"] == "alchemi-cli")
     host = next(line[6:] for line in command("rustc", "-Vv").splitlines() if line.startswith("host: "))
+    if args.static:
+        require("-linux-" in host, "build the static program on Linux")
+        host = host.replace("-gnu", "-musl")
     target = Path(metadata["target_directory"])
     build = ["cargo", "build"]
     if args.auditable:
         target = target / "auditable-build"
         build = ["cargo", "auditable", "build", "--target-dir", str(target)]
     binary = target / "release" / "alchemi"
+    if args.static:
+        build += ["--target", host]
+        binary = target / host / "release" / "alchemi"
     # A previous build may be for a different revision with the same version.
     artifacts = subprocess.run(
         [*build, "--locked", "--release", "--workspace", "--message-format=json-render-diagnostics"],
         cwd=ROOT, stdout=subprocess.PIPE, text=True, check=True,
     ).stdout
     require(any(item.get("executable") == str(binary) for item in map(json.loads, artifacts.splitlines())),
-            "expected the native Cargo release binary")
-    files = {"alchemi": binary.read_bytes(), "LICENSE-MIT": (ROOT / "LICENSE-MIT").read_bytes(),
+            "expected the Cargo release binary")
+    program = binary.read_bytes()
+    if args.static:
+        check_static(program)
+    files = {"alchemi": program, "LICENSE-MIT": (ROOT / "LICENSE-MIT").read_bytes(),
              "LICENSE-APACHE": (ROOT / "LICENSE-APACHE").read_bytes()}
     data = archive(files)
     rehearse(data, files, version)
@@ -135,7 +169,7 @@ def main():
     record = f"{hashlib.sha256(data).hexdigest()}  {name}\n"
     if args.auditable:
         sbom_name = f"alchemi-{version}-{host}.cdx.json"
-        sbom = archive_sbom(data, version)
+        sbom = archive_sbom(data, version, args.static)
         record += f"{hashlib.sha256(sbom).hexdigest()}  {sbom_name}\n"
     if args.output:
         require(not command("git", "status", "--porcelain") and revision == command("git", "rev-parse", "HEAD"),

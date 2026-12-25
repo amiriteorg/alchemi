@@ -11,6 +11,10 @@ See the [0.1.0 packet](docs/release-0.1.0.md) for platform scope and data handli
 
 ## Repository map and invariants
 
+- [ADR 0250](docs/decisions/0250-machine-images.md) covers the static package and
+  `tools/vm_template.py`. Run `make check-package`, then `make check-enclosure`
+  with a template and without `ALCHEMI_LINUX_BINARY`. Read and write files only,
+  check every byte against its digest and keep the same output for the same input.
 - [ADR 0249](docs/decisions/0249-enclosing-vm.md) covers the `enclosing-vm`
   backend. Run the 0048 suites, the sandbox crate tests on Linux and
   `make check-enclosure` with a static Linux build, in Docker and with

@@ -10,6 +10,7 @@ This repository currently builds from source.
 | --- | --- | --- |
 | Linux x86-64 on Ubuntu 24.04 | Hosted Rust and package checks | Candidate only |
 | macOS on Apple silicon | Native Rust and package checks on a trusted Mac | Candidate only |
+| Linux x86-64 and ARM64 in [images of machines](enclosing-vm.md#build-the-image) | Static program, package checks and `make check-enclosure` with a template | Candidate only |
 | Other architectures and operating systems | No release gate defined | Unverified |
 
 This matrix describes the CLI host. It does not imply support for analyzing
@@ -143,6 +144,27 @@ native libraries, toolchain inputs, notices and licensing separately.
 Both the local and hosted rehearsals leave signing and publication to the
 trusted release process. Repeat verification on the final bytes after any
 platform signing step.
+
+## Build the static program for images
+
+[Images of virtual machines](enclosing-vm.md#build-the-image) need a program that
+starts without the host's libraries. Build it on Linux with the processor that
+the machines have. It needs the tools from above, musl's compiler and its Rust
+target:
+
+```sh
+sudo apt-get install musl-tools
+rustup target add "$(uname -m)-unknown-linux-musl"
+python3 -IB tools/package_cli.py --static --auditable --output target/static
+(cd target/static && sha256sum --check SHA256SUMS)
+sha256sum target/static/SHA256SUMS
+```
+
+The last digest is what `--sums` expects. The packager refuses a program that
+names an interpreter or a library. This package list also names the digest of
+the program, since nobody signs that file itself later. The hosted rehearsal
+builds the same on Ubuntu 24.04 x86-64, puts it into an image, starts that
+without a network and requires a changed one to fail.
 
 ## Sign and verify a statement
 

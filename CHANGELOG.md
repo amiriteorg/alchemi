@@ -30,6 +30,11 @@
   examples and tests need no Docker there. They see neither the network that the
   machine lacks nor the expected answers, and leave no process or file.
 
+- [Put Alchemi into a machine's image](docs/enclosing-vm.md#build-the-image)
+  without an engine or a network. `tools/vm_template.py` adds a static release to
+  a saved image, both by their digests, and lists every file and package in it.
+  Its `check` names whatever somebody changed since.
+
 - [Close a finding only with evidence](docs/decisions/0233-repair-evidence.md).
   The gate refuses a repair that deletes, skips or loosens a test, changes the
   review settings or hides the file, and names what to restore.

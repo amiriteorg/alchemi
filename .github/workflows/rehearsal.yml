@@ -7,6 +7,8 @@ on:
       - .github/workflows/rehearsal.yml
       - tools/package_cli.py
       - tools/test_package_cli.py
+      - tools/vm_template.py
+      - tools/test_vm_template.py
 
 permissions:
   contents: read
@@ -86,4 +88,59 @@ jobs:
             --rollback docs/release.md --attest target/auditable/unsigned.intoto.json
           ./.agents/bin/eng evidence verify
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test -z "$(git status --porcelain)"
+
+  static:
+    name: Static CLI inside an image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Check out the selected revision without credentials
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Install the pinned toolchain, its musl target and the package list tools
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends musl-tools
+          rustup toolchain install --no-self-update
+          rustup target add x86_64-unknown-linux-musl
+          cargo install --locked --version '=0.7.8' cargo-auditable
+          cargo install --locked --version '=0.5.4' rust-audit-info
+          cargo install --locked --version '=0.1.2' auditable2cdx
+
+      - name: Build the static program and keep it on the runner
+        run: |
+          set -euo pipefail
+          python3 -IB tools/test_package_cli.py
+          python3 -IB tools/test_vm_template.py
+          python3 -IB tools/package_cli.py --static --auditable --output target/static
+          (cd target/static && sha256sum --check SHA256SUMS)
+
+      - name: Put it into an image, start that and refuse a changed one
+        env:
+          # python:3.13-alpine for this platform.
+          BASE: sha256:6bc28f6cfba85a85d34966da658f646347947ed5b8d39bfc66360dc7c4ea19fd
+        run: |
+          set -euo pipefail
+          sums=$(sha256sum target/static/SHA256SUMS | cut -d ' ' -f 1)
+          skopeo copy "docker://docker.io/library/python@$BASE" oci-archive:target/base.tar
+          python3 -I tools/vm_template.py build target/base.tar --base "$BASE" --name alchemi-rehearsal:1 \
+            --release target/static --sums "$sums" --output target/template | tee target/built
+          image=$(sed -n 's/^image = .*@//p' target/built)
+          check() {
+            python3 -I tools/vm_template.py check "$1" --image "$image" \
+              --bom target/template/template.cdx.json --release target/static --sums "$sums"
+          }
+          check target/template/template.tar
+          docker load --input target/template/template.tar
+          docker run --rm --pull never --network none alchemi-rehearsal:1 alchemi --version
+          docker run --name changed --network none alchemi-rehearsal:1 sh -c 'echo x >> /usr/local/bin/alchemi'
+          docker commit changed alchemi-rehearsal:1
+          docker save alchemi-rehearsal:1 --output target/changed.tar
+          code=0
+          check target/changed.tar || code=$?
+          test "$code" = 1
           test -z "$(git status --porcelain)"
