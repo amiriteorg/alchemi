@@ -183,8 +183,11 @@ For a release, first verify all retained bytes on trusted hosts. Use
 `eng release-check --attest` with relative artifact paths under
 `target/linux/`, `target/static/` or `target/mac/`. Pass the final tarball, CycloneDX file,
 then the stapled Mac disk image when applicable, in that order. Use
-`--require-sbom` and verify the evidence chain. Confirm the statement
-contains only public metadata and independently record its SHA-256.
+`--require-sbom`. `eng` names a release record by the second, and two checks
+in the same second overwrite each other. So check one package at a time, with
+`sleep 1` in between, and verify the evidence chain after the last one.
+Confirm the statement contains only public metadata and independently record
+its SHA-256.
 Dispatch with target `linux`, `static` or `mac`, the exact digest in `digest` and
 the statement file's single-line base64 in `statement`. Never enter
 private evidence, credentials or binaries. Review the workflow source,

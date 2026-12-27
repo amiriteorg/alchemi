@@ -63,6 +63,8 @@ The final one needs it again.
    and [a test signature](release.md#sign-and-verify-a-statement).
 3. Build the packages on trusted hosts: one on a Mac, with Developer ID and
    Apple's notarization, and two on a native x86-64 host with Ubuntu 24.04.
+   Check those two [one after the other](release.md#sign-and-verify-a-statement),
+   never in the same second.
 4. Sign one statement for each package. Verify all of them in another place.
 5. Record the decision as the [0.1.0 packet](release-0.1.0.md#owner-decision)
    says, with the full commit and the SHA-256 of the final manifest. Then tag
