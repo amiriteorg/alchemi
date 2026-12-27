@@ -18,9 +18,10 @@ final decision stay as they are there.
 | Checks can run [inside the machine around them](decisions/0249-enclosing-vm.md) | Project code can run in a new place, without a container. It needs an option of the operator and a statement by root in that machine. |
 | [`alchemi serve`](decisions/0236-base-server.md) stays open on a local socket | It keeps commits in memory for one user. No run needs it, and each decides by itself without it. |
 
-The program has the same 97 packages from crates.io as 0.1.0, with the same
-versions, checksums and licenses. The Rust toolchain is the same too. The GitHub
-App, the MCP server, the Action and the tools for workflows are in no package.
+`Cargo.lock` still names the same 97 packages from crates.io, with the same
+versions and checksums, so their licenses are the same as for 0.1.0. The Rust
+toolchain is the same too. The GitHub App, the MCP server, the Action and the
+tools for workflows are in no package.
 
 ## What is not shown
 
@@ -33,6 +34,26 @@ App, the MCP server, the Action and the tools for workflows are in no package.
 - **One maintainer.** No second person reviewed this version.
 
 Accept each of them in the final decision, or hold the release.
+
+## Rehearsal record
+
+On 27 December 2026 [fa4879f](https://github.com/amiriteorg/alchemi/commit/fa4879f159f0b4b41ef25f6ae48a7bcbeb576245)
+passed on a Mac with Apple silicon, macOS 27.2.1 and Rust 1.99.1, in a fresh
+clone:
+
+- The full profile with all scanners, its evidence, and `eng release-check` for
+  the standard package and for the one with a package list.
+- The static program for ARM64, built in a Linux container. An image with it
+  started without a network, and the check refused a changed copy.
+- Statements for all three packages, with stand-ins for what a Mac can't build.
+  The validator took each one for its own package and commit only.
+- The way back. A launcher switched from this package to the published 0.1.0 and
+  returned. The scan, the missed pricing boundary and the verified shipping patch
+  were the same each time.
+
+The [hosted rehearsal](../.github/workflows/rehearsal.yml) covers both x86-64
+packages and runs on the pull request too. All of this is about those commits.
+The final one needs it again.
 
 ## Steps
 
