@@ -66,8 +66,8 @@ jobs:
           set -euo pipefail
           python3 tools/package_cli.py --output target/candidate
           (cd target/candidate && sha256sum --check SHA256SUMS)
-          ./.agents/bin/eng release-check --version 0.1.0 \
-            --artifact target/candidate/alchemi-0.1.0-x86_64-unknown-linux-gnu.tar.gz \
+          ./.agents/bin/eng release-check --version 0.2.0 \
+            --artifact target/candidate/alchemi-0.2.0-x86_64-unknown-linux-gnu.tar.gz \
             --notes CHANGELOG.md --rollback docs/release.md
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test -z "$(git status --porcelain)"
@@ -81,8 +81,8 @@ jobs:
           cargo install --locked --version '=0.1.2' auditable2cdx
           python3 -IB tools/package_cli.py --auditable --output target/auditable
           (cd target/auditable && sha256sum --check SHA256SUMS)
-          base=target/auditable/alchemi-0.1.0-x86_64-unknown-linux-gnu
-          ./.agents/bin/eng release-check --version 0.1.0 \
+          base=target/auditable/alchemi-0.2.0-x86_64-unknown-linux-gnu
+          ./.agents/bin/eng release-check --version 0.2.0 \
             --artifact "$base.tar.gz" --artifact "$base.cdx.json" \
             --require-sbom --sbom "$base.cdx.json" --notes CHANGELOG.md \
             --rollback docs/release.md --attest target/auditable/unsigned.intoto.json

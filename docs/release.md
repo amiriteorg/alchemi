@@ -1,8 +1,10 @@
 # CLI release plan
 
-See the [0.1.0 owner packet](release-0.1.0.md) and [CLI notes](0.1.0.md). The workspace version in [Cargo.toml](../Cargo.toml)
-is a development version. A successful PR job produces no public download.
-This repository currently builds from source.
+See the [0.2.0 owner packet](release-0.2.0.md) and [CLI notes](0.2.0.md), and the
+[0.1.0 packet](release-0.1.0.md) for the decisions that still apply. The workspace
+version in [Cargo.toml](../Cargo.toml) is a development version until it is on
+[GitHub Releases](https://github.com/amiriteorg/alchemi/releases). A successful PR
+job produces no public download.
 
 ## Candidate matrix
 
@@ -67,7 +69,7 @@ plan. For example, for the current development version, from a shell with
 exactly one archive in the candidate directory:
 
 ```sh
-./.agents/bin/eng release-check --version 0.1.0 \
+./.agents/bin/eng release-check --version 0.2.0 \
   --artifact target/candidate/*.tar.gz --notes CHANGELOG.md --rollback docs/release.md
 ```
 
@@ -125,7 +127,7 @@ cargo install --locked --version '=0.1.2' auditable2cdx
 python3 -IB tools/test_package_cli.py
 python3 -IB tools/package_cli.py --auditable --output target/auditable
 (cd target/auditable && shasum -a 256 -c SHA256SUMS)
-./.agents/bin/eng release-check --version 0.1.0 \
+./.agents/bin/eng release-check --version 0.2.0 \
   --artifact target/auditable/*.tar.gz --artifact target/auditable/*.cdx.json \
   --require-sbom --sbom target/auditable/*.cdx.json \
   --notes CHANGELOG.md --rollback docs/release.md \
@@ -168,7 +170,7 @@ without a network and requires a changed one to fail.
 
 ## Sign and verify a statement
 
-Use [ADR 0215](decisions/0215-release-signing.md) and the [owner packet](release-0.1.0.md).
+Use [ADR 0215](decisions/0215-release-signing.md) and the [owner packet](release-0.2.0.md).
 Dispatch only from reviewed main with its **full** commit ID. The default
 exercise creates a public test statement. No binaries are submitted.
 

@@ -13,7 +13,7 @@ dependencies = [
 
 [[package]]
 name = "alchemi-adapters"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "alchemi-core",
  "alchemi-graph",
@@ -32,7 +32,7 @@ dependencies = [
 
 [[package]]
 name = "alchemi-cli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "alchemi-adapters",
  "alchemi-compiler",
@@ -53,7 +53,7 @@ dependencies = [
 
 [[package]]
 name = "alchemi-compiler"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "alchemi-adapters",
  "alchemi-core",
@@ -65,7 +65,7 @@ dependencies = [
 
 [[package]]
 name = "alchemi-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -75,7 +75,7 @@ dependencies = [
 
 [[package]]
 name = "alchemi-graph"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "alchemi-core",
  "globset",
@@ -87,7 +87,7 @@ dependencies = [
 
 [[package]]
 name = "alchemi-router"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -95,7 +95,7 @@ dependencies = [
 
 [[package]]
 name = "alchemi-sandbox"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "libc",

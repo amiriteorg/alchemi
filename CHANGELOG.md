@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 (unreleased)
+
+Read [what to know before you upgrade](docs/0.2.0.md#before-you-upgrade).
 
 - [Gate work that several agents build in parts](docs/gate.md). `alchemi gate`
   passes or fails a commit and gives each new finding to the part that

@@ -10,8 +10,8 @@
     "parallelism": 18
   },
   "latencyUs": {
-    "p50": 212,
-    "p95": 225,
+    "p50": 286,
+    "p95": 302,
     "runs": 21
   },
   "lines": 90,
@@ -65,6 +65,6 @@
     "precision": 1.0,
     "recall": 1.0
   },
-  "toolVersion": "0.1.0",
+  "toolVersion": "0.2.0",
   "version": 1
 }

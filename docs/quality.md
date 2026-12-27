@@ -8,9 +8,9 @@ case, the commit and a way to repeat the check.
 
 ## Check a project
 
-Build from this checkout with `make build`. The 0.1.0 binaries predate
-`quality`. Set `PROJECT` to a trusted local Git checkout and run from
-the Alchemi directory.
+Build from this checkout with `make build`. Version 0.1.0 has no `quality`.
+Set `PROJECT` to a trusted local Git checkout and run from the Alchemi
+directory.
 
 ```sh
 PROJECT=/absolute/path/to/project

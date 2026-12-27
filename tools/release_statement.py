@@ -13,7 +13,7 @@ SOURCE = "git+https://github.com/" + REPO + ".git"
 STATEMENT = "https://in-toto.io/Statement/v1"
 TARGETS = {"linux": "x86_64-unknown-linux-gnu", "static": "x86_64-unknown-linux-musl",
            "mac": "aarch64-apple-darwin"}
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 
 
 def require(condition):
