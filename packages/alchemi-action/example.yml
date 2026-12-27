@@ -26,7 +26,7 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - name: Review the proposed commit or nightly inventory
         id: alchemi
-        uses: amiriteorg/alchemi/packages/alchemi-action@87c283bf657a17954d19426bb8078d4ca5de884d
+        uses: amiriteorg/alchemi/packages/alchemi-action@381ee9cbe440c79f16db340e95afc2e91262cfeb
         with:
           paused: ${{ vars.ALCHEMI_PAUSED || 'false' }}
           max-reviews: '20'

@@ -74,8 +74,8 @@ files that nobody read. A path without a supported file fails the job. Source
 growth limits can't be combined with `exclude`. Whoever can change the
 workflow can also hide code this way, so protect `.github/` with a code owner.
 Pin an action revision that includes
-[ADR 0251](../../docs/decisions/0251-ci-scope.md). An older one ignores the
-input and reads everything.
+[ADR 0251](../../docs/decisions/0251-ci-scope.md), as the example does. An
+older one ignores the input and reads everything.
 
 ## Results
 
