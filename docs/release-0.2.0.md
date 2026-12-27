@@ -51,6 +51,12 @@ clone:
   returned. The scan, the missed pricing boundary and the verified shipping patch
   were the same each time.
 
+The last three checks there ran within one second, and their records replaced
+each other. So the evidence chain of that clone no longer verifies. The steps
+below ask for a pause now, and with it [90239a4](https://github.com/amiriteorg/alchemi/commit/90239a45738b0cf66edba10439194b8d1427e64b)
+passed again in another fresh clone, up to a chain that holds to its end. The
+static build and the way back were not repeated, since only documents changed.
+
 The [hosted rehearsal](../.github/workflows/rehearsal.yml) covers both x86-64
 packages and runs on the pull request too. All of this is about those commits.
 The final one needs it again.
