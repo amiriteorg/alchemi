@@ -1,4 +1,4 @@
-# Arena · 0.1.0 development benchmarks
+# Arena · 0.2.0 development benchmarks
 
 **Alchemi found 25 of 26 focused Jest test sites.** The
 [previous run](https://github.com/amiriteorg/alchemi/blob/669c23c4a0ceaf52513d3bdf5285fda88f4ffca7/docs/arena-jest.json)
@@ -11,12 +11,12 @@ the [source snippet](../fixtures/arena/jest/cases.json).
 
 | Corpus | Lines | Matched | Missed | Extra | FP/KLoC | p50 (µs) | p95 (µs) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| [Jest focus](arena-jest.json) | 54 | 25 | 1 | 0 | 0 | 267 | 289 |
-| [Web](arena.json) | 43 | 13 | 0 | 0 | 0 | 174 | 398 |
-| [Specialists](arena.json) | 88 | 8 | 0 | 0 | 0 | 256 | 351 |
-| [Rust tests](arena-rust.json) | 90 | 5 | 0 | 0 | 0 | 212 | 225 |
-| [Rust packages](arena-cargo.json) | 539 | 25 | 2 | 0 | 0 | 118592 | 140213 |
-| [Team runs](arena-parts.json) | 5055 | 10 | 0 | 0 | 0 | 139124 | 143619 |
+| [Jest focus](arena-jest.json) | 54 | 25 | 1 | 0 | 0 | 232 | 253 |
+| [Web](arena.json) | 43 | 13 | 0 | 0 | 0 | 154 | 175 |
+| [Specialists](arena.json) | 88 | 8 | 0 | 0 | 0 | 248 | 273 |
+| [Rust tests](arena-rust.json) | 90 | 5 | 0 | 0 | 0 | 286 | 302 |
+| [Rust packages](arena-cargo.json) | 539 | 25 | 2 | 0 | 0 | 58077 | 59431 |
+| [Team runs](arena-parts.json) | 5055 | 10 | 0 | 0 | 0 | 145648 | 146966 |
 
 Each link opens the raw measurements. Matched means the rule, file and
 starting line agreed with a label. Each label can match once. Extra reports
@@ -30,6 +30,9 @@ over the **whole corpus** after one warm-up. They include parsing and
 analysis in memory. Startup, disk I/O, fixture decoding and writing JSON are
 outside the timer. These separate runs are regression baselines. Compare
 only the same corpus ID and comparable environments.
+
+On the same Mac, 0.1.0 needs 212 µs for the Rust tests and 0.2.0 needs 286. The
+new version also reads each Rust file for [seven more rules](#rules-for-rust-packages).
 
 ### Where the Jest labels come from
 

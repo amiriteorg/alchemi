@@ -53,8 +53,7 @@ to no known package is marked, and the build prints their number.
 
 A checksum shows that these are the bytes that somebody else saw. It doesn't
 show who built them. The [signing workflow](0215-release-signing.md) covers the
-archives for Ubuntu and macOS. A static archive needs its owner's decision
-first.
+archives for Ubuntu and macOS, and the static one for x86-64.
 
 Names and versions of packages come from the databases in the image. Whoever
 builds the base can write anything there. The digests of the files are measured.

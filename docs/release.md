@@ -1,8 +1,10 @@
 # CLI release plan
 
-See the [0.1.0 owner packet](release-0.1.0.md) and [CLI notes](0.1.0.md). The workspace version in [Cargo.toml](../Cargo.toml)
-is a development version. A successful PR job produces no public download.
-This repository currently builds from source.
+See the [0.2.0 owner packet](release-0.2.0.md) and [CLI notes](0.2.0.md), and the
+[0.1.0 packet](release-0.1.0.md) for the decisions that still apply. The workspace
+version in [Cargo.toml](../Cargo.toml) is a development version until it is on
+[GitHub Releases](https://github.com/amiriteorg/alchemi/releases). A successful PR
+job produces no public download.
 
 ## Candidate matrix
 
@@ -67,7 +69,7 @@ plan. For example, for the current development version, from a shell with
 exactly one archive in the candidate directory:
 
 ```sh
-./.agents/bin/eng release-check --version 0.1.0 \
+./.agents/bin/eng release-check --version 0.2.0 \
   --artifact target/candidate/*.tar.gz --notes CHANGELOG.md --rollback docs/release.md
 ```
 
@@ -125,7 +127,7 @@ cargo install --locked --version '=0.1.2' auditable2cdx
 python3 -IB tools/test_package_cli.py
 python3 -IB tools/package_cli.py --auditable --output target/auditable
 (cd target/auditable && shasum -a 256 -c SHA256SUMS)
-./.agents/bin/eng release-check --version 0.1.0 \
+./.agents/bin/eng release-check --version 0.2.0 \
   --artifact target/auditable/*.tar.gz --artifact target/auditable/*.cdx.json \
   --require-sbom --sbom target/auditable/*.cdx.json \
   --notes CHANGELOG.md --rollback docs/release.md \
@@ -168,7 +170,7 @@ without a network and requires a changed one to fail.
 
 ## Sign and verify a statement
 
-Use [ADR 0215](decisions/0215-release-signing.md) and the [owner packet](release-0.1.0.md).
+Use [ADR 0215](decisions/0215-release-signing.md) and the [owner packet](release-0.2.0.md).
 Dispatch only from reviewed main with its **full** commit ID. The default
 exercise creates a public test statement. No binaries are submitted.
 
@@ -179,11 +181,14 @@ gh workflow run release-sign.yml --repo amiriteorg/alchemi --ref main \
 
 For a release, first verify all retained bytes on trusted hosts. Use
 `eng release-check --attest` with relative artifact paths under
-`target/linux/` or `target/mac/`. Pass the final tarball, CycloneDX file,
+`target/linux/`, `target/static/` or `target/mac/`. Pass the final tarball, CycloneDX file,
 then the stapled Mac disk image when applicable, in that order. Use
-`--require-sbom` and verify the evidence chain. Confirm the statement
-contains only public metadata and independently record its SHA-256.
-Dispatch with target `linux` or `mac`, the exact digest in `digest` and
+`--require-sbom`. `eng` names a release record by the second, and two checks
+in the same second overwrite each other. So check one package at a time, with
+`sleep 1` in between, and verify the evidence chain after the last one.
+Confirm the statement contains only public metadata and independently record
+its SHA-256.
+Dispatch with target `linux`, `static` or `mac`, the exact digest in `digest` and
 the statement file's single-line base64 in `statement`. Never enter
 private evidence, credentials or binaries. Review the workflow source,
 commit and inputs before approving the environment prompt.

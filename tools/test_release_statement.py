@@ -15,7 +15,7 @@ HEAD = "a" * 40
 
 
 def release(target="linux"):
-    base = f"target/{target}/alchemi-0.1.0-{signing.TARGETS[target]}"
+    base = f"target/{target}/alchemi-0.2.0-{signing.TARGETS[target]}"
     suffixes = [".tar.gz", ".cdx.json"] + ([".dmg"] if target == "mac" else [])
     return {
         "_type": signing.STATEMENT,
@@ -24,7 +24,7 @@ def release(target="linux"):
                     for i, ext in enumerate(suffixes)],
         "predicate": {
             "buildDefinition": {
-                "externalParameters": {"version": "0.1.0"},
+                "externalParameters": {"version": "0.2.0"},
                 "buildType": "https://invincible.run/eng/release-check/v1",
                 "internalParameters": {"evidence": {"id": "20261217T010203Z-aaaaaaaa", "sha256": "b" * 64}},
                 "resolvedDependencies": [{"uri": signing.SOURCE, "digest": {"gitCommit": HEAD}}],
@@ -74,9 +74,12 @@ class StatementTests(unittest.TestCase):
             prepare(json.dumps(release()).encode(), "rehearsal")
 
     def test_exact_bytes_for_each_host(self):
-        for target in ("mac", "linux"):
+        for target in ("mac", "linux", "static"):
             data = (json.dumps(release(target), indent=2) + "\n").encode()
             self.assertEqual(prepare(data, target), data)
+            for other in signing.TARGETS.keys() - {target}:
+                with self.assertRaises(ValueError):
+                    prepare(data, other)
             with self.assertRaises(ValueError):
                 prepare(data, target, "f" * 40)
             with self.assertRaises(ValueError):
@@ -86,7 +89,7 @@ class StatementTests(unittest.TestCase):
     def test_reject_substitutions_even_with_updated_pin(self):
         original = json.dumps(release()).encode()
         for before, after in [
-            (b"0.1.0", b"0.1.1"), (b"target/linux/", b"target/other/"),
+            (b"0.2.0", b"0.2.1"), (b"target/linux/", b"target/other/"),
             (b"amiriteorg/", b"fork/"), (b"cdx.json", b"sig"),
             (b"invincible.run", b"other.invalid"), (b"b"*64, b"?"),
             (b'"predicate":', b'"predicate": {}, "predicate":'),

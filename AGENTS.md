@@ -7,7 +7,8 @@ The first milestone scans web source files and produces JSON or SARIF without up
 The project lives at [amiriteorg/alchemi](https://github.com/amiriteorg/alchemi) and uses
 MIT OR Apache-2.0. Amiriteorg's maintainer @wckdboy reviews changes and owns release evidence.
 Use GitHub issues for public work and [private reporting](SECURITY.md) for security.
-See the [0.1.0 packet](docs/release-0.1.0.md) for platform scope and data handling.
+See the [0.1.0 packet](docs/release-0.1.0.md) for data handling and the
+[0.2.0 packet](docs/release-0.2.0.md) for platform scope and what is new.
 
 ## Repository map and invariants
 
@@ -979,12 +980,13 @@ with the same dependencies as scaling. Never evaluate Markdown snippets.
 on Ubuntu. The latter builds and smoke-tests a temporary unsigned CLI package with Python 3.
 Run `actionlint`, `zizmor --offline .github/workflows/check.yml` and
 `./.agents/bin/eng audit-actions` for workflow changes. Keep PR jobs read-only.
-The 0.1.0 CLI makes no broader performance, localization or design system commitments.
+The CLI makes no broader performance, localization or design system commitments.
 
 ## Security and operations
 
-The [0.1.0 packet](docs/release-0.1.0.md) records the approved threat model,
-ownership and the remaining verification gates. Follow the [release plan](docs/release.md).
+The [0.1.0 packet](docs/release-0.1.0.md) records the approved threat model and
+ownership, and the [0.2.0 packet](docs/release-0.2.0.md) what is still to approve.
+Follow the [release plan](docs/release.md).
 Require explicit human approval for the exact revision and final digests before
 tagging or publishing. A rehearsal and a merged packet grant no signing authority.
 Distribution, deployment, migration and backup policy remain subject to human approval.

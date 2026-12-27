@@ -11,8 +11,8 @@
       "parallelism": 18
     },
     "latencyUs": {
-      "p50": 174,
-      "p95": 398,
+      "p50": 154,
+      "p95": 175,
       "runs": 21
     },
     "lines": 43,
@@ -148,7 +148,7 @@
       "precision": 1,
       "recall": 1
     },
-    "toolVersion": "0.1.0",
+    "toolVersion": "0.2.0",
     "version": 1
   },
   {
@@ -163,8 +163,8 @@
       "parallelism": 18
     },
     "latencyUs": {
-      "p50": 256,
-      "p95": 351,
+      "p50": 248,
+      "p95": 273,
       "runs": 21
     },
     "lines": 88,
@@ -247,7 +247,7 @@
       "precision": 1,
       "recall": 1
     },
-    "toolVersion": "0.1.0",
+    "toolVersion": "0.2.0",
     "version": 1
   },
   {
@@ -256,7 +256,7 @@
         "attempts": 1,
         "baselineId": "2514859be1669506a64e2449ba6a31668b4aa932cb09f55dff8575d5efb5ccbf",
         "case": "shipping",
-        "durationMs": 6086,
+        "durationMs": 7829,
         "failure": "FREE case 1",
         "generated": true,
         "holdoutBaselineId": "862524172a823e4bc562908e0a5e3cf5f294eabef5c9331d6db052a5a637752e",
@@ -267,7 +267,7 @@
         "attempts": 1,
         "baselineId": "be352d21cd983b0f3c0336aabfae2fd6d395dec6dadca7450b5f8216b2f387fd",
         "case": "queue-node",
-        "durationMs": 4671,
+        "durationMs": 3524,
         "failure": "QUEUE case 1 inputs",
         "generated": true,
         "holdoutBaselineId": "439893f894cf23a766988ac23815f763a9834221c99bfeedddca42db7e0f78aa",
@@ -278,7 +278,7 @@
         "attempts": 1,
         "baselineId": "9a3dba3f8f9df975bd2eae2ebf464164fdf6debdd6c80426075b6ea9be311a63",
         "case": "queue-python",
-        "durationMs": 8559,
+        "durationMs": 6709,
         "failure": "QUEUE case 1 inputs",
         "generated": true,
         "holdoutBaselineId": "ba863fa103a0bb3ca491ba992436f09fc714a24c477f9a4b10109cdfa4fe8a90",
@@ -303,7 +303,7 @@
       "verified": 3,
       "verifiedFixRate": 1
     },
-    "toolVersion": "0.1.0",
+    "toolVersion": "0.2.0",
     "version": 1
   }
 ]
