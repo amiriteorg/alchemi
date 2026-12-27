@@ -78,8 +78,8 @@ alchemi-flow onboard --exclude vendor --exclude src/schema.gen.ts --large-snapsh
 They go into the instructions, and into the hook and the workflow if you ask
 for these. `start` and `pre-pr` take the same flags and list each path under
 `excluded`. `pre-pr` also counts the changed files there. Nobody has read
-them, so the instructions ask the agent to name them in the PR. Before you
-commit the workflow, check that the pinned Action has the
+them, so the instructions ask the agent to name them in the PR. The pinned
+Action reads the workflow's
 [`exclude` input](../packages/alchemi-action/README.md#leave-out-vendored-code).
 
 ## Start work
